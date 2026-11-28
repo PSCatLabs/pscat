@@ -425,6 +425,10 @@ fn run_encoded(it: &mut Interp, data: &Data, ops: &PsString) -> Result<(), PsErr
     let (mut at, mut ran) = (0usize, 0usize);
     let mut repeat = 1usize;
     for i in 0..ops.len() {
+        // A string of repeat counts runs nothing, and is a loop all the same.
+        if i % POLL == POLL - 1 {
+            it.poll_limits(4)?;
+        }
         let code = ops.byte(i).unwrap_or(0);
         if code > 32 {
             repeat = usize::from(code) - 32;
