@@ -2,7 +2,7 @@
 
 psanim measured painting inside a group (`begingroup`/`endgroup`, #1406) at
 2 to 3 times the same painting on a psanim layer (psanim PR #117). This note
-gives the split and the one change made. Output is byte-identical.
+gives the split and the one change made. Output is byte-identical, except near a tight `--max-memory` cap ("Memory preflight" below).
 
 ### Measurement
 
@@ -41,7 +41,7 @@ stays. After a group the page's shadow covers every row it touched, and
 later opaque fills there also note their colour in it (`note_opaque`). That
 costs about 0.1 ms on a full canvas.
 
-### Change (byte-identical)
+### Change (byte-identical but for a tight memory cap)
 
 - **The scan records each painted row's span:** the first to the last
   pixel that is not transparent at 8 bits or in the layer's shadow. Only that span is
@@ -62,12 +62,18 @@ costs about 0.1 ms on a full canvas.
   covers 400 random rows, both blends, with and without a layer shadow, fresh,
   faint and stale shadows on both sides, group alphas from 0.001 to 1, and a
   transparent margin for the span. Hoisting `FROM_U8 * g` makes it fail.
-- **Unchanged on purpose:** the work charged to `--max-steps` is still
-  every scanned pixel plus a whole row per painted row, not the span. The
-  limit polls every `GROUP_POLL_ROWS` rows. A run under a step or time limit
-  therefore stops where it did. The row list is still asked of
-  `--max-memory` before it is made, now at the size of its `(row, x0, x1)`
-  element (see "Memory preflight" below).
+- **Step limit: unchanged.** The work charged to `--max-steps` is still
+  every scanned pixel plus a whole row per painted row, not the span, and it
+  is looked at in the same places (every `GROUP_POLL_ROWS` rows). A run under
+  `--max-steps` therefore stops at the same row, with the same page.
+- **Time limit: same cadence, not the same stopping point.** `--max-time` is
+  looked at in the same places, but it reads the clock
+  (`LimitProbe::check`). A faster composite can get further through its rows
+  before the deadline passes, so a run stopped by time inside `endgroup` can
+  leave a different, further-composited page. That was true of any speed
+  change; a time-limited render was never reproducible.
+- **Memory limit: one exception to byte identity.** See "Memory preflight"
+  below.
 
 ### After
 
@@ -85,10 +91,6 @@ full-canvas body, or 100 of the 24 discs.
 | group, 24 discs | 1.06 / 0.86 / 1.04 | 0.55 / 0.48 / 0.57 |
 | group, 24 discs at `0.5 setalpha` | n.m. | 0.72 / 0.62 / 0.72 |
 | page only, 24 discs (no group) | n.m. | 0.26 / 0.26 / 0.26 |
-
-The full-canvas opaque group barely moves. Its span is the whole row, and
-what remains is the 16-bit pass itself (loads, stores, per-channel rounding).
-The disc group and the translucent group gain more.
 
 Figures are CPU seconds for the whole run. The disc groups gain 13 to 19%
 in both sessions. The translucent full-canvas group gains 15% quiet but
@@ -109,7 +111,8 @@ cap) but leaves room for the layer, so `endgroup` takes the 8-bit fallback
 | group, 24 discs | 0.70 to 0.79 | 0.97 to 1.04 |
 
 pscat's 8-bit composite is no cheaper. It is also a scalar f32 loop per
-pixel, and it has no span or per-case loops. So the 16-bit shadow is not
+pixel. With this change it composites only each row's span too, but it has
+no per-case loops. So the 16-bit shadow is not
 what separates a pscat group from a psanim layer. The likelier difference is
 that psanim's 8-bit composite runs through tiny-skia's SIMD (lowp) pipeline.
 That is a guess: it was not profiled from here.
@@ -135,12 +138,39 @@ unchanged. The change has no head-only behaviour, so `identity_check` had
 no negative control (`--control`). The two binaries differ (SHA-1
 `fcb5ca7a...` base, `3d5830a9...` head), which shows each tree ran its own.
 
-**Memory preflight.** The row list's element grew from one `usize` to
-three, so `endgroup` asks `--max-memory` about 11 KB more at 720 rows
-before making it. A run whose remaining budget falls exactly in that window
-now gets `limitexceeded (memory)` where it did not. That is the check
-working as it should (it is asked before the allocation), and it is the
-only limit behaviour that changed.
+**Memory preflight: the exception to byte identity.** The row list's
+element grew from one `usize` to three, so it holds about 11 KB more at 720
+rows. Two things follow under a tight `--max-memory`.
+
+1. `endgroup` asks for the larger list before making it, so a run whose
+   remaining budget falls in that window gets `limitexceeded (memory)` where
+   it did not.
+2. The list is still held when `endgroup` asks whether the page's 16-bit
+   shadow rows fit (Codex round 1, finding 1). Under a cap that the larger
+   list tips over, head takes the 8-bit fallback where base allocates the
+   shadow. The run then holds less memory, so a later allocation can succeed
+   in head where it failed in base, and stacked faint groups composite at 8
+   bits instead of 16.
+
+Measured with Codex's repro: a 32x720 page under `--max-memory 1`, a 695,000
+byte string as padding, then one `<< /Alpha 0.001 >>` white group over black.
+- **Repro with the later 180,000 byte string:** base prints `group-done` and
+  then fails with `limitexceeded (memory)` at that `string`; head finishes
+  with exit 0. The PNGs are pixel-identical (0 of 23,040 pixels differ). One
+  group at alpha 0.001 rounds to 0 on both paths.
+- **Without the later string:** both binaries exit 0, and the PNGs are
+  identical (0 of 23,040).
+- **1000 such groups under the same cap:** base fails with
+  `limitexceeded (memory)` at a `rectfill` inside one of the groups. Head
+  finishes at 8 bits, with the page still black. Uncapped, both binaries
+  reach level 161, identical. The PNGs of the capped runs are identical,
+  both black, but the outcomes differ: base errors, head completes with the
+  8-bit result (161 levels short of the uncapped page).
+
+So no completed render in both binaries was found to differ by a pixel.
+What changes is where a run near the cap stops, and whether it completes
+on the 8-bit path. Behaviour is left as it is: the allocation is checked
+before it is made in both cases.
 
 ### Not done
 
