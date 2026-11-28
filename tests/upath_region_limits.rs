@@ -274,17 +274,18 @@ fn what_a_stroke_made_is_charged_as_well_as_what_it_was_priced_at() {
 
 #[test]
 fn a_limit_below_what_a_call_comes_to_stops_it_in_the_operator() {
-    // A path of 200,000 segments in a small patch: the scan for the subpaths
-    // near the aperture is 195 steps, the tile's copy of them 195 and the
-    // rasteriser's pass about 390, 780 in all, and each part is under a limit
-    // of 500 by itself. Only the whole, looked at before the answer is
-    // pushed, stops it, and it stops inside the operator with the operands
-    // back.
+    // A path of 200,000 segments in a small patch comes to 1176 steps: the
+    // scan for the subpaths near the aperture, the tile's copy of them, the
+    // rasteriser's pass. Under a limit of 1000 every look inside (the scan's,
+    // the tile's, the rasteriser's own) still passes, 780 at the most: only
+    // the whole, looked at before the answer is pushed, stops it, inside the
+    // operator and with the operands back (an answer pushed first would be
+    // blamed on the `pop` after it).
     let setup = "newpath 10 10 moveto 100000 { 5 1 rlineto -5 -1 rlineto } repeat \
         /patch { -100 -100 100 100 setbbox 11 10 moveto 13 10 lineto 13 12 lineto 11 12 lineto closepath } cvlit def";
-    assert!(steps_of(setup, "77 patch infill pop pop") > 700);
+    assert!(steps_of(setup, "77 patch infill pop pop") > 1100);
     for op in ["infill", "ineofill", "instroke"] {
-        refused(setup, "77 patch", op, steps(500), PsError::StepsExceeded);
+        refused(setup, "77 patch", op, steps(1000), PsError::StepsExceeded);
     }
 }
 
