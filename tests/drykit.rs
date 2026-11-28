@@ -2299,9 +2299,9 @@ fn an_overlap_on_a_tight_curl_does_not_make_the_join_worse() {
 /// stop the whole run's catch drops (step 2 here), every kept stop of the part
 /// was another one, and on a curve every knuckle of the part turned a little:
 /// a constant-touch cubic in two pieces differed from the whole stroke by 77
-/// levels on 122 or 123 pixels past x = 65, far from every cut (0.15 to 0.60,
-/// x = 21 to 60). Now the part keeps the whole run's stops, and only the seam
-/// itself differs.
+/// levels on 72 to 197 pixels more than 10 pt past the cut (cuts 0.15 to 0.60,
+/// at x = 21 to 60). Now the part keeps the whole run's stops, and only the seam
+/// itself differs (it reaches under 9 pt).
 #[test]
 fn a_from_part_keeps_the_whole_runs_catch() {
     let path = "newpath 10 12 moveto 35 36 60 -8 90 28 curveto";
@@ -2314,7 +2314,14 @@ fn a_from_part_keeps_the_whole_runs_catch() {
         &format!("{path} << {opts} >> dkstroke"),
     ));
     let cols = (w as f32 * scale) as usize;
-    for cut in ["0.15", "0.25", "0.35", "0.45", "0.60"] {
+    // each cut, and an x about 10 pt past where it lies on the curve
+    for (cut, past) in [
+        ("0.15", 32.0),
+        ("0.25", 40.0),
+        ("0.35", 49.0),
+        ("0.45", 57.0),
+        ("0.60", 70.0),
+    ] {
         let halves = data(&board(
             w,
             40,
@@ -2324,7 +2331,7 @@ fn a_from_part_keeps_the_whole_runs_catch() {
             ),
         ));
         let far = (0..whole.len() / 4)
-            .filter(|&i| i % cols >= (65.0 * scale) as usize)
+            .filter(|&i| i % cols >= (past * scale) as usize)
             .filter(|&i| {
                 (0..3)
                     .map(|c| whole[i * 4 + c].abs_diff(halves[i * 4 + c]))
@@ -2335,7 +2342,7 @@ fn a_from_part_keeps_the_whole_runs_catch() {
             .count();
         assert_eq!(
             far, 0,
-            "cut at {cut}: {far} pixels past x = 65 differ from the whole stroke by over 32"
+            "cut at {cut}: {far} pixels past x = {past} differ from the whole stroke by over 32"
         );
     }
 }

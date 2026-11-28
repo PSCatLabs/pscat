@@ -66,16 +66,19 @@ constant touch), 1,380 cuts:
 
 - 650 of the 1,380 cuts change (the rest cut in a segment whose index is already
   a multiple of k). The pixels over 32 go down at 580 of them and up at none.
-- The worst level goes up at 38 cuts, by 2 to 11 levels, each with fewer pixels
-  over 32 or as many: seam noise.
-- The few pixels left more than 7 pt from the cut are at 7 to 8 pt, the seam's own
-  reach at `/Width 8` with the faint level's halo.
+- The worst level goes up at 38 cuts, by 1 to 7 levels (11 at one), each with
+  fewer pixels over 32 or as many: seam noise.
+- The pixels left more than 7 pt from the cut (1 to 4 at 29 cuts) lie 7.0 to
+  8.8 pt from it, the seam's own reach at `/Width 8` with the faint level's halo,
+  but for one pixel at 41 levels 9.7 to 10.6 pt away on the falling curve ending
+  at 73, cuts 0.73 to 0.75.
 - The worst cases left (constant touch at cuts 0.17 to 0.21, 131 to 147 pixels at
   94 to 99 levels; rising on the curve ending at 79, cut 0.61, 95 pixels) are a
-  light band right at the cut. They are there with the catch's thinning forced off
-  too (80 levels on 90 pixels at 0.17 on the curve ending at 97), and with both
-  ends of the part aligned (below), so they are not the lattice: they are the
-  seam's double coverage (#1487).
+  light band right at the cut. With both ends of the part aligned (below) they
+  stay (constant, end 97, cut 0.17: 94 / 144; rising, end 79, cut 0.61: 90 / 93),
+  and with the catch's thinning forced off they are 80 / 90 and 55 / 44 (a
+  different texture), so they are not the lattice; most likely the seam's double
+  coverage (#1487). Checked on those two cases only.
 
 **What is left at the seam: the `/To` end.** The piece before the cut is a
 `/From 0 /To c` part, and its catch ends on its own last window (the last kept
@@ -103,8 +106,8 @@ between the trees, as it must. No tracked file uses `/From` above 0.
 constant 0.5, `dcchalk /Tilt 75`, `dycrayon`, `dhstroke`: 175 of 175 byte-identical.
 
 **Test.** `a_from_part_keeps_the_whole_runs_catch` (tests/drykit.rs): the repro at
-the five cuts, no pixel past x = 65 (far from every cut) over 32 levels. The base
-lib fails it with 122 or 123 pixels.
+the five cuts, no pixel more than about 10 pt past the cut (x = 32, 40, 49, 57,
+70) over 32 levels. The base lib has 197, 180, 180, 178 and 72 there.
 
 Crops (`1500-drykit-from-part-catch-lattice/`): `const-cut0.15.png`, `-0.35`,
 `-0.60` (whole stroke, two pieces before and after, each with its pixels over 32
