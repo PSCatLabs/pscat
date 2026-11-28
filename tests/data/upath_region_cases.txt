@@ -5,7 +5,7 @@
 # harness under gs (the `the_cases_agree_with_ghostscript` test prints the diff when gs is installed).
 # Line width 1, butt caps, no dash and nothing clipped unless the body says otherwise; coordinates
 # are whole or half pixels, since gs rounds a fill's edge by 0.3 of a pixel and pscat covers by
-# area (`notes/1264-region-hit-tests-and-encoded-user-paths.md`).
+# area (`notes/1264-hit-testing-and-user-paths.md`).
 # --- infill, ineofill: a user path in the place of the point is the aperture (any pixel of it)
 C1 SQ infill	[true null]
 C1 SQ ineofill	[true null]

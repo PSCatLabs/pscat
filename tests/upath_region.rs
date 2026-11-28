@@ -17,7 +17,7 @@
 //!
 //! `DEVIATIONS` are the cases where pscat answers differently on purpose; each
 //! carries gs's line and pscat's, and
-//! `notes/1264-region-hit-tests-and-encoded-user-paths.md` says why.
+//! `notes/1264-hit-testing-and-user-paths.md` says why.
 
 mod common;
 

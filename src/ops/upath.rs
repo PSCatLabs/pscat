@@ -16,7 +16,7 @@
 //! encoded number string, and an operator string, in a two-element array),
 //! and each hit test has the form in which a user path stands where the
 //! point goes: an aperture, which the path tested must share a pixel with
-//! (`notes/1264-region-hit-tests-and-encoded-user-paths.md`).
+//! (`notes/1264-hit-testing-and-user-paths.md`).
 
 use tiny_skia::{FillRule, Transform};
 
