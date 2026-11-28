@@ -1384,9 +1384,16 @@ renders eight examples in both and compares block-downsampled output).
    tail, so the tail's catch is the whole stroke's (it was thinned from the tail's start: up
    to 46 levels on a pixel on a curve). The "within one reach" test stays a straight
    line: on a tight curl an along-the-path test joined the pieces worse (30-33 against
-   42-44 pixels over 32). Open: an ordinary `/From a` part has the same thinning phase and
-   a curved constant-touch stroke in two pieces seams at 77 levels on ~200 pixels
-   (`notes/1483-drykit-overlap-nitpicks.md`).
+   42-44 pixels over 32 (`notes/1483-drykit-overlap-nitpicks.md`).
+   #1500: an ordinary `/From a` part had the same thinning phase (a curved constant-touch
+   stroke in two pieces differed by 77 levels on ~200 pixels along the whole part). A cut
+   part's first stop's flags are now `[flags hwmax canvaslength n i]`, `i` the whole run's
+   stop at or before the cut, and `dkZthin` aligns any ref longer than 4 (the cut part's 5,
+   the overlap's 15) to the whole run's lattice by its last element. Gotchas: only the
+   first stop's ref has 5 slots (`dkFref` on the others stays 4), so a `dkZsplit` half or a
+   later `dkZgroup` chunk of a cut part thins from its own start (as before); a `/To` end
+   still thins on the part's own last window, part of the near-cut residual
+   (`notes/1500-drykit-from-part-catch-lattice.md`).
    #1482: walkpath repeats a subpath's last pitch stop when the pitch divides its length
    (a segment of no length); `dkFrun` keeps it in a part that reaches it, because the whole
    run inks that stop twice and pscat's AA counts a coincident disc again (a part used to
