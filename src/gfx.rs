@@ -1948,6 +1948,23 @@ pub struct GraphicsState {
 }
 
 impl GraphicsState {
+    /// The bytes a `gsave` takes to copy this state: the state itself, its
+    /// path, its `clipsave` stack and its dash vector (the clip masks, the
+    /// font and the page device are shared, not copied). What an operator that
+    /// saves the state asks the memory limit about first.
+    pub(crate) fn copy_bytes(&self) -> usize {
+        std::mem::size_of::<GraphicsState>()
+            .saturating_add(self.path.copy_bytes())
+            .saturating_add(
+                self.clip_stack
+                    .len()
+                    .saturating_mul(std::mem::size_of::<Option<ClipState>>()),
+            )
+            .saturating_add(self.dash.as_ref().map_or(0, |(v, _)| {
+                v.len().saturating_mul(std::mem::size_of::<f64>())
+            }))
+    }
+
     /// The pattern colour, taken out (to free a chain of patterns
     /// iteratively: `LazyPattern`'s `Drop`).
     pub(crate) fn take_pattern(&mut self) -> Option<PatternColor> {

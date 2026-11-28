@@ -965,8 +965,10 @@ renders eight examples in both and compares block-downsampled output).
 - `execform` (#1271, `src/ops/graphics.rs`, `Frame::Form` in `src/interp.rs`)
   paints a `FormType 1` form as Ghostscript's `.execform1` does: `gsave`,
   `/Matrix`, `/BBox` clip, `/PaintProc` with the form twice on the stack, then
-  gs's clean-up and the `grestore`. A failure puts the operands (the top 256)
-  and the graphics state back; 64 forms open at most. `defineresource` of a
+  gs's clean-up and the `grestore`. A failure or `stop` puts the operands (the
+  top 256) back and does one `grestore`, so a PaintProc's unmatched `gsave`
+  stays, as in gs; everything `execform` allocates is asked of the limits in
+  one preflight first; 64 forms open at most. `defineresource` of a
   `Form` is `typecheck` for a non-dictionary. `notes/1271-execform.md` lists
   the deliberate differences; `resourceforall` is still #1218.
 

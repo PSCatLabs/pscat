@@ -394,7 +394,7 @@ pub(crate) struct FormRun {
 const FORM_KEEP: usize = 256;
 
 /// Forms nested this deep are never refused for the pixels of their clip
-/// masks ([`Interp::check_form_clip`]); deeper ones are held to
+/// masks ([`Interp::form_preflight`]); deeper ones are held to
 /// [`crate::pattern::MAX_NESTED_PIXELS`] together. A page is at most 8000
 /// pixels a side (64 million), so four masks are at most 256 MB: a form
 /// inside a form (inside a form ...) works on any page pscat makes, and a
@@ -407,6 +407,11 @@ const FORM_NESTING_FLOOR: usize = 4;
 /// as a pattern that names itself does at [`crate::pattern::MAX_CAPTURE_DEPTH`].
 /// Each open form holds a `gsave` level and a page-sized clip.
 const MAX_FORM_DEPTH: usize = 64;
+
+/// What the memory limit is asked for each table slot of a form dictionary's
+/// snapshot: the entry, its key and a control byte, doubled for the load
+/// factor.
+const FORM_DICT_SLOT_BYTES: usize = 2 * (std::mem::size_of::<Object>() + 8 + 1);
 
 /// How many operands `execform`'s clean-up looks at between two looks at the
 /// limits, and the steps it charges for them.
@@ -3595,19 +3600,44 @@ impl Interp {
         Ok(())
     }
 
-    /// What the form's `rectclip` is about to make: a page-sized clip mask.
-    /// Refused against `--max-memory` before it is made, and, with more than
-    /// [`FORM_NESTING_FLOOR`] forms open, against the pixels the open forms'
-    /// masks already hold (a form that paints itself would otherwise reach
-    /// gigabytes at a high resolution before [`MAX_FORM_DEPTH`] stopped it).
+    /// Everything `execform` is about to allocate, asked of the limits once,
+    /// before the first of it is made and before anything is changed (a
+    /// refused `execform` leaves the form alone too). Asking one by one would
+    /// let each see headroom the one before it was about to take (Codex round
+    /// 1). The allocations, in the order they are made:
+    ///
+    /// 1. the `gsave`'s copy of the whole graphics state
+    ///    ([`GraphicsState::copy_bytes`]: the path, the `clipsave` stack, the
+    ///    dash vector);
+    /// 2. the page-sized clip mask of the `/BBox` (its few path segments are
+    ///    a constant);
+    /// 3. the copy of the top [`FORM_KEEP`] operands, for an error;
+    /// 4. the journal's copy of the form dictionary, `snapshot_slots` of
+    ///    them, when the form is given its `/Implementation` inside a `save`;
+    /// 5. the frame and the second copy of the form on the operand stack,
+    ///    which are constants.
+    ///
+    /// With more than [`FORM_NESTING_FLOOR`] forms open the pixels of all the
+    /// open masks are also held to [`crate::pattern::MAX_NESTED_PIXELS`]
+    /// (`limitcheck`): a form that paints itself would otherwise reach
+    /// gigabytes at a high resolution before [`MAX_FORM_DEPTH`] stopped it.
     /// The first forms are never refused for their size: each holds what any
-    /// `rectclip` holds.
-    pub(crate) fn check_form_clip(&mut self) -> Result<(), PsError> {
+    /// `rectclip` holds. The steps charged are a step per 16 KiB of state
+    /// copied and per 64 operands or journal slots.
+    pub(crate) fn form_preflight(&mut self, snapshot_slots: usize) -> Result<(), PsError> {
+        self.form_room()?;
         let pixels = u64::from(self.gfx.pixmap.width()) * u64::from(self.gfx.pixmap.height());
         if Self::nested_forms_too_big(self.form_depth + 1, pixels) {
             return Err(PsError::Limitcheck);
         }
-        self.check_alloc(usize::try_from(pixels).unwrap_or(usize::MAX))
+        let state = self.gfx.state().copy_bytes();
+        let take = self.ostack.len().min(FORM_KEEP);
+        let bytes = state
+            .saturating_add(usize::try_from(pixels).unwrap_or(usize::MAX))
+            .saturating_add(take.saturating_mul(std::mem::size_of::<Object>()))
+            .saturating_add(snapshot_slots.saturating_mul(FORM_DICT_SLOT_BYTES));
+        self.check_alloc(bytes)?;
+        self.poll_limits((state / 16384 + take / 64 + snapshot_slots / 64 + 1) as u64)
     }
 
     /// Whether `open` forms, each holding a clip mask of `pixels`, are more
@@ -3616,15 +3646,6 @@ impl Interp {
     pub(crate) fn nested_forms_too_big(open: usize, pixels: u64) -> bool {
         open > FORM_NESTING_FLOOR
             && (open as u64).saturating_mul(pixels) > crate::pattern::MAX_NESTED_PIXELS
-    }
-
-    /// The copy of the operands the form keeps for an error, refused against
-    /// the limits before it is made (and before `execform` changes anything:
-    /// the form gets its `/Implementation` only when nothing can refuse it).
-    pub(crate) fn check_form_operands(&mut self) -> Result<(), PsError> {
-        let take = self.ostack.len().min(FORM_KEEP);
-        self.check_alloc(take * std::mem::size_of::<Object>())?;
-        self.poll_limits((take / 64 + 1) as u64)
     }
 
     /// Run `paintproc` for `form`, which is on top of the operand stack

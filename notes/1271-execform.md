@@ -4,7 +4,7 @@
 `finish_form` / `abort_form` in `src/interp.rs`) and the `Form` category's
 `InstanceType` check (`defineresource`, `src/ops/level2.rs`). The reference
 is Ghostscript 10.07.1's own definition (`Resource/Init/gs_lev2.ps`,
-`.execform1` and `execform`), run for run in `tests/execform.rs` (120 cases,
+`.execform1` and `execform`), run for run in `tests/execform.rs` (132 cases,
 run by pscat and by `gs`) with the pictures (three scales, a form twice, a
 rotating `/Matrix`, a `/BBox` clip) held against gs's raster.
 
@@ -35,10 +35,26 @@ stack as it was, `{}` leaves the form, and a PaintProc that pushes junk loses
 it. Then the `grestore` operator itself (with its save boundary, so a
 PaintProc's own stray `gsave` or `grestore` does what gs does).
 
-**Errors put everything back.** A failure in the setup, the PaintProc, a
-`stop`, a limit or an abort restores the operands and the graphics state, and
-a refusal for room or limits comes before anything is changed, the form's own
-`/Implementation` included. The operands are the top 256 of the stack as
+**Errors put the operands back and do one `grestore`.** A failure in the
+setup, the PaintProc, a `stop`, a limit or an abort restores the operands
+and runs *one* ordinary `grestore` (the operator, with its save boundary), as
+gs's `stopped grestore` does. So the graphics state comes back exactly when
+the PaintProc's own `gsave`s and `grestore`s balance; an unmatched `gsave` or
+`save` in the PaintProc followed by `stop` or an error leaves the form's
+transform and one saved level, as in gs (pinned in the `CASES` table, which
+`gs` runs too):
+
+```postscript
+matrix setmatrix
+/F << /FormType 1 /BBox [0 0 10 10] /Matrix [2 0 0 2 0 0] /PaintProc { pop gsave stop } >> def
+{ F execform } stopped pop
+matrix currentmatrix 0 get cvi =   % 2 in pscat and in gs, not 1
+grestore                           % the level execform's own gsave left
+matrix currentmatrix 0 get cvi =   % 1
+```
+
+A refusal for room or limits comes before anything is changed, the form's
+own `/Implementation` included. The operands are the top 256 of the stack as
 `execform` found it, the form included. The copy is put back by cutting the
 stack to the operands under it and putting the copy on top, so it is exact
 unless the PaintProc changed the stack below the copy: one that pops deeper
@@ -47,6 +63,28 @@ and one that pops below the copy and pushes the stack back above it ends with
 the first operands it left plus the copy (`tests/execform.rs` pins both). A
 stack of 256 or fewer is always restored whole; nothing cheaper tracks how
 low the PaintProc took the stack between steps.
+
+**Every allocation `execform` makes, and where it is checked.** One question
+to the limits, `Interp::form_preflight`, before the first allocation and
+before anything changes, for the sum of 1-4 (asking one by one would let each
+see headroom the one before was about to take):
+
+1. the `gsave`'s copy of the whole graphics state (`GraphicsState::copy_bytes`:
+   the state, the path, the `clipsave` stack, the dash vector; the clip masks,
+   font and page device are shared): in the preflight;
+2. the page-sized clip mask of the `/BBox`: in the preflight (a mask is a byte
+   a pixel); the `rectclip`'s own few path segments are a constant;
+3. the copy of the top 256 operands kept for an error: in the preflight;
+4. the journal's copy of the form dictionary when the form is given its
+   `/Implementation` inside a `save` (`dict_snapshot_slots`): in the preflight;
+5. the execution-stack frame, the second copy of the form on the operand
+   stack and the boxed frame: constants, bounded by the 64-form depth and the
+   10 000-frame stack;
+6. the clean-up scan: no allocation, charged to `--max-steps`/`--max-time` in
+   chunks of 1024 operands before each chunk is read.
+
+The steps charged by the preflight are one per 16 KiB of state copied plus
+one per 64 operands or journal slots.
 
 **Deliberate differences from gs** (not in the table; tests of their own):
 

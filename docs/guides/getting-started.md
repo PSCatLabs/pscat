@@ -709,7 +709,8 @@ needed. An index over 65535 is `rangecheck`, an index never defined holds
 A form is a dictionary with a `/FormType 1`, a `/BBox`, a `/Matrix` and a
 `/PaintProc`. `execform` paints it: it saves the graphics state, applies the
 `/Matrix`, clips to the `/BBox`, runs the `/PaintProc` with the form on the
-stack, and restores the state. Draw the same picture at any size or place by
+stack, and restores the state (when the `/PaintProc`'s own `gsave`s and
+`grestore`s balance, as they should). Draw the same picture at any size or place by
 moving the page before the call:
 
 ```postscript

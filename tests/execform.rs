@@ -645,6 +645,26 @@ const CASES: &[(&str, &str, &str)] = &[
         r#"/in << /FormType 1 /BBox [0 0 10 10] /Matrix [1] /PaintProc {pop} >> def 7 << /FormType 1 /BBox [0 0 10 10] /Matrix [1 0 0 1 0 0] /PaintProc {pop {in execform} stopped pop} >> execform"#,
         "7",
     ),
+    (
+        "an unmatched gsave then stop leaves the form's transform and a level",
+        r#"matrix setmatrix << /FormType 1 /BBox [0 0 10 10] /Matrix [2 0 0 2 0 0] /PaintProc {pop gsave stop} >> dup {execform} stopped pop pm grestore pm"#,
+        "2 0 0 2 0 0 1 0 0 1 0 0 D D",
+    ),
+    (
+        "an unmatched save then stop leaves the form's transform",
+        r#"matrix setmatrix << /FormType 1 /BBox [0 0 10 10] /Matrix [2 0 0 2 0 0] /PaintProc {pop save pop stop} >> {execform} stopped pop pm"#,
+        "2 0 0 2 0 0 D",
+    ),
+    (
+        "a stop with the PaintProc's gsave matched restores the caller's state",
+        r#"matrix setmatrix << /FormType 1 /BBox [0 0 10 10] /Matrix [2 0 0 2 0 0] /PaintProc {pop gsave grestore stop} >> {execform} stopped pop pm"#,
+        "1 0 0 1 0 0 D",
+    ),
+    (
+        "a failure with an unmatched gsave leaves the form's transform",
+        r#"matrix setmatrix << /FormType 1 /BBox [0 0 10 10] /Matrix [2 0 0 2 0 0] /PaintProc {pop gsave 1 0 div} >> {execform} stopped pop pm"#,
+        "2 0 0 2 0 0 D",
+    ),
 ];
 
 /// Plain PostScript, valid in pscat and in gs.

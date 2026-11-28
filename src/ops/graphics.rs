@@ -1071,11 +1071,6 @@ fn rectclip(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// What the memory limit is asked for each table slot of a form
-/// dictionary's snapshot: the entry, its key and a control byte, doubled for
-/// the load factor.
-const FORM_DICT_SLOT_BYTES: usize = 2 * (std::mem::size_of::<Object>() + 8 + 1);
-
 /// `form execform -` (#1271): paint a form, as the PLRM and Ghostscript do.
 /// Inside a `gsave` it concatenates the form's `/Matrix`, clips to its
 /// `/BBox` (as `rectclip`) and runs its `/PaintProc` with the form
@@ -1107,16 +1102,15 @@ fn execform(it: &mut Interp) -> Result<(), PsError> {
     if !one {
         return Err(PsError::Undefined("FormType".to_string()));
     }
-    // Refused before the `gsave` and the clip mask it will make.
-    // Everything that can be refused for room or limits comes first: a
-    // refused `execform` changes nothing, not even the form.
-    it.form_room()?;
-    it.check_form_clip()?;
-    it.check_form_operands()?;
-    // The `gsave` copies the current path.
-    let copy = it.gfx.state().path.copy_bytes();
-    it.check_alloc(copy)?;
-    it.poll_limits((copy / 16384) as u64)?;
+    // Everything that can be refused for room or limits comes first, as one
+    // question: a refused `execform` allocates nothing and changes nothing,
+    // not even the form.
+    let snapshot_slots = if d.borrow().get("Implementation").is_none() {
+        it.dict_snapshot_slots(d)
+    } else {
+        0
+    };
+    it.form_preflight(snapshot_slots)?;
     it.gfx.gsave();
     match form_setup(it, d, below) {
         Ok(paintproc) => it.begin_form(top, paintproc),
@@ -1154,12 +1148,7 @@ fn form_setup(
         Some(_) => return Err(PsError::Typecheck),
     }
     // The PLRM's private `/Implementation`, put even in a read-only form.
-    // The journal's copy of the dictionary is charged before it is made.
-    let slots = it.dict_snapshot_slots(d);
-    if slots > 0 {
-        it.check_alloc(slots.saturating_mul(FORM_DICT_SLOT_BYTES))?;
-        it.poll_limits((slots / 64 + 1) as u64)?;
-    }
+    // The journal's copy of the dictionary was asked for in the preflight.
     it.journal_dict(d);
     d.borrow_mut()
         .put("Implementation".into(), Object::lit(Value::Null));
