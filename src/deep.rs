@@ -221,7 +221,52 @@ impl Deep {
     /// fill's composite, each result is written at 16 bits and rounded to
     /// the page, so a stack of faint groups reaches the colour the
     /// arithmetic gives rather than stalling at 8 bits.
+    ///
+    /// Only pixels `x0..x1` are composited: the caller passes the span of
+    /// the row the layer painted, since a pixel outside it is transparent
+    /// and would be skipped untouched anyway (#1495).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn composite_layer(
+        &mut self,
+        pixmap: &mut Pixmap,
+        y: usize,
+        layer8: &[u8],
+        layer16: Option<&[u16]>,
+        g: f32,
+        multiply: bool,
+        span: (usize, usize),
+    ) {
+        self.fit(pixmap);
+        let w = self.width;
+        if y >= self.rows.len() || layer8.len() != w * 4 {
+            return;
+        }
+        let row = &mut self.rows[y];
+        if row.is_empty() {
+            row.resize(w * 4, 0);
+        }
+        let (x0, x1) = (span.0.min(w), span.1.min(w));
+        if x0 >= x1 {
+            return;
+        }
+        let page = &mut pixmap.data_mut()[(y * w + x0) * 4..(y * w + x1) * 4];
+        let deep = &mut row[x0 * 4..x1 * 4];
+        let l8 = &layer8[x0 * 4..x1 * 4];
+        // One loop per case, so the compiler drops the branches it does not
+        // need from each (#1495). The arithmetic is the same in every one.
+        match (layer16.filter(|l| l.len() == w * 4), multiply) {
+            (Some(l), false) => layer_span::<true, false>(deep, page, l8, &l[x0 * 4..x1 * 4], g),
+            (Some(l), true) => layer_span::<true, true>(deep, page, l8, &l[x0 * 4..x1 * 4], g),
+            (None, false) => layer_span::<false, false>(deep, page, l8, &[], g),
+            (None, true) => layer_span::<false, true>(deep, page, l8, &[], g),
+        }
+    }
+
+    /// The composite [`composite_layer`](Self::composite_layer) did before
+    /// #1495, one pixel at a time with a branch per case: kept as the oracle
+    /// the faster loop is held to, bit for bit.
+    #[cfg(test)]
+    fn composite_layer_reference(
         &mut self,
         pixmap: &mut Pixmap,
         y: usize,
@@ -337,6 +382,98 @@ impl Deep {
             (None, Blend::Multiply) => blend_span::<false, true>(deep, page, &[], s),
             (Some(c), Blend::Normal) => blend_span::<true, false>(deep, page, c, s),
             (Some(c), Blend::Multiply) => blend_span::<true, true>(deep, page, c, s),
+        }
+    }
+}
+
+/// Whether a 16-bit value still stands for its 8-bit pixel (the bucket
+/// check, every channel).
+#[inline(always)]
+fn agrees(d16: &[u16; 4], p8: &[u8; 4]) -> bool {
+    let mut ok = true;
+    for c in 0..4 {
+        ok &= (i32::from(d16[c]) - i32::from(p8[c]) * 257).abs() <= BUCKET;
+    }
+    ok
+}
+
+/// Composite a span of a group's layer (`l8`, and its shadow `l16` when
+/// `L16`) into the same span of the page (`page`, and its shadow `deep`) at
+/// group alpha `g`, source-over or (`MUL`) Multiply: the loop of
+/// [`Deep::composite_layer`]. Each float operation is the one the reference
+/// loop (`composite_layer_reference`) does, in its order, so the bytes and
+/// 16-bit values are the same; only the branches and bounds checks are gone
+/// (#1495). `1 - sa` and `1 - da` are computed once a pixel rather than once
+/// a channel, which is the same value.
+#[inline(always)]
+fn layer_span<const L16: bool, const MUL: bool>(
+    deep: &mut [u16],
+    page: &mut [u8],
+    l8: &[u8],
+    l16: &[u16],
+    g: f32,
+) {
+    let src8 = l8.as_chunks::<4>().0;
+    let src16 = l16.as_chunks::<4>().0;
+    for (i, (d16, p8)) in deep
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(page.as_chunks_mut::<4>().0.iter_mut())
+        .enumerate()
+    {
+        let Some(ls8) = src8.get(i) else {
+            break;
+        };
+        let s: [f32; 4] = if L16 {
+            let Some(ls16) = src16.get(i) else {
+                break;
+            };
+            if agrees(ls16, ls8) {
+                ls16.map(|v| f32::from(v) * FROM_U16 * g)
+            } else {
+                ls8.map(|v| f32::from(v) * FROM_U8 * g)
+            }
+        } else {
+            if ls8[3] == 0 {
+                // `0 * FROM_U8 * g` is 0: the reference skips it below.
+                continue;
+            }
+            ls8.map(|v| f32::from(v) * FROM_U8 * g)
+        };
+        let sa = s[3];
+        if sa <= 0.0 {
+            continue;
+        }
+        let d: [f32; 4] = if agrees(d16, p8) {
+            d16.map(|v| f32::from(v) * FROM_U16)
+        } else {
+            p8.map(|v| f32::from(v) * FROM_U8)
+        };
+        let da = d[3];
+        let inv_sa = 1.0 - sa;
+        let inv_da = 1.0 - da;
+        // Source-over is the same expression for the alpha as for a colour
+        // (`sa + da (1 - sa)`), so all four lanes run one formula, which the
+        // compiler can do four at a time. Multiply's alpha is source-over's.
+        let mut o = [0.0_f32; 4];
+        for c in 0..4 {
+            o[c] = if MUL && c < 3 {
+                s[c] * inv_da + d[c] * inv_sa + s[c] * d[c]
+            } else {
+                s[c] + d[c] * inv_sa
+            };
+        }
+        let mut v = [0_u32; 4];
+        for c in 0..4 {
+            v[c] = (o[c].clamp(0.0, 1.0) * 65535.0).round() as u32;
+        }
+        // Premultiplied: no channel above the alpha (the alpha is itself).
+        let a16 = v[3];
+        for c in 0..4 {
+            let q = v[c].min(a16);
+            d16[c] = q as u16;
+            p8[c] = ((q + 128) / 257) as u8;
         }
     }
 }
@@ -620,6 +757,98 @@ mod tests {
             1,
             "one layer over black, not over the old grey"
         );
+    }
+
+    /// A random premultiplied pixel: transparent, opaque or between, about a
+    /// third each, so the skip, the opaque and the general cases all come up.
+    fn pixel(seed: &mut u32) -> [u8; 4] {
+        let a = match lcg(seed) % 3 {
+            0 => 0,
+            1 => 255,
+            _ => lcg(seed),
+        };
+        [lcg(seed).min(a), lcg(seed).min(a), lcg(seed).min(a), a]
+    }
+
+    /// A 16-bit value for an 8-bit pixel: within its bucket (it agrees),
+    /// faint (a mark the 8-bit pixel rounded away), or moved behind its back
+    /// (another writer), about a third each.
+    fn shadow_of(p: [u8; 4], seed: &mut u32) -> [u16; 4] {
+        let kind = lcg(seed) % 3;
+        let a = match kind {
+            0 => (u32::from(p[3]) * 257).saturating_sub(128) + u32::from(lcg(seed)),
+            1 => u32::from(lcg(seed) % 129),
+            _ => u32::from(lcg(seed)) * 257,
+        }
+        .min(65535);
+        let mut q = [0_u16; 4];
+        for c in 0..3 {
+            let v = match kind {
+                0 => (u32::from(p[c]) * 257).saturating_sub(128) + u32::from(lcg(seed)),
+                _ => u32::from(lcg(seed)) * 257,
+            };
+            q[c] = v.min(a) as u16;
+        }
+        q[3] = a as u16;
+        q
+    }
+
+    /// The group composite's faster loop (#1495) gives the reference loop's
+    /// 8-bit and 16-bit values bit for bit: both blends, with and without the
+    /// layer's shadow, fresh and stale shadows on both sides, faint marks,
+    /// and group alphas from tiny to 1; and a span leaves the pixels outside
+    /// it as they were, as the reference leaves transparent ones.
+    #[test]
+    fn the_group_composite_matches_the_reference_loop() {
+        const W: usize = 61;
+        let mut seed = 1495;
+        let alphas = [1.0, 0.5, 0.999, 0.001, 0.3, 1.0 / 3.0, 0.75];
+        for round in 0..400 {
+            let mut page = Pixmap::new(W as u32, 1).unwrap();
+            let mut layer = vec![0_u8; W * 4];
+            let mut page16 = vec![0_u16; W * 4];
+            let mut layer16 = vec![0_u16; W * 4];
+            for x in 0..W {
+                let p = pixel(&mut seed);
+                page.data_mut()[x * 4..x * 4 + 4].copy_from_slice(&p);
+                page16[x * 4..x * 4 + 4].copy_from_slice(&shadow_of(p, &mut seed));
+                // Leave a transparent margin on most rounds, for the span.
+                let l = if round % 4 != 0 && (x < 7 || x > W - 9) {
+                    [0; 4]
+                } else {
+                    pixel(&mut seed)
+                };
+                layer[x * 4..x * 4 + 4].copy_from_slice(&l);
+                let s = if l[3] == 0 && lcg(&mut seed) % 2 == 0 {
+                    [0; 4]
+                } else {
+                    shadow_of(l, &mut seed)
+                };
+                layer16[x * 4..x * 4 + 4].copy_from_slice(&s);
+            }
+            // The span the scan would give: every pixel not transparent at
+            // 8 or 16 bits.
+            let lit = |x: usize| layer[x * 4 + 3] != 0 || layer16[x * 4 + 3] != 0;
+            let x0 = (0..W).find(|&x| lit(x)).unwrap_or(0);
+            let x1 = (0..W).rev().find(|&x| lit(x)).map_or(x0, |x| x + 1);
+            let g = alphas[round % alphas.len()];
+            for multiply in [false, true] {
+                for with16 in [false, true] {
+                    let l16 = with16.then_some(&layer16[..]);
+                    let (mut pa, mut pb) = (page.clone(), page.clone());
+                    let (mut da, mut db) = (Deep::default(), Deep::default());
+                    for d in [&mut da, &mut db] {
+                        d.fit(&page);
+                        d.rows[0] = page16.clone();
+                    }
+                    da.composite_layer_reference(&mut pa, 0, &layer, l16, g, multiply);
+                    db.composite_layer(&mut pb, 0, &layer, l16, g, multiply, (x0, x1));
+                    let what = format!("round {round} g {g} multiply {multiply} shadow {with16}");
+                    assert_eq!(pa.data(), pb.data(), "8-bit, {what}");
+                    assert_eq!(da.rows[0], db.rows[0], "16-bit, {what}");
+                }
+            }
+        }
     }
 
     #[test]
