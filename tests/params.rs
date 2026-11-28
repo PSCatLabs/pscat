@@ -322,6 +322,19 @@ fn the_cases_agree_with_ghostscript() {
     if !common::gs_available() {
         return;
     }
+    // The file is gs 10.07.1's output. Other releases differ in the figures
+    // they report (a CI runner's gs says `MaxDisplayAndSourceList` 140000,
+    // not 160000), so only that release can confirm or refute it; pscat's own
+    // test above holds the file to pscat on every machine.
+    let version = std::process::Command::new("gs")
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if version != "10.07.1" {
+        eprintln!("params: gs {version} is not 10.07.1; the file is not re-measured");
+        return;
+    }
     let all = cases();
     let (own, shared): (Vec<_>, Vec<_>) = all.iter().partition(|(s, _)| needs_own_process(s));
     let mut program = String::from(HARNESS);
