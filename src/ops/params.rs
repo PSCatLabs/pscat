@@ -390,28 +390,42 @@ fn check_dict(
     if refused.iter().any(|k| d.get(k).is_some()) {
         return Err(PsError::InvalidAccess);
     }
-    let mut out = Vec::new();
-    let mut bytes = 0usize;
+    let mut out = Vec::with_capacity(table.len());
     for (i, s) in table.iter().enumerate() {
         let Some(obj) = d.get(s.name) else { continue };
-        // The size of a string is known before it is copied: refuse then.
+        // The size of a string is known before it is copied or compared:
+        // charge its steps (one per KiB) and, for a string that will be
+        // copied, ask the memory limit for it then, before it is made. The
+        // heap already holds the copies made for earlier keys, so only this
+        // one's size is asked for. A later key that fails the check cannot
+        // take these steps back.
         if let Value::String(st) = &obj.value
             && matches!(s.kind, Kind::Str | Kind::FixedStr)
         {
-            bytes = bytes.saturating_add(st.len());
-            it.check_alloc(bytes)?;
+            if matches!(s.kind, Kind::Str) {
+                it.check_alloc(st.len())?;
+            }
+            it.poll_limits((st.len() / 1024) as u64)?;
         }
         if let Some(v) = check_value(s.kind, &obj, &current[i])? {
             out.push((i, v));
         }
     }
-    it.poll_limits((bytes / 1024) as u64)?;
     Ok(out)
+}
+
+/// The small vectors an operator makes of a table's size (a copy of the
+/// values, the list of changes, the first write after a `save`), asked of the
+/// memory limit before they are made.
+fn table_room(it: &Interp, table: &[Spec]) -> Result<(), PsError> {
+    let slot = std::mem::size_of::<(usize, PVal)>().max(std::mem::size_of::<PVal>());
+    it.check_alloc(table.len().saturating_mul(2 * slot))
 }
 
 /// `dict setuserparams -`.
 fn setuserparams(it: &mut Interp) -> Result<(), PsError> {
     let d = pop_dict(it)?;
+    table_room(it, USER)?;
     let current = it.params.user.clone();
     let changes = check_dict(it, &d, USER, USER_REFUSED, &current)?;
     drop(current);
@@ -424,6 +438,7 @@ fn setuserparams(it: &mut Interp) -> Result<(), PsError> {
 /// `dict setsystemparams -`.
 fn setsystemparams(it: &mut Interp) -> Result<(), PsError> {
     let d = pop_dict(it)?;
+    table_room(it, SYSTEM)?;
     let current = it.params.system.clone();
     let changes = check_dict(it, &d, SYSTEM, SYSTEM_REFUSED, &current)?;
     for (i, v) in changes {
@@ -471,6 +486,7 @@ fn currentuserparams(it: &mut Interp) -> Result<(), PsError> {
 
 /// `- currentsystemparams dict`.
 fn currentsystemparams(it: &mut Interp) -> Result<(), PsError> {
+    table_room(it, SYSTEM)?;
     let vals = it.params.system.clone();
     let d = param_dict(it, SYSTEM, &vals)?;
     it.push(d);
@@ -509,6 +525,7 @@ fn setcachelimit(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Typecheck);
     };
     let v = wrap32(v)?;
+    table_room(it, USER)?;
     it.params.set_user(U_MAX_FONT_ITEM, PVal::Int(v));
     Ok(())
 }
@@ -530,14 +547,26 @@ fn currentcacheparams(it: &mut Interp) -> Result<(), PsError> {
 /// number of operands above it, charged to the step and time limits for the
 /// walk. `unmatchedmark` with no mark; the stack is not touched.
 fn operands_to_mark(it: &mut Interp) -> Result<usize, PsError> {
-    let d = it
-        .ostack
-        .iter()
-        .rev()
-        .position(|o| matches!(o.value, Value::Mark))
-        .ok_or(PsError::UnmatchedMark)?;
-    it.poll_limits((d / 64 + 1) as u64)?;
-    Ok(d)
+    // In chunks, each charged and looked at before it is searched, so a
+    // search that finds no mark (a deep stack, a loop of failing calls) is
+    // paid for and stopped by the clock as one that finds it is.
+    const CHUNK: usize = 4096;
+    let len = it.ostack.len();
+    let mut scanned = 0;
+    while scanned < len {
+        let take = (len - scanned).min(CHUNK);
+        it.poll_limits((take / 64 + 1) as u64)?;
+        let chunk = &it.ostack[len - scanned - take..len - scanned];
+        if let Some(p) = chunk
+            .iter()
+            .rev()
+            .position(|o| matches!(o.value, Value::Mark))
+        {
+            return Ok(scanned + p);
+        }
+        scanned += take;
+    }
+    Err(PsError::UnmatchedMark)
 }
 
 /// Remove the `d` operands above the mark and the mark. Nothing here can fail,
@@ -572,6 +601,7 @@ fn setcacheparams(it: &mut Interp) -> Result<(), PsError> {
     // before anything is set.
     let lower = lower.map(wrap32).transpose()?;
     let upper = upper.map(wrap32).transpose()?;
+    table_room(it, USER)?;
     if let Some(v) = size {
         it.params.system[S_MAX_FONT_CACHE] = PVal::Int(v.clamp(MIN_FONT_CACHE, MAX_FONT_CACHE));
     }
@@ -609,6 +639,7 @@ fn setucacheparams(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Typecheck);
     };
     let raised = (*v).max(it.params.user_int(U_MAX_UPATH_ITEM));
+    table_room(it, USER)?;
     it.params.set_user(U_MAX_UPATH_ITEM, PVal::Int(raised));
     drop_to_mark(it, d);
     Ok(())
@@ -627,6 +658,7 @@ fn setvmthreshold(it: &mut Interp) -> Result<(), PsError> {
     else {
         return Ok(());
     };
+    table_room(it, USER)?;
     it.params.set_user(U_VM_THRESHOLD, v);
     Ok(())
 }
@@ -642,6 +674,7 @@ fn vmreclaim(it: &mut Interp) -> Result<(), PsError> {
         1 | 2 => Ok(()),
         v if v > 2 => Err(PsError::Rangecheck),
         v @ -2..=0 => {
+            table_room(it, USER)?;
             it.params.set_user(U_VM_RECLAIM, PVal::Int(v));
             Ok(())
         }
@@ -724,6 +757,8 @@ fn device_of(name: &Object) -> Result<Device, PsError> {
 fn currentdevparams(it: &mut Interp) -> Result<(), PsError> {
     let name = it.pop()?;
     let device = device_of(&name)?;
+    // The entries below, a dozen small objects, before they are made.
+    it.check_alloc(16 * 2 * (std::mem::size_of::<Object>() + 16))?;
     let entries: Vec<(&str, Object)> = match device {
         Device::Special => vec![("Type", Object::name("Special"))],
         Device::FileSystem => vec![

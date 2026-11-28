@@ -50,6 +50,21 @@ fn cases() -> Vec<(String, String)> {
 /// `(body, what gs prints, what pscat prints)`.
 const DEVIATIONS: &[(&str, &str, &str)] = &[
     (
+        r#"<< /StartJobPassword null >> setsystemparams"#,
+        r#"[-dict- /typecheck]"#,
+        r#"[-dict- /invalidaccess]"#,
+    ),
+    (
+        r#"<< /Password null >> setsystemparams"#,
+        r#"[null]"#,
+        r#"[-dict- /invalidaccess]"#,
+    ),
+    (
+        r#"<< /SystemParamsPassword 5 >> setsystemparams"#,
+        r#"[null]"#,
+        r#"[-dict- /invalidaccess]"#,
+    ),
+    (
         r#"<< /JobName (abc) >> setuserparams currentuserparams /JobName get wcheck"#,
         r#"[false null]"#,
         r#"[true null]"#,

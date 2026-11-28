@@ -145,3 +145,64 @@ fn a_dictionary_of_a_million_entries_costs_the_table_not_the_dictionary() {
     it.run_str("big setuserparams big setsystemparams")
         .expect("two table walks fit in a thousand steps");
 }
+
+#[test]
+fn a_mark_search_that_fails_is_charged_too() {
+    // No mark anywhere: the search still walks the whole stack each time, so
+    // a loop of failing calls is stopped by the step limit (Codex round 1, 1).
+    for setter in ["setcacheparams", "setucacheparams"] {
+        let mut it = Interp::new();
+        it.set_limits(Limits::none().with_max_steps(5_000))
+            .expect("no memory limit");
+        assert_eq!(
+            it.run_str(&format!(
+                "100000 array aload pop 100 {{ {{ {setter} }} stopped pop }} repeat"
+            )),
+            Err(PsError::StepsExceeded),
+            "{setter}"
+        );
+    }
+}
+
+#[test]
+fn a_failing_mark_search_costs_steps_in_proportion_to_the_stack() {
+    // The charge is real, not only a limit that happened to trip: a failed
+    // call over 100000 operands costs at least 1500 steps.
+    let mut it = Interp::new();
+    it.set_limits(Limits::none().with_max_steps(u64::MAX / 2))
+        .expect("no memory limit");
+    it.run_str("100000 array aload pop").unwrap();
+    let before = it.steps_used();
+    it.run_str("{ setcacheparams } stopped pop").unwrap();
+    assert!(
+        it.steps_used() - before >= 1_500,
+        "{}",
+        it.steps_used() - before
+    );
+}
+
+#[test]
+fn a_string_copy_is_charged_even_when_a_later_key_fails() {
+    // The copy of a big string is made while the dictionary is checked, so
+    // its steps are paid then, not after every key passed (Codex round 1, 2).
+    for (setter, good, bad) in [
+        ("setuserparams", "/JobName big", "/WaitTimeout (bad)"),
+        (
+            "setsystemparams",
+            "/CurInputDevice big",
+            "/MaxFormCache (bad)",
+        ),
+    ] {
+        let mut it = Interp::new();
+        it.run_str("/big 8388608 string def").unwrap();
+        it.set_limits(Limits::none().with_max_steps(5_000))
+            .expect("no memory limit");
+        assert_eq!(
+            it.run_str(&format!(
+                "100 {{ << {good} {bad} >> {{ {setter} }} stopped {{ pop }} if }} repeat"
+            )),
+            Err(PsError::StepsExceeded),
+            "{setter}"
+        );
+    }
+}

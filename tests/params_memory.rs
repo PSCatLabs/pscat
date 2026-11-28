@@ -128,4 +128,15 @@ fn a_string_parameter_is_copied_only_with_room_for_the_copy() {
         .expect("the allocator is installed");
     it.run_str("currentuserparams /JobName get length =")
         .expect("room for the copy");
+
+    // Two strings in one dictionary are each checked against the heap as it is,
+    // not against the sum of both on top of the first copy (Codex round 1, 3):
+    // 1 MiB twice fits under 2.5 MiB of growth.
+    let mut it = Interp::new();
+    it.run_str("/mid 1048576 string def")
+        .expect("a 1 MiB string");
+    it.set_limits(Limits::none().with_max_memory(MIB * 5 / 2))
+        .expect("the allocator is installed");
+    it.run_str("<< /CurInputDevice mid /CurOutputDevice mid >> setsystemparams")
+        .expect("two copies fit");
 }

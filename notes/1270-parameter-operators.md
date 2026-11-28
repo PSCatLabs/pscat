@@ -27,7 +27,7 @@ other, and pscat keeps those links:
 | `ucachestatus` / `setucacheparams` | `mark 0 0 0 0 MaxUPathItem`; the setter only ever raises it (`max`) | the same |
 | `vmreclaim n` | 1 and 2 ignored, over 2 `rangecheck`, 0 to -2 set user `VMReclaim` | the same |
 | `setvmthreshold n` | user `VMThreshold` (-1 is the default 8000000, 0 is stored as 1) | the same |
-| `setshared`, `currentshared`, `shareddict` | `setglobal`, `currentglobal`, `globaldict` | the same objects |
+| `setshared`, `currentshared`, `shareddict` | `setglobal`, `currentglobal`, `globaldict`, `eq` to them | the same operator objects and dictionary, `eq` as in gs; an error or `==` names `setglobal`/`currentglobal` (gs prints `--setshared--` for the load and `--.setglobal--` as the command) |
 | `startjob` | with no password that opens a job, `exit_bool password startjob` replaces both operands by `false`; the first must be a boolean | the same, always |
 | `exitserver` (in `serverdict`) | a procedure over `startjob`: `invalidaccess`, the operand consumed | an operator of that name in `serverdict`, the same |
 | `setoverprint` / `setsmoothness` | gstate fields | gstate fields (`GraphicsState::overprint`, `::smoothness`) |
@@ -95,8 +95,11 @@ is a case in `DEVIATIONS` in `tests/params.rs` with gs's line beside pscat's.
   as fixed `/Resource/Font/`, `/Resource/`, `/` and accept only those, the
   rule gs's own `-dSAFER` applies to the same three keys.
 - **Passwords.** `Password`, `StartJobPassword` and `SystemParamsPassword` in a
-  `setsystemparams` dictionary are refused: pscat has no job server and no
-  password that opens anything. (gs started without `-dSAFER` takes any.)
+  `setsystemparams` dictionary are refused whatever the value or its type:
+  pscat has no job server and no password that opens anything. (gs started
+  without `-dSAFER` takes any, and type-checks only `StartJobPassword`:
+  `<< /StartJobPassword null >>` is `typecheck` there and `invalidaccess` here;
+  three `DEVIATIONS` rows pin it.)
 - **Device parameters.** `setdevparams` on `%os%` (a file system) with a
   non-empty dictionary is refused; gs accepts it and ignores every key. An
   empty dictionary is accepted. `%stdin%`, `%stdout%`, `%stderr%`,
@@ -118,10 +121,12 @@ is a case in `DEVIATIONS` in `tests/params.rs` with gs's line beside pscat's.
   The same for the system's `%diskFontResourceDir` and
   `%diskGenericResourceDir`. The comment hooks are procedures pscat would have
   to call from its scanner, which it does not.
-- **Access attributes.** pscat gives strings and dictionaries no read-only or
-  `noaccess` state, so a string read from `currentuserparams` can be written to
-  (it is a copy, so nothing stored changes), and `noaccess` on the operand
-  dictionary is not an `invalidaccess`. Cases pin both.
+- **Access attributes.** pscat gives strings no read-only state and
+  dictionaries no `noaccess` state, so a string read from `currentuserparams`
+  can be written to (it is a copy, so nothing stored changes), and `noaccess`
+  on the operand dictionary is not an `invalidaccess`. A `noaccess` *string*
+  value is: `<< /JobName (abc) noaccess >> setuserparams` is `invalidaccess` in
+  both. Cases pin all three.
 - **Values past 2^31** in the 32-bit parameters follow gs's wrap (`2147483648
   setcachelimit` reads back 0), and `JobTimeout`/`WaitTimeout` read back 0 as in
   gs. Reals are `typecheck` for every integer parameter, exactly as in gs.
@@ -132,9 +137,10 @@ is a case in `DEVIATIONS` in `tests/params.rs` with gs's line beside pscat's.
 - **A bad dictionary key order** across two bad values: the first bad one in
   the table's name order wins; gs's is its hash order.
 - **Smoothness** is held as an `f32` and read back as its shortest decimal;
-  gs prints it with `%g` (six digits), so a value with more than six
-  significant digits (`0.123456789`) reads back `0.12345679` here and
-  `0.123457` there.
+  so a value with more than six significant digits (`0.123456789`) is
+  `0.12345679` under `=` and `==` here; gs prints `0.123457` under `=` and
+  `0.123456791` under `==`. Values that are exact in `f32` or have six digits
+  or fewer agree.
 
 ### Resource accounting
 
@@ -153,6 +159,14 @@ is a case in `DEVIATIONS` in `tests/params.rs` with gs's line beside pscat's.
   operands and the mark in one truncate. `cachestatus` and the other
   multi-value readers ask `check_alloc` for all their operands before pushing
   the first.
+- The mark search of `setcacheparams`/`setucacheparams` is charged and
+  clock-polled a chunk (4096 operands) at a time before the chunk is searched,
+  so a search that finds no mark is paid for like one that does. A string
+  value's steps (one per KiB) are charged when its key is looked at, before the
+  copy, so a later key that fails the check cannot take them back; the memory
+  limit is asked for each copy as it is about to be made, against the heap as
+  it then is (earlier copies already counted). The small vectors an operator
+  makes of a table's size are asked of the limit first (`table_room`).
 - `tests/params_limits.rs` (a million-operand stack under a step cap; every
   call charged; a save loop; a million-entry operand dictionary costs the
   table, not the dictionary) and `tests/params_memory.rs` (a big string
