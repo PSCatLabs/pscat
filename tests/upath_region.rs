@@ -1,0 +1,182 @@
+//! The region forms of the hit tests and encoded user paths (issue #1264,
+//! the second slice after PR #1460): `userpath infill`, `userpath ineofill`,
+//! `userpath instroke`, `x y userpath inufill` and its `userpath1 userpath2`
+//! form (likewise `inueofill`, `inustroke`), and a user path given as a data
+//! array or an encoded number string plus an operator string, wherever a user
+//! path is taken (`uappend`, `ufill`, `ueofill`, `ustroke`, `ustrokepath`, the
+//! hit tests).
+//!
+//! `tests/data/upath_region_cases.txt` holds one case per line: a PostScript
+//! body, a tab, and what Ghostscript 10.07.1 (`gs -q -dNODISPLAY -dNOSAFER
+//! -dBATCH -dNOPAUSE`) printed for it under the harness and prelude below: the
+//! operand stack left (bottom first) and the error name, or `null`. A case
+//! that errors shows the operands the error left on the stack.
+//! `the_cases_give_what_gs_gives` runs each case in a fresh interpreter and
+//! compares; `the_cases_agree_with_ghostscript` re-measures the file with `gs`
+//! when it is installed.
+//!
+//! `DEVIATIONS` are the cases where pscat answers differently on purpose; each
+//! carries gs's line and pscat's, and
+//! `notes/1264-region-hit-tests-and-encoded-user-paths.md` says why.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use pscat::Interp;
+
+/// The harness and the user paths the cases name. A case runs under `T`: its
+/// body is a procedure run under `stopped`; what is left on the stack (above a
+/// `null` put under it, so that an operator that wrongly empties the stack
+/// shows) is printed with the error name, and the graphics state is put back.
+/// `R` makes the user path of a rectangle (x y w h); `E` pairs a data array or
+/// string with an operator string, the form of an encoded user path. `SQ`,
+/// `FAR`, `DOT`, `RING` (a hole, nonzero), `NEST` (a hole only for even-odd),
+/// `LINE`, `BOX` (a bounding box and nothing else), `LONE` (and a lone
+/// `moveto`), `BAD` (not a user path) and `RNG` (a point outside its box) are
+/// user paths; `E` + the same name is the encoded form of the same shape. `C1`
+/// makes the current path the square of `SQ`.
+const PRELUDE: &str = r#"/T { initgraphics false setstrokeadjust null exch stopped { $error /errorname get } { null } ifelse
+ count 1 sub array astore == cleardictstack grestoreall initgraphics clear } def
+/R { 4 dict begin /h exch def /w exch def /y exch def /x exch def
+ [ -1000 -1000 1000 1000 /setbbox cvx x y /moveto cvx x w add y /lineto cvx x w add y h add /lineto cvx
+   x y h add /lineto cvx /closepath cvx ] end } def
+/E { 2 array astore } def
+/C1 { newpath 40 40 moveto 60 40 lineto 60 60 lineto 40 60 lineto closepath } def
+/SQ { 0 0 100 100 setbbox 40 40 moveto 60 40 lineto 60 60 lineto 40 60 lineto closepath } cvlit def
+/SQ2 { 0 0 100 100 setbbox 50 50 moveto 70 50 lineto 70 70 lineto 50 70 lineto closepath } cvlit def
+/FAR { 0 0 100 100 setbbox 80 80 moveto 90 80 lineto 90 90 lineto 80 90 lineto closepath } cvlit def
+/DOT { 0 0 100 100 setbbox 50 50 moveto 51 50 lineto 51 51 lineto 50 51 lineto closepath } cvlit def
+/RING { 0 0 100 100 setbbox 0 0 moveto 100 0 lineto 100 100 lineto 0 100 lineto closepath
+        30 30 moveto 30 70 lineto 70 70 lineto 70 30 lineto closepath } cvlit def
+/NEST { 0 0 100 100 setbbox 0 0 moveto 100 0 lineto 100 100 lineto 0 100 lineto closepath
+        30 30 moveto 70 30 lineto 70 70 lineto 30 70 lineto closepath } cvlit def
+/LINE { 0 0 100 100 setbbox 10 50 moveto 90 50 lineto } cvlit def
+/BOX { 0 0 100 100 setbbox } cvlit def
+/LONE { 0 0 100 100 setbbox 5 5 moveto } cvlit def
+/BAD { 1 2 3 } cvlit def
+/RNG { 0 0 100 100 setbbox 500 1 moveto } cvlit def
+/ESQ { [0 0 100 100 40 40 60 40 60 60 40 60] (\000\001\003\003\003\012) E } def
+/ENEST { [0 0 100 100 0 0 100 0 100 100 0 100 30 30 70 30 70 70 30 70] (\000\001\003\003\003\012\001\003\003\003\012) E } def
+/ELINE { [0 0 100 100 10 50 90 50] (\000\001\003) E } def
+/EFAR { [0 0 100 100 80 80 90 80 90 90 80 90] (\000\001\003\003\003\012) E } def
+/EBOX { [0 0 100 100] (\000) E } def
+/EBAD { [0 0 100 100 10] (\000\001) E } def
+"#;
+
+fn cases() -> Vec<(String, String)> {
+    let path = format!(
+        "{}/tests/data/upath_region_cases.txt",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read {path}: {e}"))
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| {
+            let (src, want) = l.split_once('\t').expect("a tab between body and result");
+            (src.to_string(), want.to_string())
+        })
+        .collect()
+}
+
+/// `(body, what gs prints, what pscat prints)`.
+const DEVIATIONS: &[(&str, &str, &str)] = &[];
+
+/// The line pscat prints for `src`, in a fresh interpreter.
+fn pscat_line(src: &str) -> String {
+    let mut it = Interp::new();
+    it.capture_stdout();
+    let program = format!("{PRELUDE}{{ {src} }} T\n");
+    it.run_str(&program)
+        .unwrap_or_else(|e| panic!("{src}: the harness itself failed: {e:?}"));
+    String::from_utf8_lossy(it.captured_stdout())
+        .trim_end()
+        .to_string()
+}
+
+#[test]
+fn the_cases_give_what_gs_gives() {
+    let deviations: BTreeMap<&str, &str> = DEVIATIONS.iter().map(|(s, _, p)| (*s, *p)).collect();
+    let mut failures = Vec::new();
+    for (src, gs) in cases() {
+        let want = deviations.get(src.as_str()).copied().unwrap_or(&gs);
+        let got = pscat_line(&src);
+        if got != want {
+            failures.push(format!("{src}\n    want {want}\n    got  {got}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of the cases differ:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn every_deviation_names_a_case_and_differs_from_gs() {
+    let cases: BTreeMap<String, String> = cases().into_iter().collect();
+    for (src, gs, pscat) in DEVIATIONS {
+        assert_eq!(
+            cases.get(*src).map(String::as_str),
+            Some(*gs),
+            "{src}: not a case, or gs's line is not the file's"
+        );
+        assert_ne!(gs, pscat, "{src}: not a deviation");
+    }
+}
+
+fn gs_lines(program: &str) -> Vec<String> {
+    use common::CommandDeadline as _;
+    let dir = common::scratch_dir("upath-region-gs");
+    std::fs::write(dir.join("p.ps"), program).unwrap();
+    let out = std::process::Command::new("gs")
+        .args([
+            "-q",
+            "-dNODISPLAY",
+            "-dNOSAFER",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "p.ps",
+        ])
+        .current_dir(&dir)
+        .output_deadline()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn the_cases_agree_with_ghostscript() {
+    if !common::gs_available() {
+        return;
+    }
+    // The file is gs 10.07.1's output; another release may print other
+    // figures, so only that one can confirm or refute it.
+    let version = std::process::Command::new("gs")
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if version != "10.07.1" {
+        eprintln!("upath_region: gs {version} is not 10.07.1; the file is not re-measured");
+        return;
+    }
+    let all = cases();
+    let mut program = String::from(PRELUDE);
+    for (src, _) in &all {
+        program.push_str(&format!("{{ {src} }} T\n"));
+    }
+    // One result line per case, or the comparison below would pair the
+    // wrong ones. Cases are independent (the harness puts the graphics state
+    // back and clears the stack), including those where gs itself drops the
+    // operands of a failed encoded path.
+    let lines = gs_lines(&program);
+    assert_eq!(lines.len(), all.len(), "gs printed a line per case");
+    for ((src, want), got) in all.iter().zip(&lines) {
+        assert_eq!(got, want, "{src}");
+    }
+}
