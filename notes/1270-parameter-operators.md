@@ -6,7 +6,7 @@ the PLRM says is stored is stored and read back, what pscat does not have
 (printers, job servers, glyph caches, separations) answers as gs 10.07.1
 answers for a plain non-persistent job, and what would change a limit or reach
 outside the sandbox is refused. Every value below was measured with
-`gs -q -dNODISPLAY -dNOSAFER -dBATCH -dNOPAUSE`; `tests/params.rs` pins 626
+`gs -q -dNODISPLAY -dNOSAFER -dBATCH -dNOPAUSE`; `tests/params.rs` pins 632
 cases from `tests/data/params_cases.txt`, one line each, and reruns them in gs
 when it is installed (the file is gs's output; the test fails if gs's changes).
 `src/ops/params.rs` is the implementation, `src/ops/graphics.rs` the
