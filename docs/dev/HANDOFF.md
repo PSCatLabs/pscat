@@ -891,6 +891,10 @@ renders eight examples in both and compares block-downsampled output).
   (`restore_glyph_snapshot`, `leave_capture`, `showpage`/`copypage`/`erase`,
   `step_n` at the end of a program); a new such route must too.
   `notes/1406-transparency-groups.md`.
+  A group's extra cost is the composite at `endgroup` (16-bit, every painted
+  pixel), not the layer; it composites each row's painted span only, in a loop
+  held bit for bit to the old one by a test (#1495,
+  `notes/1495-group-composite-cost.md`). Keep its float operations in order.
   `Interp::open_group_count()` and `innermost_group_serial()` (#1494, `host.rs`,
   `notes/1494-open-group-query.md`) read `Gfx::groups` for a host (psanim): the
   groups with `captures == 0` (the page's, the ones `swap_canvas` and a
