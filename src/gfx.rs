@@ -4942,8 +4942,12 @@ impl Gfx {
         let y0 = f64::from(a[1].max(b[1])).floor();
         let x1 = f64::from(a[2].min(b[2])).ceil();
         let y1 = f64::from(a[3].min(b[3])).ceil();
-        if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite())
-            || !(x0 < x1 && y0 < y1)
+        if !(x0.is_finite()
+            && y0.is_finite()
+            && x1.is_finite()
+            && y1.is_finite()
+            && x0 < x1
+            && y0 < y1)
         {
             return Ok(false);
         }
