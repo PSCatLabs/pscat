@@ -80,8 +80,8 @@ fn cases() -> Vec<(String, String)> {
         .collect()
 }
 
-/// `(body, what gs prints, what pscat prints)`. Why each differs, in the
-/// order they are listed:
+/// `(body, what gs prints, what pscat prints)`. Why they differ, grouped by
+/// reason:
 ///
 /// * a zero-area shape (an open line filled, a line as the aperture) is a
 ///   pixel row to gs and nothing to pscat's `fill`, which the hit tests follow

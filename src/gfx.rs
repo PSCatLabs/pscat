@@ -87,11 +87,13 @@ struct PenSpace {
 /// masks and a comparison buffer of 3 MiB at most, however large the shapes.
 const REGION_TILE: u32 = 1024;
 
-/// What the coverage rasteriser keeps besides a tile's masks, as an upper
-/// bound for [`Gfx::ink_meets_region`] to ask of the heap: its band
-/// accumulator (a megabyte of floats and as many flags) and a margin for the
-/// edges and runs.
-const RASTER_SCRATCH: usize = 4 << 20;
+/// What the coverage rasteriser keeps besides a tile's masks, as a bound for
+/// [`Gfx::ink_meets_region`] to ask of the heap before it makes them: its band
+/// accumulator (a megabyte of floats and as many flags), the edge list it
+/// holds before it switches to streaming (at most 5 bytes a cell, 5 MiB for a
+/// tile; the rasteriser polls it, as it does for `fill`, and does not ask for
+/// it) and a margin for its runs.
+const RASTER_SCRATCH: usize = 8 << 20;
 
 /// The side of a region test that is tested against the other: the filled
 /// subpaths of the current path, or the outline a stroke of it makes.

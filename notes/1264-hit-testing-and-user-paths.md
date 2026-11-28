@@ -239,14 +239,19 @@ Read off gs:
 
 ### Limits
 
-- `ink_meets_region`: asks the heap for the two masks, the comparison buffer
-  and the rasteriser's band (7 MiB at most) before any is made; every tile
-  charges a step per 16 pixels of its scan (at least one unit), the copies it
-  makes of the two paths and the rasteriser's own work, and looks at the clock,
-  the heap and the step count before it starts; the whole is held against the
-  step limit once more before the answer is pushed, so a call over its limit
-  returns no answer. A box of 10^11 tiles with no shared pixel runs until the
-  clock stops it, inside the operator. Boxes that do not overlap cost nothing.
+- `ink_meets_region`: asks the heap for the two masks and the comparison
+  buffer (3 MiB for a full tile) and 8 MiB for what the rasteriser keeps
+  before any is made. The 8 MiB covers its band accumulators and the edge list
+  it holds before it switches to streaming (at most 5 bytes a cell, 5 MiB for a
+  tile); that list is polled, not asked of the heap, as it is for `fill`, so it
+  is a bounded inherited gap, not one this slice adds. Every tile charges 1/1024
+  of a step per 16 pixels of its scan (at least one unit, so 64 steps for a full
+  tile), the copies it makes of the two paths and the rasteriser's own work, and
+  looks at the clock, the heap and the step count before it starts; the whole
+  is held against the step limit once more before the answer is pushed, so a
+  call over its limit returns no answer. A box of 10^11 tiles with no shared
+  pixel runs until a limit stops it, inside the operator. Boxes that do not
+  overlap cost nothing.
 - Encoded paths: the heap is asked for the next 4096 operators (and for the
   copy a `Vec` makes of the path when it grows) before they run, and the clock
   and step count are looked at after every 4096, a step per 1024, counting the

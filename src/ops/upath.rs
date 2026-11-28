@@ -106,7 +106,7 @@ impl UOp {
     }
 
     /// The operator an encoded user path's operator string means by `code`
-    /// (PLRM 8.? "user path operators": 0 `setbbox` to 11 `ucache`).
+    /// (PLRM 3rd ed., 4.6 "User Paths": 0 `setbbox` to 11 `ucache`).
     fn coded(code: u8) -> Option<UOp> {
         Some(match code {
             0 => UOp::Setbbox,
@@ -264,7 +264,7 @@ fn apply(it: &mut Interp, op: UOp, n: &[f64], in_array: bool) -> Result<(), PsEr
 }
 
 /// How the numbers of an encoded number string are stored: its
-/// representation byte says (PLRM 3.14.? "homogeneous number array": 0 to 31
+/// representation byte says (PLRM 3rd ed., 3.14 "Binary Encoding Details", the homogeneous number array: 0 to 31
 /// a 32-bit fixed point number with that many fraction bits, 32 to 47 a
 /// 16-bit one with the representation less 32, 48 an IEEE real, 49 a real in
 /// the machine's own order; 128 more is the same with the low byte first).

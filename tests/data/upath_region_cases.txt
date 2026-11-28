@@ -4,8 +4,9 @@
 # A case that errors shows the operands the error left on the stack. Regenerate by running the
 # harness under gs (the `the_cases_agree_with_ghostscript` test prints the diff when gs is installed).
 # Line width 1, butt caps, no dash and nothing clipped unless the body says otherwise; coordinates
-# are whole or half pixels, since gs rounds a fill's edge by 0.3 of a pixel and pscat covers by
-# area (`notes/1264-hit-testing-and-user-paths.md`).
+# are whole or half pixels: gs and pscat decide a pixel an edge only grazes by different rules
+# (measured, not read from gs: a region edge 0.1 inside a pixel counts in pscat's coverage and not
+# always in gs), and pscat decides by area (`notes/1264-hit-testing-and-user-paths.md`).
 # --- infill, ineofill: a user path in the place of the point is the aperture (any pixel of it)
 C1 SQ infill	[true null]
 C1 SQ ineofill	[true null]
