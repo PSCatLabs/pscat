@@ -433,7 +433,15 @@ fn run_encoded(it: &mut Interp, data: &Data, ops: &PsString) -> Result<(), PsErr
         let op = UOp::coded(code).ok_or(PsError::Rangecheck)?;
         for _ in 0..std::mem::replace(&mut repeat, 1) {
             if ran % POLL == 0 {
-                it.check_alloc(POLL * SEG_BYTES)?;
+                // The next chunk, and the copy a `Vec` makes of the path
+                // when it grows past its capacity (which doubles).
+                let held = it
+                    .gfx
+                    .state()
+                    .path
+                    .seg_count()
+                    .saturating_mul(SEG_BYTES / 2);
+                it.check_alloc(held.saturating_add(POLL * SEG_BYTES))?;
                 if ran > 0 {
                     it.poll_limits(4)?;
                 }
