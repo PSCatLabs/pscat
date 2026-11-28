@@ -34,8 +34,8 @@ is a zeroed allocation). The painting inside a group costs what it costs on
 the page. The extra is the composite at `endgroup`. Every pixel of every
 painted row goes once more through the page's 16-bit shadow (#731), as
 an f32 blend, with the bucket check on both shadows. That moves about 12
-bytes a pixel each way. A psanim layer composites at 8 bits, which is
-cheaper per pixel. The 16-bit composite is what makes a stack of faint groups
+bytes a pixel each way. Whether 8 bits would be cheaper is measured below
+(within pscat it is not). The 16-bit composite is what makes a stack of faint groups
 reach the arithmetic colour (`notes/1406-transparency-groups.md`), so it
 stays. After a group the page's shadow covers every row it touched, and
 later opaque fills there also note their colour in it (`note_opaque`). That
@@ -64,10 +64,10 @@ costs about 0.1 ms on a full canvas.
   transparent margin for the span. Hoisting `FROM_U8 * g` makes it fail.
 - **Unchanged on purpose:** the work charged to `--max-steps` is still
   every scanned pixel plus a whole row per painted row, not the span. The
-  limit polls every `GROUP_POLL_ROWS` rows. The row list is still asked of
-  `--max-memory` before it is made, now at the size of its
-  `(row, x0, x1)` element. A run under a step or time limit therefore
-  stops where it did.
+  limit polls every `GROUP_POLL_ROWS` rows. A run under a step or time limit
+  therefore stops where it did. The row list is still asked of
+  `--max-memory` before it is made, now at the size of its `(row, x0, x1)`
+  element (see "Memory preflight" below).
 
 ### After
 
@@ -90,16 +90,57 @@ The full-canvas opaque group barely moves. Its span is the whole row, and
 what remains is the 16-bit pass itself (loads, stores, per-channel rounding).
 The disc group and the translucent group gain more.
 
+Figures are CPU seconds for the whole run. The disc groups gain 13 to 19%
+in both sessions. The translucent full-canvas group gains 15% quiet but
+sits inside the control's spread loaded. The opaque full-canvas group does
+not move beyond noise: its span is the whole row, and what remains is the
+16-bit pass itself (loads, stores, per-channel rounding).
+
+**The 8-bit question.** Is the 16-bit shadow why a pscat group costs more
+than a psanim layer? This was measured inside pscat. `--max-memory 16` turns
+the shadow off at 1280x720 (a page of it is 7.4 MB, over a quarter of the
+cap) but leaves room for the layer, so `endgroup` takes the 8-bit fallback
+(`composite_row8`). Head binary, load 90, CPU seconds over 5 runs:
+
+| program | 16-bit (plain) | 8-bit (`--max-memory 16`) |
+|---|---|---|
+| group, opaque full-canvas body | 1.23 to 1.39 | 1.38 to 1.44 |
+| group, `0.5 setalpha` body | 1.75 to 1.89 | 1.57 to 1.84 |
+| group, 24 discs | 0.70 to 0.79 | 0.97 to 1.04 |
+
+pscat's 8-bit composite is no cheaper. It is also a scalar f32 loop per
+pixel, and it has no span or per-case loops. So the 16-bit shadow is not
+what separates a pscat group from a psanim layer. The likelier difference is
+that psanim's 8-bit composite runs through tiny-skia's SIMD (lowp) pipeline.
+That is a guess: it was not profiled from here.
+
 **Identity.** `scripts/identity_check.sh --base-bin/--head-bin` over all
-173 tracked `examples/`, `gallery/` and `selftest/drivers/` files gave
-IDENTITY. The corpus has almost no groups, so 13 probe programs were also
-compared, each under 7 options: plain, `--dpi 144`, `--max-memory 32`
-(shadow on), `--max-memory 4` (shadow off, 8-bit path), `--bands 3`,
-`--transparent` and `--max-steps 20000`. That is 91 renders, all
-byte-identical, errors included. The probes cover faint marks in a group,
-a stroke over a translucent fill in a group (a stale layer shadow), Multiply,
-nesting, a clipped group, a group in a pattern `PaintProc`, text, and a 1000-group
-faint stack.
+173 tracked `examples/`, `gallery/` and `selftest/drivers/` files: 212 of
+212 pages identical. Four files were skipped because they fail identically
+in both trees: `examples/hybrid/compare_{ferry,menu_card,panel,sky_talk}.ps`.
+That corpus has **no** groups (`begingroup` appears only under `tests/`), so
+it shows only that the paths outside a group are unchanged. The group path
+rests on the oracle test above and on 13 probe programs, each rendered by
+both binaries under 7 options: plain, `--dpi 144`, `--max-memory 32`
+(shadow on), `--max-memory 4` (shadow off, the 8-bit path), `--bands 3`,
+`--transparent` and `--max-steps 20000`. All 91 renders are
+byte-identical, errors included. The probes cover faint marks in a group, a
+stroke over a translucent fill in a group (a stale layer shadow),
+Multiply, nesting, a clipped group, a group in a pattern `PaintProc`, text,
+and a 1000-group faint stack. A single 1280x720 group was also run under
+`--max-steps` 900 to 5000. At 1500, 2000, 2400 and 2700 the limit fires
+inside `endgroup`, and the partly composited PNGs and the error text are
+identical in both binaries, so the poll cadence and the charging are
+unchanged. The change has no head-only behaviour, so `identity_check` had
+no negative control (`--control`). The two binaries differ (SHA-1
+`fcb5ca7a...` base, `3d5830a9...` head), which shows each tree ran its own.
+
+**Memory preflight.** The row list's element grew from one `usize` to
+three, so `endgroup` asks `--max-memory` about 11 KB more at 720 rows
+before making it. A run whose remaining budget falls exactly in that window
+now gets `limitexceeded (memory)` where it did not. That is the check
+working as it should (it is asked before the allocation), and it is the
+only limit behaviour that changed.
 
 ### Not done
 

@@ -813,13 +813,13 @@ mod tests {
                 page.data_mut()[x * 4..x * 4 + 4].copy_from_slice(&p);
                 page16[x * 4..x * 4 + 4].copy_from_slice(&shadow_of(p, &mut seed));
                 // Leave a transparent margin on most rounds, for the span.
-                let l = if round % 4 != 0 && (x < 7 || x > W - 9) {
+                let l = if round % 4 != 0 && !(7..=W - 9).contains(&x) {
                     [0; 4]
                 } else {
                     pixel(&mut seed)
                 };
                 layer[x * 4..x * 4 + 4].copy_from_slice(&l);
-                let s = if l[3] == 0 && lcg(&mut seed) % 2 == 0 {
+                let s = if l[3] == 0 && lcg(&mut seed).is_multiple_of(2) {
                     [0; 4]
                 } else {
                     shadow_of(l, &mut seed)

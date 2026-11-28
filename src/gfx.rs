@@ -6998,7 +6998,7 @@ impl Gfx {
             .flatten()
             .max();
             // A row with a first painted pixel has a last one.
-            painted.push((y, x0, last.map_or(x0, |x| x) + 1));
+            painted.push((y, x0, last.unwrap_or(x0) + 1));
         }
         let mut work = (rows * w as usize) as u64;
         let max_memory = self.mem_budget.map(|(_, max)| max);
