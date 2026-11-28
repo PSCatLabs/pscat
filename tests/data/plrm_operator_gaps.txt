@@ -34,7 +34,6 @@ missing	currentundercolorremoval	#1269	black generation, undercolor removal, col
 missing	setcolorrendering	#1269	black generation, undercolor removal, colour rendering
 missing	currentcolorrendering	#1269	black generation, undercolor removal, colour rendering
 missing	findcolorrendering	#1269	black generation, undercolor removal, colour rendering
-missing	execform	#1271	execform
 missing	composefont	#1272	composite fonts
 missing	findencoding	#1272	composite fonts
 missing	rootfont	#1272	composite fonts

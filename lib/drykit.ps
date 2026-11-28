@@ -772,7 +772,10 @@
 % 2 on every stop when the WHOLE run's width varies, so the part is inked as
 % the whole run is (a filled union) even where the part alone is constant;
 % 1 more on the first stop when the run was cut there (dkFa inside it), so
-% that end is flat and does not paint back over the piece before it.
+% that end is flat and does not paint back over the piece before it; that
+% stop's flags end with the index of the whole run's stop at or before the
+% cut, [f hm cl n i] (#1500): the part's stop m is the whole run's stop i + m,
+% so dkZthin keeps the stops the whole run's catch keeps.
 % #1444: a run in the part that carries on from the run before it (a touch
 % band change: the two share a stop, the same object) at a stop within one
 % reach of the /From cut is preceded by an overlap run, the earlier run's
@@ -809,7 +812,7 @@
                         dkFopen not {
                             /dkFopen true def
                             dkFlo dkFs dkFi get 3 get gt { dkFlo dkFcutat } { dkFi dkFat } ifelse
-                            dkFa dkFt0 1e-9 add gt { [ dkFvar 1 add dkFhm dkFcl dkFn ] } { dkFref } ifelse
+                            dkFa dkFt0 1e-9 add gt { [ dkFvar 1 add dkFhm dkFcl dkFn dkFi ] } { dkFref } ifelse
                             4 array astore
                         } if
                         dkFhi dkFs dkFi 1 add get 3 get lt { dkFhi dkFcutat } { dkFi 1 add dkFat } ifelse
@@ -1526,13 +1529,19 @@ systemdict /.sameclip known /dkPsameok exch def
         dkZtk 1 eq {
             dkZtr
         } {
-            % kept indices: 0, k, 2k, ..., and the last. An overlap run (#1483,
-            % dkFover's flags, 15 of them, the last the tail's first stop's index
-            % in its whole run) keeps the stops the whole run's catch keeps, the
-            % multiples of k in the whole run's count, so its catch is the whole
-            % stroke's there, not one thinned from the tail's own start
-            /dkZti dkZtref null ne { dkZtref length 14 gt } { false } ifelse {
-                /dkZts dkZtk dkZtref 14 get dkZtk mod sub dkZtk mod def
+            % kept indices: 0, k, 2k, ..., and the last. A run that starts
+            % inside its whole run keeps the stops the whole run's catch keeps,
+            % the multiples of k in the whole run's count, so its catch is the
+            % whole stroke's there, not one thinned from its own start: an
+            % overlap run (#1483, dkFover's flags, 15 of them) and a part cut
+            % by /From (#1500, dkFrun's first stop's flags, 5 of them); the
+            % last flag is the index in the whole run of the run's first stop
+            % (for a cut part, of the whole run's stop at or before the cut).
+            % Thinned from the cut instead, a part's catch keeps other stops
+            % whenever i is not a multiple of k, and on a curve every knuckle
+            % of the part turns a little, a seam as long as the part.
+            /dkZti dkZtref null ne { dkZtref length 4 gt } { false } ifelse {
+                /dkZts dkZtk dkZtref dup length 1 sub get dkZtk mod sub dkZtk mod def
                 dkZts 0 eq { /dkZts dkZtk def } if
                 [ 0 dkZts dkZtk dkZtn 2 sub { } for dkZtn 1 sub ]
             } {

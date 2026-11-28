@@ -83,7 +83,10 @@ the stick's contact patch meets raised tooth.
   flat at a `/From` cut, so two adjacent pieces drawn on one canvas make
   the whole to within about 20 levels at the seam (about 30 with a `/Touch`
   procedure, also where its touch changes band at or near the cut), on a
-  few pixels. A part that runs to `/To 1` ends exactly as the whole
+  few pixels. On a curve the texture away from the cut is the whole
+  stroke's too; within a stroke width of the cut, up to about 150 pixels
+  can differ by up to about 100 levels at 432 dpi (a light band across the
+  stroke at some cuts). A part that runs to `/To 1` ends exactly as the whole
   stroke does. A caller that keeps its canvas can draw `/From prev /To
   now` each frame. How close that comes depends on the touch, because each
   piece's round end is painted again by the next few pieces, and pscat's
