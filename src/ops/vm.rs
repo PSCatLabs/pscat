@@ -44,6 +44,17 @@ pub fn install(dict: &mut Dict) {
     op(dict, "vmstatus", vmstatus);
     op(dict, "currentglobal", currentglobal);
     op(dict, "setglobal", setglobal);
+    // The PLRM's names for the same two operations (#1270); gs defines
+    // `currentshared` and `setshared` as `currentglobal` and `setglobal`.
+    // They are the same operator objects, `eq` as in gs; an error in them
+    // names `setglobal`/`currentglobal`.
+    for (alias, of) in [
+        ("currentshared", "currentglobal"),
+        ("setshared", "setglobal"),
+    ] {
+        let o = dict.get(of).expect("defined just above");
+        dict.put(alias.into(), o);
+    }
     op(dict, "gcheck", gcheck);
     op(dict, "scheck", scheck);
     op(dict, "internaldict", internaldict);
