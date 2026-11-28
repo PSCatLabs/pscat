@@ -2294,6 +2294,52 @@ fn an_overlap_on_a_tight_curl_does_not_make_the_join_worse() {
     }
 }
 
+/// Issue #1500: a part cut by /From keeps its whole run's catch lattice. The
+/// part's catch was thinned from the cut, so whenever the cut fell after a
+/// stop the whole run's catch drops (step 2 here), every kept stop of the part
+/// was another one, and on a curve every knuckle of the part turned a little:
+/// a constant-touch cubic in two pieces differed from the whole stroke by 77
+/// levels on 122 or 123 pixels past x = 65, far from every cut (0.15 to 0.60,
+/// x = 21 to 60). Now the part keeps the whole run's stops, and only the seam
+/// itself differs.
+#[test]
+fn a_from_part_keeps_the_whole_runs_catch() {
+    let path = "newpath 10 12 moveto 35 36 60 -8 90 28 curveto";
+    let opts = "/Width 8 /Touch 0.5 /Seed 3";
+    let (w, scale) = (100u32, 6.0f32);
+    let whole = data(&board(
+        w,
+        40,
+        scale,
+        &format!("{path} << {opts} >> dkstroke"),
+    ));
+    let cols = (w as f32 * scale) as usize;
+    for cut in ["0.15", "0.25", "0.35", "0.45", "0.60"] {
+        let halves = data(&board(
+            w,
+            40,
+            scale,
+            &format!(
+                "{path} << {opts} /To {cut} >> dkstroke {path} << {opts} /From {cut} >> dkstroke"
+            ),
+        ));
+        let far = (0..whole.len() / 4)
+            .filter(|&i| i % cols >= (65.0 * scale) as usize)
+            .filter(|&i| {
+                (0..3)
+                    .map(|c| whole[i * 4 + c].abs_diff(halves[i * 4 + c]))
+                    .max()
+                    .unwrap()
+                    > 32
+            })
+            .count();
+        assert_eq!(
+            far, 0,
+            "cut at {cut}: {far} pixels past x = 65 differ from the whole stroke by over 32"
+        );
+    }
+}
+
 /// Issue #1482: a part that reaches a stroke's end ends as the whole stroke
 /// does. When the walk pitch divides a subpath (80 pt at /Width 8, pitch 4),
 /// walkpath's guaranteed end stop repeats the last pitch stop; the whole run
