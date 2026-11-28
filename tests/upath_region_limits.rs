@@ -230,3 +230,68 @@ fn an_encoded_path_is_charged_for_the_operators_its_repeat_counts_run() {
         PsError::StepsExceeded,
     );
 }
+
+/// A current path of 600,000 segments that all lie in a 5 x 1 patch, and a
+/// user path of a 2 x 2 square in it: one tile, a long path to scan.
+const ZIGZAG: &str = "newpath 10 10 moveto 300000 { 5 1 rlineto -5 -1 rlineto } repeat \
+     /patch { -100 -100 100 100 setbbox 11 10 moveto 13 10 lineto 13 12 lineto 11 12 lineto closepath } cvlit def";
+
+#[test]
+fn the_scan_and_copies_of_a_long_path_are_charged_once_each() {
+    // Scanning 600,000 segments for the subpaths near the aperture is 586
+    // steps, and the one tile copies them and rasterises them again (a chord
+    // each): at least 1700 in all, with all three charged.
+    for op in ["infill", "ineofill", "instroke"] {
+        let n = steps_of(ZIGZAG, &format!("77 patch {op} pop pop"));
+        assert!(n >= 1700, "{op}: {n} steps for a 600,000 segment path");
+    }
+}
+
+#[test]
+fn what_the_tiles_copy_and_rasterise_is_charged_each_tile() {
+    // 16 tiles of a path of 200,000 segments in the aperture: 3.2 million
+    // units copied and as many rasterised, over 6000 steps with the scan.
+    let setup = format!("{RING} 1000 1000 moveto 100000 {{ 5 1 rlineto -5 -1 rlineto }} repeat");
+    let n = steps_of(&setup, "77 ap infill pop pop");
+    assert!(n >= 5000, "{n}");
+}
+
+#[test]
+fn what_a_stroke_made_is_charged_as_well_as_what_it_was_priced_at() {
+    // A line of 5657 under a dash of 0.01 on, 0.01 off is some 280,000 dashes
+    // and a million outline elements: priced at 565 units, charged for
+    // what the stroker made, over 1000 steps.
+    let setup = "newpath 0 0 moveto 4000 4000 lineto [0.01 0.01] 0 setdash";
+    let n = steps_of(setup, "77 below instroke pop pop");
+    assert!(n >= 1000, "{n}");
+}
+
+#[test]
+fn a_limit_below_what_a_call_comes_to_stops_it_in_the_operator() {
+    // The scan of the long path comes to well over 1000 steps in all but each
+    // part is under the limit by itself (the scan 586, the copy 586): only
+    // the whole, looked at before the answer is pushed, stops it, and it
+    // stops inside the operator with the operands back.
+    for op in ["infill", "ineofill", "instroke"] {
+        refused(ZIGZAG, "77 patch", op, steps(900), PsError::StepsExceeded);
+    }
+}
+
+#[test]
+fn the_step_limit_is_looked_at_every_tile_not_only_at_the_end() {
+    // 10^11 tiles and no shared pixel. Under a step limit the first tile's
+    // look stops it; without a look per tile only the clock would, and the
+    // error would be the clock's, 3 seconds on.
+    let setup = "newpath 0 0 moveto 1000000000 0 lineto 1000000000 1000000000 lineto \
+                 0 1000000000 lineto closepath 50000000 50000000 moveto 50000000 950000000 lineto \
+                 950000000 950000000 lineto 950000000 50000000 lineto closepath \
+                 /huge { -2000000000 -2000000000 2000000000 2000000000 setbbox 100000000 100000000 moveto \
+                 900000000 100000000 lineto 900000000 900000000 lineto 100000000 900000000 lineto closepath } cvlit def";
+    refused(
+        setup,
+        "77 huge",
+        "infill",
+        steps(5000).with_max_time(Duration::from_secs(3)),
+        PsError::StepsExceeded,
+    );
+}

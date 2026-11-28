@@ -69,7 +69,14 @@ const PATHS: &str = "/ap { -10000 -10000 10000 10000 setbbox 200 200 moveto 3800
 
 /// `operands op` refused for the heap: the error, the heap that grew no
 /// further than the cap says, and the stack, path and CTM as they were.
-fn refused_for_memory(setup: &str, operands: &str, op: &str, cap: usize, err: PsError) {
+fn refused_for_memory(
+    setup: &str,
+    operands: &str,
+    op: &str,
+    cap: usize,
+    slack: usize,
+    err: PsError,
+) {
     let mut it = Interp::new();
     it.run_str(&format!("{PATHS} {setup} {operands}"))
         .expect("setup");
@@ -79,9 +86,9 @@ fn refused_for_memory(setup: &str, operands: &str, op: &str, cap: usize, err: Ps
     let (peak, r) = peak_growth(|| it.run_str(op));
     assert_eq!(r, Err(err.clone()), "{operands} {op}");
     assert!(
-        peak < cap + 8 * MIB,
-        "{operands} {op}: the heap went {} MiB past its start before the refusal",
-        peak / MIB
+        peak < cap + slack,
+        "{operands} {op}: the heap went {} KiB past its start before the refusal",
+        peak / 1024
     );
     assert_eq!(state(&mut it), before, "{operands} {op}: as it was");
 }
@@ -108,7 +115,8 @@ fn region_tests_and_encoded_paths_ask_the_heap_before_they_allocate() {
         ("", "77 ap ring", "inueofill"),
         ("", "77 2 setlinewidth below diag", "inustroke"),
     ] {
-        refused_for_memory(setup, operands, op, MIB, PsError::MemoryExceeded);
+        // Not a mask's worth (3 MiB) past the cap: refused before they are made.
+        refused_for_memory(setup, operands, op, MIB, MIB, PsError::MemoryExceeded);
     }
 
     // However large the overlap, the tiles stay the same size: an aperture
@@ -149,14 +157,23 @@ fn region_tests_and_encoded_paths_ask_the_heap_before_they_allocate() {
         "77 enc",
         "uappend",
         16 * MIB,
+        MIB,
         PsError::MemoryExceeded,
     );
-    refused_for_memory(build, "77 enc", "ufill", 16 * MIB, PsError::MemoryExceeded);
+    refused_for_memory(
+        build,
+        "77 enc",
+        "ufill",
+        16 * MIB,
+        MIB,
+        PsError::MemoryExceeded,
+    );
     refused_for_memory(
         build,
         "77 5 5 enc",
         "inufill",
         16 * MIB,
+        MIB,
         PsError::MemoryExceeded,
     );
 
