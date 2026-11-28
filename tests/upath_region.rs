@@ -80,8 +80,116 @@ fn cases() -> Vec<(String, String)> {
         .collect()
 }
 
-/// `(body, what gs prints, what pscat prints)`.
-const DEVIATIONS: &[(&str, &str, &str)] = &[];
+/// `(body, what gs prints, what pscat prints)`. Why each differs, in the
+/// order they are listed:
+///
+/// * a zero-area shape (an open line filled, a line as the aperture) is a
+///   pixel row to gs and nothing to pscat's `fill`, which the hit tests follow
+///   (as for `x y infill`, `notes/1264-hit-testing-and-user-paths.md`); a
+///   hairline stroke covers the two rows on either side of its centre by half
+///   each, where gs inks one;
+/// * gs reads the matrix of `userpath1 userpath2 matrix inustroke` and does
+///   not use it (the pen, the dash, even a singular matrix change nothing);
+///   pscat shapes the pen with it, as the PLRM says and as the `x y` form of
+///   both gs and pscat does;
+/// * an operator code from 12 to 32, and a repeat count the numbers cannot
+///   fill, make gs raise the error and empty the operand stack (even what lay
+///   under the user path); pscat raises the same error with the operands put
+///   back;
+/// * a number past gs's fixed-point range is a `limitcheck` in gs; pscat's
+///   path holds single-precision device coordinates and takes it.
+const DEVIATIONS: &[(&str, &str, &str)] = &[
+    (
+        r#"newpath 50 50 moveto 55 55 lineto SQ infill"#,
+        r#"[true null]"#,
+        r#"[false null]"#,
+    ),
+    (
+        r#"0 setlinewidth newpath LINE uappend 30 50 10 1 R instroke"#,
+        r#"[false null]"#,
+        r#"[true null]"#,
+    ),
+    (
+        r#"2 setlinewidth LINE 30 48 10 4 R inustroke"#,
+        r#"[true null]"#,
+        r#"[false null]"#,
+    ),
+    (
+        r#"2 setlinewidth 30 40 10 7 R LINE [1 0 0 5 0 0] inustroke"#,
+        r#"[false null]"#,
+        r#"[true null]"#,
+    ),
+    (
+        r#"2 setlinewidth 30 40 10 8 R LINE [1 0 0 5 0 0] inustroke"#,
+        r#"[false null]"#,
+        r#"[true null]"#,
+    ),
+    (
+        r#"2 setlinewidth 30 40 10 6 R LINE [1 0 0 5 0 0] inustroke"#,
+        r#"[false null]"#,
+        r#"[true null]"#,
+    ),
+    (
+        r#"2 setlinewidth 30 40 10 10 R LINE [0 0 0 0 0 0] inustroke"#,
+        r#"[true null]"#,
+        r#"[false null]"#,
+    ),
+    (
+        r#"2 setlinewidth 30 49 10 2 R LINE [1 0 0 0 0 0] inustroke"#,
+        r#"[true null]"#,
+        r#"[false null]"#,
+    ),
+    (
+        r#"2 setlinewidth 5 LINE LINE inustroke"#,
+        r#"[5 true null]"#,
+        r#"[5 false null]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100 10 10 20 20 30 30] (\000\001\040\003) E uappend pathbbox"#,
+        r#"[]"#,
+        r#"[[[0 0 100 100 10 10 20 20 30 30] (\000\001 \003)] /rangecheck]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100 10 10 20 20 30 30] (\000\001\043\003) E uappend pathbbox"#,
+        r#"[]"#,
+        r#"[[[0 0 100 100 10 10 20 20 30 30] (\000\001#\003)] /typecheck]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100 10 10 1 1 1 1 1 1 1 1] (\000\001\047\004) E uappend pathbbox"#,
+        r#"[]"#,
+        r#"[[[0 0 100 100 10 10 1 1 1 1 1 1 1 1] (\000\001'\004)] /typecheck]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100 10 10 20 20] (\000\001\037\003) E uappend pathbbox"#,
+        r#"[]"#,
+        r#"[[[0 0 100 100 10 10 20 20] (\000\001\037\003)] /rangecheck]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100 10 10 20 20] (\000\001\014\003) E uappend pathbbox"#,
+        r#"[]"#,
+        r#"[[[0 0 100 100 10 10 20 20] (\000\001\f\003)] /rangecheck]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100 10 10 20 20] (\000\001\037) E uappend pathbbox"#,
+        r#"[]"#,
+        r#"[[[0 0 100 100 10 10 20 20] (\000\001\037)] /rangecheck]"#,
+    ),
+    (
+        r#"newpath <95 00 0006 80000000 80000000 7fffffff 7fffffff 00000000 00000000> (\000\001) E uappend currentpoint"#,
+        r#"[[(\225\000\000\006\200\000\000\000\200\000\000\000\177\377\377\377\177\377\377\377\000\000\000\000\000\000\000\000) (\000\001)] /limitcheck]"#,
+        r#"[0.0 0.0 null]"#,
+    ),
+    (
+        r#"newpath <95 30 0006 00000000 00000000 7f7fffff 7f7fffff 41200000 41200000> (\000\001) E uappend currentpoint"#,
+        r#"[[(\2250\000\006\000\000\000\000\000\000\000\000\177\177\377\377\177\177\377\377A \000\000A \000\000) (\000\001)] /limitcheck]"#,
+        r#"[10.0 10.0 null]"#,
+    ),
+    (
+        r#"2 setlinewidth ELINE ESQ inustroke"#,
+        r#"[true null]"#,
+        r#"[false null]"#,
+    ),
+];
 
 /// The line pscat prints for `src`, in a fresh interpreter.
 fn pscat_line(src: &str) -> String {
