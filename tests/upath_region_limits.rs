@@ -76,7 +76,9 @@ fn refused(setup: &str, operands: &str, op: &str, limits: Limits, want: PsError)
     it.run_str(operands).expect("operands");
     let before = state(&mut it);
     it.set_limits(limits).expect("limits");
-    let err = it.run_str(op).expect_err(&src);
+    // A `1 pop` after it: a limit passed inside the operator but looked at only
+    // after it returned would blame the `pop`.
+    let err = it.run_str(&format!("{op} 1 pop")).expect_err(&src);
     let report = it.error_report(&err);
     assert_eq!(err, want, "{src}: {report}");
     assert!(
@@ -239,31 +241,35 @@ const ZIGZAG: &str = "newpath 10 10 moveto 300000 { 5 1 rlineto -5 -1 rlineto } 
 #[test]
 fn the_scan_and_copies_of_a_long_path_are_charged_once_each() {
     // Scanning 600,000 segments for the subpaths near the aperture is 586
-    // steps, and the one tile copies them and rasterises them again (a chord
-    // each): at least 1700 in all, with all three charged.
+    // steps, and the one tile copies them (586) and rasterises them (a chord
+    // and an edge each): every part is in the total.
     for op in ["infill", "ineofill", "instroke"] {
         let n = steps_of(ZIGZAG, &format!("77 patch {op} pop pop"));
-        assert!(n >= 1700, "{op}: {n} steps for a 600,000 segment path");
+        // infill 3520, instroke 20512 (stroking all of it): the scan of the
+        // path (586) is among them, and a copy, and a pass of the rasteriser.
+        let floor = if op == "instroke" { 20_000 } else { 3_400 };
+        assert!(n >= floor, "{op}: {n} steps for a 600,000 segment path");
     }
 }
 
 #[test]
 fn what_the_tiles_copy_and_rasterise_is_charged_each_tile() {
     // 16 tiles of a path of 200,000 segments in the aperture: 3.2 million
-    // units copied and as many rasterised, over 6000 steps with the scan.
+    // units copied (3125 steps) and as many times two rasterised, 8256 steps
+    // in all with the tiles' scans, over 7500 only with both.
     let setup = format!("{RING} 1000 1000 moveto 100000 {{ 5 1 rlineto -5 -1 rlineto }} repeat");
     let n = steps_of(&setup, "77 ap infill pop pop");
-    assert!(n >= 5000, "{n}");
+    assert!(n >= 7500, "{n}");
 }
 
 #[test]
 fn what_a_stroke_made_is_charged_as_well_as_what_it_was_priced_at() {
     // A line of 5657 under a dash of 0.01 on, 0.01 off is some 280,000 dashes
     // and a million outline elements: priced at 565 units, charged for
-    // what the stroker made, over 1000 steps.
+    // what the stroker made (17,000 steps in all).
     let setup = "newpath 0 0 moveto 4000 4000 lineto [0.01 0.01] 0 setdash";
     let n = steps_of(setup, "77 below instroke pop pop");
-    assert!(n >= 1000, "{n}");
+    assert!(n >= 15_000, "{n}");
 }
 
 #[test]

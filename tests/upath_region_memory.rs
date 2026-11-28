@@ -9,8 +9,43 @@ use pscat::{Interp, Limits, PsError};
 
 mod common;
 
+/// The tracking allocator, remembering the largest single request made since
+/// the last `take_largest`: a mask or a copy that is asked for and freed within
+/// microseconds is seen by no sampling thread, but not by this.
+struct Watching;
+
+static LARGEST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn note_request(size: usize) {
+    LARGEST.fetch_max(size, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The largest request since the last call.
+fn take_largest() -> usize {
+    LARGEST.swap(0, std::sync::atomic::Ordering::Relaxed)
+}
+
+// SAFETY: every call is passed to the tracking allocator unchanged.
+unsafe impl std::alloc::GlobalAlloc for Watching {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        note_request(l.size());
+        unsafe { pscat::TrackingAllocator.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        note_request(l.size());
+        unsafe { pscat::TrackingAllocator.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        unsafe { pscat::TrackingAllocator.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        note_request(n);
+        unsafe { pscat::TrackingAllocator.realloc(p, l, n) }
+    }
+}
+
 #[global_allocator]
-static ALLOC: pscat::TrackingAllocator = pscat::TrackingAllocator;
+static ALLOC: Watching = Watching;
 
 const MIB: usize = 1 << 20;
 
@@ -74,7 +109,7 @@ fn refused_for_memory(
     operands: &str,
     op: &str,
     cap: usize,
-    slack: usize,
+    biggest: usize,
     err: PsError,
 ) {
     let mut it = Interp::new();
@@ -83,12 +118,15 @@ fn refused_for_memory(
     let before = state(&mut it);
     it.set_limits(Limits::none().with_max_memory(cap))
         .expect("the allocator is installed");
-    let (peak, r) = peak_growth(|| it.run_str(op));
+    take_largest();
+    let r = it.run_str(op);
+    let largest = take_largest();
     assert_eq!(r, Err(err.clone()), "{operands} {op}");
     assert!(
-        peak < cap + slack,
-        "{operands} {op}: the heap went {} KiB past its start before the refusal",
-        peak / 1024
+        largest <= biggest,
+        "{operands} {op}: {} KiB was asked of the allocator, more than the {} KiB it may",
+        largest / 1024,
+        biggest / 1024
     );
     assert_eq!(state(&mut it), before, "{operands} {op}: as it was");
 }
@@ -116,7 +154,8 @@ fn region_tests_and_encoded_paths_ask_the_heap_before_they_allocate() {
         ("", "77 2 setlinewidth below diag", "inustroke"),
     ] {
         // Not a mask's worth (3 MiB) past the cap: refused before they are made.
-        refused_for_memory(setup, operands, op, MIB, MIB, PsError::MemoryExceeded);
+        // A mask is 1 MiB: nothing near that is asked of the allocator.
+        refused_for_memory(setup, operands, op, MIB, 64 * 1024, PsError::MemoryExceeded);
     }
 
     // However large the overlap, the tiles stay the same size: an aperture
@@ -157,7 +196,7 @@ fn region_tests_and_encoded_paths_ask_the_heap_before_they_allocate() {
         "77 enc",
         "uappend",
         16 * MIB,
-        MIB,
+        16 * MIB,
         PsError::MemoryExceeded,
     );
     refused_for_memory(
@@ -165,7 +204,7 @@ fn region_tests_and_encoded_paths_ask_the_heap_before_they_allocate() {
         "77 enc",
         "ufill",
         16 * MIB,
-        MIB,
+        16 * MIB,
         PsError::MemoryExceeded,
     );
     refused_for_memory(
@@ -173,7 +212,7 @@ fn region_tests_and_encoded_paths_ask_the_heap_before_they_allocate() {
         "77 5 5 enc",
         "inufill",
         16 * MIB,
-        MIB,
+        16 * MIB,
         PsError::MemoryExceeded,
     );
 

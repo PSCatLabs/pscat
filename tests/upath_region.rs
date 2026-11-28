@@ -288,3 +288,109 @@ fn the_cases_agree_with_ghostscript() {
         assert_eq!(got, want, "{src}");
     }
 }
+
+// --- the region form is the point form over the aperture's pixels ----------
+
+const SIDE: u32 = 80;
+
+const STAR: &str = "newpath 40 70 moveto 52 14 lineto 8 50 lineto 72 50 lineto 28 14 lineto closepath \
+                    20 20 moveto 30 20 40 35 25 40 curveto";
+
+const DASHES: &str = "newpath 8 8 moveto 70 8 lineto 70 30 lineto 12 62 lineto \
+                      20 40 moveto 60 70 lineto 10 70 moveto 30 75 50 60 70 72 curveto \
+                      5 setlinewidth [7 3] 2 setdash 1 setlinejoin 1 setlinecap";
+
+/// For each pixel of the page (row 0 the top) the answer of `point` (`infill`
+/// and its kin) at its centre, after `path`.
+fn pixel_hits(path: &str, point: &str) -> Vec<bool> {
+    let mut it = Interp::with_page(SIDE, SIDE).expect("page");
+    it.capture_stdout();
+    let src = format!(
+        "{path} 0 1 {} {{ /r exch def 0 1 {} {{ /c exch def \
+         c .5 add r .5 add itransform {point} {{ (1) }} {{ (0) }} ifelse print }} for }} for",
+        SIDE - 1,
+        SIDE - 1,
+    );
+    it.run_str(&src)
+        .unwrap_or_else(|e| panic!("run failed: {}", it.error_report(&e)));
+    it.captured_stdout().iter().map(|b| *b == b'1').collect()
+}
+
+/// A whole-pixel rectangle of the page as a user path: `x y w h` from the
+/// top left, under the page's own CTM.
+fn block(x: u32, y: u32, w: u32, h: u32) -> String {
+    let (y0, y1) = (SIDE - y - h, SIDE - y);
+    format!(
+        "{{ -1000 -1000 1000 1000 setbbox {x} {y0} moveto {} {y0} lineto {} {y1} lineto {x} {y1} lineto closepath }}",
+        x + w,
+        x + w,
+    )
+}
+
+/// `userpath infill` over a grid of blocks answers what the OR of the point
+/// test over the block's pixels does: the aperture is exactly those pixels.
+fn region_is_the_union_of_pixels(what: &str, path: &str, point: &str, region: &str) {
+    let pixels = pixel_hits(path, point);
+    let mut blocks = Vec::new();
+    for (size, stride, off) in [
+        (7u32, 7u32, 0u32),
+        (7, 7, 3),
+        (13, 13, 5),
+        (1, 9, 0),
+        (2, 9, 1),
+    ] {
+        let mut y = off;
+        while y + size <= SIDE {
+            let mut x = off;
+            while x + size <= SIDE {
+                blocks.push((x, y, size, size));
+                x += stride;
+            }
+            y += stride;
+        }
+    }
+    let mut it = Interp::with_page(SIDE, SIDE).expect("page");
+    it.capture_stdout();
+    let mut src = String::from(path);
+    src.push(' ');
+    for (x, y, w, h) in &blocks {
+        // The aperture is in device pixels: the page's own CTM, whatever the
+        // path was made under. The path is in device space and stays.
+        src.push_str(&format!(
+            "gsave initmatrix {} {region} grestore {{ (1) }} {{ (0) }} ifelse print ",
+            block(*x, *y, *w, *h)
+        ));
+    }
+    it.run_str(&src)
+        .unwrap_or_else(|e| panic!("{what}: run failed: {}", it.error_report(&e)));
+    let got = it.captured_stdout().to_vec();
+    assert_eq!(got.len(), blocks.len(), "{what}");
+    let (mut yes, mut no) = (0, 0);
+    for ((x, y, w, h), g) in blocks.iter().zip(&got) {
+        let want = (*y..y + h).any(|r| (*x..x + w).any(|c| pixels[(r * SIDE + c) as usize]));
+        assert_eq!(
+            *g == b'1',
+            want,
+            "{what}: the {w}x{h} block at {x},{y}: region {} but its pixels say {want}",
+            *g == b'1'
+        );
+        if want { yes += 1 } else { no += 1 }
+    }
+    assert!(
+        yes > 20 && no > 20,
+        "{what}: {yes} hit, {no} miss: not exercised"
+    );
+}
+
+#[test]
+fn a_region_test_is_the_union_of_the_point_tests_over_its_pixels() {
+    region_is_the_union_of_pixels("infill", STAR, "infill", "infill");
+    region_is_the_union_of_pixels("ineofill", STAR, "ineofill", "ineofill");
+    region_is_the_union_of_pixels(
+        "infill under a rotation",
+        &format!("15 rotate 0.7 1.3 scale 10 -10 translate {STAR}"),
+        "infill",
+        "infill",
+    );
+    region_is_the_union_of_pixels("instroke", DASHES, "instroke", "instroke");
+}
