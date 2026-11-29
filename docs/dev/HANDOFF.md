@@ -1017,6 +1017,16 @@ exempt from the time limit).
   for a crash or panic, wrong output on realistic input, or a repeatable slowdown above 2x; the rest
   goes to the feature's `DEVIATIONS` table or notes.
 
+- **Three source lints run in CI** (#1526, `docs/dev/lint-checks.md`, job `source-lints`):
+  `scripts/check_alloc_sites.py` (a program-sized allocation in `src/ops/**` or `src/gfx.rs` has a
+  `check_alloc`-family call above it or an `// alloc-checked: <why>` note, else it must be in
+  `scripts/alloc_sites_baseline.txt`; adding to the baseline needs a reason in the PR body),
+  `scripts/check_test_vacuity.py` (a test that reads `steps_used()` sets a limit, one that reads
+  `live_bytes()` has a `#[global_allocator]`; exempt with `// vacuity-ok: <why>`) and
+  `scripts/check_notes_numbers.py` ("N cases" in a changed note paragraph equals the rows of the
+  `tests/data/*_cases.txt` it names). A new test of a limit therefore sets one, and a note that quotes
+  a count gets it right the first time.
+
 - **The CLI's stdout is the program's alone** (#1058, #1059). Reports
   (`pscat: wrote FILE`, notices, lint, errors) go to stderr, and `main.rs`
   shadows `println!`/`print!` so a closed stdout reader sets a flag instead of
