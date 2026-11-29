@@ -41,22 +41,29 @@ install  copy DIR's files into lib/NAME/ in the per-user data directory (or in
          package: files of the old install that DIR no longer has are removed.
          Refused: a NAME that matches a library built into pscat (artkit,
          qr, ...), so an install can never shadow one; a directory that pscat
-         lib did not create. Dotfiles and symlinks in DIR are not copied.
+         lib did not create (its .pscat-lib marker is not a plain file with the
+         text install writes; a link there does not count). A refused install
+         changes nothing. Dotfiles and symlinks in DIR are not copied.
 list     the installed packages and where they are, and any `.NAME.new-PID`
          directory an interrupted install left behind (the next install
          removes one whose process is gone; one whose pid is running is
          left, and named so you can remove it by hand)
 remove   delete lib/NAME/, a package that install put there, and say how many
          files went. Refused: a directory that pscat lib did not create (see
-         `pscat lib list`), unless --force; a name that is not a directory.
+         `pscat lib list`), unless --force; a name that is not a directory
+         (a symbolic link is never followed or removed, --force or not).
 
 A library that loads files beside itself can ask where it was loaded from:
 currentfilename returns the name it was run by, e.g. lib/NAME/x.ps.";
 
 /// What marks a package directory as made by `pscat lib install`, so a
 /// re-install replaces only what an install made. A dotfile: never copied
-/// from DIR, and not a name a program loads.
+/// from DIR, and not a name a program loads. What counts as a marker, for every
+/// command, is [`package_source`].
 const MARKER: &str = ".pscat-lib";
+
+/// The start of the marker's one line; the rest is the directory it came from.
+const MARKER_PREFIX: &str = "installed by pscat lib install from ";
 
 /// Written first thing into a `.NAME.new-<pid>` stage, so a later install can
 /// tell a stage this command made (and may delete) from a directory someone
@@ -179,15 +186,20 @@ fn builtin_heads(builtins: &[&str]) -> BTreeSet<String> {
     heads
 }
 
-/// Whether `NAME` may name a package: one plain component that no
-/// compiled-in `lib/` entry answers to.
-fn check_name(name: &str, builtins: &[&str]) -> Result<(), String> {
-    let plain = !name.is_empty()
+/// One path component of letters, digits, `-` and `_`, at most 64 bytes: it
+/// cannot be `..`, hidden, or carry a separator.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= 64
         && name
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if !plain {
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Whether `NAME` may name a package: one plain component that no
+/// compiled-in `lib/` entry answers to.
+fn check_name(name: &str, builtins: &[&str]) -> Result<(), String> {
+    if !is_plain_name(name) {
         return Err(format!(
             "{name:?} is not a usable package name: use letters, digits, - and _ (at most 64); \
              pass --name to pick one"
@@ -453,7 +465,62 @@ fn swap_in(
     Ok(())
 }
 
+/// `pscat lib install`. A refused or failed install leaves the install
+/// directory as it was: it makes nothing before every refusal has been decided,
+/// and the directories it did create (a `lib/` that was not there) it takes
+/// away again, innermost first, if anything after them fails.
 fn install(lib: &Path, dir: &Path, name: Option<&str>, builtins: &[&str]) -> Result<(), Failure> {
+    let mut created = Vec::new();
+    let r = install_into(lib, dir, name, builtins, &mut created);
+    if r.is_err() {
+        for d in &created {
+            // Not recursive: a directory that gained anything is not ours to remove.
+            let _ = fs::remove_dir(d);
+        }
+    }
+    r
+}
+
+/// The directories among `path` and its parents that do not exist yet,
+/// innermost first.
+fn missing_dirs(path: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.as_os_str().is_empty() || fs::symlink_metadata(p).is_ok() {
+            break;
+        }
+        out.push(p.to_path_buf());
+        cur = p.parent();
+    }
+    out
+}
+
+/// The marker's text for a package that came from `src`, or why there cannot
+/// be one: a marker `list`, `remove` and the next install would not read back
+/// (it is longer than [`MARKER_MAX_BYTES`], as a very long Windows path can
+/// make it) would leave a package no command recognises as its own.
+fn marker_text(src: &Path) -> Result<String, String> {
+    let text = format!("{MARKER_PREFIX}{}\n", src.display());
+    if text.len() as u64 > MARKER_MAX_BYTES {
+        return Err(format!(
+            "{} is too long a path to record in the package's {MARKER} marker \
+             ({} bytes; the most pscat reads back is {MARKER_MAX_BYTES}); copy the package \
+             to a shorter path first",
+            src.display(),
+            text.len()
+        ));
+    }
+    Ok(text)
+}
+
+fn install_into(
+    lib: &Path,
+    dir: &Path,
+    name: Option<&str>,
+    builtins: &[&str],
+    created: &mut Vec<PathBuf>,
+) -> Result<(), Failure> {
     let src =
         fs::canonicalize(dir).map_err(|e| fail(format!("cannot read {}: {e}", dir.display())))?;
     if !src.is_dir() {
@@ -468,6 +535,7 @@ fn install(lib: &Path, dir: &Path, name: Option<&str>, builtins: &[&str]) -> Res
             .to_string(),
     };
     check_name(&name, builtins).map_err(fail)?;
+    let marker = marker_text(&src).map_err(fail)?;
 
     let mut items = Vec::new();
     collect(&src, 0, "", &mut items).map_err(fail)?;
@@ -492,6 +560,7 @@ fn install(lib: &Path, dir: &Path, name: Option<&str>, builtins: &[&str]) -> Res
         }
     }
 
+    *created = missing_dirs(lib);
     fs::create_dir_all(lib).map_err(|e| fail(format!("cannot create {}: {e}", lib.display())))?;
     let lib =
         fs::canonicalize(lib).map_err(|e| fail(format!("cannot read {}: {e}", lib.display())))?;
@@ -505,12 +574,10 @@ fn install(lib: &Path, dir: &Path, name: Option<&str>, builtins: &[&str]) -> Res
         )));
     }
 
-    sweep_stale(&lib, STALE_AFTER);
-
     let dest = lib.join(&name);
     let mut replaced: Option<BTreeSet<String>> = None;
     match fs::symlink_metadata(&dest) {
-        Ok(m) if m.is_dir() && dest.join(MARKER).is_file() => {
+        Ok(m) if m.is_dir() && package_source(&dest).is_some() => {
             let mut old = Vec::new();
             collect_quiet(&dest, 0, &mut old).map_err(|e| fail(e.to_string()))?;
             replaced = Some(
@@ -554,10 +621,7 @@ fn install(lib: &Path, dir: &Path, name: Option<&str>, builtins: &[&str]) -> Res
             }
             copy_item(&src, i, &to, &mut spent)?;
         }
-        fs::write(
-            stage.join(MARKER),
-            format!("installed by pscat lib install from {}\n", src.display()),
-        )?;
+        fs::write(stage.join(MARKER), &marker)?;
         // The stage marker says "interrupted install"; it must not outlive one.
         fs::remove_file(stage.join(STAGE_MARKER))
     })();
@@ -571,6 +635,9 @@ fn install(lib: &Path, dir: &Path, name: Option<&str>, builtins: &[&str]) -> Res
         let _ = fs::remove_dir_all(&stage);
         return Err(fail(e));
     }
+    // Only now, with the package in place: a refused or failed install deletes
+    // nothing, a leftover stage of a dead install included.
+    sweep_stale(&lib, STALE_AFTER);
 
     match replaced {
         None => println!(
@@ -699,7 +766,7 @@ fn stages(lib: &Path, max_age: Duration) -> Vec<Stage> {
         }
         let stale = is_stale(pid, &meta, max_age);
         let ours = is_real_file(&path.join(STAGE_MARKER))
-            || is_real_file(&path.join(MARKER))
+            || package_source(&path).is_some()
             || fs::read_dir(&path).is_ok_and(|mut d| d.next().is_none());
         out.push(Stage {
             path,
@@ -754,6 +821,18 @@ fn read_marker(path: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+/// Where the package in `dir` was installed from, if `dir` is one `pscat lib
+/// install` made: `dir/.pscat-lib` is a regular file (not a link to one) that
+/// [`read_marker`] reads and that says what install writes. This is the one
+/// test of "ours" that `install` (before it replaces), `list`, `remove` (before
+/// it deletes without `--force`) and the stale-stage sweep all use, so they
+/// cannot disagree about a directory. The caller has already checked that
+/// `dir` itself is a directory and not a link.
+fn package_source(dir: &Path) -> Option<String> {
+    let text = read_marker(&dir.join(MARKER))?;
+    text.trim().strip_prefix(MARKER_PREFIX).map(str::to_string)
+}
+
 fn list(lib: &Path) -> Result<(), Failure> {
     println!("install directory: {}", lib.display());
     let mut names: Vec<_> = match fs::read_dir(lib) {
@@ -772,16 +851,10 @@ fn list(lib: &Path) -> Result<(), Failure> {
     }
     for n in names {
         let path = lib.join(&n);
-        let from = read_marker(&path.join(MARKER))
-            .and_then(|m| {
-                m.trim()
-                    .strip_prefix("installed by pscat lib install from ")
-                    .map(str::to_string)
-            })
-            .map_or_else(
-                || "not made by pscat lib install".to_string(),
-                |s| format!("from {s}"),
-            );
+        let from = package_source(&path).map_or_else(
+            || "not made by pscat lib install".to_string(),
+            |s| format!("from {s}"),
+        );
         let files = count_files(&path);
         println!(
             "lib/{n}: {files} file{} at {} ({from})",
@@ -828,12 +901,7 @@ fn count_all(dir: &Path, skip: &Path) -> std::io::Result<usize> {
 /// plain file named NAME is never removed, `--force` or not. NAME is one plain
 /// component, so nothing outside `lib/` can be named.
 fn remove(lib: &Path, name: &str, force: bool) -> Result<(), Failure> {
-    let plain = !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if !plain {
+    if !is_plain_name(name) {
         return Err(fail(format!(
             "{name:?} is not a package name: use letters, digits, - and _ (at most 64); \
              `pscat lib list` shows what is installed"
@@ -857,8 +925,7 @@ fn remove(lib: &Path, name: &str, force: bool) -> Result<(), Failure> {
         )));
     }
     let marker = dest.join(MARKER);
-    let ours = fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file());
-    if !ours && !force {
+    if !force && package_source(&dest).is_none() {
         return Err(fail(format!(
             "{} was not made by pscat lib install, so it is not removed; \
              pass --force to delete it anyway",
@@ -1033,6 +1100,61 @@ mod tests {
         assert!(read_marker(&m).is_none());
         fs::write(&m, [0xff, 0xfe]).unwrap();
         assert!(read_marker(&m).is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn what_install_writes_is_what_every_command_reads_back() {
+        let base = scratch("marker-round-trip");
+        let pkg = base.join("pkg");
+        fs::create_dir_all(&pkg).unwrap();
+        let text = marker_text(Path::new("/some/dir")).unwrap();
+        assert!(text.starts_with(MARKER_PREFIX) && text.ends_with('\n'));
+        assert_eq!(package_source(&pkg), None, "no marker yet");
+        fs::write(pkg.join(MARKER), &text).unwrap();
+        assert_eq!(package_source(&pkg).as_deref(), Some("/some/dir"));
+        // The largest marker install will write is still read back; one byte
+        // more is refused at install time, before anything is made.
+        let room = MARKER_MAX_BYTES as usize - MARKER_PREFIX.len() - 1;
+        let fits = "a".repeat(room);
+        let text = marker_text(Path::new(&fits)).unwrap();
+        assert_eq!(text.len() as u64, MARKER_MAX_BYTES);
+        fs::write(pkg.join(MARKER), &text).unwrap();
+        assert_eq!(package_source(&pkg).as_deref(), Some(fits.as_str()));
+        let long = "a".repeat(room + 1);
+        let e = marker_text(Path::new(&long)).expect_err("a marker nothing could read back");
+        assert!(e.contains("too long a path"), "{e}");
+        // Text that is not what install writes is not a marker.
+        for not in [
+            "",
+            "\n",
+            "installed by pscat lib install from",
+            "installed by pscat lib install from \n",
+            "Installed by pscat lib install from /x\n",
+            " x installed by pscat lib install from /x\n",
+        ] {
+            fs::write(pkg.join(MARKER), not).unwrap();
+            assert_eq!(package_source(&pkg), None, "{not:?}");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn only_the_directories_that_are_missing_are_listed_for_undoing() {
+        let base = scratch("missing-dirs");
+        assert!(missing_dirs(&base).is_empty());
+        let deep = base.join("a/b/lib");
+        assert_eq!(
+            missing_dirs(&deep),
+            vec![deep.clone(), base.join("a/b"), base.join("a")]
+        );
+        fs::create_dir_all(base.join("a")).unwrap();
+        assert_eq!(missing_dirs(&deep), vec![deep, base.join("a/b")]);
+        // A relative path with nothing above it stops at the empty parent.
+        assert_eq!(
+            missing_dirs(Path::new("pscat-no-such-dir-1491")),
+            vec![PathBuf::from("pscat-no-such-dir-1491")]
+        );
         let _ = fs::remove_dir_all(&base);
     }
 

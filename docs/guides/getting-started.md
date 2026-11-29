@@ -577,7 +577,7 @@ places. NAME defaults to DIR's own name and is letters, digits, `-` and `_`.
 Running `install` again replaces the package: the new copy is built beside
 the old one and swapped in, so a file that DIR no longer has is removed
 (the command says which), never merged. It refuses a directory it did not
-create. It also refuses any NAME that matches a library built into pscat
+create (same test as `remove`), and a refused install changes nothing. It also refuses any NAME that matches a library built into pscat
 (`artkit`, `qr`, `fonts`, ...; case does not matter), because a file in the
 per-user `lib/` ranks before the built-in copy and would replace it for
 every program and for the MCP server; no file of a package may land on a
@@ -585,10 +585,12 @@ built-in name either. Nothing about the search order or the read roots
 changes.
 
 `pscat lib remove NAME` deletes `lib/NAME/` again and prints how many files
-went and from where. It removes only a directory `install` made (one holding
-the `.pscat-lib` marker); a directory you made by hand under `lib/` is refused,
-and `--force` deletes it anyway (`pscat lib list` marks those "not made by pscat
-lib install"). A file or a symbolic link named NAME is never removed. If it is
+went and from where. It removes only a directory `install` made (one whose
+`.pscat-lib` marker is a plain file, not a link, holding the line `install`
+writes); `install`, `list` and `remove` all use that one test. A directory you
+made by hand under `lib/`, or one whose marker is a link or any other text, is
+refused, and `--force` deletes it anyway (`pscat lib list` marks those "not made
+by pscat lib install"). A file or a symbolic link named NAME is never removed. If it is
 interrupted and leaves part of a directory, `pscat lib remove NAME --force`
 finishes the job.
 
