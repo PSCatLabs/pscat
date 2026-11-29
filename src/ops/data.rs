@@ -343,14 +343,16 @@ fn putinterval(it: &mut Interp) -> Result<(), PsError> {
     match (&dst.value, &src.value) {
         (Value::Array(d), Value::Array(s)) => {
             dst.check_writable()?;
+            if off > d.len() || s.len() > d.len() - off {
+                return Err(PsError::Rangecheck);
+            }
+            // The copy is work, charged before any of it (#1524).
+            it.charge_slots(s.len())?;
             it.journal_array(d);
             it.forget_positions(d);
             // Snapshot first so overlapping views over the same storage
             // copy correctly.
             let items = s.snapshot();
-            if off > d.len() || items.len() > d.len() - off {
-                return Err(PsError::Rangecheck);
-            }
             for (i, el) in items.into_iter().enumerate() {
                 d.put(off + i, el)?;
             }
@@ -381,12 +383,14 @@ pub(crate) fn copy(it: &mut Interp) -> Result<(), PsError> {
                 return Err(PsError::Typecheck);
             };
             top.check_writable()?;
+            if src.len() > dst.len() {
+                return Err(PsError::Rangecheck);
+            }
+            // The copy is work, charged before any of it (#1524).
+            it.charge_slots(src.len())?;
             it.journal_array(dst);
             it.forget_positions(dst);
             let items = src.snapshot();
-            if items.len() > dst.len() {
-                return Err(PsError::Rangecheck);
-            }
             for (i, el) in items.iter().enumerate() {
                 dst.put(i, el.clone())?;
             }
@@ -432,6 +436,9 @@ pub(crate) fn copy(it: &mut Interp) -> Result<(), PsError> {
             if it.is_systemdict(dst) {
                 return Err(it.refuse_system_write(None));
             }
+            // Every entry is copied: work, charged before any of it (#1524).
+            let entries = src.borrow().len();
+            it.charge_slots(entries)?;
             it.journal_dict(dst);
             let pairs = src.borrow().pairs();
             {
@@ -479,6 +486,8 @@ fn array(it: &mut Interp) -> Result<(), PsError> {
     if n > ALLOC_LIMIT {
         return Err(PsError::Limitcheck);
     }
+    // Asked of the memory cap, and every slot it fills is work (#1524).
+    it.charge_slots(n as usize)?;
     it.check_alloc(n as usize * std::mem::size_of::<Object>())?;
     it.push(Object::array(vec![Object::lit(Value::Null); n as usize]));
     Ok(())
@@ -504,7 +513,9 @@ fn aload(it: &mut Interp) -> Result<(), PsError> {
     };
     // `aload` multiplies memory in one step (a 16M-element array pushes 16M
     // operands), so it is checked against a memory limit like `array` is.
+    // So is pushing them: work, a step per 64 (#1524).
     it.check_alloc(a.len() * std::mem::size_of::<Object>())?;
+    it.charge_slots(a.len())?;
     for el in a.snapshot() {
         it.push(el);
     }

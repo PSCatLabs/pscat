@@ -1,0 +1,372 @@
+# Operator cost classes (tests/operator_cost_conformance.rs, #1524).
+# How to read and extend this file: docs/dev/OPERATOR_COSTS.md.
+#
+# Columns, tab-separated:
+#   op      an operator in systemdict
+#   class   O1                  no probe costs more steps with a large operand
+#           linear              the listed probes are charged for their size
+#           runs                the same, for an operator that runs a procedure
+#                               (`exec`, `if`, `repeat`): the procedure's steps
+#                               are the charge, and a cap that stops it finds
+#                               the operands already taken, as PostScript says
+#           exempt              the listed probes (`*`: the operator) are not
+#                               probed; the note says why
+#           exempt (known gap)  the listed probes do real work on a large
+#                               operand that is not charged; add `#NNN` once
+#                               an issue tracks it: `exempt (known gap #NNN)`
+#   probes  comma-separated probe keys (`-` for none): `S@1` is a 16 MiB
+#           string one below the top of the stack, `S1+S0` both operands
+#           large at once, `K`/`Km`/`K#` a 100000-deep operand stack
+#   note    `-`, or the reason (required for exempt rows)
+#
+# Every probe of an operator not named in one of its rows must measure O1.
+.kernelcaps	O1	-	-
+.kernelmath	O1	-	-
+.kernelmode	O1	-	-
+.kernelshare	O1	-	-
+.kernelstats	O1	-	-
+.max	O1	-	-
+.min	O1	-	-
+.permnoise2	O1	-	-
+.sameclip	O1	-	-
+=	linear	S@0	-
+==	O1	-	-
+==only	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+=only	linear	S@0	-
+>>	exempt (known gap)	K	the scan of the operand stack for a mark is not charged (#1510 fixed it for counttomark; about 3.5 ms at 100000)
+]	O1	-	-
+abs	O1	-	-
+add	O1	-	-
+aload	linear	A@0,P@0	-
+anchorsearch	linear	S1+S0	-
+and	O1	-	-
+arc	linear	I@0	-
+arcn	linear	I@1	-
+arct	O1	-	-
+arcto	O1	-	-
+array	linear	I@0	-
+ashow	O1	-	-
+astore	O1	-	-
+atan	O1	-	-
+awidthshow	O1	-	-
+begin	O1	-	-
+begingroup	O1	-	-
+bind	linear	P@0	-
+bitshift	O1	-	-
+bytesavailable	O1	-	-
+cachestatus	O1	-	-
+ceiling	O1	-	-
+charpath	O1	-	-
+clear	O1	-	-
+cleardictstack	O1	-	-
+cleartomark	O1	-	-
+clip	O1	-	-
+clippath	O1	-	-
+cliprestore	O1	-	-
+clipsave	O1	-	-
+closefile	O1	-	-
+closepath	O1	-	-
+colorimage	exempt (known gap)	A3+S2	work in proportion to the data string is not charged, under 1 ms a call
+concat	O1	-	-
+concatmatrix	O1	-	-
+copy	exempt (known gap)	K#	`n copy` of a deep stack copies n objects uncharged (bounded by MaxOpStack; about 3.5 ms at 100000)
+copy	linear	S1+S0,A1+A0,P1+A0,A1+P0,P1+P0,D1+D0	-
+copypage	O1	-	-
+cos	O1	-	-
+count	O1	-	-
+countdictstack	O1	-	-
+countexecstack	O1	-	-
+counttomark	O1	-	-
+cshow	O1	-	-
+currentalpha	O1	-	-
+currentblendmode	O1	-	-
+currentcacheparams	O1	-	-
+currentcmykcolor	O1	-	-
+currentcolor	O1	-	-
+currentcolorspace	O1	-	-
+currentdash	O1	-	-
+currentdevparams	O1	-	-
+currentdict	O1	-	-
+currentfile	O1	-	-
+currentfilename	O1	-	-
+currentflat	O1	-	-
+currentfont	O1	-	-
+currentglobal	O1	-	-
+currentgray	O1	-	-
+currentgstate	O1	-	-
+currenthsbcolor	O1	-	-
+currentlinecap	O1	-	-
+currentlinejoin	O1	-	-
+currentlinewidth	O1	-	-
+currentmatrix	O1	-	-
+currentmiterlimit	O1	-	-
+currentobjectformat	O1	-	-
+currentoverprint	O1	-	-
+currentpacking	O1	-	-
+currentpagedevice	O1	-	-
+currentpoint	O1	-	-
+currentrgbcolor	O1	-	-
+currentshared	O1	-	-
+currentsmoothness	O1	-	-
+currentstrokeadjust	O1	-	-
+currentsystemparams	O1	-	-
+currentuserparams	O1	-	-
+curveto	O1	-	-
+cvi	linear	S@0	-
+cvlit	O1	-	-
+cvn	linear	S@0	-
+cvr	linear	S@0	-
+cvrs	O1	-	-
+cvs	linear	S1+S0,N1+S0	-
+cvx	O1	-	-
+def	exempt (known gap)	S@1,S1+A0,S1+D0,S1+N0,S1+P0,S1+S0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+defaultmatrix	O1	-	-
+definefont	exempt (known gap)	S@1,S1+D0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+defineresource	exempt (known gap)	A1+N0,A2+A1+N0,A2+D1+N0,A2+N0,A2+N1+N0,A2+P1+N0,A2+S1+N0,D1+N0,D2+A1+N0,D2+D1+N0,D2+N0,D2+N1+N0,D2+P1+N0,D2+S1+N0,N@0,N1+N0,N2+A1+N0,N2+D1+N0,N2+N0,N2+N1+N0,N2+P1+N0,N2+S1+N0,P1+N0,P2+A1+N0,P2+D1+N0,P2+N0,P2+N1+N0,P2+P1+N0,P2+S1+N0,S@2,S1+N0,S2+A1+N0,S2+D1+N0,S2+N0,S2+N1+N0,S2+P1+N0,S2+S1+N0	a large string or name as a resource key or category is converted and looked up uncharged (about 5-15 ms a call)
+defineuserobject	O1	-	-
+deletefile	exempt	*	not probed: touches the file system
+dict	O1	-	-
+dictstack	O1	-	-
+div	O1	-	-
+dtransform	O1	-	-
+dup	O1	-	-
+eexec	exempt (known gap)	S@0	decrypts the whole string before any charge, about 50 ms for 16 MiB
+end	O1	-	-
+endgroup	O1	-	-
+eoclip	O1	-	-
+eofill	O1	-	-
+eq	exempt (known gap)	N1+S0,S1+N0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+erasepage	O1	-	-
+exch	O1	-	-
+exec	runs	P@0	-
+execform	O1	-	-
+execstack	O1	-	-
+execuserobject	O1	-	-
+executeonly	O1	-	-
+exit	O1	-	-
+exp	O1	-	-
+fbm2	O1	-	-
+fbm3	O1	-	-
+file	exempt	*	not probed: opens files: limits covered by tests/file_read_roots.rs and tests/limits.rs
+filenameforall	exempt	*	not probed: walks the file system
+fileposition	O1	-	-
+fill	O1	-	-
+filter	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+findfont	O1	-	-
+findresource	exempt (known gap)	A1+N0,D1+N0,N@0,N1+N0,P1+N0,S@1,S1+N0	a large string or name as a resource key or category is converted and looked up uncharged (about 5-15 ms a call)
+flattenpath	O1	-	-
+floor	O1	-	-
+flush	O1	-	-
+flushfile	O1	-	-
+for	exempt	I@1	a loop of 10^7 calls of a procedure: charged a step at a time, but longer than the harness's 3 s cap
+forall	exempt	A1+P0,D1+P0,P1+P0,S1+P0	a loop of 10^7 calls of a procedure: charged a step at a time, but longer than the harness's 3 s cap
+forall	runs	S@1,P@0,A@1,P@1,D@1	-
+gcheck	O1	-	-
+ge	exempt (known gap)	S1+S0	the comparison reads both strings (a 16 MiB memcmp, about 0.5 ms a call) uncharged
+get	exempt (known gap)	D1+N0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+get	exempt (known gap)	D1+S0,S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+getinterval	O1	-	-
+glyphshow	O1	-	-
+gnoise2	O1	-	-
+gnoise2d	O1	-	-
+gnoise3	O1	-	-
+grestore	O1	-	-
+grestoreall	O1	-	-
+gsave	O1	-	-
+gstate	O1	-	-
+gt	exempt (known gap)	S1+S0	the comparison reads both strings (a 16 MiB memcmp, about 0.5 ms a call) uncharged
+handleerror	O1	-	-
+identmatrix	O1	-	-
+idiv	O1	-	-
+idtransform	O1	-	-
+if	runs	P@0	-
+ifelse	runs	P@1,P1+P0	-
+image	exempt (known gap)	A1+S0,P1+S0,S@0	work in proportion to the data string is not charged, under 1 ms a call
+imagemask	exempt (known gap)	A1+S0,P1+S0,S@0	work in proportion to the data string is not charged, under 1 ms a call
+index	O1	-	-
+ineofill	O1	-	-
+infill	O1	-	-
+initclip	O1	-	-
+initgraphics	O1	-	-
+initmatrix	O1	-	-
+instroke	O1	-	-
+internaldict	O1	-	-
+inueofill	O1	-	-
+inufill	O1	-	-
+inustroke	O1	-	-
+invertmatrix	O1	-	-
+itransform	O1	-	-
+kernelarray	O1	-	-
+kernelarrays	O1	-	-
+kernelcompile	linear	P@1	-
+kernelimage	O1	-	-
+known	exempt (known gap)	D1+S0,S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+kshow	O1	-	-
+languagelevel	O1	-	-
+le	exempt (known gap)	S1+S0	the comparison reads both strings (a 16 MiB memcmp, about 0.5 ms a call) uncharged
+length	O1	-	-
+lineto	O1	-	-
+ln	O1	-	-
+load	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+load	exempt (known gap)	S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+log	O1	-	-
+loop	exempt	*	not probed: runs until exit: each iteration is a step
+lt	O1	-	-
+makefont	O1	-	-
+makepattern	O1	-	-
+matrix	O1	-	-
+max	O1	-	-
+maxlength	O1	-	-
+min	O1	-	-
+mod	O1	-	-
+moveto	O1	-	-
+mul	O1	-	-
+ne	exempt (known gap)	S1+N0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+neg	O1	-	-
+newpath	O1	-	-
+noaccess	O1	-	-
+noiseseed	O1	-	-
+not	O1	-	-
+nulldevice	O1	-	-
+or	O1	-	-
+packedarray	O1	-	-
+pathbbox	O1	-	-
+pathforall	O1	-	-
+pdfmark	O1	-	-
+pop	O1	-	-
+print	linear	S@0	-
+printobject	O1	-	-
+product	O1	-	-
+pstack	O1	-	-
+put	exempt (known gap)	D2+S1,D2+S1+A0,D2+S1+D0,D2+S1+N0,D2+S1+P0,D2+S1+S0,S@1	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+putinterval	linear	S2+S0,A2+A0,P2+A0,A2+P0,P2+P0	-
+quit	exempt	*	not probed: ends the run
+rand	O1	-	-
+rcheck	O1	-	-
+rcurveto	O1	-	-
+read	O1	-	-
+readhexstring	O1	-	-
+readline	O1	-	-
+readonly	O1	-	-
+readreals	exempt (known gap)	S@1,S@2	a 16 MiB string as a file name is turned into a path uncharged, about 6-8 ms a call
+readstring	O1	-	-
+realtime	O1	-	-
+rectclip	linear	A@0	-
+rectfill	linear	A@0	-
+rectstroke	linear	A@0	-
+renamefile	exempt	*	not probed: touches the file system
+repeat	runs	I@1	-
+resetfile	O1	-	-
+resourcestatus	exempt (known gap)	A1+N0,D1+N0,N@0,N1+N0,P1+N0,S@1,S1+N0	a large string or name as a resource key or category is converted and looked up uncharged (about 5-15 ms a call)
+restore	exempt	*	not probed: VM snapshots: covered by tests/vm.rs and tests/limits_memory.rs
+reversepath	O1	-	-
+revision	O1	-	-
+ridged2	O1	-	-
+ridged3	O1	-	-
+rlineto	O1	-	-
+rmoveto	O1	-	-
+roll	O1	-	-
+rotate	O1	-	-
+round	O1	-	-
+rrand	O1	-	-
+run	exempt	*	not probed: runs a file: covered by tests/limits.rs (a KiB read is a step)
+save	exempt	*	not probed: VM snapshots: covered by tests/vm.rs and tests/limits_memory.rs
+scale	O1	-	-
+scalefont	O1	-	-
+scheck	O1	-	-
+search	linear	S@1,S@0,S1+S0	-
+selectfont	O1	-	-
+serialnumber	O1	-	-
+setalpha	O1	-	-
+setbbox	O1	-	-
+setblendmode	O1	-	-
+setcachedevice	O1	-	-
+setcachedevice2	O1	-	-
+setcachelimit	O1	-	-
+setcacheparams	linear	K,Km	-
+setcharwidth	O1	-	-
+setcmykcolor	O1	-	-
+setcolor	O1	-	-
+setcolorspace	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+setdash	exempt (known gap)	A@1	the dash array is copied uncharged, about 5 ms for 1M elements
+setdevparams	O1	-	-
+setfileposition	O1	-	-
+setflat	O1	-	-
+setfont	O1	-	-
+setglobal	O1	-	-
+setgray	O1	-	-
+setgstate	O1	-	-
+sethsbcolor	O1	-	-
+setlinecap	O1	-	-
+setlinejoin	O1	-	-
+setlinewidth	O1	-	-
+setmatrix	O1	-	-
+setmiterlimit	O1	-	-
+setobjectformat	O1	-	-
+setoverprint	O1	-	-
+setpacking	O1	-	-
+setpagedevice	exempt	*	not probed: replaces the page device: covered by tests/pagedevice.rs
+setpattern	O1	-	-
+setrgbcolor	O1	-	-
+setshared	O1	-	-
+setsmoothness	O1	-	-
+setstrokeadjust	O1	-	-
+setsystemparams	O1	-	-
+setucacheparams	linear	K,Km	-
+setuserparams	O1	-	-
+setvmthreshold	O1	-	-
+shfill	O1	-	-
+show	O1	-	-
+showpage	O1	-	-
+sin	O1	-	-
+sqrt	O1	-	-
+srand	O1	-	-
+stack	O1	-	-
+startjob	exempt	*	not probed: ends the job and resets VM
+status	exempt (known gap)	S@0	a 16 MiB string as a file name is turned into a path uncharged, about 6-8 ms a call
+stop	O1	-	-
+stopped	runs	P@0	-
+store	exempt (known gap)	S1+A0,S1+D0,S1+N0,S1+P0,S1+S0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+string	O1	-	-
+stringwidth	O1	-	-
+stroke	O1	-	-
+strokepath	O1	-	-
+sub	O1	-	-
+token	linear	S@0	-
+transform	O1	-	-
+translate	O1	-	-
+truncate	O1	-	-
+type	O1	-	-
+uappend	O1	-	-
+ucache	O1	-	-
+ucachestatus	O1	-	-
+ueofill	O1	-	-
+ufill	O1	-	-
+undef	exempt (known gap)	D1+S0,S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+undefineresource	exempt (known gap)	A1+N0,D1+N0,N@0,N1+N0,P1+N0,S@1,S1+N0	a large string or name as a resource key or category is converted and looked up uncharged (about 5-15 ms a call)
+undefineuserobject	O1	-	-
+upath	O1	-	-
+usertime	O1	-	-
+ustroke	O1	-	-
+ustrokepath	O1	-	-
+version	O1	-	-
+vfbm2	O1	-	-
+vfbm3	O1	-	-
+vmreclaim	O1	-	-
+vmstatus	O1	-	-
+vnoise2	O1	-	-
+vnoise3	O1	-	-
+wcheck	O1	-	-
+where	exempt (known gap)	S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+widthshow	O1	-	-
+write	O1	-	-
+writehexstring	O1	-	-
+writeobject	O1	-	-
+writereals	exempt (known gap)	S@0	work in proportion to the string is not charged, under 1 ms a call
+writereals	linear	A@1,A1+S0	-
+writestring	O1	-	-
+xcheck	O1	-	-
+xor	O1	-	-
+xshow	exempt (known gap)	S@1,S1+A0,S1+P0	the string is read before the widths are checked, uncharged, under 1 ms a call
+xyshow	exempt (known gap)	S@1,S1+A0,S1+P0	the string is read before the widths are checked, uncharged, under 1 ms a call
+yshow	exempt (known gap)	S@1,S1+A0,S1+P0	the string is read before the widths are checked, uncharged, under 1 ms a call
