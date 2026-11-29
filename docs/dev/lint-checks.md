@@ -1,7 +1,7 @@
 # Source lints (allocation sites, test vacuity, notes numbers)
 
 Three small scripts in `scripts/` that read the sources as text and run in CI as one job,
-`source-lints` (`.github/workflows/ci.yml`; about ten seconds, no Rust build, no `gs`). Each removes a
+`source-lints` (`.github/workflows/ci.yml`; no Rust build, no `gs`). Each removes a
 class of finding that Codex rounds kept repeating (#1526). They share a scanner,
 `scripts/rustscan.py`, that blanks out string literals, char literals and comments before it
 matches anything, so a `check_alloc` in a comment is not a preflight and a PostScript program in a
@@ -32,7 +32,7 @@ these spellings:
 | `.to_vec()`, unless its receiver is a literal or `env!(...)` | `to_vec` |
 | `String::from_utf8_lossy(...).into_owned()` | `lossy_owned` |
 | `.collect::<Vec` and `.collect::<String` | `collect` |
-| `Rc::new(RefCell::new(Dict` (and `PsDict`, `vec!`, `Vec`) | `rc_dict` |
+| `Rc::new(RefCell::new(Dict::<anything but new()>` (also `PsDict`, `vec!`, `Vec`): an empty `Dict::new()` is constant-size | `rc_dict` |
 
 A site passes when either of these holds:
 
@@ -109,8 +109,9 @@ body, or the body of a helper it calls, mentions `steps_used` must also reach a 
 `.max_steps = `. Any of them makes the count run. `set_limits(Limits::none())` is **not** a limit.
 Helpers are found by name, transitively: in the same file, in `tests/common/`, and in `src/` only the
 helpers inside a `#[cfg(test)]` item (a test that calls shipping code which itself reads
-`steps_used` is fine). `HELPERS_THAT_SET_LIMITS` in the script is the allow-list for a helper the name
-scan cannot see (one defined in another test file); it is empty today.
+`steps_used` is fine). `HELPERS_THAT_SET_LIMITS` in the script (and `--limit-helper NAME` on the command line, repeatable) is the
+allow-list for a helper the name scan cannot see, such as one defined in another test file: a test that
+calls a name on it counts as having set a limit. It is empty today.
 
 **Rule 2 (memory).** A test that reaches `live_bytes(` in a file with no `#[global_allocator]` fails.
 A counting allocator of your own that forwards to `pscat::TrackingAllocator` is an allocator. A test

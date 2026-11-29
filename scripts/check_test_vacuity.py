@@ -37,9 +37,10 @@ import rustscan as rs  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# Helper fns outside the file (and outside tests/common/) known to set a limit.
-# Add a name here, with the file it lives in, when a helper in one test file
-# is called from another by a path the name scan cannot follow.
+# Helper fns known to set a limit that the name scan cannot find: one defined
+# in another test file (or a macro) and called from here. A test (or helper it
+# reaches) that calls a name on this list counts as having set one. Also
+# `--limit-helper NAME` on the command line.
 HELPERS_THAT_SET_LIMITS = ()
 
 STEPS_RE = re.compile(r"\bsteps_used\b")
@@ -89,7 +90,7 @@ def closure(start, table):
     return seen
 
 
-def check_file(path, rel, shared):
+def check_file(path, rel, shared, helpers=HELPERS_THAT_SET_LIMITS):
     """shared: {name: [Fn]} of helper fns from tests/common/ (already lexed, `_code` set)."""
     lx, fns = load(path)
     for f in fns:
@@ -114,7 +115,10 @@ def check_file(path, rel, shared):
         reach = closure(t, table)
         members = [g for n in reach for g in table[n]]
         via_steps = next((n for n in reach if any(STEPS_RE.search(g._code) for g in table[n])), None)
-        sets_limit = any(LIMIT_RE.search(g._code) for g in members) or any(h in reach for h in HELPERS_THAT_SET_LIMITS)
+        sets_limit = any(
+            LIMIT_RE.search(g._code) or any(m.group(1) in helpers for m in CALL_RE.finditer(g._code))
+            for g in members
+        )
         if via_steps is not None and not sets_limit:
             out.append(Problem(rel, t.sig_line, t.name, "steps", None if via_steps == t.name else via_steps))
         via_live = next((n for n in reach if any(LIVE_RE.search(g._code) for g in table[n])), None)
@@ -154,13 +158,18 @@ def main(argv=None):
     ap.add_argument("files", nargs="*")
     ap.add_argument("--root", default=ROOT)
     ap.add_argument("--stats", action="store_true", help="print counts only and exit 0")
+    ap.add_argument(
+        "--limit-helper", action="append", default=[], metavar="NAME",
+        help="a helper fn (defined where the scan cannot see it) that sets a limit; repeatable",
+    )
     a = ap.parse_args(argv)
+    helpers = tuple(HELPERS_THAT_SET_LIMITS) + tuple(a.limit_helper)
     files = a.files or default_files(a.root)
     shared = shared_helpers(a.root)
     problems, tests = [], 0
     for p in files:
         rel = os.path.relpath(os.path.abspath(p), a.root)
-        problems += check_file(p, rel, shared if rel.startswith("tests" + os.sep) else {})
+        problems += check_file(p, rel, shared if rel.startswith("tests" + os.sep) else {}, helpers)
         with open(p, encoding="utf-8") as f:
             tests += len(re.findall(r"#\[test\]", f.read()))
     if a.stats:

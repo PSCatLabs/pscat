@@ -4,6 +4,8 @@ import contextlib
 import io
 import os
 import sys
+import atexit
+import shutil
 import tempfile
 import unittest
 
@@ -13,6 +15,7 @@ import check_test_vacuity as c  # noqa: E402
 
 def tree(files):
     d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
     for rel, text in files.items():
         p = os.path.join(d, rel)
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -21,10 +24,10 @@ def tree(files):
     return d
 
 
-def run(root):
+def run(root, *args):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
-        code = c.main(["--root", root])
+        code = c.main(["--root", root, *args])
     return code, out.getvalue()
 
 
@@ -88,6 +91,21 @@ class Steps(unittest.TestCase):
         common = "pub fn limited() -> Interp { let mut it = Interp::new(); it.set_limits(Limits::none().with_max_steps(9)).unwrap(); it }\n"
         test = NO_LIMIT.replace("Interp::new()", "common::limited()")
         self.assertEqual(run(tree({"tests/a.rs": test, "tests/common/mod.rs": common}))[0], 0)
+
+    def test_an_off_file_helper_on_the_allow_list_counts(self):
+        # `limited_run` lives in another test file: the name scan cannot see it.
+        src = NO_LIMIT.replace("it.run_str(\"1 2 add\").unwrap();", "other::limited_run(&mut it);")
+        root = tree({"tests/a.rs": src})
+        self.assertEqual(run(root)[0], 1)
+        self.assertEqual(run(root, "--limit-helper", "limited_run")[0], 0)
+        self.assertEqual(run(root, "--limit-helper", "some_other_name")[0], 1)
+
+    def test_an_allow_listed_helper_is_found_through_a_same_file_helper(self):
+        src = (
+            "fn go(it: &mut Interp) { other::limited_run(it); }\n"
+            + NO_LIMIT.replace("it.run_str(\"1 2 add\").unwrap();", "go(&mut it);")
+        )
+        self.assertEqual(run(tree({"tests/a.rs": src}), "--limit-helper", "limited_run")[0], 0)
 
     def test_the_vacuity_ok_marker_exempts_one_test(self):
         marked = NO_LIMIT.replace("#[test]", "// vacuity-ok: asserts that nothing is counted without a limit\n#[test]")

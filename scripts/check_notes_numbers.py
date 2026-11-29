@@ -35,7 +35,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PATH_RE = re.compile(r"tests/data/[A-Za-z0-9_.-]+_cases\.txt")
 CLAIM_RE = re.compile(
-    r"(?<![\w.,/-])(\d{1,3}(?:,\d{3})+|\d+)((?:\s+[\w-]+){0,2}?)\s+(cases|programs)\b"
+    r"(?<![\w.,/#-])(\d{1,3}(?:,\d{3})+|\d+)((?:\s+[\w-]+){0,2}?)\s+(cases|programs)\b"
 )
 # Words between the number and "cases" that make it a delta or a subset, not the file's total.
 DELTA = re.compile(r"^(?:new|more|extra|added|additional|other|failing|differing|remaining|fewer|old|of)$", re.I)

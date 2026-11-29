@@ -15,7 +15,6 @@ src/gfx.rs	1	let mut rgb = Vec::with_capacity(w * h * 3);
 src/gfx.rs	1	segs: Vec::with_capacity(cap),
 src/ops/color.rs	1	Some(Value::String(s)) => s.to_vec(),
 src/ops/convert.rs	1	String::from_utf8_lossy(&out).into_owned()
-src/ops/dict.rs	1	it.push(Object::lit(Value::Dict(Rc::new(RefCell::new(Dict::new())))));
 src/ops/file.rs	2	Value::String(s) => PsFile::from_bytes(s.to_vec()),
 src/ops/file.rs	1	let access = pop_ps_string(it)?.to_vec();
 src/ops/file.rs	1	let name = name.to_vec();
@@ -23,7 +22,6 @@ src/ops/file.rs	1	let name = pop_ps_string(it)?.to_vec();
 src/ops/file.rs	1	let new = pop_ps_string(it)?.to_vec();
 src/ops/file.rs	1	let old = pop_ps_string(it)?.to_vec();
 src/ops/file.rs	1	let template = pop_ps_string(it)?.to_vec();
-src/ops/font.rs	1	Object::lit(Value::Dict(Rc::new(RefCell::new(Dict::new())))),
 src/ops/font.rs	1	it.begin_show(font::ShowCtx::cshow(s.to_vec(), proc, base))
 src/ops/font.rs	1	let text = s.to_vec();
 src/ops/font.rs	1	text.to_vec(),

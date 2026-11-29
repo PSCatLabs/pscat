@@ -5,6 +5,8 @@ import io
 import os
 import subprocess
 import sys
+import atexit
+import shutil
 import tempfile
 import unittest
 
@@ -23,6 +25,7 @@ def run(root, *args):
 
 def tree(note, data=CASES, name="x_cases.txt"):
     d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
     os.makedirs(os.path.join(d, "tests/data"))
     os.makedirs(os.path.join(d, "notes"))
     with open(os.path.join(d, "tests/data", name), "w") as f:
@@ -75,6 +78,10 @@ class Claims(unittest.TestCase):
 
     def test_the_ok_marker_exempts_a_paragraph(self):
         note = "At the time it pinned 99 cases from `tests/data/x_cases.txt`. <!-- notes-number-ok: dated -->\n"
+        self.assertEqual(run(tree(note), "--all")[0], 0)
+
+    def test_an_issue_number_is_not_a_count(self):
+        note = "The #99 cases are pinned in `tests/data/x_cases.txt` (see #12 programs).\n"
         self.assertEqual(run(tree(note), "--all")[0], 0)
 
     def test_a_number_without_a_path_is_ignored(self):

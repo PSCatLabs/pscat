@@ -4,6 +4,8 @@ import contextlib
 import io
 import os
 import sys
+import atexit
+import shutil
 import tempfile
 import unittest
 
@@ -14,6 +16,7 @@ import check_alloc_sites as c  # noqa: E402
 def tree(files):
     """A scratch repo root holding `files` {relative path: text}."""
     d = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
     for rel, text in files.items():
         p = os.path.join(d, rel)
         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -101,7 +104,7 @@ class Detect(unittest.TestCase):
             "to_vec": "let v = s.to_vec();",
             "lossy_owned": "let v = String::from_utf8_lossy(&b).into_owned();",
             "collect": "let v = xs.iter().collect::<Vec<_>>();",
-            "rc_dict": "let d = Rc::new(RefCell::new(Dict::new()));",
+            "rc_dict": "let d = Rc::new(RefCell::new(Dict::with_capacity(n)));",
         }
         for name, line in body.items():
             root = tree({"src/gfx.rs": f"fn f() {{\n    {line}\n}}\n"})
@@ -116,6 +119,7 @@ class Detect(unittest.TestCase):
             '    let c = b"pscat".to_vec();\n'
             '    let d = "x".as_bytes().to_vec();\n'
             '    let e = env!("CARGO_PKG_VERSION").as_bytes().to_vec();\n'
+            "    let f = Rc::new(RefCell::new(Dict::new()));\n"
             "}\n"
         )
         self.assertEqual(sites(tree({"src/ops/a.rs": src})), [])

@@ -62,7 +62,8 @@ PATTERNS = (
     ("to_vec", re.compile(r"\.to_vec\s*\(\s*\)")),
     ("lossy_owned", re.compile(r"\bfrom_utf8_lossy\s*\([^;{}]*?\)\s*\.into_owned\s*\(\s*\)")),
     ("collect", re.compile(r"\.collect::<\s*(?:Vec|String)\b")),
-    ("rc_dict", re.compile(r"\bRc::new\s*\(\s*RefCell::new\s*\(\s*(?:Dict|PsDict|vec!|Vec)\b")),
+    # `Dict::new()` is empty and constant-size; the sized forms (`with_capacity`, `from`, a Vec) are not.
+    ("rc_dict", re.compile(r"\bRc::new\s*\(\s*RefCell::new\s*\(\s*(?:(?:Dict|PsDict)::(?!new\s*\()|vec!|Vec\b)")),
 )
 # `vec![0; 16]` or `vec![x; N]` with a literal or CONSTANT length is a fixed size.
 FIXED_LEN_RE = re.compile(r"^\s*(?:\d[\d_]*(?:usize|u32)?|[A-Z][A-Z0-9_]*)\s*$")
