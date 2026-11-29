@@ -500,7 +500,7 @@ page group open, the count there is 0 and `swap_canvas` hands the page back).
 They are reads: they are charged no steps, take no memory and draw nothing
 differently. Their run time is not exempt from the time limit, though: it passes
 on the same wall clock as the program's. The serial counter is checked, not
-wrapped: past 2^64 groups (out of reach in practice) every `begingroup` is
+wrapped: after `u64::MAX` groups (out of reach in practice) every `begingroup` is
 `limitcheck` and no serial is ever reused
 (`notes/1494-open-group-query.md`, `notes/1502-open-group-serial-checked.md`).
 

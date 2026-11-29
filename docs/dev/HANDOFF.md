@@ -900,7 +900,7 @@ renders eight examples in both and compares block-downsampled output).
   groups with `captures == 0` (the page's, the ones `swap_canvas` and a
   `PaintProc`'s `endgroup` see), and `Group::serial` from the never-reset
   `Gfx::groups_opened` (checked since #1502: `begin_group` takes the next serial with
-`checked_add` before anything changes, so the 2^64th group is the last and every
+`checked_add` before anything changes, so after `u64::MAX` groups (the last serial) every
 later `begingroup` is `limitcheck`, never a wrap). Keep them pure reads on `&self`;
 their run time is on the same wall clock as the run (no explicit accounting, but not
 exempt from the time limit).

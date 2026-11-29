@@ -1491,9 +1491,9 @@ impl Interp {
     /// it do not change it), monotonic, and never repeats for the life of the interpreter: not
     /// after the group is closed, not after a `restore` or a page boundary
     /// closed it, not across runs. Equal serials mean the same group. The
-    /// counter is checked, not wrapped: after 2^64 groups (out of reach in
-    /// practice) the last serial is `u64::MAX` and every later `begingroup`
-    /// is `limitcheck`, a refusal that changes nothing.
+    /// counter is checked, not wrapped: after `u64::MAX` groups (out of
+    /// reach in practice) the last serial is `u64::MAX` and every later
+    /// `begingroup` is `limitcheck`, a refusal that changes nothing.
     ///
     /// A count alone cannot say this. A procedure the host calls can close
     /// the group it is inside and open another at the same depth, and
