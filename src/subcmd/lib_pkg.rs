@@ -1182,7 +1182,14 @@ mod tests {
         fs::create_dir_all(pkg.join("lib")).unwrap();
         let mut made = Vec::new();
         create_dirs_tracked(&pkg.join("missing/../lib"), &mut made, &real).unwrap();
-        assert_eq!(made, vec![pkg.join("missing")]);
+        // Unix makes `missing` first and is then told `lib` exists; Windows
+        // resolves the path at the first lookup and makes nothing. Either way
+        // the existing `lib` is never noted.
+        assert!(
+            made.iter().all(|d| *d == pkg.join("missing")),
+            "noted a directory this run did not make: {made:?}"
+        );
+        assert!(pkg.join("lib").is_dir());
         // The race: the directory appears between the lookup and the create, so
         // the create reports it exists. Another process made it: kept, not noted.
         let raced = base.join("raced/lib");
