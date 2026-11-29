@@ -192,7 +192,8 @@ Also in the library, documented in each file's header and in
   `(lib/fonts/neon.ps) run` — /Neon, /Marquee, /Constellation,
   /Lapidary, /Circuitry, /Stitchwork, /Confetti; and the retro bitmap
   faces, drawn in the current colour: /Phosphor, /Phosphor-Scan
-  (`phosphor.ps`), /Pinpoint-Draft, /Pinpoint-NLQ (`pinpoint.ps`),
+  (`phosphor.ps`), /Pinpoint-Draft, /Pinpoint-NLQ, /Pinpoint-Sparse
+  (`pinpoint.ps`),
   /Diode7, /Diode5 (`diode7.ps`, `diode5.ps`).
 - Text as geometry: `(word) true charpath` then fill/stroke/clip it, or
   walk it with `alongpath`.

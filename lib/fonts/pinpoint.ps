@@ -1,5 +1,5 @@
 %!PS-Adobe-3.0
-%%Title: pinpoint.ps — /Pinpoint-Draft and /Pinpoint-NLQ, a 9-pin dot-matrix printer font
+%%Title: pinpoint.ps — /Pinpoint-Draft, /Pinpoint-NLQ and /Pinpoint-Sparse, 9-pin dot-matrix printer fonts
 %%Creator: pscat — issue #1426, the retro screen and printer faces
 %%EndComments
 
@@ -9,8 +9,14 @@
 % and eight dot columns, one-dot strokes, a slashed zero. /Pinpoint-NLQ
 % is its near-letter-quality mode: the head makes a second pass of
 % slightly smaller dots between every pair of neighbouring dots, so the
-% strokes print solid and the diagonals smooth. The dots are marks in
-% the current colour (ribbon ink):
+% strokes print solid and the diagonals smooth. /Pinpoint-Sparse (#1539)
+% is the same printer on a sparser grid: five dot columns and a blank
+% sixth instead of seven and a blank eighth, every row exactly five
+% wide, one-dot strokes and a one-dot period, and dots a little under
+% the pitch. It is for a small print size and for a host that reads
+% /Bitmaps and draws its own dots, where Draft's eight columns run
+% together into lines. The dots are marks in the current colour
+% (ribbon ink):
 %
 %   0.15 setgray
 %   /Pinpoint-NLQ findfont 18 scalefont setfont
@@ -24,7 +30,7 @@
 % defined font, which Ghostscript makes read-only):
 %   /DotShape  /round or /square           (default /round)
 %   /DotSize   dot diameter, fraction of the pin pitch (Draft 1.05,
-%              NLQ 0.9; below 1 the dots stand apart)
+%              NLQ 0.9, Sparse 0.95; below 1 the dots stand apart)
 %   /Interpolate  true adds the NLQ in-between dots (NLQ true)
 %   /ScanGap   fraction of each row left dark (square marks only)
 %
@@ -38,8 +44,13 @@
 % not traced, converted or copied from any printer's character ROM or
 % any existing font. At this size several letters have only one legible
 % form, so a likeness to other dot-matrix faces there is forced by the
-% grid. Licence: the same as the rest of pscat's lib/ (MIT OR
-% Apache-2.0; THIRD_PARTY_NOTICES.md).
+% grid. /Pinpoint-Sparse (#1539) was drawn the same way, on a 5x7 grid
+% where far more letters have only one legible form: 27 of its 94
+% drawn glyphs (E F H L O T U X Z, o x z, 0 8, + - / < = > ^, ...) come
+% out dot for dot the same as in psanim's own 9-pin font (also an
+% original PSCatLabs design), and many as in other 5x7 faces; where
+% another legible form exists it uses its own. Licence: the same as the
+% rest of pscat's lib/ (MIT OR Apache-2.0; THIRD_PARTY_NOTICES.md).
 %
 % Loading (#1492): run this file before the first findfont of its faces
 % (a findfont before it silently gives the Helvetica substitute under
@@ -53,9 +64,11 @@
 %
 % /Bitmaps /space is one row of dark pixels as wide as the face's glyph
 % box: the 8-column cell less its last column, which every glyph but
-% underscore leaves dark, so (.......). The proportional faces in
-% diode7.ps and diode5.ps follow the same rule with /Gap as the gap. A
-% program reading the rows needs no special case for it.
+% underscore leaves dark, so (.......); on /Pinpoint-Sparse the
+% 6-column cell less its last, (.....), which every glyph leaves dark.
+% The proportional faces in diode7.ps and diode5.ps follow the same rule
+% with /Gap as the gap. A program reading the rows needs no special case
+% for it.
 %
 % Draws nothing on load; runs unchanged in Ghostscript.
 
@@ -1122,4 +1135,863 @@ currentdict end
 % near letter quality: a second pass of smaller dots between every pair
 % of neighbouring dots, so strokes print solid and diagonals smooth
 /Pinpoint-NLQ /Pinpoint-Draft << /Interpolate true /DotSize 0.9 >> pf-variant
+
+% /Pinpoint-Sparse: the same printer on a sparser grid, for a host that
+% reads /Bitmaps and draws its own dots. Five dot columns and a blank
+% sixth (/Cell 6, against Draft's 8), so at a small print size each dot
+% keeps its own place; one-dot strokes throughout and a one-dot period.
+% Every row is exactly five wide. Its name is written once, on the
+% pf-variant line at the end of this block: rename the face there.
+/Pinpoint-Draft findfont begin   % prep below reads the shared renderer
+10 dict begin                    % the face's own keys: anonymous (#1492)
+  /Cell 6 def
+  /FontBBox [0 -2 6 7] def
+  /DotSize 0.95 def              % just under the pitch: the dots stay apart
+  /Bitmaps 100 dict def
+  Bitmaps begin
+    /.notdef [] def
+    /space [(.....)] def
+    /exclam [
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (.....)
+      (..#..)
+    ] def
+    /quotedbl [
+      (.#.#.)
+      (.#.#.)
+    ] def
+    /numbersign [
+      (.....)
+      (.#.#.)
+      (#####)
+      (.#.#.)
+      (#####)
+      (.#.#.)
+    ] def
+    /dollar [
+      (..#..)
+      (.####)
+      (#.#..)
+      (.###.)
+      (..#.#)
+      (####.)
+      (..#..)
+    ] def
+    /percent [
+      (##...)
+      (##..#)
+      (...#.)
+      (..#..)
+      (.#...)
+      (#..##)
+      (...##)
+    ] def
+    /ampersand [
+      (.#...)
+      (#.#..)
+      (#.#..)
+      (.#...)
+      (#.#.#)
+      (#..#.)
+      (.##.#)
+    ] def
+    /quotesingle [
+      (..#..)
+      (..#..)
+    ] def
+    /parenleft [
+      (...#.)
+      (..#..)
+      (.#...)
+      (.#...)
+      (.#...)
+      (..#..)
+      (...#.)
+    ] def
+    /parenright [
+      (.#...)
+      (..#..)
+      (...#.)
+      (...#.)
+      (...#.)
+      (..#..)
+      (.#...)
+    ] def
+    /asterisk [
+      (.....)
+      (..#..)
+      (#.#.#)
+      (.###.)
+      (#.#.#)
+      (..#..)
+    ] def
+    /plus [
+      (.....)
+      (..#..)
+      (..#..)
+      (#####)
+      (..#..)
+      (..#..)
+    ] def
+    /comma [
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (..#..)
+      (.#...)
+    ] def
+    /hyphen [
+      (.....)
+      (.....)
+      (.....)
+      (#####)
+    ] def
+    /period [
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (..#..)
+    ] def
+    /slash [
+      (....#)
+      (....#)
+      (...#.)
+      (..#..)
+      (.#...)
+      (#....)
+      (#....)
+    ] def
+    /zero [
+      (.###.)
+      (#...#)
+      (#..##)
+      (#.#.#)
+      (##..#)
+      (#...#)
+      (.###.)
+    ] def
+    /one [
+      (..#..)
+      (.##..)
+      (#.#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (.###.)
+    ] def
+    /two [
+      (.###.)
+      (#...#)
+      (....#)
+      (..##.)
+      (.#...)
+      (#....)
+      (#####)
+    ] def
+    /three [
+      (#####)
+      (...#.)
+      (..#..)
+      (...#.)
+      (....#)
+      (#...#)
+      (.###.)
+    ] def
+    /four [
+      (#..#.)
+      (#..#.)
+      (#..#.)
+      (#####)
+      (...#.)
+      (...#.)
+      (...#.)
+    ] def
+    /five [
+      (#####)
+      (#....)
+      (#....)
+      (####.)
+      (....#)
+      (....#)
+      (####.)
+    ] def
+    /six [
+      (.###.)
+      (#....)
+      (#....)
+      (####.)
+      (#...#)
+      (#...#)
+      (.###.)
+    ] def
+    /seven [
+      (#####)
+      (....#)
+      (....#)
+      (...#.)
+      (..#..)
+      (..#..)
+      (..#..)
+    ] def
+    /eight [
+      (.###.)
+      (#...#)
+      (#...#)
+      (.###.)
+      (#...#)
+      (#...#)
+      (.###.)
+    ] def
+    /nine [
+      (.###.)
+      (#...#)
+      (#...#)
+      (.####)
+      (....#)
+      (....#)
+      (.###.)
+    ] def
+    /colon [
+      (.....)
+      (.....)
+      (.....)
+      (..#..)
+      (.....)
+      (.....)
+      (..#..)
+    ] def
+    /semicolon [
+      (.....)
+      (.....)
+      (.....)
+      (..#..)
+      (.....)
+      (.....)
+      (..#..)
+      (.#...)
+    ] def
+    /less [
+      (...#.)
+      (..#..)
+      (.#...)
+      (#....)
+      (.#...)
+      (..#..)
+      (...#.)
+    ] def
+    /equal [
+      (.....)
+      (.....)
+      (#####)
+      (.....)
+      (#####)
+    ] def
+    /greater [
+      (.#...)
+      (..#..)
+      (...#.)
+      (....#)
+      (...#.)
+      (..#..)
+      (.#...)
+    ] def
+    /question [
+      (.###.)
+      (#...#)
+      (....#)
+      (..##.)
+      (..#..)
+      (.....)
+      (..#..)
+    ] def
+    /at [
+      (.###.)
+      (#...#)
+      (#.###)
+      (#.#.#)
+      (#.##.)
+      (#....)
+      (.####)
+    ] def
+    /A [
+      (..#..)
+      (.#.#.)
+      (#...#)
+      (#...#)
+      (#####)
+      (#...#)
+      (#...#)
+    ] def
+    /B [
+      (####.)
+      (.#..#)
+      (.#..#)
+      (.###.)
+      (.#..#)
+      (.#..#)
+      (####.)
+    ] def
+    /C [
+      (.####)
+      (#....)
+      (#....)
+      (#....)
+      (#....)
+      (#....)
+      (.####)
+    ] def
+    /D [
+      (###..)
+      (#..#.)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#..#.)
+      (###..)
+    ] def
+    /E [
+      (#####)
+      (#....)
+      (#....)
+      (####.)
+      (#....)
+      (#....)
+      (#####)
+    ] def
+    /F [
+      (#####)
+      (#....)
+      (#....)
+      (####.)
+      (#....)
+      (#....)
+      (#....)
+    ] def
+    /G [
+      (.####)
+      (#....)
+      (#....)
+      (#..##)
+      (#...#)
+      (#...#)
+      (.###.)
+    ] def
+    /H [
+      (#...#)
+      (#...#)
+      (#...#)
+      (#####)
+      (#...#)
+      (#...#)
+      (#...#)
+    ] def
+    /I [
+      (.###.)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (.###.)
+    ] def
+    /J [
+      (....#)
+      (....#)
+      (....#)
+      (....#)
+      (....#)
+      (#...#)
+      (.###.)
+    ] def
+    /K [
+      (#...#)
+      (#..#.)
+      (#.#..)
+      (##...)
+      (#.#..)
+      (#..#.)
+      (#...#)
+    ] def
+    /L [
+      (#....)
+      (#....)
+      (#....)
+      (#....)
+      (#....)
+      (#....)
+      (#####)
+    ] def
+    /M [
+      (#...#)
+      (##.##)
+      (#.#.#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+    ] def
+    /N [
+      (#...#)
+      (#...#)
+      (##..#)
+      (#.#.#)
+      (#..##)
+      (#...#)
+      (#...#)
+    ] def
+    /O [
+      (.###.)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (.###.)
+    ] def
+    /P [
+      (####.)
+      (#...#)
+      (#...#)
+      (####.)
+      (#....)
+      (#....)
+      (#....)
+    ] def
+    /Q [
+      (.###.)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#.#.#)
+      (#..#.)
+      (.##.#)
+    ] def
+    /R [
+      (####.)
+      (#...#)
+      (#...#)
+      (####.)
+      (#..#.)
+      (#...#)
+      (#...#)
+    ] def
+    /S [
+      (.###.)
+      (#...#)
+      (#....)
+      (.###.)
+      (....#)
+      (#...#)
+      (.###.)
+    ] def
+    /T [
+      (#####)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+    ] def
+    /U [
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (.###.)
+    ] def
+    /V [
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (.#.#.)
+      (.#.#.)
+      (..#..)
+    ] def
+    /W [
+      (#...#)
+      (#...#)
+      (#...#)
+      (#.#.#)
+      (#.#.#)
+      (#.#.#)
+      (.#.#.)
+    ] def
+    /X [
+      (#...#)
+      (#...#)
+      (.#.#.)
+      (..#..)
+      (.#.#.)
+      (#...#)
+      (#...#)
+    ] def
+    /Y [
+      (#...#)
+      (#...#)
+      (.#.#.)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+    ] def
+    /Z [
+      (#####)
+      (....#)
+      (...#.)
+      (..#..)
+      (.#...)
+      (#....)
+      (#####)
+    ] def
+    /bracketleft [
+      (.###.)
+      (.#...)
+      (.#...)
+      (.#...)
+      (.#...)
+      (.#...)
+      (.#...)
+      (.#...)
+      (.###.)
+    ] def
+    /backslash [
+      (#....)
+      (#....)
+      (.#...)
+      (..#..)
+      (...#.)
+      (....#)
+      (....#)
+    ] def
+    /bracketright [
+      (.###.)
+      (...#.)
+      (...#.)
+      (...#.)
+      (...#.)
+      (...#.)
+      (...#.)
+      (...#.)
+      (.###.)
+    ] def
+    /asciicircum [
+      (..#..)
+      (.#.#.)
+      (#...#)
+    ] def
+    /underscore [
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (.....)
+      (#####)
+    ] def
+    /grave [
+      (.#...)
+      (..#..)
+    ] def
+    /a [
+      (.....)
+      (.....)
+      (.###.)
+      (#...#)
+      (#...#)
+      (#..##)
+      (.##.#)
+    ] def
+    /b [
+      (#....)
+      (#....)
+      (#.##.)
+      (##..#)
+      (#...#)
+      (#...#)
+      (####.)
+    ] def
+    /c [
+      (.....)
+      (.....)
+      (.###.)
+      (#....)
+      (#....)
+      (#...#)
+      (.###.)
+    ] def
+    /d [
+      (....#)
+      (....#)
+      (.##.#)
+      (#..##)
+      (#...#)
+      (#...#)
+      (.####)
+    ] def
+    /e [
+      (.....)
+      (.....)
+      (.###.)
+      (#...#)
+      (####.)
+      (#....)
+      (.####)
+    ] def
+    /f [
+      (..##.)
+      (.#..#)
+      (.#...)
+      (###..)
+      (.#...)
+      (.#...)
+      (.#...)
+    ] def
+    /g [
+      (.....)
+      (.....)
+      (.####)
+      (#...#)
+      (#...#)
+      (#...#)
+      (.####)
+      (....#)
+      (.###.)
+    ] def
+    /h [
+      (#....)
+      (#....)
+      (####.)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+    ] def
+    /i [
+      (..#..)
+      (.....)
+      (.##..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (.###.)
+    ] def
+    /j [
+      (...#.)
+      (.....)
+      (..##.)
+      (...#.)
+      (...#.)
+      (...#.)
+      (...#.)
+      (#..#.)
+      (.##..)
+    ] def
+    /k [
+      (#....)
+      (#....)
+      (#...#)
+      (#..#.)
+      (###..)
+      (#..#.)
+      (#...#)
+    ] def
+    /l [
+      (.##..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..##.)
+    ] def
+    /m [
+      (.....)
+      (.....)
+      (##.#.)
+      (#.#.#)
+      (#.#.#)
+      (#.#.#)
+      (#.#.#)
+    ] def
+    /n [
+      (.....)
+      (.....)
+      (####.)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+    ] def
+    /o [
+      (.....)
+      (.....)
+      (.###.)
+      (#...#)
+      (#...#)
+      (#...#)
+      (.###.)
+    ] def
+    /p [
+      (.....)
+      (.....)
+      (####.)
+      (#...#)
+      (#...#)
+      (#...#)
+      (####.)
+      (#....)
+      (#....)
+    ] def
+    /q [
+      (.....)
+      (.....)
+      (.####)
+      (#...#)
+      (#...#)
+      (#...#)
+      (.####)
+      (....#)
+      (....#)
+    ] def
+    /r [
+      (.....)
+      (.....)
+      (#.###)
+      (##...)
+      (#....)
+      (#....)
+      (#....)
+    ] def
+    /s [
+      (.....)
+      (.....)
+      (.###.)
+      (#....)
+      (.###.)
+      (....#)
+      (.###.)
+    ] def
+    /t [
+      (.#...)
+      (.#...)
+      (####.)
+      (.#...)
+      (.#...)
+      (.#..#)
+      (..##.)
+    ] def
+    /u [
+      (.....)
+      (.....)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (.####)
+    ] def
+    /v [
+      (.....)
+      (.....)
+      (#...#)
+      (#...#)
+      (.#.#.)
+      (.#.#.)
+      (..#..)
+    ] def
+    /w [
+      (.....)
+      (.....)
+      (#...#)
+      (#.#.#)
+      (#.#.#)
+      (#.#.#)
+      (.#.#.)
+    ] def
+    /x [
+      (.....)
+      (.....)
+      (#...#)
+      (.#.#.)
+      (..#..)
+      (.#.#.)
+      (#...#)
+    ] def
+    /y [
+      (.....)
+      (.....)
+      (#...#)
+      (#...#)
+      (#...#)
+      (#...#)
+      (.####)
+      (....#)
+      (.###.)
+    ] def
+    /z [
+      (.....)
+      (.....)
+      (#####)
+      (...#.)
+      (..#..)
+      (.#...)
+      (#####)
+    ] def
+    /braceleft [
+      (...##)
+      (..#..)
+      (..#..)
+      (##...)
+      (..#..)
+      (..#..)
+      (...##)
+    ] def
+    /bar [
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+      (..#..)
+    ] def
+    /braceright [
+      (##...)
+      (..#..)
+      (..#..)
+      (...##)
+      (..#..)
+      (..#..)
+      (##...)
+    ] def
+    /asciitilde [
+      (.....)
+      (.....)
+      (.#...)
+      (#.#.#)
+      (...#.)
+    ] def
+  end
+  /Glyphs Bitmaps length dict def
+  Bitmaps { prep Glyphs 3 1 roll put } forall   % /Cell 6 here wins over Draft's 8
+  currentdict
+end end
+/Pinpoint-Sparse exch /Pinpoint-Draft exch pf-variant
 %%EOF

@@ -207,7 +207,7 @@ cargo run --release -- --png poster2.png examples/font_library2.ps
 
 ## Retro screen and printer faces
 
-Four more files in `lib/fonts/` are bitmap faces for old machines (issue #1426),
+Four more files in `lib/fonts/` hold bitmap faces for old machines (issue #1426),
 our own pixel designs, not copies of any terminal, printer or LED controller's
 character ROM:
 
@@ -215,6 +215,7 @@ character ROM:
 |---|---|---|
 | `/Phosphor`, `/Phosphor-Scan` | `phosphor.ps` | a video terminal: 8x16 cell (cap height 10, descenders 3), square pixels; `-Scan` leaves the dark gap between scan lines |
 | `/Pinpoint-Draft`, `/Pinpoint-NLQ` | `pinpoint.ps` | a nine-pin dot-matrix printer: 9 pins x 8 columns, round dots; NLQ adds a pass of dots between neighbours, so strokes print solid |
+| `/Pinpoint-Sparse` | `pinpoint.ps` | the same printer on a sparser grid (issue #1539): 9 pins x 6 columns (five dot columns and a dark one), one-dot strokes, a one-dot period, dots a little under the pitch; for a small print size, and for a program that reads `/Bitmaps` and draws its own dots, where Draft's eight columns run together into lines |
 | `/Diode7` | `diode7.ps` | an LED sign: 7 lamps high plus a descender row, proportional |
 | `/Diode5` | `diode5.ps` | a very low LED strip: 5 lamps high, capitals only (a-z print as capitals), proportional |
 
@@ -260,9 +261,10 @@ writes a frame at grid size. Look a character up through the font's `/Encoding`
 (code, then glyph name, then `/Bitmaps`): `/Diode5` has no lowercase bitmaps,
 its Encoding maps a-z to the capitals. `/space` is one row of dark pixels on
 every face, as wide as the face's glyph box: the advance less the dark gap
-after a glyph (the font's `/Gap` on `/Diode7` and `/Diode5`, on `/Phosphor` and
-`/Pinpoint-*` the last of the 8 cell columns, which every glyph but `underscore`
-leaves dark, so 7 there), and a program
+after a glyph (the font's `/Gap` on `/Diode7` and `/Diode5`, on `/Phosphor`,
+`/Pinpoint-Draft` and `-NLQ` the last of the 8 cell columns, which every glyph
+but `underscore` leaves dark, so 7 there; on `/Pinpoint-Sparse` the last of its
+6, so 5, and every row of every glyph there is exactly 5 wide), and a program
 reading the rows needs no special case for it. Each face has a `/FontName`, the name it
 is registered under; a `pf-variant` copy gets its own.
 
@@ -285,7 +287,7 @@ fontlib begin (lib/fonts/phosphor.ps) run end
 
 `examples/retro_fonts.ps` is the specimen:
 
-<p><img src="../dev/design/retro_fonts/specimen.png" width="60%" alt="Every glyph of /Phosphor, /Pinpoint-Draft, /Pinpoint-NLQ, /Diode7 and /Diode5, magnified and at true size"/></p>
+<p><img src="../dev/design/retro_fonts/specimen.png" width="60%" alt="Every glyph of /Phosphor, /Pinpoint-Draft, /Pinpoint-NLQ, /Pinpoint-Sparse, /Diode7 and /Diode5, magnified and at true size"/></p>
 
 The designs are original work for pscat, under the same licence as the rest of
 `lib/` (MIT OR Apache-2.0). At these sizes some letters have only one legible
