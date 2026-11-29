@@ -20,15 +20,18 @@ pub fn install(dict: &mut Dict) {
     op(dict, "print", print_string);
     op(dict, "quit", quit);
     op(dict, "handleerror", handleerror);
-    // Access is modelled for arrays only, and only the write half (#1189):
-    // `readonly`, `executeonly` and `noaccess` make an array reference
-    // unwritable (`put`, `putinterval`, `astore` and `copy` then raise
-    // `invalidaccess`, and `bind` leaves it alone). Reading is never
-    // refused, and every other type passes through unchanged, as every
-    // real Type 1 font needs: it says `executeonly`/`noaccess` on its way in.
+    // Access is modelled for arrays (#1189) and strings (#1499), and only the
+    // write half: `readonly`, `executeonly` and `noaccess` make an array or
+    // string reference unwritable (`put`, `putinterval`, `astore`, `copy`,
+    // `cvs`, `cvrs` and the file reads into a string then raise
+    // `invalidaccess`, and `bind` leaves an array alone). Reading is never
+    // refused, and every other type passes through unchanged, as every real
+    // Type 1 font needs: it says `executeonly`/`noaccess` on its way in.
     // The reads `noaccess` does refuse on a string are running it as source
-    // (#1321) and `cvs`, `cvrs`, `search`, `anchorsearch`, `token` and
-    // `copy` (#1362); the other string operators still read it.
+    // (#1321), `cvs`, `cvrs`, `search`, `anchorsearch`, `token` and `copy`
+    // (#1362) and `cvi`, `cvr`, `cvn`, `get` and `getinterval` (#1499); the
+    // other string operators still read it. `executeonly` stays a plain
+    // write-protect: gs also refuses to read an `executeonly` string.
     op(dict, "executeonly", access_restrict);
     op(dict, "readonly", access_restrict);
     op(dict, "noaccess", access_noaccess);
@@ -128,21 +131,24 @@ fn access_noaccess(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// `rcheck` is always true (reads are never refused). `wcheck` is false for
-/// a read-only array and true for everything else; Ghostscript raises
-/// `typecheck` on a name or an operator, pscat answers true.
+/// `rcheck` is true except for a `noaccess` string or file (#1499): reads are
+/// refused for nothing else. Ghostscript raises `typecheck` on a name or an
+/// operator, pscat answers true.
 fn access_check(it: &mut Interp) -> Result<(), PsError> {
-    it.pop()?;
-    it.push(Object::bool(true));
+    let obj = it.pop()?;
+    it.push(Object::bool(!obj.noaccess));
     Ok(())
 }
 
+/// `wcheck` is false for a read-only array or string and a `noaccess` string
+/// or file, and true for everything else; Ghostscript raises `typecheck` on a
+/// name or an operator, pscat answers true.
 fn wcheck(it: &mut Interp) -> Result<(), PsError> {
     let obj = it.pop()?;
     // systemdict is the one dictionary with a write attribute (#1337).
     let writable = match &obj.value {
         Value::Dict(d) => !it.is_systemdict(d),
-        _ => !obj.is_readonly(),
+        _ => !obj.is_unwritable(),
     };
     it.push(Object::bool(writable));
     Ok(())

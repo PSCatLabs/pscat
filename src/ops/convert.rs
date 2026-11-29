@@ -26,16 +26,30 @@ fn real_to_int(r: f64) -> Result<i64, PsError> {
     Ok(t as i64)
 }
 
-/// Number syntax in strings is the scanner's — radix forms included.
-fn parse_string_number(obj: &Object) -> Result<Num, PsError> {
+/// How much of a string a "not a number" message quotes.
+const QUOTED: usize = 40;
+
+/// Number syntax in strings is the scanner's — radix forms included. A
+/// `noaccess` string is refused (`invalidaccess`) before its text is looked
+/// at. The string is read in place, never copied (a number is ASCII, so a
+/// string that is not UTF-8 is not one), and the pass over it is counted as
+/// work, a step per KiB (#1499).
+fn parse_string_number(it: &mut Interp, obj: &Object) -> Result<Num, PsError> {
     let Value::String(s) = &obj.value else {
         return Err(PsError::Typecheck);
     };
-    let text = s.text();
+    obj.check_readable()?;
+    it.charge_scan(s.len())?;
+    let bytes = s.borrow_bytes();
+    let text = std::str::from_utf8(&bytes).unwrap_or("");
     match parse_number(text.trim()) {
         Some(Token::Integer(i)) => Ok(Num::Int(i)),
         Some(Token::Real(r)) => Ok(Num::Real(r)),
-        _ => Err(PsError::Syntax(format!("not a number: {text}"))),
+        // Quoted up to a limit: a megabyte of text is not an error message.
+        _ => Err(PsError::Syntax(format!(
+            "not a number: {}",
+            String::from_utf8_lossy(&bytes[..bytes.len().min(QUOTED)])
+        ))),
     }
 }
 
@@ -53,7 +67,7 @@ fn cvi(it: &mut Interp) -> Result<(), PsError> {
     let n = match obj.value {
         Value::Integer(i) => i,
         Value::Real(r) => real_to_int(r)?,
-        Value::String(_) => match parse_string_number(&obj)? {
+        Value::String(_) => match parse_string_number(it, &obj)? {
             Num::Int(i) => i,
             Num::Real(r) => real_to_int(r)?,
         },
@@ -68,7 +82,7 @@ fn cvr(it: &mut Interp) -> Result<(), PsError> {
     let r = match obj.value {
         Value::Integer(i) => i as f64,
         Value::Real(r) => r,
-        Value::String(_) => parse_string_number(&obj)?.to_f64(),
+        Value::String(_) => parse_string_number(it, &obj)?.to_f64(),
         _ => return Err(PsError::Typecheck),
     };
     it.push(Object::real(r));
@@ -80,8 +94,24 @@ fn cvn(it: &mut Interp) -> Result<(), PsError> {
     let Value::String(s) = &obj.value else {
         return Err(PsError::Typecheck);
     };
+    obj.check_readable()?;
+    // A name is as long as its string (gs refuses one over 1023 bytes, but
+    // names of 64 KiB and more are built on purpose here, see
+    // `tests/host_api.rs`). Its text is the string with each run of bytes that
+    // is not UTF-8 repaired to U+FFFD (3 bytes), and interning copies it:
+    // text that needed repair is made first and is live while the copy is, so
+    // both are asked of the memory cap before either is made, and the pass is
+    // counted as work (#1499).
+    let bytes = s.borrow_bytes();
+    it.charge_scan(bytes.len())?;
+    let (text_len, repaired) = lossy_len(&bytes);
+    it.check_alloc(text_len.saturating_mul(if repaired { 2 } else { 1 }))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let name = crate::name::intern(&text);
+    drop(text);
+    drop(bytes);
     it.push(Object {
-        value: Value::Name(crate::name::intern(&s.text())),
+        value: Value::Name(name),
         executable: obj.executable,
         readonly: false,
         noaccess: false,
@@ -90,33 +120,59 @@ fn cvn(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
+/// The length of `String::from_utf8_lossy(bytes)` and whether it differs from
+/// `bytes` (a copy is then made), without making it: each maximal run of
+/// bytes that is not UTF-8 becomes one U+FFFD.
+fn lossy_len(bytes: &[u8]) -> (usize, bool) {
+    let mut len = 0;
+    let mut repaired = false;
+    for chunk in bytes.utf8_chunks() {
+        len += chunk.valid().len();
+        if !chunk.invalid().is_empty() {
+            len += '\u{FFFD}'.len_utf8();
+            repaired = true;
+        }
+    }
+    (len, repaired)
+}
+
 /// any buffer cvs -> the prefix of buffer holding any's text — a view,
 /// which is why `getinterval` semantics had to come first.
+///
+/// gs's order: both operands must be there (`7 cvs` is `stackunderflow`),
+/// the buffer is a string, then it can be written and a string being
+/// converted can be read (`invalidaccess`, for a `readonly` or `noaccess`
+/// buffer or a `noaccess` string), then it is long enough (#1362, #1499).
 fn cvs(it: &mut Interp) -> Result<(), PsError> {
     let buf_obj = it.pop()?;
+    let any = it.pop()?;
     let Value::String(buf) = &buf_obj.value else {
         return Err(PsError::Typecheck);
     };
-    let any = it.pop()?;
-    // A `noaccess` buffer cannot be written and a `noaccess` string cannot
-    // be read, as in gs (#1362). Refused before the length check and before
-    // anything is asked of the limits, so a refused call costs nothing; the
-    // operands are put back by the ledger.
-    if buf_obj.noaccess || (any.noaccess && matches!(any.value, Value::String(_))) {
-        return Err(PsError::InvalidAccess);
-    }
+    // Refused before the length check and before anything is asked of the
+    // limits, so a refused call costs nothing; the operands are put back by
+    // the ledger.
+    buf_obj.check_writable()?;
+    any.check_readable()?;
     // A string is copied as its bytes, not decoded (gs keeps a byte above
     // 127). One too long for the buffer is refused before the copy. The copy
     // that is made (a string as long as its buffer, which may be 16 MiB) is
     // asked of the memory cap first and counted as work, a step per KiB as a
     // file read is, before it is made. `s s cvs` (one storage for both
     // operands) reads its copy, never the live borrow.
-    if let Value::String(src) = &any.value {
-        if src.len() > buf.len() {
+    // A name's text is copied the same way (a name made by `cvn` of a large
+    // string is as large), so it is charged, and refused when it does not fit,
+    // the same.
+    let src_len = match &any.value {
+        Value::String(src) => Some(src.len()),
+        Value::Name(n) => Some(n.len()),
+        _ => None,
+    };
+    if let Some(len) = src_len {
+        if len > buf.len() {
             return Err(PsError::Rangecheck);
         }
-        it.check_alloc(src.len())?;
-        it.poll_limits((src.len() / 1024) as u64)?;
+        it.charge_copy(len)?;
     }
     let text = any.text_bytes();
     buf.write_at(0, &text)?;
@@ -126,23 +182,28 @@ fn cvs(it: &mut Interp) -> Result<(), PsError> {
 
 /// num radix buffer cvrs -> radix representation (uppercase digits, no
 /// sign handling beyond two's-complement, per the PLRM).
+///
+/// gs's order (#1499): the buffer and the radix must be there, then the radix
+/// is an integer from 2 to 36, the buffer a string it may write, and only
+/// then is the number asked for (`stackunderflow`) and looked at: anything that
+/// is not a number is `rangecheck`, not `typecheck`.
 fn cvrs(it: &mut Interp) -> Result<(), PsError> {
     let buf_obj = it.pop()?;
-    let Value::String(buf) = &buf_obj.value else {
+    let radix_obj = it.pop()?;
+    let Value::Integer(radix) = radix_obj.value else {
         return Err(PsError::Typecheck);
     };
-    let radix = it.pop_int()?;
     if !(2..=36).contains(&radix) {
         return Err(PsError::Rangecheck);
     }
-    // After the radix and before the number, as gs orders them (#1362): a
-    // `noaccess` buffer cannot be written.
-    if buf_obj.noaccess {
-        return Err(PsError::InvalidAccess);
-    }
-    let n = match it.pop_num()? {
-        Num::Int(i) => i,
-        Num::Real(r) => real_to_int(r)?,
+    let Value::String(buf) = &buf_obj.value else {
+        return Err(PsError::Typecheck);
+    };
+    buf_obj.check_writable()?;
+    let n = match it.pop()?.value {
+        Value::Integer(i) => i,
+        Value::Real(r) => real_to_int(r)?,
+        _ => return Err(PsError::Rangecheck),
     };
     let text = if radix == 10 {
         n.to_string()

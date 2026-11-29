@@ -43,20 +43,31 @@ pub fn install(dict: &mut Dict) {
 /// work is done.
 fn readable_string(obj: &Object) -> Result<crate::object::PsString, PsError> {
     match &obj.value {
-        Value::String(_) if obj.noaccess => Err(PsError::InvalidAccess),
-        Value::String(s) => Ok(s.clone()),
+        Value::String(s) => {
+            obj.check_readable()?;
+            Ok(s.clone())
+        }
         _ => Err(PsError::Typecheck),
     }
 }
 
-/// `seek` and `s` popped, the string checked first (`search`).
+/// A string cut out of `from` by `search`, `anchorsearch` or `token`: a view
+/// that is as write-protected as the string it came from, as in gs (#1499).
+/// (Not `noaccess`, since a `noaccess` string is refused before it gets this
+/// far; and not executable, which gs also carries over and pscat does not.)
+fn view_of(from: &Object, view: crate::object::PsString) -> Object {
+    Object::lit(Value::String(view)).with_readonly(from.readonly)
+}
+
+/// `seek` and `s` popped, the string checked first (`search`). The string
+/// comes back with the object it was taken from, for [`view_of`].
 fn pop_search_operands(
     it: &mut Interp,
-) -> Result<(crate::object::PsString, crate::object::PsString), PsError> {
+) -> Result<(crate::object::PsString, Object, crate::object::PsString), PsError> {
     let seek = it.pop()?;
-    let s = it.pop()?;
-    let s = readable_string(&s)?;
-    Ok((readable_string(&seek)?, s))
+    let s_obj = it.pop()?;
+    let s = readable_string(&s_obj)?;
+    Ok((readable_string(&seek)?, s_obj, s))
 }
 
 /// The first index at which `needle` occurs in `hay`; 0 for an empty
@@ -71,22 +82,23 @@ fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// str seek search -> post match pre true | str false. The three results
 /// are views into str, per the PLRM.
 fn search(it: &mut Interp) -> Result<(), PsError> {
-    let (seek, s) = pop_search_operands(it)?;
+    let (seek, s_obj, s) = pop_search_operands(it)?;
+    // The scan reads the string in place: no copy, but work, a step per KiB
+    // (#1499), counted after every refusal.
+    it.charge_scan(s.len().saturating_add(seek.len()))?;
     // Borrowed, not copied: the two may be views of one string, which two
     // shared borrows allow. Both end before the result views are made.
     let found = find_bytes(&s.borrow_bytes(), &seek.borrow_bytes());
     match found {
         Some(i) => {
             let n = seek.len();
-            it.push(Object::lit(Value::String(
-                s.interval(i + n, s.len() - i - n)?,
-            )));
-            it.push(Object::lit(Value::String(s.interval(i, n)?)));
-            it.push(Object::lit(Value::String(s.interval(0, i)?)));
+            it.push(view_of(&s_obj, s.interval(i + n, s.len() - i - n)?));
+            it.push(view_of(&s_obj, s.interval(i, n)?));
+            it.push(view_of(&s_obj, s.interval(0, i)?));
             it.push(Object::bool(true));
         }
         None => {
-            it.push(Object::lit(Value::String(s)));
+            it.push(view_of(&s_obj, s));
             it.push(Object::bool(false));
         }
     }
@@ -101,13 +113,14 @@ fn anchorsearch(it: &mut Interp) -> Result<(), PsError> {
     let seek = readable_string(&seek_obj)?;
     let s = readable_string(&s_obj)?;
     let n = seek.len();
+    it.charge_scan(n.min(s.len()))?;
     let matches = n <= s.len() && s.borrow_bytes()[..n] == *seek.borrow_bytes();
     if matches {
-        it.push(Object::lit(Value::String(s.interval(n, s.len() - n)?)));
-        it.push(Object::lit(Value::String(s.interval(0, n)?)));
+        it.push(view_of(&s_obj, s.interval(n, s.len() - n)?));
+        it.push(view_of(&s_obj, s.interval(0, n)?));
         it.push(Object::bool(true));
     } else {
-        it.push(Object::lit(Value::String(s)));
+        it.push(view_of(&s_obj, s));
         it.push(Object::bool(false));
     }
     Ok(())
@@ -118,8 +131,10 @@ fn anchorsearch(it: &mut Interp) -> Result<(), PsError> {
 fn token(it: &mut Interp) -> Result<(), PsError> {
     let src = it.pop()?;
     let s = match &src.value {
-        Value::String(_) if src.noaccess => return Err(PsError::InvalidAccess),
-        Value::String(s) => s.clone(),
+        Value::String(s) => {
+            src.check_readable()?;
+            s.clone()
+        }
         Value::File(f) => {
             match it.scan_token_from_file(f.clone())? {
                 Some(obj) => {
@@ -132,12 +147,14 @@ fn token(it: &mut Interp) -> Result<(), PsError> {
         }
         _ => return Err(PsError::Typecheck),
     };
+    // The scanner owns the bytes it reads, so the whole string is copied for
+    // each token (it may be 16 MiB): asked of the memory cap first and counted
+    // as work, a step per KiB (#1499).
+    it.charge_copy(s.len())?;
     match it.scan_token_from(s.to_vec())? {
         Some((obj, consumed)) => {
             let consumed = consumed.min(s.len());
-            it.push(Object::lit(Value::String(
-                s.interval(consumed, s.len() - consumed)?,
-            )));
+            it.push(view_of(&src, s.interval(consumed, s.len() - consumed)?));
             it.push(obj);
             it.push(Object::bool(true));
         }
@@ -188,6 +205,8 @@ fn get(it: &mut Interp) -> Result<(), PsError> {
     }
     let key = it.pop()?;
     let obj = it.pop()?;
+    // A `noaccess` string is refused before the index is looked at (#1499).
+    obj.check_readable()?;
     match &obj.value {
         Value::Array(a) => {
             let el = a.get(index_of(&key)?).ok_or(PsError::Rangecheck)?;
@@ -257,6 +276,8 @@ fn put(it: &mut Interp) -> Result<(), PsError> {
         // Strings take no journal barrier: restore exempts string
         // contents, per PLRM §3.7.3.2 (pinned against gs — docs/dev/VM.md).
         Value::String(s) => {
+            // Before the value and the index are looked at (#1499).
+            obj.check_writable()?;
             let b = match value.value {
                 Value::Integer(i) if (0..=255).contains(&i) => i as u8,
                 Value::Integer(_) => return Err(PsError::Rangecheck),
@@ -276,6 +297,11 @@ fn put(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn getinterval(it: &mut Interp) -> Result<(), PsError> {
+    // A `noaccess` string is refused before the offset and length are looked
+    // at, and with every operand still on the stack (#1499).
+    if let [.., obj, _, _] = it.operand_stack() {
+        obj.check_readable()?;
+    }
     let len = it.pop_int()?;
     let off = it.pop_int()?;
     if len < 0 || off < 0 {
@@ -298,6 +324,15 @@ fn getinterval(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn putinterval(it: &mut Interp) -> Result<(), PsError> {
+    // A string that cannot be written, or a source string that cannot be
+    // read, is refused before the offset and the source are looked at, with
+    // every operand still on the stack (#1499).
+    if let [.., dst, _, src] = it.operand_stack()
+        && matches!(dst.value, Value::String(_))
+    {
+        dst.check_writable()?;
+        src.check_readable()?;
+    }
     let src = it.pop()?;
     let off = it.pop_int()?;
     if off < 0 {
@@ -322,6 +357,10 @@ fn putinterval(it: &mut Interp) -> Result<(), PsError> {
             Ok(())
         }
         (Value::String(d), Value::String(s)) => {
+            if off > d.len() || s.len() > d.len() - off {
+                return Err(PsError::Rangecheck);
+            }
+            it.charge_copy(s.len())?;
             let bytes = s.to_vec();
             d.write_at(off, &bytes)
         }
@@ -365,11 +404,15 @@ pub(crate) fn copy(it: &mut Interp) -> Result<(), PsError> {
             let Value::String(src) = &src_obj.value else {
                 return Err(PsError::Typecheck);
             };
-            // A `noaccess` string is neither read nor written, as in gs, and
-            // the check comes before the length one (#1321).
-            if top.noaccess || src_obj.noaccess {
-                return Err(PsError::InvalidAccess);
+            // A `noaccess` string is neither read nor written, a `readonly`
+            // one is not written, as in gs, and the check comes before the
+            // length one (#1321, #1499).
+            top.check_writable()?;
+            src_obj.check_readable()?;
+            if src.len() > dst.len() {
+                return Err(PsError::Rangecheck);
             }
+            it.charge_copy(src.len())?;
             let bytes = src.to_vec();
             dst.write_at(0, &bytes)?;
             it.push(Object {
