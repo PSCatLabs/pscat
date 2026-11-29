@@ -118,6 +118,7 @@ fn anchorsearch(it: &mut Interp) -> Result<(), PsError> {
     let n = seek.len();
     it.charge_scan(n.min(s.len()))?;
     let matches = n <= s.len() && s.borrow_bytes()[..n] == *seek.borrow_bytes();
+    it.look_before_publish(n.min(s.len()) / 1024)?;
     if matches {
         it.push(view_of(&s_obj, s.interval(n, s.len() - n)?));
         it.push(view_of(&s_obj, s.interval(0, n)?));
@@ -373,6 +374,9 @@ fn putinterval(it: &mut Interp) -> Result<(), PsError> {
             }
             it.charge_copy(s.len())?;
             let bytes = s.to_vec();
+            // The copy may have passed the clock: looked at before it is
+            // written, so a stop leaves the operands (#1524).
+            it.look_before_publish(bytes.len() / 1024)?;
             d.write_at(off, &bytes)
         }
         _ => Err(PsError::Typecheck),
@@ -445,6 +449,9 @@ pub(crate) fn copy(it: &mut Interp) -> Result<(), PsError> {
             }
             it.charge_copy(src.len())?;
             let bytes = src.to_vec();
+            // The copy may have passed the clock: looked at before it is
+            // written, so a stop leaves the operands (#1524).
+            it.look_before_publish(bytes.len() / 1024)?;
             dst.write_at(0, &bytes)?;
             it.push(Object {
                 value: Value::String(dst.interval(0, bytes.len())?),
