@@ -21,7 +21,14 @@ of every glyph exactly 5 wide (pkpixel takes a glyph's width from its first
 row and pads to `/Cell` - 1, so a narrower row would shift its letters), one-dot
 strokes, a one-dot period (psanim's columns `0 0 64 0 0` against Draft's
 `0 0 96 96 0 0 0`), a slashed zero, an `l` with a foot and a `1` with a flag so
-`I l 1 |` stay apart. In pscat's own rendering its dots are 0.95 of the pitch
+`I l 1 |` stay apart. The first draw was made after reading psanim's own
+9-pin table (to learn how pkpixel reads a face), and 53 of its glyphs came out
+dot for dot the same as psanim's; every one with another legible 5x7 form was
+then redrawn (an open-topped 4, a flat-topped 5, straight-tailed 6 and 9, a
+serifed B, a single-storey a, a pointed A, a V with a one-dot point, ...). 27
+drawn glyphs still match, all ones the grid leaves little choice about (E F H
+L O T U X Z, o x z, 0 8, + - / < = > ^ and a few more); the file's provenance
+paragraph says so. In pscat's own rendering its dots are 0.95 of the pitch
 (Draft 1.05): apart, but not so small that the text goes pale at a small size
 (0.85 was visibly lighter than Draft at 9 to 11 pt). It is an original design
 drawn for this issue, like Draft; at 5x7 some letters have one legible form.

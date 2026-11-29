@@ -122,7 +122,7 @@ fn true_size_square_marks_match_the_bitmaps_pixel_for_pixel() {
     // (file, face, scalefont for one unit per pixel, baseline y, a square
     // variant's extra dials, the glyphs to probe)
     let cases = [
-        ("lib/fonts/phosphor.ps", "Phosphor", 16, 4, "", "AgQ@0~_"),
+        ("lib/fonts/phosphor.ps", "Phosphor", 16, 4, "", "AgQ@0~_%"),
         (
             "lib/fonts/pinpoint.ps",
             "Pinpoint-Draft",

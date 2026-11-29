@@ -198,7 +198,8 @@ With the pack installed the real face is used and nothing changes. The Type
 /Circuitry, /Stitchwork, /Confetti), and the retro bitmap faces in the caller's
 colour: /Phosphor and /Phosphor-Scan (terminal, `phosphor.ps`), /Pinpoint-Draft,
 /Pinpoint-NLQ and the sparser /Pinpoint-Sparse (dot matrix, `pinpoint.ps`), /Diode7 and /Diode5 (LED,
-`diode7.ps`, `diode5.ps`); `pscat fonts list` names each with its `run` line.
+`diode7.ps`, `diode5.ps`); `pscat fonts list` names each but /Pinpoint-Sparse
+with its `run` line.
 
 **Your own font files** (`.ttf`, `.otf`, `.ttc`) need no pack: put one in a
 subdirectory of `fonts/catalog/` in the current directory, `$PSCAT_HOME`, the
