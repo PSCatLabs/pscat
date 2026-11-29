@@ -3896,6 +3896,7 @@ fn a_limit_inside_a_paintproc_leaves_the_marking_operands() {
             it.set_limits(limit).expect("limits");
             let r = it.run_source(format!("{setup}{mark}").as_bytes());
             assert_eq!(r, Err(want.clone()), "{what}: {mark}");
+            assert!(it.steps_used() > 0, "{what}: steps are counted");
             assert_eq!(
                 operands(&it).join(" "),
                 left,
@@ -3903,6 +3904,72 @@ fn a_limit_inside_a_paintproc_leaves_the_marking_operands() {
             );
         }
     }
+}
+
+/// More than eight operands under the marking operator come back too (#1505,
+/// Codex round 1): the `PaintProc` that clears the stack and leaves its own
+/// values took operands below the top eight, which a copy of eight could not
+/// put back. The copy is the top 256, like `execform`'s, charged and asked of
+/// the heap before it is made.
+#[test]
+fn a_limit_inside_a_paintproc_leaves_every_operand_it_found() {
+    let spin = paintproc_pattern("spin", "clear 99 {} loop");
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.set_limits(pscat::Limits::none().with_max_steps(2_000))
+        .expect("limits");
+    let r = it.run_source(
+        format!("{spin}spin setpattern 101 102 103 104 105 106 107 108 109 1 2 3 4 rectfill")
+            .as_bytes(),
+    );
+    assert_eq!(r, Err(pscat::PsError::StepsExceeded));
+    assert!(it.steps_used() > 0, "steps are counted under a limit");
+    assert_eq!(
+        operands(&it).join(" "),
+        "101 102 103 104 105 106 107 108 109 1 2 3 4"
+    );
+    // 300 deep: the top 256 come back, the rest the `PaintProc` took are gone.
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.set_limits(pscat::Limits::none().with_max_steps(20_000))
+        .expect("limits");
+    let r = it
+        .run_source(format!("{spin}spin setpattern 1 1 300 {{ }} for 1 2 3 4 rectfill").as_bytes());
+    assert_eq!(r, Err(pscat::PsError::StepsExceeded));
+    let left = operands(&it);
+    assert_eq!(left.len(), 256, "the top 256");
+    assert_eq!(left[252..].join(" "), "1 2 3 4");
+    assert_eq!(left[0], "48", "300 + 4 operands, the top 256 from 48");
+}
+
+/// The copy of the operands is work: a step per 64 of them, charged when the
+/// `PaintProc` starts and before anything changes. The same mark costs more
+/// steps the deeper the stack under it when its pattern runs, and no more when
+/// the pattern has run before.
+#[test]
+fn starting_a_paintproc_charges_the_operand_copy() {
+    let body = paintproc_pattern("t", "0 0 1 1 rectfill");
+    let steps = |junk: usize, warm: bool| {
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.run_source(format!("{body}t setpattern").as_bytes())
+            .expect("setup");
+        if warm {
+            // The pattern runs once here, so the marks below only find it made.
+            it.run_source(b"0 0 1 1 rectfill").expect("warm");
+        }
+        it.set_limits(pscat::Limits::none().with_max_steps(1 << 30))
+            .expect("limits");
+        let pad = format!("1 1 {junk} {{ pop 0 }} for ");
+        it.run_source(format!("{pad}0 0 1 1 rectfill").as_bytes())
+            .expect("the mark runs");
+        it.steps_used()
+    };
+    assert!(steps(8, false) > 0, "steps are counted under a limit");
+    let first = |n| steps(n, false) - steps(n, true);
+    assert!(
+        first(250) >= first(8) + 3,
+        "250 operands cost {} steps to copy beside {} for 8",
+        first(250),
+        first(8)
+    );
 }
 
 /// Only a limit puts them back: an error in the `PaintProc` leaves the stack
