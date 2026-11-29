@@ -233,7 +233,33 @@ fn bind(it: &mut Interp) -> Result<(), PsError> {
             // writable as it was: only the nested procedures `bind`
             // walks into are made read-only (#1189).
             if !obj.is_readonly() || obj.packed {
-                bind_proc(it, body, 0, &mut BindWalk::default())?;
+                // Under limits, a first walk that changes nothing measures
+                // the work (and, inside a `save`, the journal's copies), and
+                // all of it is charged before the walk that binds: a limit
+                // stops `bind` before it has changed anything, never with
+                // the procedure half bound (#1524). The first walk looks at
+                // the clock as it goes, so a huge procedure is still stopped
+                // in time.
+                if it.limits_set() {
+                    let mut dry = BindWalk {
+                        dry: true,
+                        ..BindWalk::default()
+                    };
+                    bind_proc(it, body, 0, &mut dry)?;
+                    it.check_alloc(
+                        dry.journal_slots
+                            .saturating_mul(std::mem::size_of::<Object>()),
+                    )?;
+                    it.poll_limits(
+                        ((dry.total + dry.walked) / 1024).saturating_add(dry.journal_slots / 64)
+                            as u64,
+                    )?;
+                }
+                let mut walk = BindWalk {
+                    charged: it.limits_set(),
+                    ..BindWalk::default()
+                };
+                bind_proc(it, body, 0, &mut walk)?;
             }
             it.push(obj);
             Ok(())
@@ -265,6 +291,16 @@ struct BindWalk {
     /// Work (elements, and dictionaries searched for names) since the last
     /// look at the limits.
     walked: usize,
+    /// The measuring walk: nothing is looked up, journalled or changed.
+    dry: bool,
+    /// The measuring walk's total work, and the journal slots the binding
+    /// walk will copy (each backing store once).
+    total: usize,
+    journal_slots: usize,
+    journalled: std::collections::HashSet<usize>,
+    /// The binding walk after a measuring walk charged it all: it does not
+    /// look at the limits again.
+    charged: bool,
 }
 
 /// Replace executable names that currently resolve to operators with the
@@ -292,7 +328,15 @@ fn bind_proc(
     }
     // bind mutates VM contents like any put — journaled so restore
     // un-binds, matching Adobe's VM semantics.
-    it.journal_array(body);
+    if walk.dry {
+        if walk.journalled.insert(body.identity().0) {
+            walk.journal_slots = walk
+                .journal_slots
+                .saturating_add(it.array_snapshot_slots(body));
+        }
+    } else {
+        it.journal_array(body);
+    }
     let mut nested: Vec<PsArray> = Vec::new();
     // Distinct views can still overlap (every suffix of one array), and each
     // name is looked up through the whole dictionary stack, so the walk is
@@ -314,6 +358,12 @@ fn bind_proc(
         }
         walk.walked += 1;
         match (&el.value, el.executable) {
+            (Value::Name(_), true) if walk.dry => walk.walked += lookup,
+            (Value::Array(inner), true) if walk.dry => {
+                if !el.readonly || el.packed {
+                    nested.push(inner.clone());
+                }
+            }
             (Value::Name(n), true) => {
                 walk.walked += lookup;
                 // By interned id, as name execution looks it up: through
@@ -344,11 +394,21 @@ fn bind_proc(
             }
             _ => {}
         }
-        if walk.walked >= BIND_POLL {
-            if let Err(e) = it.poll_limits((walk.walked / 1024) as u64) {
+        if walk.walked >= BIND_POLL && !walk.charged {
+            // The measuring walk charges nothing as it goes (its total is
+            // charged once, before the binding walk) but looks at the clock.
+            let steps = if walk.dry {
+                walk.total += walk.walked;
+                walk.walked = 0;
+                0
+            } else {
+                let steps = (walk.walked / 1024) as u64;
+                walk.walked %= 1024;
+                steps
+            };
+            if let Err(e) = it.poll_limits(steps) {
                 stopped = Some(e);
             }
-            walk.walked %= 1024;
         }
     });
     if let Some(e) = stopped {
