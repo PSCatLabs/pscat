@@ -1933,6 +1933,17 @@ pub struct GraphicsState {
     /// `tests/strokepath.rs` already assumes for gs with it off.
     /// `initgraphics` leaves it alone, as in gs.
     pub stroke_adjust: bool,
+    /// `setoverprint` flag (#1270). Stored and read back only: pscat paints
+    /// no separations, so nothing overprints. Part of the state `gsave`,
+    /// `grestore` and gstates carry; `initgraphics` leaves it alone, as gs
+    /// does (only `grestore` or `grestoreall` back to the initial state
+    /// clears it).
+    pub overprint: bool,
+    /// `setsmoothness` value (#1270), 0.0..=1.0 (the operand is clamped),
+    /// initially 0.02 as in gs 10.07.1. Stored and read back only: the
+    /// rasteriser does not shade by it. `initgraphics` (so `showpage` and
+    /// `setpagedevice` too) resets it.
+    pub smoothness: f32,
     /// Fill/stroke alpha, 0.0..1.0 — `setalpha`/`currentalpha`, the
     /// public contract issue #47 landed on top of issue #46's
     /// watercolor spike (`docs/dev/design/WATERCOLOR.md`). A pscat extension, not
@@ -5975,6 +5986,7 @@ impl Gfx {
         let font = self.state.font.take();
         let clip_stack = std::mem::take(&mut self.state.clip_stack);
         let stroke_adjust = self.state.stroke_adjust;
+        let overprint = self.state.overprint;
         // The device is not part of what initgraphics resets (#739): under
         // `nulldevice` the default matrix is identity and stays so.
         let null_device = self.state.null_device;
@@ -5982,6 +5994,7 @@ impl Gfx {
             font,
             clip_stack,
             stroke_adjust,
+            overprint,
             null_device,
             ..Self::initial_state(self.base_ctm(), self.device.clone())
         };
@@ -6008,6 +6021,8 @@ impl Gfx {
             cmyk: None,
             spot: 0.0,
             stroke_adjust: true,
+            overprint: false,
+            smoothness: 0.02,
             alpha: 1.0,
             blend: BlendMode::Normal,
             colorspace: ColorSpace::Gray,
@@ -7268,15 +7283,20 @@ impl Gfx {
         let stride = w as usize * 4;
         // The list of rows is asked of the cap before it is made (#1421).
         let rows = y1.saturating_sub(y0);
-        if let Err(e) = probe.check_alloc(rows.saturating_mul(std::mem::size_of::<usize>())) {
+        if let Err(e) =
+            probe.check_alloc(rows.saturating_mul(std::mem::size_of::<(usize, usize, usize)>()))
+        {
             return (0, Err(e));
         }
-        // A row the group painted: some pixel not transparent, at 8 bits or
-        // (faint marks) in its shadow. The scan reads every pixel of a blank
-        // layer, so it looks at the limits as the composite below does
-        // (#1421), with the pixels read so far as the work: a run stopped on
-        // a limit drops its blank layers at once.
-        let mut painted: Vec<usize> = Vec::with_capacity(rows);
+        // A row the group painted, with the span of it that is painted: the
+        // first to the last pixel not transparent, at 8 bits or (faint marks)
+        // in its shadow. Only that span is composited (#1495): a pixel
+        // outside it is transparent in both, which the composite skips
+        // without writing. The scan reads every pixel of a blank layer, so it
+        // looks at the limits as the composite below does (#1421), with the
+        // pixels read so far as the work: a run stopped on a limit drops its
+        // blank layers at once.
+        let mut painted: Vec<(usize, usize, usize)> = Vec::with_capacity(rows);
         for (i, y) in (y0..y1).enumerate() {
             let read = (i * w as usize) as u64;
             if i % GROUP_POLL_ROWS == 0
@@ -7284,14 +7304,29 @@ impl Gfx {
             {
                 return (read, Err(e));
             }
-            let row = &layer.data()[y * stride..(y + 1) * stride];
-            if row.as_chunks::<4>().0.iter().any(|p| p[3] != 0)
-                || layer_deep
-                    .row(layer, y)
-                    .is_some_and(|r| r.as_chunks::<4>().0.iter().any(|p| p[3] != 0))
-            {
-                painted.push(y);
-            }
+            let row = layer.data()[y * stride..(y + 1) * stride]
+                .as_chunks::<4>()
+                .0;
+            let row16 = layer_deep.row(layer, y).map(|r| r.as_chunks::<4>().0);
+            let first = [
+                row.iter().position(|p| p[3] != 0),
+                row16.and_then(|r| r.iter().position(|p| p[3] != 0)),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let Some(x0) = first else {
+                continue;
+            };
+            let last = [
+                row.iter().rposition(|p| p[3] != 0),
+                row16.and_then(|r| r.iter().rposition(|p| p[3] != 0)),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            // A row with a first painted pixel has a last one.
+            painted.push((y, x0, last.unwrap_or(x0) + 1));
         }
         let mut work = (rows * w as usize) as u64;
         let max_memory = self.mem_budget.map(|(_, max)| max);
@@ -7302,11 +7337,11 @@ impl Gfx {
                     w,
                     h,
                     false,
-                    painted.iter().map(|&y| (y as u32, y as u32 + 1)),
+                    painted.iter().map(|&(y, _, _)| (y as u32, y as u32 + 1)),
                 ))
                 .is_ok();
         let multiply = comp.blend == BlendMode::Multiply;
-        for (i, &y) in painted.iter().enumerate() {
+        for (i, &(y, x0, x1)) in painted.iter().enumerate() {
             if i % GROUP_POLL_ROWS == 0
                 && let Err(e) = probe.check(work / 1024)
             {
@@ -7321,15 +7356,18 @@ impl Gfx {
                     layer_deep.row(layer, y),
                     g,
                     multiply,
+                    (x0, x1),
                 );
             } else {
                 composite_row8(
-                    &mut self.pixmap.data_mut()[y * stride..(y + 1) * stride],
-                    src,
+                    &mut self.pixmap.data_mut()[y * stride + x0 * 4..y * stride + x1 * 4],
+                    &src[x0 * 4..x1 * 4],
                     g,
                     comp.blend,
                 );
             }
+            // Charged a whole row, as before the span (#1495), so a run
+            // under `--max-steps` stops where it did.
             work = work.saturating_add(w as u64);
         }
         (work, Ok(()))
