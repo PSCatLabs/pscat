@@ -95,13 +95,19 @@ fn capped(cap: usize) -> Limits {
     Limits::none().with_max_memory(cap)
 }
 
-/// A tile of `cell` pt (a PaintProc of `body`), step `step`, used by a mark.
-fn tile(paint_type: u32, cell: u32, step: u32, body: &str, mark: &str) -> String {
+/// The definition of a tile of `cell` pt (a PaintProc of `body`), step
+/// `step`, as `/tile`.
+fn tile_def(paint_type: u32, cell: u32, step: u32, body: &str) -> String {
     format!(
         "<< /PatternType 1 /PaintType {paint_type} /TilingType 1 /BBox [0 0 {cell} {cell}] \
          /XStep {step} /YStep {step} /PaintProc {{ pop {body} }} >> matrix makepattern \
-         /tile exch def {mark}"
+         /tile exch def "
     )
+}
+
+/// [`tile_def`] and a mark that uses it.
+fn tile(paint_type: u32, cell: u32, step: u32, body: &str, mark: &str) -> String {
+    format!("{}{mark}", tile_def(paint_type, cell, step, body))
 }
 
 /// What went wrong so far. The checks below are soft, so one run shows
@@ -128,13 +134,13 @@ macro_rules! check_eq {
     };
 }
 
-/// Every refusal below must be a clean one: the page, the SVG, the PDF as
-/// they were, and the operands as the run started with them.
-fn assert_as_it_was(ran: &Ran, quiet: &Ran, what: &str) {
+/// Every refusal below must be a clean one: the page, the SVG and the PDF as
+/// they were, and the operands the refused operator found still there.
+fn assert_as_it_was(ran: &Ran, quiet: &Ran, what: &str, operands: usize) {
     check!(ran.svg == quiet.svg, "{what}: the SVG is as it was");
     check!(ran.pdf == quiet.pdf, "{what}: the PDF is as it was");
     check!(ran.px == quiet.px, "{what}: the page is as it was");
-    check_eq!(ran.depth, quiet.depth, "{what}: the operands");
+    check_eq!(ran.depth, operands, "{what}: the operands the call found");
 }
 
 #[test]
@@ -200,7 +206,7 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         "the heap grew {:.2} MiB past its start under a 12 MiB cap",
         ran.peak as f64 / MIB as f64
     );
-    assert_as_it_was(&ran, &quiet, "fill");
+    assert_as_it_was(&ran, &quiet, "fill", 0);
     check_eq!(
         run(4000, "", triangle, capped(20 * MIB)).r,
         Ok(()),
@@ -210,19 +216,20 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
     // 3. `imagemask` with a pattern makes the same mask for its stencil. The
     // SVG and PDF recorders take the stencil before the raster is painted, so
     // a refusal has to come before they do: a check made when the mask is
-    // made would leave the mark in both and out of the page.
-    let stencil = tile(
-        1,
-        4,
-        4,
-        "0 0 1 1 rectfill",
-        "tile setpattern gsave 100 100 scale 8 8 true [8 0 0 -8 0 8] \
-         {<ff00ff00ff00ff00>} imagemask grestore",
+    // made would leave the mark in both and out of the page. (The tile is
+    // made, and the mask is not, by a stroke in the setup.)
+    let setup = format!(
+        "{} tile setpattern 0 0 moveto 1 1 lineto stroke",
+        tile_def(1, 4, 4, "0 0 1 1 rectfill")
     );
-    let painted = run(4000, "", &stencil, Limits::none());
+    let stencil = "gsave 100 100 scale 8 8 true [8 0 0 -8 0 8] {<ff00ff00ff00ff00>} imagemask \
+         grestore";
+    let quiet = run(4000, &setup, "", Limits::none());
+    let painted = run(4000, &setup, stencil, Limits::none());
     check_eq!(painted.r, Ok(()), "the run");
     check!(painted.px != quiet.px, "the stencil paints");
-    let ran = run(4000, "", &stencil, capped(12 * MIB));
+    check!(painted.svg != quiet.svg, "the stencil is recorded");
+    let ran = run(4000, &setup, stencil, capped(12 * MIB));
     check_eq!(
         ran.r,
         Err(PsError::MemoryExceeded),
@@ -233,27 +240,28 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         "the heap grew {:.2} MiB past its start under a 12 MiB cap",
         ran.peak as f64 / MIB as f64
     );
-    assert_as_it_was(&ran, &quiet, "imagemask");
+    // An image's operands are taken when its frame starts, as they are for
+    // every limit that stops one (a shading layer's, a data source's).
+    assert_as_it_was(&ran, &quiet, "imagemask", 0);
 
     // 4. An uncoloured pattern paints from a recoloured copy of its period,
     // made at the first mark in each colour: a step of 3000 pt makes a
-    // 3000 x 3000 period (36 MB) and so a second 36 MB. The cap that holds
-    // the tile (36 MiB) does not hold the copy (about 69 MiB in all).
-    let uncoloured = tile(
-        2,
-        100,
-        3000,
-        "0 0 50 50 rectfill",
-        "[/Pattern /DeviceRGB] setcolorspace 0.2 0.4 0.8 tile setcolor 0 0 100 100 rectfill",
+    // 3000 x 3000 period (36 MB). The setup's stroke made the copy in grey;
+    // the mark in blue makes another, 34.3 MiB, which a smaller cap refuses.
+    let setup = format!(
+        "{} [/Pattern /DeviceRGB] setcolorspace 0.9 0.9 0.9 tile setcolor \
+         0 0 moveto 1 1 lineto stroke",
+        tile_def(2, 100, 3000, "0 0 50 50 rectfill")
     );
-    let quiet = run(1000, "", "", Limits::none());
-    let made = run(1000, "", &uncoloured, Limits::none());
+    let blue = "0.2 0.4 0.8 tile setcolor 0 0 100 100 rectfill";
+    let quiet = run(1000, &setup, "", Limits::none());
+    let made = run(1000, &setup, blue, Limits::none());
     check_eq!(made.r, Ok(()), "the run");
     check!(made.px != quiet.px, "the pattern paints");
     let (mut refused, mut fitted) = (0, 0);
-    for cap_mib in (36..=76).step_by(4) {
+    for cap_mib in (12..=44).step_by(4) {
         let cap = cap_mib * MIB;
-        let ran = run(1000, "", &uncoloured, capped(cap));
+        let ran = run(1000, &setup, blue, capped(cap));
         check!(
             ran.peak <= cap + margin,
             "cap {cap_mib} MiB: the heap grew {:.2} MiB past its start",
@@ -266,7 +274,8 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
             }
             Err(PsError::MemoryExceeded) => {
                 refused += 1;
-                assert_as_it_was(&ran, &quiet, &format!("cap {cap_mib} MiB"));
+                // The operands of `rectfill`.
+                assert_as_it_was(&ran, &quiet, &format!("cap {cap_mib} MiB"), 4);
             }
             Err(e) => check!(false, "cap {cap_mib} MiB: {e:?}"),
         }
@@ -278,18 +287,13 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
 
     // 5. The copy is work, a step per KiB of its pixels, charged to the mark
     // and held to the step limit before it is made.
-    let coloured = tile(
-        1,
-        100,
-        3000,
-        "0 0 50 50 rectfill",
-        "tile setpattern 0 0 100 100 rectfill",
+    let coloured_setup = format!(
+        "{} tile setpattern 0 0 moveto 1 1 lineto stroke",
+        tile_def(1, 100, 3000, "0 0 50 50 rectfill")
     );
     let big = Limits::none().with_max_steps(1 << 40);
-    let (plain, tinted) = (
-        run(1000, "", &coloured, big),
-        run(1000, "", &uncoloured, big),
-    );
+    let plain = run(1000, &coloured_setup, "0 0 100 100 rectfill", big);
+    let tinted = run(1000, &setup, blue, big);
     check!(plain.steps > 0, "steps are counted under a limit");
     let copy = 3000 * 3000 / 1024;
     check!(
@@ -300,8 +304,8 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
     );
     let ran = run(
         1000,
-        "",
-        &uncoloured,
+        &setup,
+        blue,
         Limits::none().with_max_steps(plain.steps + copy / 2),
     );
     check_eq!(
@@ -309,7 +313,7 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         Err(PsError::StepsExceeded),
         "a budget between refuses it"
     );
-    assert_as_it_was(&ran, &quiet, "steps");
+    assert_as_it_was(&ran, &quiet, "steps", 4);
 
     let failed = FAILED.lock().unwrap();
     assert!(
