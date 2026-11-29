@@ -27,8 +27,13 @@ Failure atomicity, found on the way (a refused operation changes nothing):
   refusal, so a refused install deleted other directories. It now runs after
   the swap succeeded;
 * `lib/` (and `$PSCAT_HOME`) was created before the overlap refusal and left
-  behind by any later failure. `missing_dirs` records what was missing and a
-  failed install `remove_dir`s it again, innermost first, never recursively;
+  behind by any later failure. `create_dirs_tracked` makes the directories one
+  level at a time and notes only those `create_dir` itself made; a failed
+  install `remove_dir`s them again, innermost first, never recursively. (A
+  first version recorded the directories a lookup had not found; with
+  `PSCAT_HOME=$pkg/missing/..` that made an existing `$pkg/lib` look absent and
+  the cleanup deleted it, Codex round 1 on #1529. A directory that appears
+  between the lookup and the create is kept, not noted.)
 * `install` could write a marker longer than `MARKER_MAX_BYTES` (a very long
   Windows path), which no command would then read back. `marker_text` refuses
   that before anything is made. It cannot be hit on Unix (`PATH_MAX`), so it is
@@ -45,3 +50,11 @@ symlink privilege).
 
 Not changed: `list` still omits a `lib/NAME` that is a link or a file (install
 and remove name it and refuse).
+
+Known limit, not fixed here: directory enumeration is not bounded before it is
+counted. `collect` checks `MAX_FILES` only after reading a whole directory
+(`read_dir(..).collect()`), so a source directory with millions of entries is
+read in full first, and the package and stage listings in `list` / `sweep_stale`
+(`collect_quiet`, `stages`) have no cap at all. It needs write access to the
+user's own directories and bounded-effort crafted input, the same class as the
+marker reads this change bounds.

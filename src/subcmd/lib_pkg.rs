@@ -467,13 +467,14 @@ fn swap_in(
 
 /// `pscat lib install`. A refused or failed install leaves the install
 /// directory as it was: it makes nothing before every refusal has been decided,
-/// and the directories it did create (a `lib/` that was not there) it takes
-/// away again, innermost first, if anything after them fails.
+/// and the directories it did create (a `lib/` that was not there; see
+/// [`create_dirs_tracked`]) it takes away again, innermost first, if anything
+/// after them fails.
 fn install(lib: &Path, dir: &Path, name: Option<&str>, builtins: &[&str]) -> Result<(), Failure> {
     let mut created = Vec::new();
     let r = install_into(lib, dir, name, builtins, &mut created);
     if r.is_err() {
-        for d in &created {
+        for d in created.iter().rev() {
             // Not recursive: a directory that gained anything is not ours to remove.
             let _ = fs::remove_dir(d);
         }
@@ -481,19 +482,42 @@ fn install(lib: &Path, dir: &Path, name: Option<&str>, builtins: &[&str]) -> Res
     r
 }
 
-/// The directories among `path` and its parents that do not exist yet,
-/// innermost first.
-fn missing_dirs(path: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let mut cur = Some(path);
-    while let Some(p) = cur {
-        if p.as_os_str().is_empty() || fs::symlink_metadata(p).is_ok() {
-            break;
-        }
-        out.push(p.to_path_buf());
-        cur = p.parent();
+/// `fs::create_dir_all`, except that it notes each directory it actually made
+/// (outermost first) in `created`. A directory that is there already, or that
+/// appears between the failed lookup and the create (another process won), is
+/// used and not noted: ownership is never inferred from an earlier lookup
+/// failure, which `..` or a link in the path can make wrong. `mk` makes one
+/// directory (`fs::create_dir`; a test passes a stand-in).
+fn create_dirs_tracked(
+    path: &Path,
+    created: &mut Vec<PathBuf>,
+    mk: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
     }
-    out
+    match mk(path) {
+        Ok(()) => {
+            created.push(path.to_path_buf());
+            Ok(())
+        }
+        Err(_) if path.is_dir() => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let Some(parent) = path.parent() else {
+                return Err(e);
+            };
+            create_dirs_tracked(parent, created, mk)?;
+            match mk(path) {
+                Ok(()) => {
+                    created.push(path.to_path_buf());
+                    Ok(())
+                }
+                Err(_) if path.is_dir() => Ok(()),
+                Err(e) => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// The marker's text for a package that came from `src`, or why there cannot
@@ -560,8 +584,8 @@ fn install_into(
         }
     }
 
-    *created = missing_dirs(lib);
-    fs::create_dir_all(lib).map_err(|e| fail(format!("cannot create {}: {e}", lib.display())))?;
+    create_dirs_tracked(lib, created, &|p| fs::create_dir(p))
+        .map_err(|e| fail(format!("cannot create {}: {e}", lib.display())))?;
     let lib =
         fs::canonicalize(lib).map_err(|e| fail(format!("cannot read {}: {e}", lib.display())))?;
     // Installing from the install directory, or from a directory that holds
@@ -1143,21 +1167,52 @@ mod tests {
     }
 
     #[test]
-    fn only_the_directories_that_are_missing_are_listed_for_undoing() {
-        let base = scratch("missing-dirs");
-        assert!(missing_dirs(&base).is_empty());
+    fn only_the_directories_this_run_made_are_noted_for_undoing() {
+        let base = scratch("create-tracked");
+        let real = |p: &Path| fs::create_dir(p);
+        let mut made = Vec::new();
+        create_dirs_tracked(&base, &mut made, &real).unwrap();
+        assert!(made.is_empty(), "an existing directory is not ours");
         let deep = base.join("a/b/lib");
-        assert_eq!(
-            missing_dirs(&deep),
-            vec![deep.clone(), base.join("a/b"), base.join("a")]
-        );
-        fs::create_dir_all(base.join("a")).unwrap();
-        assert_eq!(missing_dirs(&deep), vec![deep, base.join("a/b")]);
-        // A relative path with nothing above it stops at the empty parent.
-        assert_eq!(
-            missing_dirs(Path::new("pscat-no-such-dir-1491")),
-            vec![PathBuf::from("pscat-no-such-dir-1491")]
-        );
+        create_dirs_tracked(&deep, &mut made, &real).unwrap();
+        assert_eq!(made, vec![base.join("a"), base.join("a/b"), deep.clone()]);
+        // Reached through `..`: `lib` is there already but looks absent until
+        // `missing` is made; only `missing` is ours.
+        let pkg = base.join("pkg");
+        fs::create_dir_all(pkg.join("lib")).unwrap();
+        let mut made = Vec::new();
+        create_dirs_tracked(&pkg.join("missing/../lib"), &mut made, &real).unwrap();
+        assert_eq!(made, vec![pkg.join("missing")]);
+        // The race: the directory appears between the lookup and the create, so
+        // the create reports it exists. Another process made it: kept, not noted.
+        let raced = base.join("raced/lib");
+        let mut made = Vec::new();
+        let lose = |p: &Path| {
+            if p == raced {
+                fs::create_dir_all(p).unwrap();
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            fs::create_dir(p)
+        };
+        create_dirs_tracked(&raced, &mut made, &lose).unwrap();
+        assert!(raced.is_dir() && made.is_empty(), "{made:?}");
+        // Same race one level up: `raced2` is made by someone else, `lib` by us.
+        let raced2 = base.join("raced2");
+        let mut made = Vec::new();
+        let lose_parent = |p: &Path| {
+            if p == raced2 {
+                fs::create_dir(p).unwrap();
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+            fs::create_dir(p)
+        };
+        create_dirs_tracked(&raced2.join("lib"), &mut made, &lose_parent).unwrap();
+        assert_eq!(made, vec![raced2.join("lib")]);
+        // A file in the way is an error, and nothing is claimed for it.
+        fs::write(base.join("file"), "x").unwrap();
+        let mut made = Vec::new();
+        assert!(create_dirs_tracked(&base.join("file/lib"), &mut made, &real).is_err());
+        assert!(made.is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 
