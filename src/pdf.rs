@@ -2061,11 +2061,7 @@ Q",
                 page.pattern_cs,
                 &[],
             );
-            let resources = if parts.is_empty() {
-                String::new()
-            } else {
-                format!(" /Resources <<{parts} >>")
-            };
+            let resources = format!(" /Resources <<{parts} >>");
             out.begin_obj();
             let _ = write!(
                 out,
