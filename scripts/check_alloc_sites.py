@@ -66,7 +66,7 @@ PATTERNS = (
     ("rc_dict", re.compile(r"\bRc::new\s*\(\s*RefCell::new\s*\(\s*(?:(?:Dict|PsDict)::(?!new\s*\()|vec!|Vec\b)")),
 )
 # `vec![0; 16]` or `vec![x; N]` with a literal or CONSTANT length is a fixed size.
-FIXED_LEN_RE = re.compile(r"^\s*(?:\d[\d_]*(?:usize|u32)?|[A-Z][A-Z0-9_]*)\s*$")
+FIXED_LEN_RE = re.compile(r"^\s*(?:(?:\d[\d_]*(?:usize|u32)?|[A-Z][A-Z0-9_]*)\s*(?:[*+-]\s*)?)+$")
 # A `.to_vec()` of text that is already constant: `b"..."`, `"...".as_bytes()`, `env!(...)`.
 CONST_RECEIVER_RE = re.compile(r'(?:"|env!\s*\([^)]*\)(?:\s*\.as_bytes\s*\(\s*\))?|"\s*\.as_bytes\s*\(\s*\))\s*$')
 
@@ -120,8 +120,12 @@ def scan(path, rel):
         else:
             fn = rs.innermost_fn(fns, off)
             top = fn.sig_line if fn else 1
+            body_line = lx.line_of(fn.body_start) if fn else 0
             for k in range(line, max(top, line - WINDOW) - 1, -1):
-                if PREFLIGHT_RE.search(lines[k - 1]):
+                seen = lines[k - 1]
+                if k == body_line:  # the signature shares this line: `fn check_alloc(` is no preflight
+                    seen = seen[fn.body_start - lx._starts[k - 1] :]
+                if PREFLIGHT_RE.search(seen):
                     s.status, s.distance = "preflighted", line - k
                     break
         out.append(s)

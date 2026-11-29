@@ -40,7 +40,7 @@ CLAIM_RE = re.compile(
 # Words between the number and "cases" that make it a delta or a subset, not the file's total.
 DELTA = re.compile(r"^(?:new|more|extra|added|additional|other|failing|differing|remaining|fewer|old|of)$", re.I)
 # Words just before the number that do the same ("adds 12 cases", "plus 3 programs").
-LEAD_DELTA = re.compile(r"\b(?:add|adds|added|adding|plus|another|extra)\s+(?:\w+\s+)?$", re.I)
+LEAD_DELTA = re.compile(r"\b(?:add|adds|added|adding|plus|another|extra|first|last|only|of the|ran)\s+(?:\w+\s+)?$", re.I)
 OK_RE = re.compile(r"notes-number-ok:\s*\S")
 ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 

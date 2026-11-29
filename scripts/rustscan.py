@@ -193,18 +193,31 @@ def functions(lx):
 
 
 def _attrs_above(lx, fn_start):
-    """Attribute text on the `fn` line before the keyword and on the lines just above it."""
+    """Attribute text on the `fn` line before the keyword and on the lines just above it
+    (an attribute that wraps over several lines is taken whole)."""
     code = lx.code
     line = lx.line_of(fn_start)
     parts = [code[lx._starts[line - 1] : fn_start]]
     k = line - 1
+
+    def text(i):
+        return code[lx._starts[i - 1] : lx._starts[i]].strip()
+
     while k >= 1:
-        s = code[lx._starts[k - 1] : lx._starts[k]].strip()
+        s = text(k)
         if s == "":
             k -= 1  # a blank line, or a comment line (blanked)
         elif s.startswith("#["):
             parts.append(s)
             k -= 1
+        elif s.endswith("]"):  # the tail of a wrapped attribute: find its `#[` line
+            j = k
+            while j > 1 and k - j < 40 and not text(j).startswith("#["):
+                j -= 1
+            if not text(j).startswith("#["):
+                break
+            parts.extend(text(i) for i in range(k, j - 1, -1))
+            k = j - 1
         else:
             break
     return " ".join(reversed(parts))

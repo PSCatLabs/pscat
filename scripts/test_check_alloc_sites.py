@@ -119,10 +119,15 @@ class Detect(unittest.TestCase):
             '    let c = b"pscat".to_vec();\n'
             '    let d = "x".as_bytes().to_vec();\n'
             '    let e = env!("CARGO_PKG_VERSION").as_bytes().to_vec();\n'
+            "    let g = vec![0u8; 3 * WIDTH];\n"
             "    let f = Rc::new(RefCell::new(Dict::new()));\n"
             "}\n"
         )
         self.assertEqual(sites(tree({"src/ops/a.rs": src})), [])
+
+    def test_a_fn_named_like_a_preflight_does_not_preflight_itself(self):
+        src = "pub fn check_alloc(it: &Interp, n: usize) {\n    let s = vec![0u8; n];\n}\n"
+        self.assertEqual(run(tree({"src/ops/a.rs": src}))[0], 1)
 
     def test_cfg_test_code_and_other_directories_are_not_checked(self):
         test_mod = "#[cfg(test)]\nmod tests {\n    fn t() { let v = s.to_vec(); }\n}\n"

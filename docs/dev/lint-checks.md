@@ -93,8 +93,11 @@ git diff scripts/alloc_sites_baseline.txt          # read every added line
 fixed one: the baseline absorbs the small ones rather than an exemption list growing in the script. It
 does not see a `let v: Vec<_> = it.collect()` (no turbofish), `Vec::new()` followed by pushes,
 `.clone()` of an array, `format!`, `.resize()`, or allocation in `src/interp.rs` and the other
-directories. It checks that a preflight exists above the site, not that its size matches. Those are the
-reviewer's.
+directories. It checks that a preflight exists above the site, not that its size matches, so an unrelated
+small `check_alloc` 15 lines up passes a big allocation. One `// alloc-checked:` note covers any site
+in the next three lines. The baseline is keyed by line text: fixing one site while adding another with
+identical text in the same file nets to zero. `vec![[0u8; 4]; n]` is not seen. A `#[cfg(test)]` module in
+its own file (`mod tests;`) is scanned. Those are the reviewer's.
 
 ## 2. Test vacuity: `check_test_vacuity.py`
 
@@ -123,7 +126,9 @@ attributes. Use it for a test that asserts the zero on purpose. None is needed t
 `no_limits_changes_nothing` in `tests/limits.rs`, sets a limit later in the same function).
 
 **Failure** names the file, the line of the `fn`, the test, and the helper through which the read was
-reached. **What it does not see:** a limit set in one branch while another reads (the check is per test,
+reached. **What it does not see:** a limit written as a struct literal (`Limits { max_steps: Some(1), .. }`), a const or a macro (use
+`// vacuity-ok:`), a limit built but never installed, a helper whose name collides with a method of
+another type (names are matched bare), a limit set in one branch while another reads (the check is per test,
 not per path), a limit set after the read, a limit in a helper in a file the scan cannot follow, a memory
 peak asserted against a figure so large it cannot fail, and tests in `tests/*/` subdirectories.
 
@@ -147,6 +152,11 @@ CI does not see it until that paragraph is edited.
 that is a delta or a subset (`adds 12 cases`, `12 new cases`, `12 more programs`, `plus 3 cases`, ...); a
 data file that does not exist; a paragraph with `<!-- notes-number-ok: <why> -->`, for the case where the
 older figure is the point.
+
+**Misreads to know.** A subset or a different noun phrase can read as the file's total ("the first 4
+cases of `x_cases.txt`" is skipped, "ran 3 programs through the checker; data in `x_cases.txt`" is not):
+add `<!-- notes-number-ok: ... -->`. A note whose name needs quoting in `git diff` (a space or a
+non-ASCII letter) is skipped by `--base`, and so is an untracked note or one in a subdirectory of `notes/`.
 
 **Not covered.** `DEVIATIONS` row counts (a `const` array in `tests/*.rs`): no note states one in
 digits next to a path today ("21 differ on purpose, listed in `DEVIATIONS`" is a count in words of

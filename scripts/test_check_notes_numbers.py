@@ -64,7 +64,7 @@ class Claims(unittest.TestCase):
         self.assertEqual(run(tree("`tests/data/x_cases.txt` holds 1,235 cases.\n", data), "--all")[0], 1)
 
     def test_deltas_are_not_totals(self):
-        for phrase in ("adds 12 cases", "12 new cases", "12 more programs", "plus 12 cases", "12 added cases"):
+        for phrase in ("covers the first 4 cases", "ran 4 programs", "of the 4 cases", "adds 12 cases", "12 new cases", "12 more programs", "plus 12 cases", "12 added cases"):
             self.assertEqual(run(tree(f"The slice {phrase} to `tests/data/x_cases.txt`.\n"), "--all")[0], 0, phrase)
 
     def test_two_data_files_in_one_paragraph_are_skipped(self):

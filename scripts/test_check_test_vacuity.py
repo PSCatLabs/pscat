@@ -118,6 +118,10 @@ class Steps(unittest.TestCase):
         src = '#[test]\nfn t() {\n    // it.steps_used() is 0 here\n    let s = "steps_used";\n}\n'
         self.assertEqual(run(tree({"tests/a.rs": src}))[0], 0)
 
+    def test_a_test_whose_attributes_wrap_is_still_a_test(self):
+        src = '#[test]\n#[should_panic(\n    expected = "boom"\n)]\nfn t() { assert!(it.steps_used() < 3); }\n'
+        self.assertEqual(run(tree({"tests/a.rs": src}))[0], 1)
+
     def test_ps_steps_used_is_a_different_name(self):
         src = "#[test]\nfn t() {\n    let n = ps_steps_used();\n}\n"
         self.assertEqual(run(tree({"tests/a.rs": src}))[0], 0)
