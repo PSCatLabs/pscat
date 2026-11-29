@@ -914,14 +914,9 @@ impl PatternTile {
         let px = u64::from(self.period.width()) * u64::from(self.period.height());
         probe.check_alloc(usize::try_from(px.saturating_mul(4)).unwrap_or(usize::MAX))?;
         probe.check(px / 1024)?;
+        // Made and looked at to the last row before it is kept.
         let pm = recolor_polled(&self.period, key, probe)?;
         *self.recolored.borrow_mut() = Some((key, Rc::new(pm)));
-        // The last look, with the work done: the copy is made and kept only
-        // if the limits still hold.
-        if let Err(e) = probe.check(px / 1024) {
-            *self.recolored.borrow_mut() = None;
-            return Err(e);
-        }
         Ok(px)
     }
 
@@ -1127,6 +1122,9 @@ fn recolor_polled(
         probe.check(0)?;
         tint(rows, rgb);
     }
+    // The look after the last row, so a limit reached in it stops the copy
+    // before it is kept.
+    probe.check(0)?;
     Ok(out)
 }
 
@@ -1484,8 +1482,9 @@ mod tests {
         crate::limits::CHECKS.with(|c| c.set(0));
         let polled = recolor_polled(&pm, key, &crate::limits::LimitProbe::NONE).unwrap();
         assert!(polled.data() == recolor(&pm, key).data());
-        let rows = 200_u64.div_ceil(RECOLOR_ROWS_PER_CHECK as u64);
-        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), rows);
+        // A look before each chunk of rows, and one after the last.
+        let looks = 200_u64.div_ceil(RECOLOR_ROWS_PER_CHECK as u64) + 1;
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), looks);
         let past = crate::limits::LimitProbe {
             deadline_ns: Some(0),
             ..crate::limits::LimitProbe::NONE
