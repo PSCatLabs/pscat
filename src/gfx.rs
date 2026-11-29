@@ -3035,8 +3035,11 @@ impl Gfx {
         match self.ink() {
             Some(crate::pattern::Ink::Pattern(tile, rgb, place)) => {
                 let canvas = (self.pixmap.width(), self.pixmap.height());
+                // An uncoloured tile's period in this colour, made under the
+                // limits before the raster reads it (#1505).
+                let work = tile.prepare_recolor(rgb, canvas, self.here_to_gs(), probe)?;
                 let src = tile.raster(rgb, place.as_ref(), canvas, self.here_to_gs());
-                Ok((Some(src), 0))
+                Ok((Some(src), work))
             }
             Some(crate::pattern::Ink::Shading(sp, place)) => {
                 let matrix = match place {
@@ -3220,6 +3223,11 @@ impl Gfx {
     /// raster source over `rect` (`pattern_source`, made before the image
     /// recorded or painted anything, under its limits). Does nothing for a
     /// solid colour. Returns whether `cover` marked any pixel.
+    ///
+    /// The mask is made here when the canvas has none, which the caller has
+    /// asked the cap for ([`coverage_room`](Self::coverage_room)) before it
+    /// recorded anything: a refusal here would leave the SVG and PDF with a
+    /// mark the page does not have.
     pub(crate) fn fill_pattern_stencil(
         &mut self,
         rect: [u32; 4],
@@ -3395,6 +3403,26 @@ impl Gfx {
         }
     }
 
+    /// The coverage mask a fill or a stencil is about to make for this canvas
+    /// (a byte a pixel, `w` x `h`), asked of the memory cap before it is made
+    /// (#1505). Nothing to ask when the mask a fill made before is still the
+    /// canvas's size (a tile's cell has its own, made when the capture began),
+    /// and a mask of another size is dropped first, as the fill drops it.
+    /// Callers ask before they change anything, so a refusal leaves the page,
+    /// the recorders and the path as they were.
+    pub(crate) fn coverage_room(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(), PsError> {
+        let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        match &self.coverage {
+            Some(m) if m.width() == w && m.height() == h => return Ok(()),
+            Some(_) => self.coverage = None,
+            None => {}
+        }
+        probe.check_alloc((w as usize).saturating_mul(h as usize))
+    }
+
     /// Paint `path` (device space) with the current paint and clip,
     /// coverage computed analytically by [`crate::coverage`] rather than
     /// by tiny-skia's 4x4 supersampler, so a shape thinner than a pixel
@@ -3415,6 +3443,11 @@ impl Gfx {
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        // The mask is a byte a pixel and made at the first fill on a canvas
+        // (a cell's is made with it): asked of the cap before it is, and
+        // before anything else is done, so a refusal leaves the page, the
+        // recorders and the path as they were (#1505).
+        self.coverage_room(probe)?;
         let mut cov = match self.coverage.take() {
             Some(m) if m.width() == w && m.height() == h => m,
             _ => match tiny_skia::Mask::new(w, h) {
@@ -3465,6 +3498,15 @@ impl Gfx {
             }
         };
         let work = work.saturating_add(layer_work);
+        // The mark's work all together, before anything is painted: the
+        // layer's or the recoloured period's work comes on top of the
+        // rasteriser's, which was held to the step limit alone (#1505).
+        if layer_work > 0
+            && let Err(e) = probe.check(work / 1024)
+        {
+            self.coverage = Some(cov);
+            return Err(e);
+        }
         let deep = !runs.is_empty()
             && pattern.is_none()
             && self.captures.is_empty()
@@ -4349,6 +4391,11 @@ impl Gfx {
                 probe,
             )?;
             work = work.saturating_add(layer_work).saturating_add(lay_work);
+            // All of the mark's work together, before anything is painted
+            // (#1505), as `fill` does.
+            if layer_work > 0 {
+                probe.check(work / 1024)?;
+            }
             self.prepare_paint();
             let paint = self.paint_from(&src);
             let mask = self.clip_mask();
@@ -6607,6 +6654,13 @@ impl Gfx {
             to_gs,
             origin,
         });
+        // The coverage mask the first fill in the cell makes, made now
+        // (#1505): `cell_bytes` held its room against the cap above, and made
+        // here it is in the heap every check inside the `PaintProc` reads, so
+        // the `PaintProc` cannot take the room before the fill needs it. A
+        // zeroed mask, as the fill would have made; it costs no work, the
+        // allocator hands out zeroed pages.
+        self.coverage = tiny_skia::Mask::new(cw, ch);
         // The state `makepattern` had, not this use's (gs). The device and
         // the `clipsave` stack belong to the page being painted: a state
         // of another device would resize the canvas under the capture at
@@ -6774,6 +6828,24 @@ impl Gfx {
         }
         let (mut cap, content, svg) = self.leave_capture();
         let svg = svg.map(|rec| rec.into_tile());
+        // The period and the cell come before the PDF capture ends: a refusal
+        // of either must find the capture still open, to abort it as an error
+        // in the `PaintProc` does, not half ended (#1505). (A tile's sides are
+        // 1 to 16384 and its area at most 2^26, so neither can fail for a
+        // geometry `geometry` accepted; this keeps it that way if it could.)
+        let made = crate::pattern::fold(&content, &cap.geom).and_then(|period| {
+            let cell = match &cap.geom.lattice {
+                Some(lat) => Some(crate::pattern::orient_cell(&content, lat)?),
+                None => None,
+            };
+            Some((period, cell))
+        });
+        let Some((period, cell)) = made else {
+            if let (Some(saved), Some(rec)) = (cap.pdf.take(), &mut self.pdf) {
+                rec.abort_capture(saved);
+            }
+            return Err(PsError::Limitcheck);
+        };
         // PDF's pattern matrix maps to the default space of the stream that
         // paints with it, here the one `makepattern` ran in.
         let to_default = cap.origin.to_default;
@@ -6786,13 +6858,6 @@ impl Gfx {
                 cap.geom.capture.invert().unwrap_or_default(),
             )),
             _ => None,
-        };
-        let period = crate::pattern::fold(&content, &cap.geom).ok_or(PsError::Limitcheck)?;
-        let cell = match &cap.geom.lattice {
-            Some(lat) => {
-                Some(crate::pattern::orient_cell(&content, lat).ok_or(PsError::Limitcheck)?)
-            }
-            None => None,
         };
         Ok(std::rc::Rc::new(crate::pattern::PatternTile::new(
             cap.id,

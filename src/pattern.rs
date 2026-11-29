@@ -888,6 +888,43 @@ impl PatternTile {
         }
     }
 
+    /// Make the recoloured copy of an uncoloured tile's period that
+    /// [`raster`](Self::raster) paints from, when a mark in `rgb` needs one it
+    /// does not have (#1505): the first mark, and each change of colour. The
+    /// copy is the period's pixels, asked of the memory cap and held against
+    /// the step limit before it is made, then made in rows with the limits
+    /// looked at between them, and a limit leaves the cache as it was. Returns
+    /// its work, in pixels, for the operator to charge; 0 when there is
+    /// nothing to make (a coloured tile, a layout `lay` made, a copy in this
+    /// colour already).
+    pub(crate) fn prepare_recolor(
+        &self,
+        rgb: (f32, f32, f32),
+        canvas: (u32, u32),
+        here_to_gs: Transform,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<u64, PsError> {
+        if !self.uncolored || self.laid_over(rgb, canvas, here_to_gs).is_some() {
+            return Ok(0);
+        }
+        let key = [to_u8(rgb.0), to_u8(rgb.1), to_u8(rgb.2)];
+        if matches!(&*self.recolored.borrow(), Some((k, _)) if *k == key) {
+            return Ok(0);
+        }
+        let px = u64::from(self.period.width()) * u64::from(self.period.height());
+        probe.check_alloc(usize::try_from(px.saturating_mul(4)).unwrap_or(usize::MAX))?;
+        probe.check(px / 1024)?;
+        let pm = recolor_polled(&self.period, key, probe)?;
+        *self.recolored.borrow_mut() = Some((key, Rc::new(pm)));
+        // The last look, with the work done: the copy is made and kept only
+        // if the limits still hold.
+        if let Err(e) = probe.check(px / 1024) {
+            *self.recolored.borrow_mut() = None;
+            return Err(e);
+        }
+        Ok(px)
+    }
+
     /// The raster shader's source: the period (recoloured to `rgb` for an
     /// uncoloured pattern), its transform, and the sampling. A fractional
     /// TilingType 2 tile paints from its cells laid out over the `canvas`
@@ -1038,7 +1075,7 @@ impl PatternTile {
         let laid = if !any {
             Pixmap::new(w, h)
         } else if self.uncolored {
-            let tinted = recolor(cell, [key.2[0], key.2[1], key.2[2]]);
+            let tinted = recolor_polled(cell, [key.2[0], key.2[1], key.2[2]], probe)?;
             lay_out(&tinted, &lat, w, h, probe)?
         } else {
             lay_out(cell, &lat, w, h, probe)?
@@ -1056,17 +1093,41 @@ fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// `src`'s coverage (its alpha) in one colour.
-fn recolor(src: &Pixmap, [r, g, b]: [u8; 3]) -> Pixmap {
-    let mut out = src.clone();
+/// `pixels`' coverage (their alpha) in one colour.
+fn tint(pixels: &mut [PremultipliedColorU8], [r, g, b]: [u8; 3]) {
     let mul = |c: u8, a: u8| ((u16::from(c) * u16::from(a) + 127) / 255) as u8;
-    for p in out.pixels_mut() {
+    for p in pixels {
         let a = p.alpha();
         if let Some(c) = PremultipliedColorU8::from_rgba(mul(r, a), mul(g, a), mul(b, a), a) {
             *p = c;
         }
     }
+}
+
+/// `src`'s coverage (its alpha) in one colour.
+fn recolor(src: &Pixmap, rgb: [u8; 3]) -> Pixmap {
+    let mut out = src.clone();
+    tint(out.pixels_mut(), rgb);
     out
+}
+
+/// Rows of a period recoloured between two looks at the limits.
+const RECOLOR_ROWS_PER_CHECK: usize = 64;
+
+/// [`recolor`], the limits looked at every [`RECOLOR_ROWS_PER_CHECK`] rows
+/// (#1505): a period can be 2^26 pixels. The same pixels as `recolor`.
+fn recolor_polled(
+    src: &Pixmap,
+    rgb: [u8; 3],
+    probe: &crate::limits::LimitProbe,
+) -> Result<Pixmap, PsError> {
+    let mut out = src.clone();
+    let row = out.width() as usize;
+    for rows in out.pixels_mut().chunks_mut(row * RECOLOR_ROWS_PER_CHECK) {
+        probe.check(0)?;
+        tint(rows, rgb);
+    }
+    Ok(out)
 }
 
 /// A pattern's `PaintProc` running (#1038): what [`crate::gfx::Gfx`]
@@ -1405,6 +1466,32 @@ mod tests {
         };
         assert_eq!(
             orient_cell_polled(&pm, &lat, &past).err(),
+            Some(PsError::TimeExceeded)
+        );
+    }
+
+    /// The polled recolour gives the pixels the plain one gives, looks at the
+    /// limits every [`RECOLOR_ROWS_PER_CHECK`] rows, and a limit stops it
+    /// with an error (#1505).
+    #[test]
+    fn the_polled_recolour_matches_and_looks_at_the_limits() {
+        let mut pm = Pixmap::new(37, 200).unwrap();
+        for (i, p) in pm.pixels_mut().iter_mut().enumerate() {
+            let a = (i % 251) as u8;
+            *p = PremultipliedColorU8::from_rgba(0, 0, 0, a).unwrap();
+        }
+        let key = [200, 100, 50];
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let polled = recolor_polled(&pm, key, &crate::limits::LimitProbe::NONE).unwrap();
+        assert!(polled.data() == recolor(&pm, key).data());
+        let rows = 200_u64.div_ceil(RECOLOR_ROWS_PER_CHECK as u64);
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), rows);
+        let past = crate::limits::LimitProbe {
+            deadline_ns: Some(0),
+            ..crate::limits::LimitProbe::NONE
+        };
+        assert_eq!(
+            recolor_polled(&pm, key, &past).err(),
             Some(PsError::TimeExceeded)
         );
     }

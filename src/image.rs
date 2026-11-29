@@ -1028,6 +1028,24 @@ impl ImageCtx {
             let mut lay_work = 0;
             gfx.lay_pattern(probe, &mut lay_work)?;
             let (src, work) = gfx.pattern_source(region, None, probe)?;
+            // All of the image's work so far together, before anything is
+            // recorded (#1505).
+            if work > 0 {
+                probe.check(
+                    self.layer_work
+                        .get()
+                        .saturating_add(work)
+                        .saturating_add(lay_work)
+                        / 1024,
+                )?;
+            }
+            // The stencil's coverage mask, asked of the cap before the
+            // recorders take the image: `fill_pattern_stencil` makes it after
+            // them, and a refusal there would leave a mark in the SVG and PDF
+            // the page does not have (#1505).
+            if src.is_some() {
+                gfx.coverage_room(probe)?;
+            }
             self.layer_work.set(
                 self.layer_work
                     .get()

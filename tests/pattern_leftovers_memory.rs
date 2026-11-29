@@ -314,6 +314,22 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         "a budget between refuses it"
     );
     assert_as_it_was(&ran, &quiet, "steps", 4);
+    // The copy's work and the rasteriser's are one budget: the fewest steps
+    // that finish the mark, and one fewer stops it before it paints, though
+    // each part alone fits (the copy was asked for its own steps first).
+    let (mut lo, mut hi) = (plain.steps, tinted.steps + 64);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let ok = run(1000, &setup, blue, Limits::none().with_max_steps(mid)).r == Ok(());
+        if ok {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let ran = run(1000, &setup, blue, Limits::none().with_max_steps(lo - 1));
+    check_eq!(ran.r, Err(PsError::StepsExceeded), "one step short of {lo}");
+    assert_as_it_was(&ran, &quiet, "one step short", 4);
 
     let failed = FAILED.lock().unwrap();
     assert!(

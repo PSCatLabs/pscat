@@ -1626,7 +1626,7 @@ impl Interp {
                     #[cfg(unix)]
                     self.stdout_at_end(false, false);
                     self.snapshot_error_chain(&e);
-                    self.unwind_all();
+                    self.unwind_all(e.is_uncatchable());
                     return Err(e);
                 }
             }
@@ -1671,7 +1671,7 @@ impl Interp {
             if matches!(result, Err(PsError::Interrupted)) {
                 self.unwind_interrupted();
             } else {
-                self.unwind_all();
+                self.unwind_all(result.as_ref().err().is_some_and(PsError::is_uncatchable));
             }
         }
         result
@@ -1958,7 +1958,7 @@ impl Interp {
     /// than the abort case, since execution *continues* afterward with
     /// a phantom systemdict on top of the dict stack, so a subsequent
     /// `def` lands in the wrong dictionary).
-    fn cleanup_unwound_frame(&mut self, frame: Frame) {
+    fn cleanup_unwound_frame(&mut self, frame: Frame, limit: bool) {
         match frame {
             // Type 3 glyph contexts' graphics-state snapshot and paint
             // suppression must not leak past the show that created them.
@@ -1972,8 +1972,17 @@ impl Interp {
             // A profiled call unwound by `stop`, an error, `exit` or `quit`
             // ends here.
             Frame::ProfReturn => self.prof_exit(),
-            // A PaintProc unwound: the page comes back (#1038).
-            Frame::Pattern(_) => self.gfx.abort_pattern(),
+            // A PaintProc unwound: the page comes back (#1038). A limit that
+            // stopped the program in it puts the marking operator's operands
+            // back, as one that refuses the tile at its end does (#1505); an
+            // error leaves the stack as it found it, as gs does, and so does
+            // a `stop`.
+            Frame::Pattern(run) => {
+                self.gfx.abort_pattern();
+                if limit {
+                    self.put_back_pattern_operands(run.keep, run.saved);
+                }
+            }
             // An `execform` unwound: the form's operands and graphics state
             // come back (#1271).
             Frame::Form(run) => self.abort_form(*run),
@@ -2009,15 +2018,19 @@ impl Interp {
     /// the stop is prompt.
     fn unwind_interrupted(&mut self) {
         let probe = self.gfx.expire_group_probe();
-        self.unwind_all();
+        self.unwind_all(true);
         self.gfx.set_group_probe(probe);
     }
 
     /// Abort the program: drop every frame (see `cleanup_unwound_frame`
     /// for what each kind needs).
-    fn unwind_all(&mut self) {
+    ///
+    /// `limit`: a limit or an interrupt stopped it, which no `stopped` could
+    /// catch (`PsError::is_uncatchable`), so the frames that keep operands
+    /// for an error hand them back.
+    fn unwind_all(&mut self, limit: bool) {
         while let Some(frame) = self.estack.pop() {
-            self.cleanup_unwound_frame(frame);
+            self.cleanup_unwound_frame(frame, limit);
         }
         // With the pattern captures unwound, the groups the program left
         // open end, so the canvas is the page again (#1406).
@@ -3269,7 +3282,7 @@ impl Interp {
                 }
                 Action::PopScannerAndDict => {
                     if let Some(frame) = self.estack.pop() {
-                        self.cleanup_unwound_frame(frame);
+                        self.cleanup_unwound_frame(frame, false);
                     }
                 }
                 Action::RunSequence(bytes) => {
@@ -3621,11 +3634,19 @@ impl Interp {
         let made = self.gfx.end_pattern();
         // The operands go back whether or not the tile was made (#1477): a
         // limit that refuses it leaves the marking operator's operands as
-        // they were, as one met inside the `PaintProc` does.
-        self.ostack.truncate(run.keep);
-        self.ostack.extend(run.saved);
+        // they were, as one met inside the `PaintProc` does (#1505).
+        self.put_back_pattern_operands(run.keep, run.saved);
         run.lazy.set_tile(made?);
         Ok(())
+    }
+
+    /// The operands a marking operator found when its pattern's `PaintProc`
+    /// started, put back over whatever the `PaintProc` left: the stack cut
+    /// to `keep` and `saved` on top of it, as `finish_pattern` and a limit's
+    /// unwind both do.
+    fn put_back_pattern_operands(&mut self, keep: usize, saved: Vec<Object>) {
+        self.ostack.truncate(keep);
+        self.ostack.extend(saved);
     }
 
     // --- execform (#1271) ---------------------------------------------
@@ -4063,7 +4084,7 @@ impl Interp {
             {
                 left_run_file = true;
             }
-            self.cleanup_unwound_frame(frame);
+            self.cleanup_unwound_frame(frame, false);
         }
         false
     }
@@ -4081,7 +4102,7 @@ impl Interp {
                 // a boundary: the loop around it ends (#1321).
                 Some(Frame::Scanner(lexer)) if lexer.exit_through => {
                     if let Some(frame) = self.estack.pop() {
-                        self.cleanup_unwound_frame(frame);
+                        self.cleanup_unwound_frame(frame, false);
                     }
                 }
                 None
