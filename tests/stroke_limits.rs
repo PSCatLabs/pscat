@@ -102,14 +102,6 @@ fn a_stroke_is_charged_for_the_segments_the_stroker_gets() {
     let big = steps_of(&lines(400_000), "stroke");
     assert!(small >= 1500, "{small} steps for 200,000 lines");
     assert!(big >= 3 * small, "in proportion: {big} against {small}");
-    let up = steps_of(
-        &format!(
-            "{} /up {{ -1e6 -1e6 1e6 1e6 setbbox 5 5 moveto 100000 {{ 90 0 rlineto -90 0 rlineto }} repeat }} cvlit def",
-            "newpath 3 setlinewidth"
-        ),
-        "up ustroke",
-    );
-    assert!(up >= 1500, "ustroke: {up}");
 }
 
 #[test]

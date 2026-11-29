@@ -64,7 +64,7 @@ fn refused_by_memory(setup: &str, operands: &str, op: &str, cap_mib: usize) {
     it.set_limits(Limits::none().with_max_memory(cap_mib * MIB))
         .expect("the allocator is installed");
     let (peak, r) = peak_growth(|| it.run_str(&format!("{op} 1 pop")));
-    let err = r.expect_err(op);
+    let err = r.expect_err(&format!("{op} after {setup}"));
     assert_eq!(err, PsError::MemoryExceeded, "{op}");
     let report = it.error_report(&err);
     assert!(
@@ -110,7 +110,7 @@ fn stroke_asks_the_heap_before_it_builds_what_the_stroker_will_make() {
     refused_by_memory(dash, "77 5 5 20000 4", "rectstroke", 20);
     // The same dashed line under a pen in pen space and under a sub-pixel pen.
     refused_by_memory(
-        &format!("newpath 5 5 moveto 20000 5 lineto {dash} 20 1 scale"),
+        "newpath 5 5 moveto 20000 5 lineto 3 setlinewidth [0.01 0.01] 0 setdash 20 1 scale",
         "77",
         "stroke",
         20,
