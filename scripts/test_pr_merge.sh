@@ -19,6 +19,7 @@ trap 'rm -rf "$TMP"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export PR_MERGE_WAIT=0
+mkdir -p "$TMP/ptr"; export PSCAT_TARGET_ROOT="$TMP/ptr"   # never the real drive, even if prep reaches its build step
 ROOT="$TMP/targets"; export PR_MERGE_TARGET_ROOT="$ROOT"
 FAKE="$TMP/fake"; mkdir -p "$FAKE/bin"; export FAKE_GH_DIR="$FAKE"
 export PATH="$FAKE/bin:$PATH"
@@ -176,6 +177,14 @@ git --git-dir="$TMP/origin.git" show-ref --verify -q refs/heads/feature/77-demo 
 [ ! -e "$TMP/clone/.git/work-issue-lock-77" ] || bad "lock dir still there"
 echo "$OUT" | grep -q "MERGED PR #5 as 0123456789abcdef" || bad "merge commit not printed: $OUT"
 git worktree list | grep -q "$TMP/clone " || bad "the main checkout is gone"
+
+# --- run from inside the issue worktree (the likely place): cleanup still finishes ---------------
+mkissue; ready
+OUT=$(cd "$ISSUE_WT" && SCRATCH="$TMP/scratch" bash "$M" 5 2>&1); RC=$?
+[ "$RC" -eq 0 ] && [ ! -e "$ISSUE_WT" ] && [ ! -e "$ROOT/issue-77" ] && [ ! -e "$TMP/clone/.git/work-issue-lock-77" ] \
+  || bad "a run from inside the issue worktree must finish its cleanup (rc=$RC): $OUT"
+git -C "$TMP/clone" show-ref --verify -q refs/heads/feature/77-demo && bad "from inside the worktree: local branch still there"
+git --git-dir="$TMP/origin.git" show-ref --verify -q refs/heads/feature/77-demo && bad "from inside the worktree: remote branch still there"
 
 # --- cleanup keeps a dirty worktree, its branch and its target ----------------------------------
 mkissue; ready

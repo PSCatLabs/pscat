@@ -116,7 +116,7 @@ until they say otherwise, and have tests (`scripts/test_pr_merge.sh`,
 |---|---|
 | `SCRATCH=<dir> scripts/pr_review_prep.sh <PR> [--no-build]` | Fetches the PR, makes (or reuses) the detached review worktree `<dir>/rev-<PR>` at its head, prints the head sha, base, review tier and CODEOWNERS answer, and builds the head binary in the issue worktree when that worktree sits at the head. Safe to run again after a push. |
 | `python3 scripts/codex_review_prompt.py <PR> --tier src\|lib` | Prints the standard Codex review prompt: head sha, worktree and binary paths, gs path, the limits checklist above, spot-check counts. Its wording is "correctness and robustness"; see its header for the words OpenAI's content filter refuses. |
-| `python3 scripts/post_round.py <PR> --round <R> --findings FILE` | Renders `## Codex review, round <R> (PR <URL>, reviewed head <sha>)` from a findings table and posts it on the PR and its issue. `--dry-run` prints it. |
+| `python3 scripts/post_round.py <PR> --round <R> --head <sha> --findings FILE` | Renders `## Codex review, round <R> (PR <URL>, reviewed head <sha>)` from a findings table and posts it on the PR and its issue. `--dry-run` prints it. |
 | `scripts/pr_merge.sh <PR> [--comment FILE] [--dry-run]` | Merges one PR and cleans up. It refuses any base that is not `feature/*` (never `main`), never uses `--admin`, refuses a PR with a conflict, a pending or red check, or a head that moved, and removes only the review and issue worktrees, the local and remote branch, the lock, and the exact target dirs `/Volumes/T7/pscat-target/issue-<N>` and `idbase-<N>`. |
 
 Use `--dry-run` on a closed PR to see what a run would do without touching anything. A PR that

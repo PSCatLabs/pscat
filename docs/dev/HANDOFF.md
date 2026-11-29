@@ -1003,7 +1003,7 @@ exempt from the time limit).
 
 ## Working conventions that matter (beyond AGENTS.md)
 
-- **The dispatcher's loop is five scripts and a template** (#1527, `notes/1527-dispatcher-scripts.md`,
+- **The dispatcher's loop is four scripts and a template** (#1527, `notes/1527-dispatcher-scripts.md`,
   `docs/dev/DISPATCH.md` "Dispatcher scripts"): `scripts/pr_review_prep.sh` (review worktree, tier,
   owner paths, head binary), `scripts/codex_review_prompt.py` (the Codex prompt; wording avoids the
   words OpenAI's content filter refuses, and the script exits 2 rather than print one),

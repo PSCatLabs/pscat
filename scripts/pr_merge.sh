@@ -66,6 +66,9 @@ while [ "${#TARGET_ROOT}" -gt 1 ] && [ "${TARGET_ROOT%/}" != "$TARGET_ROOT" ]; d
 TOP=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this inside the pscat repo"
 cd "$TOP"
 MAIN=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+# Work from the main checkout: cleanup removes the issue worktree, and a run started inside it
+# (the likely place, since the scripts land there first) must not leave git standing in a deleted folder.
+cd "$MAIN" || die "cannot enter the main checkout $MAIN"
 
 REFUSED=0
 # refuse MESSAGE: a real run stops; a dry run notes it, keeps reporting, and exits 1 at the end.
