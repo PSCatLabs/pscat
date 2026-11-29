@@ -1452,8 +1452,11 @@ impl Interp {
     /// inside a `PaintProc`, where `swap_canvas` hands the page back
     /// unchanged (there is no page to exchange).
     ///
-    /// A read of the interpreter's state: it costs no steps, memory or time
-    /// against the limits, and changes nothing. Like the rest of the crate
+    /// A read of the interpreter's state: it is charged no steps and takes
+    /// no memory, and changes nothing. It has no time accounting of its
+    /// own, but the time it takes is not exempt from the time limit: it
+    /// passes on the same wall clock as the rest of the run (a count of at
+    /// most 64 groups, so a few comparisons). Like the rest of the crate
     /// API this is Experimental (`docs/STABILITY.md`): it can change in any
     /// release. [`innermost_group_serial`](Self::innermost_group_serial)
     /// says which group the innermost is.
@@ -1487,7 +1490,10 @@ impl Interp {
     /// is the group's own, fixed when it opens (groups opened and closed inside
     /// it do not change it), monotonic, and never repeats for the life of the interpreter: not
     /// after the group is closed, not after a `restore` or a page boundary
-    /// closed it, not across runs. Equal serials mean the same group.
+    /// closed it, not across runs. Equal serials mean the same group. The
+    /// counter is checked, not wrapped: after `u64::MAX` groups (out of
+    /// reach in practice) the last serial is `u64::MAX` and every later
+    /// `begingroup` is `limitcheck`, a refusal that changes nothing.
     ///
     /// A count alone cannot say this. A procedure the host calls can close
     /// the group it is inside and open another at the same depth, and
@@ -1499,8 +1505,10 @@ impl Interp {
     /// the innermost group the page has open (the `PaintProc`'s own groups,
     /// which the tile holds, are not reported, though they take a serial from
     /// the same counter), and a `PaintProc`'s `endgroup` with none of its own
-    /// open does not change it. A read: no steps, memory or time are charged.
-    /// Experimental like the rest of the crate API.
+    /// open does not change it. A read: it is charged no steps and takes no
+    /// memory, and its run time is not exempt from the time limit (it
+    /// passes on the same wall clock as the run). Experimental like the rest
+    /// of the crate API.
     ///
     /// ```
     /// use std::{cell::RefCell, rc::Rc};
@@ -1621,10 +1629,11 @@ impl Interp {
     /// above say what happens to each case; none of them makes the
     /// difference independent of what the procedure did.
     ///
-    /// A read of the interpreter's state: it costs no steps, memory or time
-    /// against the limits, and changes nothing. Between the slices of
-    /// [`begin_source`](Interp::begin_source) and [`step_n`](Interp::step_n)
-    /// it answers for the program so far. Like the rest of the crate API this
+    /// A read of the interpreter's state: it is charged no steps and takes
+    /// no memory, and changes nothing; its run time is not exempt from the
+    /// time limit (it passes on the same wall clock as the run). Between the
+    /// slices of [`begin_source`](Interp::begin_source) and
+    /// [`step_n`](Interp::step_n) it answers for the program so far. Like the rest of the crate API this
     /// is Experimental (`docs/STABILITY.md`): it can change in any release.
     /// There is no PostScript operator for it (Ghostscript has none either).
     ///
