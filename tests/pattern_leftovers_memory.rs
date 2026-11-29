@@ -348,32 +348,49 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         "the copy was made before the steps refused it: {:.2} MiB",
         ran.peak as f64 / MIB as f64
     );
-    // The copy's work and the rasteriser's are one budget. A fill of
-    // a path of 20000 segments rasterises them besides the copy: the fewest
-    // steps that finish it, and one fewer stops it before it paints, though
-    // the copy alone would fit (it was asked for its own steps first).
-    let whole = "0.2 0.4 0.8 tile setcolor newpath 0 0 moveto \
-         1 1 20000 { dup 37 mul 997 mod exch 53 mul 991 mod lineto } for fill";
-    let all = run(1000, &setup, whole, big);
-    check!(
-        all.steps > tinted.steps,
-        "the page's own work is counted too: {} against {}",
-        all.steps,
-        tinted.steps
-    );
-    let (mut lo, mut hi) = (plain.steps, all.steps + 64);
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        let ok = run(1000, &setup, whole, Limits::none().with_max_steps(mid)).r == Ok(());
-        if ok {
-            hi = mid;
-        } else {
-            lo = mid + 1;
+    // The copy's work and the mark's own are one budget: the fewest steps
+    // that finish a fill, a stroke or a stencil of a path of 20000 segments or
+    // a 128 x 128 image, and one fewer stops it before it paints, though the
+    // copy alone would fit (it was asked for its own steps first).
+    let walk = "newpath 0 0 moveto 1 1 20000 { dup 37 mul 997 mod exch 53 mul 991 mod lineto } for";
+    let marks = [
+        ("fill", format!("0.2 0.4 0.8 tile setcolor {walk} fill")),
+        ("stroke", format!("0.2 0.4 0.8 tile setcolor {walk} stroke")),
+        (
+            "imagemask",
+            "0.2 0.4 0.8 tile setcolor gsave 1000 1000 scale 128 128 false \
+             [128 0 0 -128 0 128] { 2048 string } imagemask grestore"
+                .to_string(),
+        ),
+    ];
+    for (what, whole) in &marks {
+        let all = run(1000, &setup, whole, big);
+        check_eq!(all.r, Ok(()), "{what} runs");
+        check!(all.px != quiet.px, "the {what} paints");
+        check!(
+            all.steps > tinted.steps,
+            "{what}: the mark's own work is counted too: {} against {}",
+            all.steps,
+            tinted.steps
+        );
+        let (mut lo, mut hi) = (plain.steps, all.steps + 64);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let ok = run(1000, &setup, whole, Limits::none().with_max_steps(mid)).r == Ok(());
+            if ok {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
         }
+        let ran = run(1000, &setup, whole, Limits::none().with_max_steps(lo - 1));
+        check_eq!(
+            ran.r,
+            Err(PsError::StepsExceeded),
+            "{what}: one step short of {lo}"
+        );
+        assert_as_it_was(&ran, &quiet, &format!("{what}, one step short"), 0);
     }
-    let ran = run(1000, &setup, whole, Limits::none().with_max_steps(lo - 1));
-    check_eq!(ran.r, Err(PsError::StepsExceeded), "one step short of {lo}");
-    assert_as_it_was(&ran, &quiet, "one step short", 0);
 
     // 6. A mark in an uncoloured tile with a Type 1 shading pattern: the
     // tile's recorder writes `currentColor` for it and no image, so the mark
