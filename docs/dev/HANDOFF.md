@@ -2294,6 +2294,10 @@ exempt from the time limit).
   A killed install's `.NAME.new-<pid>` stage is swept by the next install and named by
   `lib list` (#1344, `notes/1344-lib-install-stale-stage.md`); only a stage whose process is
   gone and that carries a pscat marker (a real file, not a link) is deleted.
+  One test of "ours" (#1491): `package_source` (a bounded read of `.pscat-lib`, which must be a
+  regular file with install's text) decides for `install` (replace), `list`, `remove` (without
+  `--force`) and the stage sweep; a refused install changes nothing (the sweep runs after the
+  swap, a `lib/` it made is taken away again on failure). See `notes/1491-lib-ours-one-test.md`.
 - **`pscat lib remove NAME [--force]` (#1345).** Deletes `lib/NAME/` under the install
   directory (`src/subcmd/lib_pkg.rs`, `remove`). Without `--force` only a directory whose
   `.pscat-lib` marker is a regular file; a symlink or plain file named NAME is never
