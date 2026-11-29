@@ -3927,7 +3927,8 @@ fn a_limit_inside_a_paintproc_leaves_every_operand_it_found() {
         operands(&it).join(" "),
         "101 102 103 104 105 106 107 108 109 1 2 3 4"
     );
-    // 300 deep: the top 256 come back, the rest the `PaintProc` took are gone.
+    // 304 deep: the top 256 come back, on what the `PaintProc` left (its
+    // `99`); the 48 under them it took are gone, as for `execform`'s copy.
     let mut it = Interp::with_page(50, 50).expect("page");
     it.set_limits(pscat::Limits::none().with_max_steps(20_000))
         .expect("limits");
@@ -3935,9 +3936,10 @@ fn a_limit_inside_a_paintproc_leaves_every_operand_it_found() {
         .run_source(format!("{spin}spin setpattern 1 1 300 {{ }} for 1 2 3 4 rectfill").as_bytes());
     assert_eq!(r, Err(pscat::PsError::StepsExceeded));
     let left = operands(&it);
-    assert_eq!(left.len(), 256, "the top 256");
-    assert_eq!(left[252..].join(" "), "1 2 3 4");
-    assert_eq!(left[0], "48", "300 + 4 operands, the top 256 from 48");
+    assert_eq!(left.len(), 257, "the PaintProc's 99 and the top 256");
+    assert_eq!(left[0], "99");
+    assert_eq!(left[1], "49", "the 49th of the 300 is the first kept");
+    assert_eq!(left[252..].join(" "), "300 1 2 3 4");
 }
 
 /// The copy of the operands is work: a step per 64 of them, charged when the

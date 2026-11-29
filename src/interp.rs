@@ -425,9 +425,12 @@ const FORM_DICT_SLOT_BYTES: usize = 2 * (std::mem::size_of::<Object>() + 8 + 1);
 /// limits, and the steps it charges for them.
 const FORM_SCAN_CHUNK: usize = 1024;
 
-/// How many operands under the dictionary a `PaintProc` leaves alone: the
-/// most any marking operator takes (`awidthshow`, `imagemask`).
-const PATTERN_KEEP: usize = 8;
+/// How many operands a pattern's `PaintProc` start keeps a copy of, to put
+/// back when the tile is made or the program is stopped by a limit (#1505): the
+/// top 256 of the stack, as `execform`'s [`FORM_KEEP`]. A `PaintProc` is given
+/// the whole stack, as in gs; one that takes operands below the copy loses
+/// them (the stack is cut to what is under the copy and the copy put on top).
+const PATTERN_KEEP: usize = 256;
 
 /// One `pathforall` element, coordinates already in user space.
 pub(crate) enum PathForallEl {
@@ -3604,6 +3607,12 @@ impl Interp {
         let body = body.clone();
         let len = self.ostack.len();
         let take = len.min(PATTERN_KEEP);
+        // The copy of the operands, asked of the heap and charged (a step per
+        // 64 of them) before it is made and before anything changes, so a
+        // refusal leaves the marking operator's operands where they are
+        // (#1505, as `execform`'s copy is).
+        self.check_alloc(take.saturating_mul(std::mem::size_of::<Object>()))?;
+        self.poll_limits((take / 64 + 1) as u64)?;
         let saved = self.ostack[len - take..].to_vec();
         self.gfx.begin_pattern(&lazy)?;
         let frames = [

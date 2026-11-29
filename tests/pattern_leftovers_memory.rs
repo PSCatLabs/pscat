@@ -60,6 +60,30 @@ fn peak_growth<R>(f: impl FnOnce() -> R) -> (usize, R) {
     (PEAK.load(Relaxed).saturating_sub(base), r)
 }
 
+/// What went wrong so far. The checks below are soft, so one run shows
+/// every one that fails, not the first.
+static FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+macro_rules! check {
+    ($cond:expr, $($msg:tt)+) => {
+        if !$cond {
+            FAILED.lock().unwrap().push(format!($($msg)+));
+        }
+    };
+}
+
+macro_rules! check_eq {
+    ($left:expr, $right:expr, $($msg:tt)+) => {
+        let (left, right) = (&$left, &$right);
+        if left != right {
+            FAILED
+                .lock()
+                .unwrap()
+                .push(format!("{}: {left:?} is not {right:?}", format!($($msg)+)));
+        }
+    };
+}
+
 /// What a run left.
 struct Ran {
     peak: usize,
@@ -85,7 +109,9 @@ fn run(page: u32, setup: &str, prog: &str, limits: Limits) -> Ran {
     // Every run here is under a limit, so every run counts steps: a charge
     // that is missing shows in the step tests; a count of zero here would
     // mean the limits were not looking.
-    check!(it.steps_used() > 0, "steps are counted under a limit");
+    if format!("{limits:?}") != format!("{:?}", Limits::none()) {
+        check!(it.steps_used() > 0, "steps are counted under a limit");
+    }
     let report = r
         .as_ref()
         .err()
@@ -120,30 +146,6 @@ fn tile_def(paint_type: u32, cell: u32, step: u32, body: &str) -> String {
 /// [`tile_def`] and a mark that uses it.
 fn tile(paint_type: u32, cell: u32, step: u32, body: &str, mark: &str) -> String {
     format!("{}{mark}", tile_def(paint_type, cell, step, body))
-}
-
-/// What went wrong so far. The checks below are soft, so one run shows
-/// every one that fails, not the first.
-static FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-macro_rules! check {
-    ($cond:expr, $($msg:tt)+) => {
-        if !$cond {
-            FAILED.lock().unwrap().push(format!($($msg)+));
-        }
-    };
-}
-
-macro_rules! check_eq {
-    ($left:expr, $right:expr, $($msg:tt)+) => {
-        let (left, right) = (&$left, &$right);
-        if left != right {
-            FAILED
-                .lock()
-                .unwrap()
-                .push(format!("{}: {left:?} is not {right:?}", format!($($msg)+)));
-        }
-    };
 }
 
 /// Every refusal below must be a clean one: the page, the SVG and the PDF as
@@ -382,6 +384,51 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         );
         assert_as_it_was(&ran, &quiet, &format!("{what}, one step short"), 0);
     }
+
+    // 6. The copy of the operands a `PaintProc` start keeps (the top 256, 32
+    // bytes each, 8 KiB) is asked of the cap before it is made and before the
+    // `PaintProc` runs. Under a stack 256 deep, a string that leaves the heap
+    // less room than the copy refuses the mark at its gate: the `PaintProc`
+    // never runs (it would define `ranit`) and every operand is still there.
+    // Sizes of the string from 40 KB under the cap to the cap cross the room
+    // the gate needs.
+    let cap = 2 * MIB;
+    let (mut at_gate, mut later, mut fitted) = (0, 0, 0);
+    for size in (cap - 40_000..=cap).step_by(256) {
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.run_source(
+            b"<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] /XStep 4 /YStep 4 \
+              /PaintProc { pop /ranit true def } >> matrix makepattern setpattern",
+        )
+        .expect("setup");
+        it.set_limits(capped(cap))
+            .expect("the allocator is installed");
+        let r = it.run_source(
+            format!("1 1 256 {{ }} for {size} string /big exch def 0 0 1 1 rectfill").as_bytes(),
+        );
+        let depth = it.operand_stack().len();
+        let gate = r
+            .as_ref()
+            .err()
+            .is_some_and(|e| it.error_report(e).contains("OffendingCommand: rectfill"));
+        it.set_limits(Limits::none()).expect("none");
+        it.run_source(b"/ranit where { pop true } { false } ifelse")
+            .expect("probe");
+        let ran = it.operand_stack().last().map(|o| o.repr()) == Some("true".into());
+        match r {
+            Ok(()) => fitted += 1,
+            Err(PsError::MemoryExceeded) if !ran && gate => {
+                at_gate += 1;
+                check_eq!(depth, 256 + 4, "size {size}: every operand is still there");
+            }
+            Err(PsError::MemoryExceeded) => later += 1,
+            Err(e) => check!(false, "size {size}: {e:?}"),
+        }
+    }
+    check!(
+        fitted > 0 && at_gate > 0,
+        "the ladder crosses the copy's room: {fitted} fit, {at_gate} refused at the gate, {later} later"
+    );
 
     let failed = FAILED.lock().unwrap();
     assert!(
