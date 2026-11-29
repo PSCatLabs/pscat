@@ -146,7 +146,9 @@ card pinpoint 440x130 type3 <<'EOF'
 /Pinpoint-Draft findfont 36 scalefont setfont
 36 64 moveto (PINPOINT) show
 /Pinpoint-NLQ findfont 18 scalefont setfont
-36 24 moveto (draft and NLQ dots) show
+36 24 moveto (draft, NLQ) show
+/Pinpoint-Sparse findfont 18 scalefont setfont
+212 24 moveto (and sparse dots) show
 showpage
 EOF
 
