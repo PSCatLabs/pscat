@@ -783,6 +783,12 @@ earlier run's files; resume decisions are made from GitHub state
     the guard disabled (a flag, an env var, the old build) must fail, and for a budget test
     `PSCAT_TEST_BUDGET_SCALE=0.001 cargo test --profile ci --test <file> <name>` must fail (apply
     `scale_budget` to a hand-rolled bound). If the unguarded run passes, the test does not measure the guard.
+- **A `src/` change to an operator runs `tests/operator_cost_conformance.rs`** (#1524): work on a
+  large operand must be charged against the limits, and a new operator needs a row in
+  `tests/data/operator_cost_classes.txt`. Run it alone before the gate (about 15 s:
+  `cargo test --profile ci --test operator_cost_conformance`); `docs/dev/OPERATOR_COSTS.md` says how
+  to read a failure and classify an operator. Codex's commonest finding on limit PRs is a charge this
+  test would have caught.
 
 ### Papercuts (#674, from the dispatcher retrospective)
 

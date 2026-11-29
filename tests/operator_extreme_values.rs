@@ -2,7 +2,9 @@
 //! `systemdict` (found at test time) runs on every tuple of zero to three
 //! operands drawn from {0, -0.0, 1, -1, i32::MAX, i64::MAX, i64::MIN, 1e300,
 //! -1e300, NaN, inf}, and on one or two operands mixing those with a string,
-//! an array of extremes and a matrix of extremes. Any outcome but a panic
+//! an array of extremes and a matrix of extremes; each tuple once with no
+//! current path and once with an open path, so the path and painting
+//! operators reach their arithmetic. Any outcome but a panic
 //! passes: a PostScript error, a limit stop, a result. A panic in the
 //! optimised `ci` build with debug assertions and overflow checks on is a
 //! failure, unless `tests/data/operator_panic_gaps.txt` lists it as a known
@@ -12,7 +14,7 @@
 //! whole process, so a neighbouring shard can make it refuse a call: that is
 //! a refusal, not a panic, and passes).
 
-use pscat::object::{Object, Value};
+use pscat::object::Object;
 use pscat::{Interp, Limits};
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -22,6 +24,9 @@ use std::time::Duration;
 static ALLOC: pscat::TrackingAllocator = pscat::TrackingAllocator;
 
 const SHARDS: usize = 8;
+
+/// The current path of the sweep's second pass.
+const PATH: &str = "newpath 10 10 moveto 50 50 lineto 50 10 lineto";
 
 /// Operators the sweep does not call: they end the run or read stdin, or
 /// touch files.
@@ -180,25 +185,37 @@ fn run_shard(shard: usize) {
             continue;
         }
         let mut it = fresh();
-        for t in &tuples {
-            let what = t
-                .iter()
-                .map(|(s, _)| s.as_str())
-                .chain([op.as_str()])
-                .collect::<Vec<_>>()
-                .join(" ");
-            let boom = panicked(&mut it, |it| {
-                it.clear_operands();
-                limit(it);
-                let _ = it.run_str("{ countdictstack 3 le { exit } if end } loop initgraphics");
-                it.clear_operands();
-                for (_, o) in t {
-                    it.push(o.clone());
+        // Each tuple twice: with no current path, and with an open
+        // three-point one, so the path and painting operators get past
+        // `nocurrentpoint` to their arithmetic.
+        for (prefix, tag) in [("", ""), (PATH, "[path] ")] {
+            for t in &tuples {
+                let what = format!(
+                    "{tag}{}",
+                    t.iter()
+                        .map(|(s, _)| s.as_str())
+                        .chain([op.as_str()])
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+                let boom = panicked(&mut it, |it| {
+                    it.clear_operands();
+                    limit(it);
+                    let _ = it.run_str(&format!(
+                        "{{ countdictstack 3 le {{ exit }} if end }} loop initgraphics {prefix}"
+                    ));
+                    it.clear_operands();
+                    for (_, o) in t {
+                        it.push(o.clone());
+                    }
+                    let r = it.run_str(op);
+                    if std::env::var_os("PSCAT_SWEEP_TRACE").is_some() {
+                        eprintln!("{what}: {r:?}");
+                    }
+                });
+                if boom {
+                    found.insert(what);
                 }
-                let _ = it.run_str(op);
-            });
-            if boom {
-                found.insert(what);
             }
         }
     }
@@ -218,8 +235,15 @@ fn run_shard(shard: usize) {
         new.is_empty() && stale.is_empty(),
         "operators panicked on these calls (fix them, or list them in tests/data/operator_panic_gaps.txt):\n  {}\n\
          listed panics that no longer happen (remove their rows):\n  {}",
-        new.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n  "),
-        stale.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("\n  ")
+        new.iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n  "),
+        stale
+            .iter()
+            .map(|s| s.as_str())
+            .collect::<Vec<_>>()
+            .join("\n  ")
     );
 }
 
@@ -228,7 +252,16 @@ macro_rules! shards {
         $(#[test] fn $name() { run_shard($n); })*
     };
 }
-shards!(shard_0 = 0, shard_1 = 1, shard_2 = 2, shard_3 = 3, shard_4 = 4, shard_5 = 5, shard_6 = 6, shard_7 = 7);
+shards!(
+    shard_0 = 0,
+    shard_1 = 1,
+    shard_2 = 2,
+    shard_3 = 3,
+    shard_4 = 4,
+    shard_5 = 5,
+    shard_6 = 6,
+    shard_7 = 7
+);
 
 /// Whole programs known to panic: each must still panic, or its row goes.
 #[test]

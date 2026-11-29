@@ -22,6 +22,7 @@ on it with them. For conventions start with [`AGENTS.md`](../../AGENTS.md) and
 | [`ANNOUNCING.md`](ANNOUNCING.md) | E-mailing a release announcement to the PSCat-announcements Google Group: `/announce-release`, SMTP setup, the sent log. |
 | [`RELEASING-FONTS.md`](RELEASING-FONTS.md) | The font-pack release train: pack formats, cutting a `fonts-*` release, pinning a pscat release to it. |
 | [`CAPABILITIES.md`](CAPABILITIES.md) | The machine-readable art catalog that `pscat --capabilities` prints. |
+| [`OPERATOR_COSTS.md`](OPERATOR_COSTS.md) | Charging an operator's work against the limits, and classifying a new operator for the cost conformance test. |
 | [`PS_LIBRARY_COUPLING.md`](PS_LIBRARY_COUPLING.md) | What a PostScript-only change must touch, and how that list was shortened. |
 | [`SELFTEST.md`](SELFTEST.md) | Checking a PostScript-only change without writing Rust. |
 | [`GS_CHECK_INVENTORY.md`](GS_CHECK_INVENTORY.md) | Every Ghostscript cross-check test, and what each one asserts. |

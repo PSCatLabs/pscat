@@ -177,6 +177,12 @@ predates it.
   `PSCAT_TEST_BUDGET_SCALE=0.001 cargo test --profile ci --test <file>
   <name>` scales every budget in the run and must make it fail (apply
   `scale_budget` to a hand-rolled bound).
+- **An operator's work on a large operand is charged against the limits**
+  (`--max-steps`, `--max-memory`), after its other refusals and before the
+  work. `tests/operator_cost_conformance.rs` checks every operator in
+  `systemdict` and fails on a new operator with no row in
+  `tests/data/operator_cost_classes.txt`, or on a charge that was lost;
+  `docs/dev/OPERATOR_COSTS.md` says how to classify one.
 - A change to `lib/*.ps` that adds or tightens a *validation guard*
   belongs in a `%%SelfTest` block in that file, next to the guard —
   `./scripts/selftest.sh` runs them and `docs/dev/SELFTEST.md` has the

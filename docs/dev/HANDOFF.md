@@ -1919,6 +1919,15 @@ exempt from the time limit).
     filter-drain rows (the image drain, the skip loops, the scanner, and
     FlateDecode's accidental cap) and #1188 most of the rest
     (`notes/1188-single-operator-limits-remaining.md`).
+  - Work in proportion to an operand's size is charged with
+    `charge_copy`/`charge_scan` (a step per KiB) or `charge_slots` (a step per
+    64 slots), after every other refusal and before the work.
+    `tests/operator_cost_conformance.rs` (#1524) measures every systemdict
+    operator with large operands and pins the classes in
+    `tests/data/operator_cost_classes.txt`; a new operator fails it until it
+    has a row, and a lost charge fails it. How to classify:
+    [`OPERATOR_COSTS.md`](OPERATOR_COSTS.md). Its `exempt (known gap)` rows are
+    the open list of uncharged work.
   - `clip` of a path with very many edges (#1219) is the one place the
     raster's anti-aliasing depends on the path: tiny-skia's `Mask::fill_path`
     cannot be stopped, so `Gfx::clip_coverage` estimates the work first

@@ -158,8 +158,8 @@ flattenpath	O1	-	-
 floor	O1	-	-
 flush	O1	-	-
 flushfile	O1	-	-
-for	exempt	I@1	a loop of 10^7 calls of a procedure: charged a step at a time, but longer than the harness's 3 s cap
-forall	exempt	A1+P0,D1+P0,P1+P0,S1+P0	a loop of 10^7 calls of a procedure: charged a step at a time, but longer than the harness's 3 s cap
+for	exempt	I@1	the procedure runs 10^7 times: charged a step at a time, but longer than the harness's 20 s cap
+forall	exempt	A1+P0,D1+P0,P1+P0,S1+P0	a 1M-object procedure run once per element of a large operand: charged a step at a time, but longer than the harness's 20 s cap
 forall	runs	S@1,P@0,A@1,P@1,D@1	-
 gcheck	O1	-	-
 ge	exempt (known gap)	S1+S0	the comparison reads both strings (a 16 MiB memcmp, about 0.5 ms a call) uncharged
