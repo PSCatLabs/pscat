@@ -50,7 +50,7 @@ paying for a write the recorder still makes. So the charge stays.
 `--max-steps 1000 --pstack-on-error` with a `PaintProc` of `{ pop clear 99 {}
 loop }` and an outer `1 2 3 4 rectfill` reported `99`. A limit or an interrupt
 (`PsError::is_uncatchable`) now puts the marking operator's operands back as
-`finish_pattern` does when it refuses the tile; with nested patterns the
+`finish_pattern` does when it refuses the tile (the copy is the top 256 operands, as `execform`'s, asked of the heap and charged a step per 64 before a `PaintProc` starts; a `PaintProc` that takes operands below the copy loses them, and the copy goes on top of what it left; Codex round 1); with nested patterns the
 innermost unwinds first, so the outermost operator's are what is left. An
 ordinary error does not: the stack is as the error left it, `99 1 0` for
 `{ pop clear 99 1 0 div }`, in pscat and in gs (`tests/patterns.rs` runs both),
@@ -64,6 +64,13 @@ not return `None` for a geometry `geometry` accepted, and no input reaches it;
 there is no failing-before test. Folding earlier (before `leave_capture`) would
 change output: `leave_capture` ends the groups the `PaintProc` left open onto
 the canvas first (#1406).
+
+**Ideas left in the notes, not filed** (no crash, wrong output on realistic input or
+slowdown): the made image could be shared across pen-space strokes as a `<use>`
+(it changes SVG bytes, so it is a deliberate change of its own, and the base SVG of an
+uncoloured tile carries an empty `<g transform=...></g>` beside its `<use>`); and an
+`imagemask` stopped by a limit has had its operands taken already, as for every limit
+that stops an image.
 
 **Not done.**
 
