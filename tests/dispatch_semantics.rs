@@ -1149,7 +1149,8 @@ fn the_step_cap_counts_loops_as_before() {
         ("0 1 1 3000 { add } for pop", 6007),
         ("0 1 1 3000 { add } bind for pop", 6008),
         ("0 { 1 add dup 2500 eq { exit } if } bind loop pop", 20006),
-        ("2000 array { pop } forall", 4004),
+        // `array` charges a step per 64 slots it fills (#1524): 31 more.
+        ("2000 array { pop } forall", 4035),
         ("1500 string { pop } bind forall", 3005),
         ("50 { 50 { 1 pop } repeat } repeat", 7703),
         (

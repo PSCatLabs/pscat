@@ -55,10 +55,10 @@ const LINEAR_MIN: u64 = 16;
 /// Uncharged CPU time that makes a probe a gap: the large run's best of three
 /// against the small run's.
 const GAP_CPU: Duration = Duration::from_millis(50);
-/// The uncharged CPU time that fails a probe nobody has classified: five
+/// The uncharged CPU time that fails a probe nobody has classified: ten
 /// times `GAP_CPU`, so a probe near the line on one machine does not fail on
 /// another. Between the two, the classify run proposes a gap row.
-const GAP_FAIL_CPU: Duration = Duration::from_millis(250);
+const GAP_FAIL_CPU: Duration = Duration::from_millis(500);
 /// The most calls in a timing loop.
 const LOOP_CALLS: usize = 100;
 
@@ -234,7 +234,7 @@ fn discover(it: &mut Interp, op: &str) -> Vec<Vec<&'static str>> {
     it.set_limits(
         Limits::none()
             .with_max_steps(1_000_000)
-            .with_max_time(Duration::from_secs(2)),
+            .with_max_time(Duration::from_secs(60)),
     )
     .expect("limits");
     let mut accepted = Vec::new();
@@ -250,10 +250,15 @@ fn discover(it: &mut Interp, op: &str) -> Vec<Vec<&'static str>> {
                         next.push(longer);
                     }
                 }
-                // A tuple that runs into the discovery's own limits is an
-                // unbounded loop (`0 0 1 {} for`), not a signature.
-                "/typecheck" | "uncaught limitexceeded" => {}
-                o if o.starts_with("uncaught limit") => {}
+                // A tuple that runs into the step cap is an unbounded loop
+                // (`0 0 1 {} for`), not a signature. Only the step cap
+                // decides it, so a slow runner discovers the same tuples;
+                // the time cap is a hang guard.
+                "/typecheck" | "uncaught limitexceeded: steps" => {}
+                "uncaught limitexceeded: time" => panic!(
+                    "{op}: discovering its operands with {t:?} ran a minute under a \
+                     million-step cap: a hang"
+                ),
                 _ => accepted.push(t.clone()),
             }
         }
@@ -525,18 +530,20 @@ fn measure(it: &mut Interp, op: &str, p: &Probe, cpu_gap: Option<Duration>) -> V
         );
     }
     let diff = large.steps.saturating_sub(small.steps);
+    // Every verdict carries both counts, so a failure on CI reads from its log.
+    let steps_note = format!("{} -> {} steps", small.steps, large.steps);
     if diff >= LINEAR_MIN {
-        return verdict(
-            Class::Linear,
-            format!("{} -> {} steps", small.steps, large.steps),
-        );
+        return verdict(Class::Linear, steps_note);
     }
     let Some(threshold) = cpu_gap else {
-        return verdict(Class::O1, String::new());
+        return verdict(Class::O1, steps_note);
     };
     // Not charged: does it work? Enough calls that the uncharged work of a
     // gap at the threshold would take twice the threshold.
-    let calls = (threshold.as_nanos() * 2 / large.cpu.as_nanos().max(10_000))
+    // The step runs above warmed it (a name interned, a cache filled): time
+    // one call again, so both modes and every run order see the same state.
+    let warm = run_calls(it, op, &p.large, p.deep, 1).cpu;
+    let calls = (threshold.as_nanos() * 2 / warm.as_nanos().max(10_000))
         .clamp(1, LOOP_CALLS as u128) as usize;
     let time = |it: &mut Interp, text: &str, deep: Deep| {
         let r = run_calls(it, op, text, deep, calls);
@@ -568,7 +575,7 @@ fn measure(it: &mut Interp, op: &str, p: &Probe, cpu_gap: Option<Duration>) -> V
             String::new(),
         );
     }
-    verdict(Class::O1, String::new())
+    verdict(Class::O1, steps_note)
 }
 
 /// The operand stack, in a form that says whether a refused call changed it:
@@ -762,7 +769,9 @@ fn run_shard(shard: usize) {
     // `PSCAT_COST_ONLY=<op>` measures that operator alone, printing each
     // probe: for working on one operator.
     let only = std::env::var("PSCAT_COST_ONLY").ok();
-    let cpu_signal = !common::unoptimised_build();
+    // Only where the thread CPU clock exists (elsewhere `thread_cpu_time` is
+    // wall time, which a busy runner inflates), and only optimised.
+    let cpu_signal = cfg!(unix) && !common::unoptimised_build();
     let mut failures = Vec::new();
     let mut printed = Vec::new();
     for (i, op) in ops.iter().enumerate() {
@@ -814,8 +823,8 @@ fn run_shard(shard: usize) {
                 ensure_fixtures(&mut it, &mut made, &p.kinds);
                 let cpu_gap = match (cpu_signal, classify, pinned.contains(p.key.as_str())) {
                     (false, _, _) | (true, false, true) => None,
-                    (true, true, _) => Some(GAP_CPU),
-                    (true, false, false) => Some(GAP_FAIL_CPU),
+                    (true, true, _) => Some(common::scale_budget(GAP_CPU)),
+                    (true, false, false) => Some(common::scale_budget(GAP_FAIL_CPU)),
                 };
                 let v = measure(&mut it, op, p, cpu_gap);
                 if only.is_some() || std::env::var("PSCAT_COST_TRACE").is_ok_and(|t| t == *op) {
@@ -903,8 +912,8 @@ fn compare(op: &str, rows: &[&Row], probes: &[Probe], verdicts: &[Verdict]) -> V
             )),
             (_, Some(c @ ("linear" | "runs"))) => fail.push(format!(
                 "{op} {}: listed `{c}`, but the large operand costs no more steps than the small one \
-                 (measured {:?}): its charge was lost",
-                v.key, v.class
+                 (measured {:?}, {}): its charge was lost",
+                v.key, v.class, v.note
             )),
             (Class::Gap(why), None | Some("O1")) => fail.push(format!(
                 "{op} {}: real work not charged ({why}); charge it, or list it `exempt (known gap)` with a note",

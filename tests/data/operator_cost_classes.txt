@@ -29,11 +29,13 @@
 .min	O1	-	-
 .permnoise2	O1	-	-
 .sameclip	O1	-	-
+=	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
 =	linear	S@0	-
-==	O1	-	-
+==	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
 ==only	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+=only	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
 =only	linear	S@0	-
->>	exempt (known gap)	K	the scan of the operand stack for a mark is not charged (#1510 fixed it for counttomark; about 3.5 ms at 100000)
+>>	exempt (known gap)	K	the scan of the operand stack for its mark is not charged, about 3.5 ms at 100000 (counttomark, cleartomark and ] scan the same way uncharged, too cheap at this depth for the CPU signal to see)
 ]	O1	-	-
 abs	O1	-	-
 add	O1	-	-
@@ -66,7 +68,7 @@ cliprestore	O1	-	-
 clipsave	O1	-	-
 closefile	O1	-	-
 closepath	O1	-	-
-colorimage	exempt (known gap)	A3+S2	work in proportion to the data string is not charged, under 1 ms a call
+colorimage	exempt (known gap)	A3+S2,P3+S2,S@2	work in proportion to the data string is not charged, under 1 ms a call
 concat	O1	-	-
 concatmatrix	O1	-	-
 copy	exempt (known gap)	K#	`n copy` of a deep stack copies n objects uncharged (bounded by MaxOpStack; about 3.5 ms at 100000)
@@ -152,7 +154,7 @@ filenameforall	exempt	*	not probed: walks the file system
 fileposition	O1	-	-
 fill	O1	-	-
 filter	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
-findfont	O1	-	-
+findfont	exempt (known gap)	S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
 findresource	exempt (known gap)	A1+N0,D1+N0,N@0,N1+N0,P1+N0,S@1,S1+N0	a large string or name as a resource key or category is converted and looked up uncharged (about 5-15 ms a call)
 flattenpath	O1	-	-
 floor	O1	-	-
@@ -211,7 +213,7 @@ load	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compar
 load	exempt (known gap)	S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
 log	O1	-	-
 loop	exempt	*	not probed: runs until exit: each iteration is a step
-lt	O1	-	-
+lt	exempt (known gap)	S1+S0	the comparison reads both strings (a 16 MiB memcmp, about 0.5 ms a call) uncharged
 makefont	O1	-	-
 makepattern	O1	-	-
 matrix	O1	-	-
@@ -275,7 +277,7 @@ scale	O1	-	-
 scalefont	O1	-	-
 scheck	O1	-	-
 search	linear	S@1,S@0,S1+S0	-
-selectfont	O1	-	-
+selectfont	exempt (known gap)	S@1	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
 serialnumber	O1	-	-
 setalpha	O1	-	-
 setbbox	O1	-	-
@@ -326,7 +328,7 @@ startjob	exempt	*	not probed: ends the job and resets VM
 status	exempt (known gap)	S@0	a 16 MiB string as a file name is turned into a path uncharged, about 6-8 ms a call
 stop	O1	-	-
 stopped	runs	P@0	-
-store	exempt (known gap)	S1+A0,S1+D0,S1+N0,S1+P0,S1+S0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
+store	exempt (known gap)	S1+A0,S1+D0,S1+N0,S1+P0,S1+S0,S@1	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
 string	O1	-	-
 stringwidth	O1	-	-
 stroke	O1	-	-

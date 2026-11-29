@@ -11,7 +11,7 @@ in every operator, found in `systemdict` at test time.
   array and procedure, 1M-entry dictionary, 16 MiB name, the count 10^7, a
   100000-deep operand stack), and compares `steps_used` with the small run.
   Steps are exact, so they decide `linear` against `O1`; CPU time (best of
-  three, thread clock) only flags uncharged work, and fails only past 250 ms
+  three, thread clock) only flags uncharged work, and fails only past 500 ms
   for a probe nobody classified, so it cannot flake on a slow runner. Linear
   probes also run a hundred caught calls into a small cap and a halfway stop
   that must leave the operands. Classes are pinned in
@@ -34,21 +34,24 @@ per 64 slots, the `UserObjects` rate): array and dictionary `copy`, array
 `putinterval` (its rangecheck now comes before the snapshot, so a refused
 copy does no work), `array` (10^7 nulls took 58 ms uncharged) and `aload`.
 
-Left as `exempt (known gap)` rows (34 operators, 121 probes), grouped by
+Left as `exempt (known gap)` rows (40 operators, 130 probes), grouped by
 cause:
 
 - a string used as a dictionary key is interned whole, uncharged (about
   10 ms a call for 16 MiB): `def put get known undef load where store
-  definefont`;
+  definefont findfont selectfont`;
 - resource operators with a large key or category: `defineresource
   findresource resourcestatus undefineresource`;
 - `eexec` decrypts a whole string uncharged (50 ms for 16 MiB);
 - a 16 MiB string as a file name (`status`, `readreals`), 6-8 ms a call;
 - `setdash` copies its array uncharged (5 ms for 1M);
 - `>>` scans the stack for its mark, `n copy` copies the stack (3.5 ms at
-  100000, bounded by `MaxOpStack`);
-- under 1 ms a call: string comparisons (`lt le gt ge`), a large name's text
-  (`== ==only eq ne load filter setcolorspace get`), image data strings
+  100000, bounded by `MaxOpStack`); `counttomark`, `cleartomark` and `]`
+  scan the same way uncharged but too cheaply at this depth for the CPU
+  signal, so they read `O1`;
+- under 1 ms a call, flagged on some runs and not others (a pinned gap is
+  never retimed, so this cannot fail a run): string comparisons (`lt le gt ge`), a large name's text
+  (`= == =only eq ne load filter setcolorspace get`), image data strings
   (`image imagemask colorimage`), the `xshow` family, `writereals`.
 
 Not done: a memory-preflight check per operator (the memory cap counts the

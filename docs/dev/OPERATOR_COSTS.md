@@ -40,11 +40,16 @@ operands as it found them.
    program apart from the fixture they name, so the difference in
    `steps_used` is the operator's own charge. A difference of 16 steps or
    more is `linear`. This is exact and does not depend on the machine.
-4. **Measures CPU time, only for probes that are not linear.** The large run
-   against the small run, thread CPU time, best of three, over a loop of up
-   to 100 calls. Uncharged work over 250 ms fails as a new gap; the classify
-   run (below) proposes a gap row from 50 ms. A gap pinned in the data file is
-   not timed again, so a quicker machine cannot make it fail.
+4. **Measures CPU time, only for probes that are not linear.** After one
+   warm-up call (so a name interned by an earlier probe changes nothing), the
+   large run is timed against the small run on the thread CPU clock, best of
+   three, over a loop of up to 100 calls. Uncharged work over 500 ms in the
+   loop (about 5 ms a call) fails as a new gap; the classify run (below)
+   proposes a gap row from 50 ms (about 0.5 ms a call). A gap pinned in the
+   data file is not timed again, so a quicker machine cannot make it fail,
+   and the tenfold margin keeps a probe near the classify line on one machine
+   from failing on another. Off on Windows (no thread CPU clock) and in
+   unoptimised builds.
 5. **Checks each linear probe twice more.** A hundred caught calls
    (`{ ... } stopped`) run into a step cap four calls deep, so the charge of a
    failed call is not lost; and a call stopped by a cap halfway through its
@@ -76,7 +81,7 @@ The test fails when:
   removed: this is what catches a regression);
 - a probe measures linear but is not listed (a new charge: list it), or a
   known gap measures linear (fixed: make it `linear`);
-- an unlisted probe does over 250 ms of uncharged work, or runs into the
+- an unlisted probe does over 500 ms of uncharged work, or runs into the
   harness's own 20 s cap;
 - a linear probe's hundred caught calls pass a small step cap, or a call
   stopped halfway changes its operands.
