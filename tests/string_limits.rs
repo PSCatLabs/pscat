@@ -137,6 +137,68 @@ fn string_copies_are_preflighted_and_charged() {
     ));
     assert!(big >= small + 16000, "cvn: {small} -> {big}");
 
+    // `cvn` of a string with bytes that are not UTF-8 makes text three times
+    // as long (each bad byte is U+FFFD, 3 bytes) and interns a second copy of
+    // it while the first is live: the preflight counts both. 16 MiB of 0xFF is
+    // 48 MiB of text, two copies of it 96 MiB, against a cap of 81 MiB that a
+    // preflight of four times the string (64 MiB) passes.
+    let mut it = with(Limits::none().with_max_memory(81 * MIB));
+    it.run_str(&format!(
+        "/s {BIG} string def s 0 255 put /n 1 def \
+         24 {{ s n s 0 n getinterval putinterval /n n 2 mul def }} repeat"
+    ))
+    .expect("16 MiB of 0xFF");
+    let (peak, r) = peak_growth(|| it.run_str("s cvn"));
+    assert_eq!(r, Err(PsError::MemoryExceeded));
+    assert!(
+        peak < 2 * MIB,
+        "refused before the copies: grew {peak} bytes"
+    );
+    assert_eq!(it.operand_count(), 1);
+
+    // `cvs` of a name copies the name's text, so a large name (`cvn` of a 16 MiB
+    // string) is charged like a large string: a step per KiB, the memory cap
+    // asked first, and a name that does not fit the buffer is a `rangecheck`
+    // that costs nothing.
+    let named = format!("/s {BIG} string def /n s cvn def");
+    let setup = steps_of(&named);
+    let used = steps_of(&format!("{named} n s cvs pop"));
+    assert!(used >= setup + 16000, "cvs of a name: {setup} -> {used}");
+    let mut it = with(Limits::none().with_max_steps(setup + 5000));
+    assert_eq!(
+        it.run_str(&format!("{named} 100 {{ n s cvs pop }} repeat")),
+        Err(PsError::StepsExceeded)
+    );
+    let mut it = with(Limits::none().with_max_steps(setup + 5000));
+    assert_eq!(
+        it.run_str(&format!(
+            "{named} 100 {{ {{ n (ab) cvs }} stopped pop clear }} repeat"
+        )),
+        Ok(()),
+        "a name too long for the buffer is refused for nothing"
+    );
+    let mut it = with(Limits::none().with_max_memory(40 * MIB));
+    it.run_str(&named).expect("a 16 MiB name");
+    let (peak, r) = peak_growth(|| it.run_str("n s cvs"));
+    assert_eq!(r, Err(PsError::MemoryExceeded));
+    assert!(peak < 2 * MIB, "refused before the copy: grew {peak} bytes");
+    assert_eq!(it.operand_count(), 2);
+
+    // `search` and `anchorsearch` scan the string in place: no copy, but the
+    // pass is work, a step per KiB (a hundred of them over 16 MiB are 1.6 GiB).
+    for op in ["s (x) search pop pop", "s s anchorsearch pop pop pop"] {
+        let small = steps_of(&format!("/s (7) def {op}"));
+        let big = steps_of(&format!("/s {BIG} string def {op}"));
+        assert!(small < 100, "{op}: {small}");
+        assert!(big >= small + 16000, "{op}: {small} -> {big}");
+        let mut it = with(Limits::none().with_max_steps(1000));
+        assert_eq!(
+            it.run_str(&format!("/s {BIG} string def 100 {{ {op} }} repeat")),
+            Err(PsError::StepsExceeded),
+            "{op}"
+        );
+    }
+
     // A string that does not fit is a `rangecheck` before the copy is asked of
     // the limits: the 16 MiB source would not fit beside itself under 24 MiB.
     for (prog, left) in [("d 0 s putinterval", 3), ("s d copy", 2)] {
@@ -165,6 +227,9 @@ fn string_copies_are_preflighted_and_charged() {
         ("s cvi", 1, false),
         ("s cvr", 1, false),
         ("s cvn", 1, false),
+        ("s (x) search", 2, false),
+        ("(x) s search", 2, false),
+        ("s s anchorsearch", 2, false),
         ("s 0 get", 2, false),
         ("s 0 1 getinterval", 3, false),
         ("s (x) copy", 2, false),

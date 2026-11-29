@@ -582,7 +582,10 @@ fn cvs_and_cvrs_check_their_operands_in_gs_order() {
     );
 }
 
-/// `readstring`, `readline` and `readhexstring` write into their string.
+/// `readstring`, `readline` and `readhexstring` write into their string. A
+/// short stack is `stackunderflow` first for `readline` and `readhexstring`
+/// (the string and the file are both taken before the string is looked at),
+/// but `invalidaccess` for `readstring`.
 #[test]
 fn a_readonly_or_noaccess_string_is_not_read_into() {
     let root = common::scratch_dir("string-access-file");
@@ -590,6 +593,42 @@ fn a_readonly_or_noaccess_string_is_not_read_into() {
     std::fs::write(&data, "hello world\nline two\n").unwrap();
     let file = ps_path(&data);
     let cases: &[(&str, &str)] = &[
+        (
+            "(small) readonly readline",
+            "/stackunderflow\n1\nstringtype\n",
+        ),
+        (
+            "(small) readonly readhexstring",
+            "/stackunderflow\n1\nstringtype\n",
+        ),
+        (
+            "(small) noaccess readline",
+            "/stackunderflow\n1\nstringtype\n",
+        ),
+        (
+            "(small) noaccess readhexstring",
+            "/stackunderflow\n1\nstringtype\n",
+        ),
+        (
+            "(small) executeonly readline",
+            "/stackunderflow\n1\nstringtype\n",
+        ),
+        (
+            "(small) executeonly readhexstring",
+            "/stackunderflow\n1\nstringtype\n",
+        ),
+        (
+            "(small) readonly readstring",
+            "/invalidaccess\n1\nstringtype\n",
+        ),
+        (
+            "(small) noaccess readstring",
+            "/invalidaccess\n1\nstringtype\n",
+        ),
+        ("5 readline", "/stackunderflow\n1\n5\n"),
+        ("5 readhexstring", "/stackunderflow\n1\n5\n"),
+        ("(small) readline", "/stackunderflow\n1\nstringtype\n"),
+        ("(small) readhexstring", "/stackunderflow\n1\nstringtype\n"),
         (
             "1 5 string readonly readstring",
             "/invalidaccess\n2\n1\nstringtype\n",
