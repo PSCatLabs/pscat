@@ -2056,7 +2056,7 @@ fn type1_glyph(
         if !path.is_empty() {
             match mode {
                 ShowMode::Paint => gfx.fill_path_direct(&path, probe, work)?,
-                ShowMode::Charpath => gfx.append_path(&path),
+                ShowMode::Charpath => gfx.append_path_limited(&path, probe, work)?,
                 ShowMode::Width => unreachable!("checked above"),
             }
         }
@@ -2522,7 +2522,7 @@ impl ShowCtx {
         code: u32,
         adv: (f64, f64),
     ) -> Result<ShowStep, PsError> {
-        let adv = self.advance(gfx, code, adv);
+        let adv = self.advance(gfx, code, adv)?;
         if let Some(c) = &mut self.cshow {
             c.in_proc = true;
             return Ok(ShowStep::Exec {
@@ -2541,7 +2541,12 @@ impl ShowCtx {
     /// place of all of it an xshow displacement) to the running total
     /// and, when painting, to the pen and current point. Returns the
     /// advance applied.
-    fn advance(&mut self, gfx: &mut Gfx, code: u32, mut adv: (f64, f64)) -> (f64, f64) {
+    fn advance(
+        &mut self,
+        gfx: &mut Gfx,
+        code: u32,
+        mut adv: (f64, f64),
+    ) -> Result<(f64, f64), PsError> {
         if let Some(d) = &mut self.displace {
             adv = d.take();
         }
@@ -2565,9 +2570,17 @@ impl ShowCtx {
             self.pen.y += dy as f32;
             // Advance the visible current point per glyph, not at the
             // end: BuildChar and kshow procs are allowed to observe it.
-            gfx.move_to_device(self.pen);
+            // `charpath` builds the path, so a pen that leaves a `setbbox`
+            // box is a `rangecheck` there, as in gs (#1264). The painting
+            // shows leave the box to the programs that set one: gs raises it
+            // for `show` too (a documented difference).
+            if matches!(self.mode, ShowMode::Charpath) {
+                gfx.move_to_device_checked(self.pen)?;
+            } else {
+                gfx.move_to_device(self.pen);
+            }
         }
-        adv
+        Ok(adv)
     }
 
     /// Between two characters (never before the first or after the

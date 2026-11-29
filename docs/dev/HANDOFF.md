@@ -679,9 +679,12 @@ renders eight examples in both and compares block-downsampled output).
   a painted pixel, tested in bounded 1024-pixel tiles) and encoded user paths
   (a data array or encoded number string plus an operator string) are done too,
   pinned by `tests/upath_region.rs` against `tests/data/upath_region_cases.txt`
-  (gs-measured, 21 deviations listed). Not done: `stroke`/`ustroke` painting is
-  unpriced before the stroker, and `setbbox` is not enforced by
-  `rectfill`/`charpath` nor carried through `flattenpath`/`reversepath`.
+  (gs-measured, 21 deviations listed). `stroke`/`ustroke`/`rectstroke` are priced
+  before the stroker and charged what it made (a group of subpaths at a time),
+  and `setbbox` is carried through `flattenpath` and enforced by `charpath`'s
+  advance and by `rectfill`/`rectstroke` on an empty path as gs does
+  (`tests/setbbox_builders.rs`; gs drops it in `reversepath` and ignores it in a
+  plain `rectfill`). Nothing of #1264 is open.
 - `reversepath` (#1266, `notes/1266-reversepath.md`) matches gs on every
   `pathforall` trace pinned in `tests/reversepath.rs`; a trailing lone
   `moveto` is dropped unless it is the whole path (gs does; the PLRM is
