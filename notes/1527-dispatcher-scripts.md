@@ -43,6 +43,17 @@ kept coming back are in the agents' first pass. No `src/` change.
 - **Issue-filing rule:** also reworded in `SDLC.md` step 8, `finish.md` and `SKILL.md` 8.7, which used to say
   the dispatcher files every `codex-nitpick`; now only one that meets the bar.
 
+## Known limits (from the review rounds; none meets the issue-filing rule, so none is an issue)
+
+- `post_round.py` cuts `--verbatim` at 50000 characters; a cut inside an open code fence hides the table.
+- `codex_review_prompt.py` judges a binary "fresh" by its mtime against the head commit's date, so a
+  fast-forward to an old-dated commit or a dirty tree can still pass; `pr_review_prep.sh` rebuilds on every run.
+- `git worktree prune` (run only when `rev-<PR>` is registered but missing) also drops registrations of other
+  missing trees; no commit or branch is lost.
+- `--extra-worktree PATH` force-removes the named registered tree, even one cleanup kept for unmerged work.
+- A half-failed `post_round.py` run (PR comment posted, issue comment not) is repaired with `--issue-only`.
+- The scripts are not on `main` until 0.8.0 merges: run them from a `feature/0.8.0` tree.
+
 ## Not done
 
 - The downstream psanim notification in the issue's opening paragraph is not scripted (it is not in the
