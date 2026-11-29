@@ -10,13 +10,17 @@ per 64 array or dictionary slots. Use the `Interp` helpers:
 |---|---|
 | `charge_copy(bytes)` | a copy of a string's bytes: asks `--max-memory` first, then a step per KiB |
 | `charge_scan(bytes)` | a pass over a string with no copy (`search`, `cvi`) |
-| `charge_slots(n)` | a copy of `n` array elements or dictionary entries (`copy`, `putinterval`, `aload`) |
+| `charge_slots(n)` | a copy of `n` array elements or dictionary entries (`aload`, `array`) |
+| `charge_slots_into(dst, n)` | the same copy written into `dst`, with the journal's copy of `dst`'s whole backing store inside a `save` (`copy`, `putinterval`) |
+| `look_before_publish(n)` | the last look, after a large result is made and before it is pushed or written: the clock or the heap may have passed a limit while it was made |
 | `poll_limits(steps)` | an operator's own loop, every few thousand items |
 | `check_alloc(bytes)` | an allocation, refused before it is made |
 
 Charge after every other refusal (a `typecheck`, an access or range error
-costs nothing) and before the work, so a call a limit stops leaves its
-operands as it found them.
+costs nothing) and before the work, and look again before publishing the
+result, so a call a limit stops leaves its operands as it found them. An
+operator that changes an operand in place as it goes (`bind`) measures and
+charges the whole of its work first, so a stop never leaves it half done.
 
 ## The conformance test
 
@@ -50,13 +54,27 @@ operands as it found them.
    and the tenfold margin keeps a probe near the classify line on one machine
    from failing on another. Off on Windows (no thread CPU clock) and in
    unoptimised builds.
-5. **Checks each linear probe twice more.** A hundred caught calls
+5. **Checks each linear probe three more times.** A hundred caught calls
    (`{ ... } stopped`) run into a step cap four calls deep, so the charge of a
-   failed call is not lost; and a call stopped by a cap halfway through its
-   charge leaves the operand stack as it was.
+   failed call is not lost. A call stopped by a step cap halfway through its
+   charge leaves the operand stack exactly as it was: every slot's type,
+   attributes and contents (a digest of a string's bytes, an array's elements,
+   a dictionary's entries) and which slots share storage. And for a probe
+   charged a thousand steps or more, a call stopped by the clock a tenth of
+   the way in leaves it too: a result published after the clock passed is a
+   `late` probe. (A stop that comes before the operator starts leaves the
+   stack as well, so a slow machine makes this check less sensitive, not
+   wrong.)
+6. **Checks the memory cap**, in `tests/operator_cost_memory.rs` (a binary of
+   its own, one test, since the cap counts the whole process's heap): every
+   `linear` or `late` probe whose call grows the heap by 8 MiB or more is
+   refused under a cap of half that growth, before it has taken twice the cap,
+   with the operand stack as it was.
 
 The operators are dealt into eight shards (`shard_0` ... `shard_7`), which run
-on parallel threads; the whole file takes 10-15 s on the `ci` profile (about 40 s of CPU on one thread). In
+on parallel threads, at most three at once (`PSCAT_COST_JOBS` changes it) so
+the fixtures of many shards are not alive together; the whole file takes
+15-25 s on the `ci` profile (about 40 s of CPU on one thread). In
 a plain dev-profile `cargo test` the CPU signal is off and only the step
 facts are checked.
 
@@ -71,6 +89,8 @@ operator, tab-separated: `op class probes note`.
 | `linear` | The listed probes are charged for their size; the rest are O1. |
 | `runs` | As `linear`, for an operator that runs a procedure (`exec`, `if`, `repeat`, `forall`): the procedure's own steps are the charge, and a cap that stops it finds the operands already taken, as PostScript says, so the operand check is skipped. |
 | `exempt` | The listed probes (`*`: the whole operator) are not measured. The note says why: it ends the run, touches files, or is too slow for the harness. |
+| `late (known gap)` | As `linear`, but a call stopped by the clock publishes its result: the operator makes it after its last look at the limits. Not re-checked for being fixed (the clock is not exact); remove the row once it is. |
+| `memory (known gap)` | Rows naming `linear` probes the memory check skips: the call is not refused in time under the memory cap. These probes also have a `linear` or `late` row. |
 | `exempt (known gap)` | The listed probes do real work that is not charged. The row keeps the test green and the gap visible. Once an issue tracks it, write `exempt (known gap #NNN)`. |
 
 The test fails when:

@@ -91,7 +91,7 @@ fn search(it: &mut Interp) -> Result<(), PsError> {
     let found = find_bytes(&s.borrow_bytes(), &seek.borrow_bytes());
     // The scan may have passed the clock: looked at before the results are
     // pushed, so a stop leaves the operands (#1524).
-    it.look_before_publish(s.len() / 1024)?;
+    it.look_before_publish(s.len().saturating_add(seek.len()) / 1024)?;
     match found {
         Some(i) => {
             let n = seek.len();
@@ -552,8 +552,12 @@ fn aload(it: &mut Interp) -> Result<(), PsError> {
     };
     // `aload` multiplies memory in one step (a 16M-element array pushes 16M
     // operands), so it is checked against a memory limit like `array` is.
-    // So is pushing them: work, a step per 64 (#1524).
-    it.check_alloc(a.len() * std::mem::size_of::<Object>())?;
+    // So is pushing them: work, a step per 64 (#1524). The heap it takes at
+    // its peak is the snapshot and the operand stack grown to hold them,
+    // which while it moves holds its old buffer and its new one at once: up
+    // to three times the array (the memory check of #1524 measured 78 MiB
+    // for 1M elements).
+    it.check_alloc(a.len().saturating_mul(3 * std::mem::size_of::<Object>()))?;
     it.charge_slots(a.len())?;
     let items = a.snapshot();
     it.look_before_publish(items.len())?;

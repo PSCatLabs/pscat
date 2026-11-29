@@ -201,6 +201,7 @@ itransform	O1	-	-
 kernelarray	O1	-	-
 kernelarrays	O1	-	-
 kernelcompile	linear	P@1	-
+kernelcompile	memory (known gap)	P@1	compiling a 1M-object procedure takes about 38 MiB before the memory cap is asked
 kernelimage	O1	-	-
 known	exempt (known gap)	D1+S0,S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
 kshow	O1	-	-
@@ -255,7 +256,7 @@ readstring	O1	-	-
 realtime	O1	-	-
 rectclip	linear	A@0	-
 rectfill	linear	A@0	-
-rectstroke	linear	A@0	-
+rectstroke	late (known gap)	A@0	the stroke of 250000 rectangles runs on past the clock after its last look (about 0.6 s a call), so a time stop finds the operands taken
 renamefile	exempt	*	not probed: touches the file system
 repeat	runs	I@1	-
 resetfile	O1	-	-
@@ -366,6 +367,7 @@ writehexstring	O1	-	-
 writeobject	O1	-	-
 writereals	exempt (known gap)	S@0	work in proportion to the string is not charged, under 1 ms a call
 writereals	linear	A@1,A1+S0	-
+writereals	memory (known gap)	A1+S0	a 16 MiB string as the file name is copied (16 MiB) before the memory cap is asked; the open is then refused
 writestring	O1	-	-
 xcheck	O1	-	-
 xor	O1	-	-

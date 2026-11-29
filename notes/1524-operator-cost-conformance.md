@@ -12,7 +12,10 @@ in every operator, found in `systemdict` at test time.
   100000-deep operand stack), and compares `steps_used` with the small run.
   Steps are exact, so they decide `linear` against `O1`; CPU time (best of
   three, thread clock) only flags uncharged work, and fails only past 500 ms
-  for a probe nobody classified, so it cannot flake on a slow runner. Linear
+  for a probe nobody classified, ten times the line at which the classify run
+  proposes a row. That margin makes a timing failure unlikely on a slower
+  runner, not impossible: the steps decide every pinned class, and CPU time
+  is only a second signal. Linear
   probes also run a hundred caught calls into a small cap and a halfway stop
   that must leave the operands. Classes are pinned in
   `tests/data/operator_cost_classes.txt`; `docs/dev/OPERATOR_COSTS.md` says
@@ -50,10 +53,32 @@ cause:
   scan the same way uncharged but too cheaply at this depth for the CPU
   signal, so they read `O1`;
 - under 1 ms a call, flagged on some runs and not others (a pinned gap is
-  never retimed, so this cannot fail a run): string comparisons (`lt le gt ge`), a large name's text
+  never retimed, so a quicker machine does not fail it): string comparisons (`lt le gt ge`), a large name's text
   (`= == =only eq ne load filter setcolorspace get`), image data strings
   (`image imagemask colorimage`), the `xshow` family, `writereals`.
 
 Not done: a memory-preflight check per operator (the memory cap counts the
 whole process, which parallel shards would share), and compound sequences in
 the sweep beyond the one known program.
+
+### Codex round 1 (PR #1535)
+
+- Dictionary `copy` asks the memory cap for its peak (the pairs list, the
+  destination's grown table, the journal copy) before it writes; array
+  `copy` and `putinterval` charge the journal's copy of the destination
+  inside a `save` (`Interp::charge_slots_into`); `aload` asks for three times
+  the array (snapshot plus the operand stack's growth).
+- `Interp::look_before_publish`: `array`, `string`, `aload`, `copy`,
+  `putinterval`, `token`, `search` and `cvn` look at the limits after making
+  a large result and before publishing it, so a time or memory stop leaves
+  the operands. `dict` ignores its capacity, so it allocates nothing to look
+  after.
+- `bind` under limits walks the procedure once without changing it, charges
+  that work (and the journal copies) at once, then binds without stopping:
+  a limit never leaves a procedure half bound.
+- The harness's procedure fixture holds executable names, the operand check
+  compares contents, attributes and shared storage, a clock stop joins the
+  step stop for every probe charged a thousand steps or more (a `late` class
+  for those that publish anyway: `rectstroke`), and
+  `tests/operator_cost_memory.rs` checks the memory cap (`memory (known gap)`
+  rows: `kernelcompile`, `writereals`). At most three shards run at once.

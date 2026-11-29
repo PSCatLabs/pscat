@@ -592,6 +592,9 @@ fn stack_shape(it: &Interp, from: usize) -> Vec<String> {
     let st = it.operand_stack();
     let top = &st[from.min(st.len())..];
     let mut out = vec![format!("depth {}", st.len())];
+    // A call that published a million results differs anyway: its first
+    // slots show it, and the pairwise storage check stays small.
+    let top = &top[..top.len().min(64)];
     out.extend(top.iter().map(describe));
     for i in 0..top.len() {
         for j in i + 1..top.len() {
@@ -754,8 +757,8 @@ fn check_linear(it: &mut Interp, op: &str, p: &Probe, runs: bool) -> Result<Chec
     // The clock, for every probe charged a thousand steps or more (decided
     // by steps, so every machine checks the same probes), with a cap a tenth
     // of what one call takes here. A stop before the operator starts leaves
-    // the stack as it was, so a slow machine cannot fail this; only a result
-    // published after the clock passed does.
+    // the stack as it was, so a slow machine only makes this less
+    // sensitive; what fails it is a result published after the clock.
     if large.saturating_sub(small) >= 1000 && !crate::common::unoptimised_build() {
         let cap = (one.cpu / 10).max(Duration::from_micros(200));
         let (r, before, after) = stopped(

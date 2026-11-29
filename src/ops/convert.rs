@@ -110,6 +110,9 @@ fn cvn(it: &mut Interp) -> Result<(), PsError> {
     let name = crate::name::intern(&text);
     drop(text);
     drop(bytes);
+    // Interning may have passed the clock: looked at before the name is
+    // pushed, so a stop leaves the string (#1524).
+    it.look_before_publish(text_len / 1024)?;
     it.push(Object {
         value: Value::Name(name),
         executable: obj.executable,
