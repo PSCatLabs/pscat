@@ -680,8 +680,8 @@ pub(crate) enum Checked {
 /// deep (the charge survives `stopped`); a call stopped by the cap halfway
 /// through its charge leaves the operand stack exactly as it was (contents,
 /// attributes and shared storage, not only lengths); and for a probe
-/// charged a thousand steps or more, a call stopped by the clock a tenth of
-/// the way in leaves it too (a look at the limits before the result is published). `Err` says
+/// charged a thousand steps or more, a call stopped by the clock a twentieth
+/// of the way in leaves it too (a look at the limits before the result is published). `Err` says
 /// what went wrong.
 ///
 /// The loop is skipped for a deep-stack probe (the first call may consume the
@@ -755,12 +755,16 @@ fn check_linear(it: &mut Interp, op: &str, p: &Probe, runs: bool) -> Result<Chec
         ));
     }
     // The clock, for every probe charged a thousand steps or more (decided
-    // by steps, so every machine checks the same probes), with a cap a tenth
-    // of what one call takes here. A stop before the operator starts leaves
+    // by steps, so every machine checks the same probes), with a cap a
+    // twentieth of what one call takes here. A stop before the operator starts leaves
     // the stack as it was, so a slow machine only makes this less
     // sensitive; what fails it is a result published after the clock.
     if large.saturating_sub(small) >= 1000 && !crate::common::unoptimised_build() {
-        let cap = (one.cpu / 10).max(Duration::from_micros(200));
+        // A twentieth: an operator that looks after its main work and then
+        // publishes with a short tail (a memcpy into the destination) passes
+        // however the machine splits the time, as long as the main work
+        // takes more than the cap.
+        let cap = (one.cpu / 20).max(Duration::from_micros(200));
         let (r, before, after) = stopped(
             it,
             Limits::none()

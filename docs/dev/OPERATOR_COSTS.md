@@ -60,8 +60,8 @@ charges the whole of its work first, so a stop never leaves it half done.
    charge leaves the operand stack exactly as it was: every slot's type,
    attributes and contents (a digest of a string's bytes, an array's elements,
    a dictionary's entries) and which slots share storage. And for a probe
-   charged a thousand steps or more, a call stopped by the clock a tenth of
-   the way in leaves it too: a result published after the clock passed is a
+   charged a thousand steps or more, a call stopped by the clock a twentieth
+   of the way in leaves it too: a result published after the clock passed is a
    `late` probe. (A stop that comes before the operator starts leaves the
    stack as well, so a slow machine makes this check less sensitive, not
    wrong.)
