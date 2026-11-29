@@ -1917,6 +1917,21 @@ impl Interp {
         self.check_time_and_memory()
     }
 
+    /// A copy of `bytes` bytes of a string is about to be made: ask the memory
+    /// cap for it first, then count it as work, a step per KiB as a file read
+    /// is (#1428, #1499). Call it after every other refusal, so a refused call
+    /// costs nothing, and before the copy.
+    pub(crate) fn charge_copy(&mut self, bytes: usize) -> Result<(), PsError> {
+        self.check_alloc(bytes)?;
+        self.poll_limits((bytes / 1024) as u64)
+    }
+
+    /// Count a pass over `bytes` bytes of a string that makes no copy as work
+    /// (a step per KiB), for an operator that reads it in place (#1499).
+    pub(crate) fn charge_scan(&mut self, bytes: usize) -> Result<(), PsError> {
+        self.poll_limits((bytes / 1024) as u64)
+    }
+
     /// Refuse an allocation of `bytes` that would pass the memory cap,
     /// before making it. For the operators that can ask for megabytes in
     /// one step (`array`, `string`); everything else is caught by the

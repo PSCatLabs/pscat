@@ -51,6 +51,19 @@ fn pop_ps_string(it: &mut Interp) -> Result<PsString, PsError> {
     }
 }
 
+/// The string a read operator fills: a string, and one that can be written
+/// (`readonly` and `noaccess` are `invalidaccess`, #1499).
+fn pop_writable_string(it: &mut Interp) -> Result<PsString, PsError> {
+    let obj = it.pop()?;
+    match &obj.value {
+        Value::String(s) => {
+            obj.check_writable()?;
+            Ok(s.clone())
+        }
+        _ => Err(PsError::Typecheck),
+    }
+}
+
 /// Read a filename the way a program wrote it: absolute, or relative
 /// through the resource resolver (`crate::paths`, whose module doc has
 /// the search order). A name that resolves relative to the current
@@ -379,7 +392,7 @@ fn read(it: &mut Interp) -> Result<(), PsError> {
 /// file string readstring → substring filled — the workhorse of image
 /// data loops. The bool reports whether the string filled completely.
 fn readstring(it: &mut Interp) -> Result<(), PsError> {
-    let s = pop_ps_string(it)?;
+    let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
     let mut n = 0;
     while n < s.len() {
@@ -399,7 +412,12 @@ fn readstring(it: &mut Interp) -> Result<(), PsError> {
 /// file string readhexstring → substring filled. Non-hex bytes are
 /// ignored, per the PLRM.
 fn readhexstring(it: &mut Interp) -> Result<(), PsError> {
-    let s = pop_ps_string(it)?;
+    // Both operands are taken before the string is looked at, as gs does
+    // (`(s) readonly readline` is `stackunderflow`; `readstring` differs).
+    if it.operand_stack().len() < 2 {
+        return Err(PsError::StackUnderflow);
+    }
+    let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
     let mut n = 0;
     let mut hi: Option<u8> = None;
@@ -428,7 +446,12 @@ fn readhexstring(it: &mut Interp) -> Result<(), PsError> {
 /// file string readline → substring found — up to (not including) the
 /// newline; rangecheck if the line doesn't fit.
 fn readline(it: &mut Interp) -> Result<(), PsError> {
-    let s = pop_ps_string(it)?;
+    // Both operands are taken before the string is looked at, as gs does
+    // (`(s) readonly readline` is `stackunderflow`; `readstring` differs).
+    if it.operand_stack().len() < 2 {
+        return Err(PsError::StackUnderflow);
+    }
+    let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
     let mut n = 0;
     let found = loop {
