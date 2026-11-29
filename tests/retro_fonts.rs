@@ -689,6 +689,44 @@ fn the_sparse_face_draws_every_ascii_glyph_differently() {
     assert_eq!(seen.len(), 95);
 }
 
+/// #1539 follow-up: the sparse face's `#` is a full-height mark, so a host
+/// that builds big letters from it prints as dark as one with a 7-row `#`.
+/// Seven rows, every row five wide, dots on the cap-height top row and on the
+/// baseline row (not a blank row 0 that makes it a 5-row mark), at least 20
+/// dots, one-dot strokes (no 2x2 lit block). That it differs from the other 94
+/// glyphs is `the_sparse_face_draws_every_ascii_glyph_differently`.
+#[test]
+fn the_sparse_hash_is_a_full_height_seven_row_mark_of_one_dot_strokes() {
+    let rows = bitmap("lib/fonts/pinpoint.ps", SPARSE, "numbersign");
+    assert_eq!(
+        rows.len(),
+        7,
+        "{SPARSE}: # is {} rows: {rows:?}",
+        rows.len()
+    );
+    for row in &rows {
+        assert_eq!(row.len(), 5, "# row {row:?} is not five wide");
+    }
+    for edge in [0, 6] {
+        assert!(rows[edge].contains('#'), "# row {edge} is blank: {rows:?}");
+    }
+    let dots = rows
+        .iter()
+        .flat_map(|r| r.bytes())
+        .filter(|&b| b == b'#')
+        .count();
+    assert!(dots >= 20, "# has only {dots} dots: {rows:?}");
+    let lit = |r: usize, c: usize| rows[r].as_bytes()[c] == b'#';
+    for r in 0..6 {
+        for c in 0..4 {
+            assert!(
+                !(lit(r, c) && lit(r, c + 1) && lit(r + 1, c) && lit(r + 1, c + 1)),
+                "# has a 2x2 block at row {r}, column {c}: {rows:?}"
+            );
+        }
+    }
+}
+
 /// #1539: Phosphor's percent sign is two rings and a diagonal that touches
 /// neither, not even at a corner, not a slash between two dots: three lit
 /// strokes and two enclosed holes.
