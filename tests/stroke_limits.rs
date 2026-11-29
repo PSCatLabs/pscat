@@ -289,7 +289,41 @@ fn every_route_is_held_to_its_whole_charge() {
         ("a priced curve", WIDE.to_string()),
     ] {
         let n = steps_of(&setup, "stroke");
-        assert!(n >= 2, "{what}: {n} steps");
+        // The figures at the time, less 3%: a charge dropped from a route
+        // moves it by more than that, and the limit one under its own total
+        // below could not tell (it is the total of whatever is charged).
+        let floor = match what {
+            "round pen" => 61,
+            "miter, square caps, dashed" => 1256,
+            "hairline" => 41,
+            "zero width" => 41,
+            "hairline, dashed" => 557,
+            "specks, dashed" => 2842,
+            "specks, hairline dashed" => 2275,
+            "pen space" => 68,
+            "pen space, dashed" => 355,
+            "sub-pixel pen in pen space" => 53,
+            "sub-pixel pen in pen space, dashed" => 1019,
+            "a priced curve" => 2568,
+            _ => unreachable!("{what}"),
+        };
+        assert!(n >= floor, "{what}: {n} steps, over {floor} expected");
         refused(&setup, "77", "stroke", steps(n - 2), PsError::StepsExceeded);
     }
+}
+
+#[test]
+fn a_price_over_the_limit_is_refused_before_the_stroker_runs() {
+    // One subpath of a million page-sized curves is a single group, a single
+    // stroker call that runs for minutes: only the look at the price, before
+    // anything is made, can refuse it quickly. 64 million units are 62,000
+    // steps.
+    let setup =
+        "newpath 0 0 moveto 1000000 { 300 0 300 700 600 700 curveto } repeat 3 setlinewidth";
+    common::within_cpu_budget(
+        "stroke refused by its price",
+        std::time::Duration::from_secs(3),
+        1,
+        || refused(setup, "77", "stroke", steps(1000), PsError::StepsExceeded),
+    );
 }

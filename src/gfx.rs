@@ -4421,20 +4421,27 @@ impl Gfx {
         // The dasher has run (or there was no dash), and the hairline scan
         // must not run it again.
         stroke.dash = None;
-        if let Some(draw) = drawable {
-            // The layout of a fractional TilingType 2 pattern (#1332) comes
-            // before the raster source reads it; its work is charged too.
-            let mut lay_work = 0;
-            self.lay_pattern(probe, &mut lay_work)?;
-            let (src, layer_work) = self.pattern_source(
-                draw.device_bounds(&stroke),
-                pen.as_ref().map(|p| p.to_device),
-                probe,
-            )?;
-            work = work.saturating_add(layer_work).saturating_add(lay_work);
-            // The whole, before anything is painted or recorded: a call over
-            // its budget is refused with the page as it was.
-            probe.check(work / 1024)?;
+        // The layout of a fractional TilingType 2 pattern (#1332) comes
+        // before the raster source reads it; its work is charged too.
+        let prepared = match drawable {
+            Some(draw) => {
+                let mut lay_work = 0;
+                self.lay_pattern(probe, &mut lay_work)?;
+                let (src, layer_work) = self.pattern_source(
+                    draw.device_bounds(&stroke),
+                    pen.as_ref().map(|p| p.to_device),
+                    probe,
+                )?;
+                work = work.saturating_add(layer_work).saturating_add(lay_work);
+                Some((draw, src))
+            }
+            None => None,
+        };
+        // The whole, before anything is painted or recorded, and before
+        // either return: a call over its budget is refused with the page as
+        // it was.
+        probe.check(work / 1024)?;
+        if let Some((draw, src)) = prepared {
             self.prepare_paint();
             let paint = self.paint_from(&src);
             let mask = self.clip_mask();
@@ -4530,8 +4537,6 @@ impl Gfx {
                 }
             }
             self.dirty = true;
-        } else {
-            probe.check(work / 1024)?;
         }
         self.newpath();
         Ok(work)
@@ -10818,5 +10823,43 @@ mod tests {
                 "width {width}: differs from tiny-skia's own stroke"
             );
         }
+    }
+
+    #[test]
+    fn the_scans_that_price_a_stroke_look_at_the_limits_as_they_go() {
+        // `stroke_cost` and the walk that measures a dash's length each look
+        // at the limits every FLATTEN_POLL segments: 10 polls' worth of a path
+        // is 10 looks from each.
+        let gfx = Gfx::new(10, 10).expect("pixmap");
+        let mut p = PsPath::default();
+        p.move_to(pt(0.0, 0.0));
+        for i in 0..FLATTEN_POLL * 10 - 1 {
+            p.line_to(pt((i % 7) as f32, (i % 5) as f32));
+        }
+        let looks = |f: &dyn Fn()| {
+            crate::limits::CHECKS.with(|c| c.set(0));
+            f();
+            crate::limits::CHECKS.with(|c| c.get())
+        };
+        let probe = crate::limits::LimitProbe::NONE;
+        assert_eq!(looks(&|| drop(gfx.stroke_cost(&p, &probe))), 10);
+        assert_eq!(looks(&|| drop(p.device_length_limited(&probe))), 10);
+    }
+
+    #[test]
+    fn the_corners_of_rectangles_are_looked_at_as_they_are_checked() {
+        let mut gfx = Gfx::new(10, 10).expect("pixmap");
+        gfx.moveto(1.0, 1.0);
+        gfx.state.path.segs.clear();
+        gfx.state.path.bbox = Some([-1e6, -1e6, 1e6, 1e6]);
+        gfx.concat_ctm(Transform::from_rotate(45.0));
+        let rects = vec![[1.0, 1.0, 1.0, 1.0]; 256 * 10];
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let boxed = gfx
+            .rects_in_box(&rects, false, &crate::limits::LimitProbe::NONE)
+            .expect("inside the box");
+        assert!(boxed);
+        // Ten inside the loop, one for the whole.
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 11);
     }
 }
