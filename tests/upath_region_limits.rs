@@ -382,3 +382,25 @@ fn the_setbbox_operator_charges_the_walk_over_the_path() {
         PsError::StepsExceeded,
     );
 }
+
+#[test]
+fn the_point_form_hit_tests_look_at_the_whole_before_they_answer() {
+    // Slice 1's `infill`, `ineofill` and `instroke` returned their answer
+    // without the look at the cumulative budget the region forms make (Codex,
+    // PR #1514, noted in the third slice's review): a call whose last charge
+    // took it over was blamed on the operator after it. A path of 80,000
+    // segments through the pixel comes to a few hundred steps; a limit one
+    // under the whole, which every look inside passes, stops it inside.
+    let setup = "newpath 10 10 moveto 20000 { 80 0 rlineto 0 80 rlineto -80 0 rlineto \
+                 0 -80 rlineto } repeat closepath 2 setlinewidth";
+    for op in ["infill", "ineofill", "instroke"] {
+        let n = steps_of(setup, &format!("77 30 30 {op} pop pop"));
+        assert!(n >= 100, "{op}: {n}");
+        refused(setup, "77 30 30", op, steps(n - 6), PsError::StepsExceeded);
+    }
+    // The answers are the same without a limit.
+    let mut it = with(setup);
+    it.capture_stdout();
+    it.run_str("30 30 infill = 30 30 instroke =").expect("runs");
+    assert_eq!(it.captured_stdout(), b"true\nfalse\n");
+}
