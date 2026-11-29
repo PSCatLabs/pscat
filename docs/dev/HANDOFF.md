@@ -856,7 +856,9 @@ renders eight examples in both and compares block-downsampled output).
   `/BBox` clip or a Type 1 image (cut to the canvas it was made on; a use
   in another context or on a canvas of another size makes its own image in
   `Gfx::pattern_source`, #1368, `ShadingPattern::svg_uses`; the image
-  `makepattern` made is held to the steps, clock and cap as that one is, #1477); PDF a
+  `makepattern` made is held to the steps, clock and cap as that one is, #1477, and so are
+  a tile's first-fill coverage mask, every fill's mask and an uncoloured tile's
+  recoloured period, #1505, `notes/1505-pattern-leftovers.md`); PDF a
   `/PatternType 2` dictionary on the
   shading (`PdfRecorder::shading_pattern`). Patterns of both kinds share
   the registry and `PatternColor` as `pattern::PatternRef`.
