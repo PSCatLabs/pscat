@@ -2428,7 +2428,8 @@ fn an_error_after_a_coverage_mask_leaves_the_page_without_it() {
     let pdf = pdf_text(&it.gfx().pdf_document().expect("pdf"));
     assert!(!pdf.contains("/SMask"), "{pdf}");
     assert!(
-        pdf.contains("/Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents 4 0 R >>"),
+        pdf.lines()
+            .any(|line| line.contains("/Type /Page ") && line.contains("/Resources << >>")),
         "{pdf}"
     );
     let svg = &it.gfx().svg_pages().expect("svg")[0];
