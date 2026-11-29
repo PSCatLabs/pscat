@@ -10862,4 +10862,61 @@ mod tests {
         // Ten inside the loop, one for the whole.
         assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 11);
     }
+
+    #[test]
+    fn the_price_is_looked_at_before_anything_is_made() {
+        // 10 lines under a dash of 0.01 are some 18,000 units a price of 36
+        // steps; a limit of 5 refuses at the first look, the price's, and no
+        // later one (the dasher's, the stroker's) is reached.
+        let mut gfx = Gfx::new(100, 100).expect("pixmap");
+        gfx.set_dash(vec![0.01, 0.01], 0.0).expect("dash");
+        gfx.moveto(1.0, 1.0);
+        for i in 0..10 {
+            gfx.lineto(9.0 * f64::from(i % 2 + 1), 1.0 + f64::from(i))
+                .expect("lineto");
+        }
+        let probe = crate::limits::LimitProbe {
+            steps_left: Some(5),
+            deadline_ns: None,
+            memory: None,
+        };
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let r = gfx.stroke_limited(&probe);
+        assert_eq!(r, Err(PsError::StepsExceeded));
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 1);
+        assert!(!gfx.state.path.is_empty(), "the path is as it was");
+    }
+
+    #[test]
+    fn the_walk_over_a_sub_pixel_pens_segments_looks_at_the_limits() {
+        // 10 polls' worth of dashed segments: the flattening looks 10 times
+        // and the walk that groups them by width 10 more.
+        let gfx = Gfx::new(10, 10).expect("pixmap");
+        let pen = PenSpace {
+            path: PsPath::default(),
+            to_device: Transform::from_scale(2.0, 0.5),
+            stretch: 2.0,
+        };
+        let mut pb = PathBuilder::new();
+        pb.move_to(0.0, 0.0);
+        for i in 0..FLATTEN_POLL * 10 - 1 {
+            pb.line_to((i % 7) as f32, (i % 5) as f32 + 1.0);
+        }
+        let dashed = pb.finish().expect("path");
+        let stroke = Stroke {
+            width: 0.5,
+            ..Stroke::default()
+        };
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let r = gfx.pen_hairlines(
+            &pen,
+            dashed,
+            &stroke,
+            &crate::limits::LimitProbe::NONE,
+            &mut 0,
+        );
+        assert!(r.expect("no limit").is_some());
+        let looks = crate::limits::CHECKS.with(|c| c.get());
+        assert!(looks >= 20, "{looks} looks");
+    }
 }
