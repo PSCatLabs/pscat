@@ -690,7 +690,7 @@ fn the_sparse_face_draws_every_ascii_glyph_differently() {
 }
 
 /// #1539: Phosphor's percent sign is two rings and a diagonal that touches
-/// neither (edge-connected), not a slash between two dots: three lit
+/// neither, not even at a corner, not a slash between two dots: three lit
 /// strokes and two enclosed holes.
 #[test]
 fn phosphors_percent_is_two_rings_and_a_separate_diagonal() {
@@ -714,12 +714,23 @@ fn phosphors_percent_is_two_rings_and_a_separate_diagonal() {
                 seen[r][c] = true;
                 while let Some((y, x)) = stack.pop() {
                     comp.push((y, x));
-                    let near = [
+                    // lit strokes join at corners too (8-neighbour), so a
+                    // diagonal that only meets a ring at a corner still
+                    // counts as touching it; dark regions stay 4-neighbour
+                    let mut near = vec![
                         (y.wrapping_sub(1), x),
                         (y + 1, x),
                         (y, x.wrapping_sub(1)),
                         (y, x + 1),
                     ];
+                    if want {
+                        near.extend([
+                            (y.wrapping_sub(1), x.wrapping_sub(1)),
+                            (y.wrapping_sub(1), x + 1),
+                            (y + 1, x.wrapping_sub(1)),
+                            (y + 1, x + 1),
+                        ]);
+                    }
                     for (ny, nx) in near {
                         if ny < h && nx < w && !seen[ny][nx] && lit(ny, nx) == want {
                             seen[ny][nx] = true;
