@@ -227,7 +227,7 @@ fn the_clock_stops_a_stroke_of_a_hundred_thousand_huge_curves_inside_it() {
     common::within_cpu_budget(
         "stroke stopped by the clock",
         std::time::Duration::from_secs(5),
-        1,
+        3,
         || {
             refused(
                 setup,
@@ -323,7 +323,7 @@ fn a_price_over_the_limit_is_refused_before_the_stroker_runs() {
     common::within_cpu_budget(
         "stroke refused by its price",
         std::time::Duration::from_secs(3),
-        1,
+        3,
         || refused(setup, "77", "stroke", steps(20_000), PsError::StepsExceeded),
     );
 }

@@ -353,5 +353,28 @@ interruptible; the per-curve price is fixed, but a curve of 1e8 under a pen 1e6
 wide makes millions of segments, so the outline is charged as it comes and the
 heap asked before it is copied.
 
-Not changed, and proposed instead: the `hit_stroke` return after a pixel that
-inks does not look at the whole once more, as the region forms do.
+The point-form hit tests (`infill`, `ineofill`, `instroke`, first slice) had no
+look at the whole before they answered either; they have it now (`hit_fill`,
+`hit_stroke` wrap `_work` functions, as `hit_fill_region` does), pinned by
+`the_point_form_hit_tests_look_at_the_whole_before_they_answer`.
+
+### Where a grouped stroke can differ from one call
+
+A path over one group (about 4096 lines or 512 curves) is cut into groups of
+subpaths (`PsPath::near`, which gives every subpath its own `moveto`). Two
+cases then differ from stroking the path whole, and are deliberate:
+
+- `to_skia_for_stroke` flattens a small closed *curved* contour to 16 chords a
+  curve (#169), deciding per `moveto`-to-`moveto` slice of the path. A line after a
+  `closepath` with no `moveto` is in the same slice as the contour whole, and
+  a slice of its own once `near` has given it a `moveto`: `50 50 moveto
+  52 54 54 54 56 50 curveto closepath 300 300 lineto` under a wide pen on a
+  path of 5000 other segments is flattened grouped and exact whole, a
+  difference of well under a pixel. Paths under one group (nearly all) are not
+  grouped and render as before.
+- tiny-skia's dasher refuses a contour of more than a million dashes. A group is
+  dashed on its own, but the cap is per contour, so a group changes nothing
+  (checked: 201 subpaths of 50,000 dashes each, identical). The price is the
+  whole path's dashes, so a dash pattern priced past the step limit is
+  `limitexceeded` where it used to paint nothing (a contour past the cap) or
+  paint slowly.
