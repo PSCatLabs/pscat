@@ -679,9 +679,12 @@ renders eight examples in both and compares block-downsampled output).
   a painted pixel, tested in bounded 1024-pixel tiles) and encoded user paths
   (a data array or encoded number string plus an operator string) are done too,
   pinned by `tests/upath_region.rs` against `tests/data/upath_region_cases.txt`
-  (gs-measured, 21 deviations listed). Not done: `stroke`/`ustroke` painting is
-  unpriced before the stroker, and `setbbox` is not enforced by
-  `rectfill`/`charpath` nor carried through `flattenpath`/`reversepath`.
+  (gs-measured, 21 deviations listed). `stroke`/`ustroke`/`rectstroke` are priced
+  before the stroker and charged what it made (a group of subpaths at a time),
+  and `setbbox` is carried through `flattenpath` and enforced by `charpath`'s
+  advance and by `rectfill`/`rectstroke` on an empty path as gs does
+  (`tests/setbbox_builders.rs`; gs drops it in `reversepath` and ignores it in a
+  plain `rectfill`). Nothing of #1264 is open.
 - `reversepath` (#1266, `notes/1266-reversepath.md`) matches gs on every
   `pathforall` trace pinned in `tests/reversepath.rs`; a trailing lone
   `moveto` is dropped unless it is the whole path (gs does; the PLRM is
@@ -1002,6 +1005,17 @@ exempt from the time limit).
   category now, as gs. `resourceforall` is not implemented.
 
 ## Working conventions that matter (beyond AGENTS.md)
+
+- **The dispatcher's loop is four scripts and a template** (#1527, `notes/1527-dispatcher-scripts.md`,
+  `docs/dev/DISPATCH.md` "Dispatcher scripts"): `scripts/pr_review_prep.sh` (review worktree, tier,
+  owner paths, head binary), `scripts/codex_review_prompt.py` (the Codex prompt; wording avoids the
+  words OpenAI's content filter refuses, and the script exits 2 rather than print one),
+  `scripts/post_round.py` (the round comment on the PR and the issue), `scripts/pr_merge.sh` (merge
+  into `feature/*` only, never `--admin`, exact-path cleanup), and `docs/dev/dispatch-prompt-template.md`.
+  The first-pass limits checklist lives in three places, `DISPATCH.md` canonical; the test
+  `scripts/test_codex_review_prompt.py` fails when they differ. A follow-up is filed as an issue only
+  for a crash or panic, wrong output on realistic input, or a repeatable slowdown above 2x; the rest
+  goes to the feature's `DEVIATIONS` table or notes.
 
 - **The CLI's stdout is the program's alone** (#1058, #1059). Reports
   (`pscat: wrote FILE`, notices, lint, errors) go to stderr, and `main.rs`
@@ -2289,6 +2303,10 @@ exempt from the time limit).
   A killed install's `.NAME.new-<pid>` stage is swept by the next install and named by
   `lib list` (#1344, `notes/1344-lib-install-stale-stage.md`); only a stage whose process is
   gone and that carries a pscat marker (a real file, not a link) is deleted.
+  One test of "ours" (#1491): `package_source` (a bounded read of `.pscat-lib`, which must be a
+  regular file with install's text) decides for `install` (replace), `list`, `remove` (without
+  `--force`) and the stage sweep; a refused install changes nothing (the sweep runs after the
+  swap, a `lib/` it made is taken away again on failure). See `notes/1491-lib-ours-one-test.md`.
 - **`pscat lib remove NAME [--force]` (#1345).** Deletes `lib/NAME/` under the install
   directory (`src/subcmd/lib_pkg.rs`, `remove`). Without `--force` only a directory whose
   `.pscat-lib` marker is a regular file; a symlink or plain file named NAME is never

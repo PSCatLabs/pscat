@@ -74,6 +74,11 @@ the original vision and staged milestones are history, kept in
   the ones that matter and puts polish on the parked parent epic
   (`docs/dev/DISPATCH.md`). Never file anything that assigns physical work
   to the owner.
+- **Issue-filing rule:** a follow-up becomes an issue only for a crash or
+  panic, wrong output on realistic input, or a repeatable slowdown above 2x.
+  Everything else goes into the feature's `DEVIATIONS` table or its notes
+  file, not into the backlog; a `codex-nitpick` is filed only when it meets
+  the same bar (`docs/dev/DISPATCH.md`, "The issue-filing rule").
 
 ## Software development lifecycle
 

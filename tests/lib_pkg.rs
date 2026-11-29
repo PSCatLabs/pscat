@@ -825,3 +825,494 @@ fn remove_does_not_follow_a_symbolic_link() {
     assert!(!o.status.success());
     assert!(home.join("lib/fake").is_dir());
 }
+
+// ---------------------------------------------------------------------------
+// One meaning of "ours" for install, list, remove and the stage sweep (#1491).
+// A package directory is ours when `lib/NAME/.pscat-lib` is a regular file (not
+// a link) that holds, within MARKER_MAX_BYTES, the text install writes. Every
+// command must answer the same for every state below, and a refused command
+// must leave the install directory exactly as it was.
+// ---------------------------------------------------------------------------
+
+/// Every path under `root` (not following links) with what it is: the bytes of
+/// a regular file, the target of a link, `dir`, or `other` (FIFO, device; never
+/// opened, so a hostile entry cannot hang the snapshot).
+fn snapshot(root: &Path) -> std::collections::BTreeMap<String, String> {
+    fn walk(dir: &Path, root: &Path, out: &mut std::collections::BTreeMap<String, String>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+            let md = std::fs::symlink_metadata(&p).unwrap();
+            let what = if md.file_type().is_symlink() {
+                format!("link -> {}", std::fs::read_link(&p).unwrap().display())
+            } else if md.is_dir() {
+                walk(&p, root, out);
+                "dir".to_string()
+            } else if md.is_file() {
+                format!("file {:?}", std::fs::read(&p).unwrap())
+            } else {
+                "other".to_string()
+            };
+            out.insert(rel, what);
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    if root.exists() {
+        walk(root, root, &mut out);
+    }
+    out
+}
+
+/// The text `install` writes for a package that came from `src`.
+fn marker_for(src: &str) -> String {
+    format!("installed by pscat lib install from {src}\n")
+}
+
+/// `lib/pkg` as a real directory with two files and a marker made by `put`.
+/// `put` gets the marker's path and the scratch base.
+fn hand_package(home: &Path, base: &Path, put: &dyn Fn(&Path, &Path)) -> PathBuf {
+    let pkg = home.join("lib/pkg");
+    std::fs::create_dir_all(pkg.join("sub")).unwrap();
+    std::fs::write(pkg.join("old.ps"), "old").unwrap();
+    std::fs::write(pkg.join("sub/deep.ps"), "deep").unwrap();
+    put(&pkg.join(".pscat-lib"), base);
+    pkg
+}
+
+/// What a command reports for `lib/pkg`.
+struct Verdicts {
+    /// `list` names a source for it (says it was made by install).
+    list_ours: bool,
+    /// `install` replaced it.
+    install_replaced: bool,
+    /// `remove` without `--force` deleted it.
+    remove_deleted: bool,
+}
+
+/// Ask every command about `lib/pkg` in its own copy of the setup (a replace
+/// or a remove changes the directory), and check a refusal changed nothing.
+fn verdicts(tag: &str, setup: &dyn Fn(&Path, &Path)) -> Verdicts {
+    let src_base = common::scratch_dir(&format!("lib-ours-{tag}-src"));
+    let pkg_src = make_package(&src_base, "pkg");
+    let mut got = Vec::new();
+    for cmd in ["list", "install", "remove"] {
+        let base = common::scratch_dir(&format!("lib-ours-{tag}-{cmd}"));
+        let home = base.join("home");
+        setup(&home, &base);
+        let before = snapshot(&home);
+        let o = match cmd {
+            "list" => pscat_watched(&home, &base, &["lib", "list"]),
+            "install" => {
+                pscat_watched(&home, &base, &["lib", "install", pkg_src.to_str().unwrap()])
+            }
+            _ => pscat_watched(&home, &base, &["lib", "remove", "pkg"]),
+        };
+        let after = snapshot(&home);
+        match cmd {
+            "list" => {
+                assert!(o.status.success(), "{tag} list: {}", err(&o));
+                assert_eq!(before, after, "{tag}: list changed something");
+                // "from SRC" is the only answer that says it was made by install;
+                // "not made by ..." and an absent line both mean it is not ours.
+                got.push(
+                    out(&o)
+                        .lines()
+                        .any(|l| l.starts_with("lib/pkg:") && l.contains("(from ")),
+                );
+            }
+            "install" => {
+                if o.status.success() {
+                    assert!(
+                        out(&o).starts_with("replaced lib/pkg"),
+                        "{tag}: {}",
+                        out(&o)
+                    );
+                    got.push(true);
+                } else {
+                    assert_eq!(before, after, "{tag}: a refused install changed something");
+                    got.push(false);
+                }
+            }
+            _ => {
+                if o.status.success() {
+                    assert!(!home.join("lib/pkg").exists(), "{tag}");
+                    got.push(true);
+                } else {
+                    assert_eq!(before, after, "{tag}: a refused remove changed something");
+                    got.push(false);
+                }
+            }
+        }
+    }
+    Verdicts {
+        list_ours: got[0],
+        install_replaced: got[1],
+        remove_deleted: got[2],
+    }
+}
+
+/// `pscat ARGS` under a watchdog: a command that reads a hostile marker must
+/// neither block nor allocate without bound. (A regression is killed at the
+/// deadline and the call panics.) Not unix-only: the deadline is generic.
+fn pscat_watched(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    base_command(cwd)
+        .env("PSCAT_HOME", home)
+        .env("HOME", home.join("unused-home"))
+        .args(args)
+        .output_within(std::time::Duration::from_secs(10))
+        .unwrap()
+}
+
+fn assert_all_agree(tag: &str, ours: bool, v: &Verdicts) {
+    assert_eq!(v.list_ours, ours, "{tag}: list");
+    assert_eq!(v.install_replaced, ours, "{tag}: install");
+    assert_eq!(v.remove_deleted, ours, "{tag}: remove");
+}
+
+/// A marker made as install makes it is ours to all of them (the baseline: the
+/// states below differ from it only in the marker).
+#[test]
+fn a_genuine_marker_is_ours_to_install_list_and_remove() {
+    let v = verdicts("genuine", &|home, base| {
+        hand_package(home, base, &|m, _| {
+            std::fs::write(m, marker_for("/some/where")).unwrap()
+        });
+    });
+    assert_all_agree("genuine", true, &v);
+}
+
+/// Content decides, not just the file's existence: install and remove used to
+/// stat the marker and accept any regular file, while list read it and said
+/// "not made by pscat lib install". A user's own `.pscat-lib` file must not
+/// make a directory deletable.
+#[test]
+fn a_marker_with_other_content_is_not_ours_to_any_command() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("empty", Vec::new()),
+        ("prose", b"my notes about this directory\n".to_vec()),
+        (
+            "prefix-only",
+            b"installed by pscat lib install from \n".to_vec(),
+        ),
+        ("not-utf8", vec![0xff, 0xfe, 0x00]),
+        // The right text, but past the cap list reads: not a marker.
+        ("over-cap", {
+            let mut v = marker_for("/x").into_bytes();
+            v.resize(16 * 1024 + 1, b'y');
+            v
+        }),
+    ];
+    for (tag, bytes) in cases {
+        let v = verdicts(tag, &|home, base| {
+            hand_package(home, base, &|m, _| std::fs::write(m, &bytes).unwrap());
+        });
+        assert_all_agree(tag, false, &v);
+    }
+}
+
+/// A marker that is not a regular file is not one, whatever it points at, and
+/// no command blocks or runs away reading it (list already; now install and
+/// remove read the marker too).
+#[cfg(unix)]
+#[test]
+fn a_marker_that_is_not_a_regular_file_is_not_ours_and_never_hangs() {
+    // A link to a regular file that holds exactly what install writes: the
+    // case of #1491 (install followed it; list and remove did not).
+    let v = verdicts("link-to-file", &|home, base| {
+        let target = base.join("elsewhere-marker");
+        std::fs::write(&target, marker_for("/x")).unwrap();
+        hand_package(home, base, &|m, _| {
+            std::os::unix::fs::symlink(&target, m).unwrap()
+        });
+    });
+    assert_all_agree("link-to-file", false, &v);
+    // A dangling link, a link to a directory, a link to /dev/zero.
+    let v = verdicts("dangling", &|home, base| {
+        hand_package(home, base, &|m, b| {
+            std::os::unix::fs::symlink(b.join("nothing-here"), m).unwrap()
+        });
+    });
+    assert_all_agree("dangling", false, &v);
+    let v = verdicts("link-to-dir", &|home, base| {
+        hand_package(home, base, &|m, b| {
+            std::os::unix::fs::symlink(b, m).unwrap()
+        });
+    });
+    assert_all_agree("link-to-dir", false, &v);
+    let v = verdicts("dev-zero", &|home, base| {
+        hand_package(home, base, &|m, _| {
+            std::os::unix::fs::symlink("/dev/zero", m).unwrap()
+        });
+    });
+    assert_all_agree("dev-zero", false, &v);
+    // A FIFO with no writer blocks a plain open for good.
+    let v = verdicts("fifo", &|home, base| {
+        hand_package(home, base, &|m, _| {
+            let c = std::ffi::CString::new(m.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        });
+    });
+    assert_all_agree("fifo", false, &v);
+    // A directory named .pscat-lib.
+    let v = verdicts("marker-dir", &|home, base| {
+        hand_package(home, base, &|m, _| std::fs::create_dir(m).unwrap());
+    });
+    assert_all_agree("marker-dir", false, &v);
+}
+
+/// `lib/NAME` itself a link (to a directory that holds a genuine marker): never
+/// ours, never followed, never deleted; `--force` does not change that. The
+/// target is untouched by every command.
+#[cfg(unix)]
+#[test]
+fn a_linked_package_directory_is_never_followed_or_removed() {
+    let base = common::scratch_dir("lib-ours-linked-dir");
+    let home = base.join("home");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("keep.ps"), "x").unwrap();
+    std::fs::write(outside.join(".pscat-lib"), marker_for("/x")).unwrap();
+    std::fs::create_dir_all(home.join("lib")).unwrap();
+    std::os::unix::fs::symlink(&outside, home.join("lib/pkg")).unwrap();
+    let pkg_src = make_package(&base.join("src"), "pkg");
+    let before = (snapshot(&home), snapshot(&outside));
+    for args in [
+        vec!["lib", "install", pkg_src.to_str().unwrap()],
+        vec!["lib", "remove", "pkg"],
+        vec!["lib", "remove", "pkg", "--force"],
+    ] {
+        let o = pscat_watched(&home, &base, &args);
+        assert!(!o.status.success(), "{args:?}: {}", out(&o));
+        assert_eq!(before, (snapshot(&home), snapshot(&outside)), "{args:?}");
+    }
+    let listed = ok(pscat_watched(&home, &base, &["lib", "list"]));
+    assert!(!listed.contains("(from "), "{listed}");
+}
+
+/// A refused install changes nothing, stale stages included (it used to sweep
+/// them before it looked at the destination).
+#[cfg(unix)]
+#[test]
+fn a_refused_install_does_not_sweep_stale_stages() {
+    let base = common::scratch_dir("lib-refused-keeps-stage");
+    let home = base.join("home");
+    let pkg_src = make_package(&base.join("src"), "pkg");
+    // lib/pkg exists and is not ours (no marker): the install is refused.
+    hand_package(&home, &base, &|_, _| {});
+    // A leftover of a killed install, as the sweep would delete it.
+    let stale = home.join("lib/.other.new-2000000000");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join(".pscat-lib-stage"), "pid 2000000000\n").unwrap();
+    std::fs::write(stale.join("half.ps"), "1").unwrap();
+    let before = snapshot(&home);
+    let o = pscat_watched(&home, &base, &["lib", "install", pkg_src.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(
+        err(&o).contains("not made by pscat lib install"),
+        "{}",
+        err(&o)
+    );
+    assert_eq!(before, snapshot(&home));
+    // The same install, accepted (a genuine marker), does sweep it.
+    std::fs::write(home.join("lib/pkg/.pscat-lib"), marker_for("/x")).unwrap();
+    let said = ok(pscat_watched(
+        &home,
+        &base,
+        &["lib", "install", pkg_src.to_str().unwrap()],
+    ));
+    assert!(said.contains(".other.new-2000000000"), "{said}");
+    assert!(!stale.exists());
+}
+
+/// A stage is swept only if its marker is what install writes: the sweep used
+/// the same bare "a regular file" test the install and remove did.
+#[cfg(unix)]
+#[test]
+fn a_stage_with_a_foreign_marker_is_not_swept() {
+    let base = common::scratch_dir("lib-stage-foreign-marker");
+    let home = base.join("home");
+    let pkg_src = make_package(&base.join("src"), "pkg");
+    let stage = home.join("lib/.mine.new-2000000000");
+    std::fs::create_dir_all(&stage).unwrap();
+    std::fs::write(stage.join(".pscat-lib"), "my own notes\n").unwrap();
+    std::fs::write(stage.join("precious.txt"), "mine").unwrap();
+    let listed = ok(pscat_watched(&home, &base, &["lib", "list"]));
+    assert!(listed.contains("so remove it by hand"), "{listed}");
+    let before = snapshot(&stage);
+    ok(pscat_watched(
+        &home,
+        &base,
+        &["lib", "install", pkg_src.to_str().unwrap()],
+    ));
+    assert_eq!(before, snapshot(&stage), "a foreign-marker stage was swept");
+}
+
+/// An install that is refused, or that fails while copying, leaves the
+/// directories it needed to create uncreated.
+#[test]
+fn a_refused_install_creates_no_install_directory() {
+    let base = common::scratch_dir("lib-refused-no-lib");
+    // PSCAT_HOME inside the package being installed: the overlap refusal, and
+    // neither home nor home/lib exists yet.
+    let pkg_src = make_package(&base, "pkg");
+    let home = pkg_src.join("home");
+    let before = snapshot(&pkg_src);
+    let o = pscat(&home, &base, &["lib", "install", pkg_src.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(err(&o).contains("overlap"), "{}", err(&o));
+    assert!(
+        !home.exists(),
+        "a refused install created {}",
+        home.display()
+    );
+    assert_eq!(before, snapshot(&pkg_src));
+    // A name that is refused before anything is made, for contrast.
+    let o = pscat(
+        &base.join("home2"),
+        &base,
+        &[
+            "lib",
+            "install",
+            pkg_src.to_str().unwrap(),
+            "--name",
+            "artkit",
+        ],
+    );
+    assert!(!o.status.success());
+    assert!(!base.join("home2").exists());
+}
+
+/// A copy that fails part way leaves the install directory as it was: no new
+/// `lib/`, no stage, and an existing package intact.
+#[cfg(unix)]
+#[test]
+fn a_failed_copy_leaves_the_install_directory_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = common::scratch_dir("lib-failed-copy");
+    let home = base.join("home");
+    let pkg_src = make_package(&base.join("src"), "pkg");
+    let unreadable = pkg_src.join("z-unreadable.ps");
+    std::fs::write(&unreadable, "x").unwrap();
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&unreadable).is_ok() {
+        // Running as root: permissions do not stop the read, so no failure to test.
+        return;
+    }
+    // No lib/ yet: the failed install must not leave one.
+    let o = pscat_watched(&home, &base, &["lib", "install", pkg_src.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(err(&o).contains("cannot copy"), "{}", err(&o));
+    assert!(
+        !home.join("lib").exists(),
+        "left an install directory behind"
+    );
+    // With a genuine package installed, a failed re-install leaves it alone.
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+    ok(pscat_watched(
+        &home,
+        &base,
+        &["lib", "install", pkg_src.to_str().unwrap()],
+    ));
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let before = snapshot(&home);
+    let o = pscat_watched(&home, &base, &["lib", "install", pkg_src.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert_eq!(before, snapshot(&home));
+    std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// Windows: a directory junction is the link a user can make without a
+/// privilege. `lib/NAME` as a junction to a directory holding a genuine marker
+/// is refused by install and remove (`--force` too), and the target is
+/// untouched. Created with `mklink /J`; the test ends quietly if it cannot be.
+#[cfg(windows)]
+#[test]
+fn a_junction_as_the_package_directory_is_never_followed_or_removed() {
+    let base = common::scratch_dir("lib-ours-junction");
+    let home = base.join("home");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("keep.ps"), "x").unwrap();
+    std::fs::write(outside.join(".pscat-lib"), marker_for("/x")).unwrap();
+    std::fs::create_dir_all(home.join("lib")).unwrap();
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(home.join("lib").join("pkg"))
+        .arg(&outside)
+        .output()
+        .unwrap();
+    if !made.status.success() {
+        // A hosted CI runner can make one, so there a skip means the setup broke.
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "cannot make a junction on CI: {}{}",
+            out(&made),
+            err(&made)
+        );
+        eprintln!("cannot make a junction here: skipping");
+        return;
+    }
+    let pkg_src = make_package(&base.join("src"), "pkg");
+    let before = snapshot(&outside);
+    for args in [
+        vec!["lib", "install", pkg_src.to_str().unwrap()],
+        vec!["lib", "remove", "pkg"],
+        vec!["lib", "remove", "pkg", "--force"],
+    ] {
+        let o = pscat_watched(&home, &base, &args);
+        assert!(!o.status.success(), "{args:?}: {}", out(&o));
+        assert_eq!(before, snapshot(&outside), "{args:?}");
+    }
+    let listed = ok(pscat_watched(&home, &base, &["lib", "list"]));
+    assert!(!listed.contains("(from "), "{listed}");
+}
+
+/// Windows: a file symlink as the marker (needs the symlink privilege or
+/// developer mode; the test ends quietly without it) is not ours, as on Unix.
+#[cfg(windows)]
+#[test]
+fn a_file_symlink_marker_is_not_ours_on_windows() {
+    let probe = common::scratch_dir("lib-ours-winlink-probe");
+    let target = probe.join("t");
+    std::fs::write(&target, marker_for("/x")).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, probe.join("l")) {
+        // A hosted CI runner can make one, so there a skip means the setup broke.
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "cannot make a file symlink on CI: {e}"
+        );
+        eprintln!("no symlink privilege here: skipping");
+        return;
+    }
+    let v = verdicts("win-link-to-file", &|home, base| {
+        let target = base.join("elsewhere-marker");
+        std::fs::write(&target, marker_for("/x")).unwrap();
+        hand_package(home, base, &|m, _| {
+            std::os::windows::fs::symlink_file(&target, m).unwrap()
+        });
+    });
+    assert_all_agree("win-link-to-file", false, &v);
+}
+
+/// Cleanup removes only directories this install created, never one it merely
+/// failed to find first (Codex round 1 on #1529). `PSCAT_HOME` is
+/// `$pkg/missing/..`, so `$pkg/lib` exists already and is empty, yet looks
+/// absent through `missing/` until that is made; the overlap refusal must leave
+/// `$pkg/lib` alone and take away only `$pkg/missing`.
+#[test]
+fn a_refused_install_keeps_an_existing_install_directory_reached_through_dotdot() {
+    let base = common::scratch_dir("lib-refused-keeps-lib");
+    let pkg_src = make_package(&base, "pkg");
+    std::fs::create_dir(pkg_src.join("lib")).unwrap();
+    let home = pkg_src.join("missing").join("..");
+    let before = snapshot(&pkg_src);
+    let o = pscat(&home, &base, &["lib", "install", pkg_src.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(err(&o).contains("overlap"), "{}", err(&o));
+    assert!(pkg_src.join("lib").is_dir(), "deleted a pre-existing lib/");
+    assert_eq!(
+        before,
+        snapshot(&pkg_src),
+        "a refused install changed the tree"
+    );
+}

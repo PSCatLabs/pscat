@@ -14,6 +14,7 @@ of general pitfalls.
 - [Added in #194 (friction from the #189 / PR #193 run, and #151)](#added-in-194-friction-from-the-189--pr-193-run-and-151)
 - [Waiting and timeouts](#waiting-and-timeouts)
 - [Step 5 checklist](#step-5-checklist)
+- [First-pass limits checklist (#1527)](#first-pass-limits-checklist-1527)
 - [CI wait (#199, from the #178 / PR #198 run; timings and pass/fail rule updated in #208)](#ci-wait-199-from-the-178--pr-198-run-timings-and-passfail-rule-updated-in-208)
 - [Main CI after merge (#257, #273)](#main-ci-after-merge-257-273)
 - [Pending-CI hand-back (only if you truly cannot wait)](#pending-ci-hand-back-only-if-you-truly-cannot-wait)
@@ -350,6 +351,29 @@ Cheapest first, before the long gate:
    in the report. CI still runs everything. `docs/guides/` is excluded because tests run its samples
    (`tests/landscape_cookbook.rs`, `tests/headline.rs`). Root Markdown, skills, test data and fonts are not on the
    list either: tests and checkers read some of them (`plugin_check.py`, `check_licences.py`, `tests/data/`).
+
+## First-pass limits checklist (#1527)
+
+Codex rounds on `src/` PRs keep finding the same defects in code that spends the interpreter's step,
+time or memory budget. Before you open the PR, check each item below against your diff; each one was
+a review finding more than once. Hard rule on a PR that adds or changes an operator, a filter or a
+loop in `src/`: the answer to every item is in the PR, not in the next review round. The canonical
+copy is in `docs/dev/DISPATCH.md` ("First-pass limits checklist"); `python3 scripts/test_codex_review_prompt.py`
+fails when the copies differ.
+
+<!-- limits-checklist:start -->
+1. Every allocation goes through the central allocation check (`Interp::check_alloc`) BEFORE it happens, never after the memory is taken.
+2. Work is charged in proportion to its size (bytes copied or scanned, items visited: `charge_steps`, `charge_copy`, `charge_scan`), not a flat one step per call.
+3. Every loop that can run long polls the clock and the step limit (`poll_limits`), including a loop inside one operator.
+4. A final cumulative budget look comes before EVERY return of a limited operation: the successful return, each early return and each error return.
+5. A refused or stopped call leaves its operands and the interpreter state unchanged (the operand ledger: take operands through `pop`, `pop_num` and `pop_int`; check before changing `ostack` directly; call `keep_operand_stack` where the code sets the stack by hand).
+6. Each test of a limit sets one and asserts `steps_used()` is nonzero, so a charge that went missing fails the test.
+7. Mutation-check each new charge: delete it, run its test, see the test fail, put it back.
+8. A heap-peak test uses names and strings that are not already interned (a name is stored once: reuse one and the heap grows by nothing, so the test passes for the wrong reason).
+9. The repro snippet from each review finding goes into a test (a `tests/*.rs` case or a `%%SelfTest` block) in the same commit as its fix.
+<!-- limits-checklist:end -->
+
+When the operator cost-conformance test and the Ghostscript grid pages exist, link them here.
 
 ## CI wait (#199, from the #178 / PR #198 run; timings and pass/fail rule updated in #208)
 
