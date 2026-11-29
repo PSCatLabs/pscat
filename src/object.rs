@@ -343,10 +343,12 @@ impl Object {
     }
 
     /// True for an array or string whose reference was made read-only
-    /// (`readonly`, `executeonly`, `noaccess`, `packedarray`, or by `bind` as
-    /// a nested procedure). Access is modelled for arrays (#1189) and strings
-    /// (#1499), and only the write half; a `noaccess` string is also not read
-    /// (see [`Object::check_readable`]).
+    /// (`readonly`, `executeonly`, `packedarray`, or by `bind` as a nested
+    /// procedure; `noaccess` too, but only for an array). Access is modelled
+    /// for arrays (#1189) and strings (#1499), and only the write half. A
+    /// `noaccess` string is not marked read-only (it has its own flag, so
+    /// this is false for it): ask [`Object::is_unwritable`] to include it, and
+    /// [`Object::check_readable`] for its read half.
     pub fn is_readonly(&self) -> bool {
         self.readonly && matches!(self.value, Value::Array(_) | Value::String(_))
     }

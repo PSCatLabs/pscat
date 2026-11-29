@@ -412,6 +412,11 @@ fn readstring(it: &mut Interp) -> Result<(), PsError> {
 /// file string readhexstring → substring filled. Non-hex bytes are
 /// ignored, per the PLRM.
 fn readhexstring(it: &mut Interp) -> Result<(), PsError> {
+    // Both operands are taken before the string is looked at, as gs does
+    // (`(s) readonly readline` is `stackunderflow`; `readstring` differs).
+    if it.operand_stack().len() < 2 {
+        return Err(PsError::StackUnderflow);
+    }
     let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
     let mut n = 0;
@@ -441,6 +446,11 @@ fn readhexstring(it: &mut Interp) -> Result<(), PsError> {
 /// file string readline → substring found — up to (not including) the
 /// newline; rangecheck if the line doesn't fit.
 fn readline(it: &mut Interp) -> Result<(), PsError> {
+    // Both operands are taken before the string is looked at, as gs does
+    // (`(s) readonly readline` is `stackunderflow`; `readstring` differs).
+    if it.operand_stack().len() < 2 {
+        return Err(PsError::StackUnderflow);
+    }
     let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
     let mut n = 0;

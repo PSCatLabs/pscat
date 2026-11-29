@@ -20,8 +20,9 @@ each is gs's). `tests/string_limits.rs` is the limits half (one test, tracking a
 | `(a) 16 (xx) cvrs` | `rangecheck`: a number that is not a number is a range error here, but after the buffer's access (`(a) 16 (xx) readonly cvrs` is `invalidaccess`) | `typecheck` |
 
 A string now takes the write half of access as an array does since #1189: `Object::readonly` is set by
-`readonly`, `executeonly`, `noaccess` on a string too (`Object::is_readonly`, `check_writable`), and a
-`noaccess` string is also unwritable and unreadable (`check_readable`). The views made from a `readonly`
+`readonly` and `executeonly` on a string too (`Object::is_readonly`, `check_writable`). `noaccess` sets
+the string's own flag instead, not `readonly` (`is_readonly` is false for it): it is unwritable
+(`is_unwritable`, which `check_writable` and `wcheck` ask) and unreadable (`check_readable`). The views made from a `readonly`
 string by `getinterval` (already), `search`, `anchorsearch` and `token` carry the flag (`wcheck` of each is
 false in gs), through `view_of`. `readstring`, `readline` and `readhexstring` check their string before
 the file (`pop_writable_string`).
@@ -41,8 +42,13 @@ costs nothing: `token` (the scanner owns its bytes, so the whole string is copie
 last item of the issue), `putinterval` and `copy` of a string (the copy made for overlapping views) and
 `cvs` (moved onto the helper). `cvi` and `cvr` read the string in place now (no `text()` copy, which also
 cost up to three times the string for bytes above 127, and no copy of it into the "not a number" message,
-which is cut at 40 bytes) and count the pass (`charge_scan`). `cvn` (its text is made and interned, up to four
-times the string) asks the memory cap for that and counts the string as work before it makes it. `tests/string_limits.rs` asserts the steps with `Interp::steps_used` (zero extra for a
+which is cut at 40 bytes) and count the pass (`charge_scan`). `cvn` makes the text of its string (bytes that are not UTF-8 become 3-byte U+FFFD) and interns a
+copy: it sizes the repaired text without making it (`lossy_len`), asks the memory cap for the text and the
+copy together (twice the text when it was repaired, once when it was not) and counts the string as work,
+all before either is made. `cvs` of a name charges and preflights like `cvs` of a string, and a name too
+long for the buffer is a free `rangecheck`. `search` and `anchorsearch` scan in place and count the pass.
+`readline` and `readhexstring` take both operands before they look at the string (`(s) readonly readline`
+is `stackunderflow`; `readstring` is `invalidaccess`). `tests/string_limits.rs` asserts the steps with `Interp::steps_used` (zero extra for a
 short string, 16000+ more for a 16 MiB one), the memory refusal (`MemoryExceeded`, operands left), that a
 refusal by access or by `rangecheck` is not charged, and that a hundred of each pass a 1000-step cap.
 Each new charge and check was removed in turn and the test run: every one fails its test.

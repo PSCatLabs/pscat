@@ -177,11 +177,20 @@ fn string_copies_are_preflighted_and_charged() {
         Ok(()),
         "a name too long for the buffer is refused for nothing"
     );
+    // The string and its name are 32 MiB of heap; a third copy would be 48
+    // under a 40 MiB cap. (The cap counts the growth of one run, so the setup
+    // is in the same program.)
     let mut it = with(Limits::none().with_max_memory(40 * MIB));
-    it.run_str(&named).expect("a 16 MiB name");
-    let (peak, r) = peak_growth(|| it.run_str("n s cvs"));
+    // (A name is interned for good, and `named` was made above: this one's
+    // text differs by a byte, or making it would cost the heap nothing.)
+    let fresh = format!("/s {BIG} string def s 0 77 put /n s cvn def");
+    let (peak, r) = peak_growth(|| it.run_str(&format!("{fresh} n s cvs")));
     assert_eq!(r, Err(PsError::MemoryExceeded));
-    assert!(peak < 2 * MIB, "refused before the copy: grew {peak} bytes");
+    assert!(
+        peak < 40 * MIB,
+        "refused before the copy: grew {} MiB",
+        peak / MIB
+    );
     assert_eq!(it.operand_count(), 2);
 
     // `search` and `anchorsearch` scan the string in place: no copy, but the

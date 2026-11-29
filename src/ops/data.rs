@@ -83,6 +83,9 @@ fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
 /// are views into str, per the PLRM.
 fn search(it: &mut Interp) -> Result<(), PsError> {
     let (seek, s_obj, s) = pop_search_operands(it)?;
+    // The scan reads the string in place: no copy, but work, a step per KiB
+    // (#1499), counted after every refusal.
+    it.charge_scan(s.len().saturating_add(seek.len()))?;
     // Borrowed, not copied: the two may be views of one string, which two
     // shared borrows allow. Both end before the result views are made.
     let found = find_bytes(&s.borrow_bytes(), &seek.borrow_bytes());
@@ -110,6 +113,7 @@ fn anchorsearch(it: &mut Interp) -> Result<(), PsError> {
     let seek = readable_string(&seek_obj)?;
     let s = readable_string(&s_obj)?;
     let n = seek.len();
+    it.charge_scan(n.min(s.len()))?;
     let matches = n <= s.len() && s.borrow_bytes()[..n] == *seek.borrow_bytes();
     if matches {
         it.push(view_of(&s_obj, s.interval(n, s.len() - n)?));

@@ -97,18 +97,43 @@ fn cvn(it: &mut Interp) -> Result<(), PsError> {
     obj.check_readable()?;
     // A name is as long as its string (gs refuses one over 1023 bytes, but
     // names of 64 KiB and more are built on purpose here, see
-    // `tests/host_api.rs`). Its text is made and interned: up to four times
-    // the string, asked of the memory cap and counted as work first (#1499).
-    it.check_alloc(s.len().saturating_mul(4))?;
-    it.charge_scan(s.len())?;
+    // `tests/host_api.rs`). Its text is the string with each run of bytes that
+    // is not UTF-8 repaired to U+FFFD (3 bytes), and interning copies it:
+    // text that needed repair is made first and is live while the copy is, so
+    // both are asked of the memory cap before either is made, and the pass is
+    // counted as work (#1499).
+    let bytes = s.borrow_bytes();
+    it.charge_scan(bytes.len())?;
+    let (text_len, repaired) = lossy_len(&bytes);
+    it.check_alloc(text_len.saturating_mul(if repaired { 2 } else { 1 }))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let name = crate::name::intern(&text);
+    drop(text);
+    drop(bytes);
     it.push(Object {
-        value: Value::Name(crate::name::intern(&s.text())),
+        value: Value::Name(name),
         executable: obj.executable,
         readonly: false,
         noaccess: false,
         packed: false,
     });
     Ok(())
+}
+
+/// The length of `String::from_utf8_lossy(bytes)` and whether it differs from
+/// `bytes` (a copy is then made), without making it: each maximal run of
+/// bytes that is not UTF-8 becomes one U+FFFD.
+fn lossy_len(bytes: &[u8]) -> (usize, bool) {
+    let mut len = 0;
+    let mut repaired = false;
+    for chunk in bytes.utf8_chunks() {
+        len += chunk.valid().len();
+        if !chunk.invalid().is_empty() {
+            len += '\u{FFFD}'.len_utf8();
+            repaired = true;
+        }
+    }
+    (len, repaired)
 }
 
 /// any buffer cvs -> the prefix of buffer holding any's text — a view,
@@ -135,11 +160,19 @@ fn cvs(it: &mut Interp) -> Result<(), PsError> {
     // asked of the memory cap first and counted as work, a step per KiB as a
     // file read is, before it is made. `s s cvs` (one storage for both
     // operands) reads its copy, never the live borrow.
-    if let Value::String(src) = &any.value {
-        if src.len() > buf.len() {
+    // A name's text is copied the same way (a name made by `cvn` of a large
+    // string is as large), so it is charged, and refused when it does not fit,
+    // the same.
+    let src_len = match &any.value {
+        Value::String(src) => Some(src.len()),
+        Value::Name(n) => Some(n.len()),
+        _ => None,
+    };
+    if let Some(len) = src_len {
+        if len > buf.len() {
             return Err(PsError::Rangecheck);
         }
-        it.charge_copy(src.len())?;
+        it.charge_copy(len)?;
     }
     let text = any.text_bytes();
     buf.write_at(0, &text)?;
