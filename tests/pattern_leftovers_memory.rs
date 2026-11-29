@@ -82,6 +82,10 @@ fn run(page: u32, setup: &str, prog: &str, limits: Limits) -> Ran {
     it.run_source(setup.as_bytes()).expect("setup");
     it.set_limits(limits).expect("the allocator is installed");
     let (peak, r) = peak_growth(|| it.run_source(prog.as_bytes()));
+    // Every run here is under a limit, so every run counts steps: a charge
+    // that is missing shows in the step tests; a count of zero here would
+    // mean the limits were not looking.
+    check!(it.steps_used() > 0, "steps are counted under a limit");
     let report = r
         .as_ref()
         .err()
