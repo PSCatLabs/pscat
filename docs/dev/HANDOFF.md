@@ -608,18 +608,26 @@ renders eight examples in both and compares block-downsampled output).
 - `charpath` on Type 3 advances without capturing outlines; its bool
   operand is ignored for outline fonts.
 - Type 1 hints are ignored entirely; no `/Metrics`, no CID/CFF.
-- Access control is modelled for arrays, and only the write half (#1189):
+- Access control is modelled for arrays and strings, and only the write half (#1189, #1499):
   `readonly`, `executeonly`, `noaccess`, `packedarray` and `bind` (on the
-  procedures nested in the one it is given) set a flag on the array
-  reference, `wcheck` reports it, and `put`, `putinterval`, `astore` and
-  `copy` into it raise `invalidaccess`. Not modelled: reading is never refused
-  (`rcheck` is always true, `get` on a `noaccess` array works), strings,
-  dictionaries and files have no attribute except one: `noaccess` on a string
-  or file makes executing it `invalidaccess` (#1321, `Object::noaccess`), and on a string also
-  `copy`, `cvs`, `cvrs`, `search`, `anchorsearch` and `token` (#1362; the
-  other operators, `cvi`, `cvr`, `cvn`, `get`, are identities on them), `wcheck` on a name or operator answers true where gs raises
+  procedures nested in the one it is given) set a flag on the array or string
+  reference, `wcheck` reports it, and `put`, `putinterval`, `astore`, `copy`,
+  `cvs`/`cvrs` (the buffer) and `readstring`/`readline`/`readhexstring` into it
+  raise `invalidaccess`; the views `getinterval`, `search`, `anchorsearch` and
+  `token` cut from a read-only string are read-only too. Not modelled: reading is
+  never refused for arrays (`rcheck` is true, `get` on a `noaccess` array works) or
+  for an `executeonly` string (gs refuses it); dictionaries and files have no
+  attribute except one: `noaccess` on a string or file makes executing it
+  `invalidaccess` (#1321, `Object::noaccess`), `rcheck` and `wcheck` false, and on a
+  string also `copy`, `cvs`, `cvrs`, `search`, `anchorsearch`, `token` (#1362), `cvi`,
+  `cvr`, `cvn`, `get`, `getinterval`, `put` and `putinterval` (#1499) `invalidaccess`
+  (`length`, `forall`, `eq`, `=` and `print` still read it, where gs refuses). `cvs`
+  and `cvrs` check their operands in gs's order (stack depth, radix, buffer type and
+  access, then the number: a non-number is `rangecheck`), `cvn` is `limitcheck` over
+  1023 bytes, and every copy of a string's bytes (`token`, `putinterval`, `copy`,
+  `cvs`) is charged by `Interp::charge_copy`. `wcheck` on a name or operator answers true where gs raises
   `typecheck`, and procedures scanned under `true setpacking` stay
-  writable arrays. See `notes/1189-bind-read-only.md`.
+  writable arrays. See `notes/1189-bind-read-only.md`, `notes/1499-string-access.md`.
 - `systemdict` is the one read-only dictionary (#1337), as in gs: `put`,
   `def` (after `systemdict begin`), `store` of a name it defines, `undef` and
   `copy` into it raise `invalidaccess`, and `systemdict wcheck` is false.
@@ -2216,7 +2224,7 @@ renders eight examples in both and compares block-downsampled output).
   deviation stays: tail recursion through a string (`/f [ (f) cvx ] cvx def f`) is
   `execstackoverflow`, where gs loops forever. #1362: `cvs`/`cvrs` into a `noaccess` buffer, `cvs`
   of a `noaccess` string and `search`/`anchorsearch`/`token` on one are `invalidaccess` (no flagged
-  views come back, gs refuses). `tests/exec_strings.rs`;
+  views come back, gs refuses); #1499 finished the list (`cvi`, `cvr`, `cvn`, `get`, `getinterval`, `rcheck`, `wcheck`) and gave strings a `readonly` flag. `tests/exec_strings.rs`, `tests/string_access.rs`;
   `notes/1321-executable-string-gs-parity.md`.
 - **Parameter, cache, job-control, overprint and smoothness operators (#1270).** `src/ops/params.rs`:
   `setuserparams`/`currentuserparams`, `setsystemparams`/`currentsystemparams`,
