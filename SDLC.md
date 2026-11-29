@@ -112,9 +112,13 @@ policy, then re-run `sdlcify` to apply it to GitHub.
    one, not a bounded overshoot), an unbounded limit bypass, or a
    regression of behaviour that worked on main for
    realistic input. The agent proposes each
-   nitpick as a follow-up marked `codex-nitpick` with the reviewer's repro,
-   and the dispatcher files it as its own issue (label `codex-nitpick`,
-   milestone `Backlog`). The call and its reason go in the round's table.
+   nitpick as a follow-up marked `codex-nitpick` with the reviewer's repro.
+   The dispatcher files it as its own issue (label `codex-nitpick`,
+   milestone `Backlog`) only when it meets the issue-filing rule in
+   `docs/dev/DISPATCH.md` (a crash or panic, wrong output on realistic
+   input, or a repeatable slowdown above 2x); any other nitpick is recorded
+   in the feature's `DEVIATIONS` table or notes, not the backlog. The call
+   and its reason go in the round's table.
    A nitpick whose fix is one line and pinned against gs may be fixed
    instead, at any round; it then needs no confirmation round of its own. A fix for a
    blocking finding made after the last round is pushed, and gets one

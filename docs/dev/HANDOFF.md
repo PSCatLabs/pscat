@@ -1006,6 +1006,17 @@ exempt from the time limit).
 
 ## Working conventions that matter (beyond AGENTS.md)
 
+- **The dispatcher's loop is four scripts and a template** (#1527, `notes/1527-dispatcher-scripts.md`,
+  `docs/dev/DISPATCH.md` "Dispatcher scripts"): `scripts/pr_review_prep.sh` (review worktree, tier,
+  owner paths, head binary), `scripts/codex_review_prompt.py` (the Codex prompt; wording avoids the
+  words OpenAI's content filter refuses, and the script exits 2 rather than print one),
+  `scripts/post_round.py` (the round comment on the PR and the issue), `scripts/pr_merge.sh` (merge
+  into `feature/*` only, never `--admin`, exact-path cleanup), and `docs/dev/dispatch-prompt-template.md`.
+  The first-pass limits checklist lives in three places, `DISPATCH.md` canonical; the test
+  `scripts/test_codex_review_prompt.py` fails when they differ. A follow-up is filed as an issue only
+  for a crash or panic, wrong output on realistic input, or a repeatable slowdown above 2x; the rest
+  goes to the feature's `DEVIATIONS` table or notes.
+
 - **The CLI's stdout is the program's alone** (#1058, #1059). Reports
   (`pscat: wrote FILE`, notices, lint, errors) go to stderr, and `main.rs`
   shadows `println!`/`print!` so a closed stdout reader sets a flag instead of
