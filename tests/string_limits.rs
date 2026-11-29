@@ -15,6 +15,34 @@ static ALLOC: pscat::TrackingAllocator = pscat::TrackingAllocator;
 const MIB: usize = 1 << 20;
 const BIG: &str = "16777216";
 
+/// Run `f` while another thread watches the heap: the most it grew past
+/// where it started. The refused copy of a string is freed again by the time
+/// anyone looks, and a name that was interned is not, so a refusal that came
+/// after the copy was made would otherwise pass as one that came before.
+fn peak_growth<R>(f: impl FnOnce() -> R) -> (usize, R) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let base = pscat::memtrack::live_bytes();
+    let (stop, peak) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let watcher = {
+        let (stop, peak) = (stop.clone(), peak.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let grown = pscat::memtrack::live_bytes().saturating_sub(base);
+                peak.fetch_max(grown, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_micros(100));
+            }
+        })
+    };
+    let r = f();
+    stop.store(true, Ordering::Relaxed);
+    watcher.join().expect("watcher");
+    (peak.load(Ordering::Relaxed), r)
+}
+
 fn with(limits: Limits) -> Interp {
     let mut it = Interp::new();
     it.set_limits(limits).expect("the allocator is installed");
@@ -97,10 +125,11 @@ fn string_copies_are_preflighted_and_charged() {
     // `cvn` makes the text of its string and interns it (up to four times the
     // string): asked of the memory cap first, and counted as work.
     let mut it = with(Limits::none().with_max_memory(24 * MIB));
-    assert_eq!(
-        it.run_str(&format!("/s {BIG} string def s cvn")),
-        Err(PsError::MemoryExceeded)
-    );
+    it.run_str(&format!("/s {BIG} string def"))
+        .expect("the string");
+    let (peak, r) = peak_growth(|| it.run_str("s cvn"));
+    assert_eq!(r, Err(PsError::MemoryExceeded));
+    assert!(peak < 2 * MIB, "refused before the copy: grew {peak} bytes");
     assert_eq!(it.operand_count(), 1);
     let small = steps_of("{ (7) cvn } stopped pop clear");
     let big = steps_of(&format!(
