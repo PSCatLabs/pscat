@@ -61,7 +61,38 @@ fn cases() -> Vec<(String, String)> {
 ///   box (`ashow` and the others leave their operands where `show` does not).
 ///   pscat enforces the box for `charpath` only, the show that builds a path;
 ///   a box set by a program is for building user paths.
-const DEVIATIONS: &[(&str, &str, &str)] = &[];
+const DEVIATIONS: &[(&str, &str, &str)] = &[
+    (
+        r#"newpath 0 0 10 10 setbbox 20 F 5 5 moveto (A) show"#,
+        r#"[/rangecheck]"#,
+        r#"[null]"#,
+    ),
+    (
+        r#"newpath 0 0 30 30 setbbox 10 F 5 5 moveto (AAAAAAAA) show"#,
+        r#"[/rangecheck]"#,
+        r#"[null]"#,
+    ),
+    (
+        r#"newpath 0 0 30 30 setbbox 10 F 5 5 moveto (AAAAAAAA) show 200 200 lineto"#,
+        r#"[(AAAAAAAA) /rangecheck]"#,
+        r#"[200 200 /rangecheck]"#,
+    ),
+    (
+        r#"newpath 0 0 30 30 setbbox 10 F 5 5 moveto 3 0 (AAAAAAAA) ashow"#,
+        r#"[3 0 (AAAAAAAA) /rangecheck]"#,
+        r#"[null]"#,
+    ),
+    (
+        r#"newpath 0 0 30 30 setbbox 10 F 5 5 moveto 3 0 32 (AAA AAAA) widthshow"#,
+        r#"[/rangecheck]"#,
+        r#"[null]"#,
+    ),
+    (
+        r#"newpath 0 0 30 30 setbbox 10 F 5 5 moveto (AAAAAAAA) [10 10 10 10 10 10 10 10] xshow"#,
+        r#"[/rangecheck]"#,
+        r#"[null]"#,
+    ),
+];
 
 fn pscat_line(src: &str) -> String {
     let mut it = Interp::new();

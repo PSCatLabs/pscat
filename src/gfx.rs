@@ -605,13 +605,17 @@ impl PsPath {
     /// The points of the segments from `from` on, in a form the `setbbox`
     /// check can walk (control points included).
     fn bbox_allows_from(&self, from: usize) -> bool {
-        self.segs[from.min(self.segs.len())..]
-            .iter()
-            .all(|s| match *s {
-                Seg::Move(p) | Seg::Line(p) => self.bbox_allows(p),
-                Seg::Curve(a, b, p) => [a, b, p].into_iter().all(|q| self.bbox_allows(q)),
-                Seg::Close => true,
-            })
+        self.bbox_allows_segs(&self.segs[from.min(self.segs.len())..])
+    }
+
+    /// Whether every point of `segs` (control points included) lies in the
+    /// `setbbox` box, if there is one.
+    fn bbox_allows_segs(&self, segs: &[Seg]) -> bool {
+        segs.iter().all(|s| match *s {
+            Seg::Move(p) | Seg::Line(p) => self.bbox_allows(p),
+            Seg::Curve(a, b, p) => [a, b, p].into_iter().all(|q| self.bbox_allows(q)),
+            Seg::Close => true,
+        })
     }
 
     /// The subpaths of this path whose box (control points included) meets
@@ -2549,7 +2553,10 @@ impl Gfx {
         &mut self,
         probe: &crate::limits::LimitProbe,
     ) -> Result<usize, PsError> {
-        let (flat, chords) = self.state.path.flattened_limited(probe)?;
+        let (mut flat, chords) = self.state.path.flattened_limited(probe)?;
+        // gs keeps the `setbbox` box through `flattenpath`, on a path that is
+        // only the box too (#1264).
+        flat.bbox = self.state.path.bbox;
         self.state.path = flat;
         Ok(chords)
     }
@@ -6559,6 +6566,67 @@ impl Gfx {
         self.state.path.move_to(p);
     }
 
+    /// [`move_to_device`](Self::move_to_device) for `charpath`, which builds
+    /// the path: a pen that leaves the `setbbox` box is a `rangecheck`, as in
+    /// gs (#1264), where the glyph outlines themselves are not looked at.
+    pub(crate) fn move_to_device_checked(&mut self, p: DevPoint) -> Result<(), PsError> {
+        if !self.state.path.bbox_allows(p) {
+            return Err(PsError::Rangecheck);
+        }
+        self.state.path.move_to(p);
+        Ok(())
+    }
+
+    /// Whether `rectfill` or `rectstroke` of `rects` takes a path the way gs
+    /// does (#1264): gs appends the rectangles to the current path itself,
+    /// without a path of its own, when that path is empty and the call cannot
+    /// be a plain rectangle fill (`rectstroke` always, `rectfill` under a CTM
+    /// that is not rectilinear). The `setbbox` box then applies to every
+    /// corner, a corner outside it is a `rangecheck`, and the box is gone
+    /// after, whatever came of the call. With a current path, or with no box,
+    /// or for a plain rectangle fill, nothing of the sort happens. Gives
+    /// `true` when the box is in play, for the operator to
+    /// [`forget_bbox`](Self::forget_bbox) when it has succeeded; an error
+    /// forgets it here. The corners are looked at under the limits, a step per
+    /// 256 rectangles.
+    pub(crate) fn rects_in_box(
+        &mut self,
+        rects: &[[f64; 4]],
+        always: bool,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<bool, PsError> {
+        let m = self.state.ctm;
+        // gs rotates by a multiple of 90 degrees exactly; the cosines of ours
+        // are a rounding error from zero.
+        let tiny = |a: f32, b: f32| a.abs() <= 1e-6 * (a.abs() + b.abs());
+        let rectilinear =
+            (tiny(m.kx, m.sx) && tiny(m.ky, m.sy)) || (tiny(m.sx, m.kx) && tiny(m.sy, m.ky));
+        if !self.state.path.segs.is_empty()
+            || self.state.path.bbox.is_none()
+            || (!always && rectilinear)
+        {
+            return Ok(false);
+        }
+        for (i, &[x, y, w, h]) in rects.iter().enumerate() {
+            if i % 256 == 255 {
+                probe.check((i / 256) as u64)?;
+            }
+            for (cx, cy) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)] {
+                if !self.state.path.bbox_allows(self.user_to_device(cx, cy)) {
+                    self.state.path.bbox = None;
+                    return Err(PsError::Rangecheck);
+                }
+            }
+        }
+        probe.check((rects.len() / 256) as u64)?;
+        Ok(true)
+    }
+
+    /// Forget the `setbbox` box (what `newpath` does).
+    pub(crate) fn forget_bbox(&mut self) {
+        self.state.path.bbox = None;
+    }
+
     /// Fill a free-standing path (a glyph outline) with the current
     /// paint and clip, leaving the current path alone. TrueType outlines
     /// are wound for nonzero filling.
@@ -6708,12 +6776,7 @@ impl Gfx {
         Ok(())
     }
 
-    /// Splice a glyph outline into the current path (`charpath`).
-    pub(crate) fn append_path(&mut self, path: &PsPath) {
-        self.state.path.extend_from(path);
-    }
-
-    /// [`append_path`](Self::append_path) under the limits, for `charpath`
+    /// Splice a glyph outline into the current path (`charpath`), under the limits
     /// (#1425, Codex round 1): the current path's growth is held against the
     /// memory cap before it is made (a `charpath` of a million glyphs grew
     /// it far past `--max-memory`), and the bytes appended are added to
@@ -6731,6 +6794,8 @@ impl Gfx {
         let bytes = path.segs.len().saturating_mul(std::mem::size_of::<Seg>());
         probe.check_alloc(bytes)?;
         *work = work.saturating_add(bytes as u64);
+        // The outline is not held to a `setbbox` box, nor is it in gs: only
+        // the pen's move to the next glyph is (`move_to_device_checked`).
         self.state.path.extend_from(path);
         Ok(())
     }

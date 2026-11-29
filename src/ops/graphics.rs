@@ -1008,6 +1008,16 @@ fn pop_rect_under_height(it: &mut Interp, h: f64) -> Result<Vec<[f64; 4]>, PsErr
     Ok(vec![[x, y, w, h]])
 }
 
+/// [`Gfx::rects_in_box`] with its work charged: a step per 256 rectangles.
+fn gate_rects(it: &mut Interp, rects: &[[f64; 4]], always: bool) -> Result<bool, PsError> {
+    let probe = it.limit_probe();
+    let boxed = it.gfx.rects_in_box(rects, always, &probe)?;
+    if boxed {
+        it.charge_probed_steps(rects.len() as u64 / 256);
+    }
+    Ok(boxed)
+}
+
 fn append_rects(it: &mut Interp, rects: &[[f64; 4]]) -> Result<(), PsError> {
     for &[x, y, w, h] in rects {
         it.gfx.moveto(x, y);
@@ -1026,6 +1036,10 @@ fn rectfill(it: &mut Interp) -> Result<(), PsError> {
         return Ok(());
     }
     let rects = pop_rects(it)?;
+    // Under a CTM that is not rectilinear gs takes an empty path to build the
+    // rectangles on, and a `setbbox` box applies (#1264).
+    let boxed = gate_rects(it, &rects, false)?;
+    let probe = it.limit_probe();
     it.gfx.gsave();
     it.gfx.newpath();
     let built = append_rects(it, &rects);
@@ -1033,12 +1047,14 @@ fn rectfill(it: &mut Interp) -> Result<(), PsError> {
     if built.is_ok() {
         // Under the limits like `fill` (#1188): a numarray can hold
         // millions of rectangles.
-        let probe = it.limit_probe();
         work = it.gfx.fill_limited(FillRule::Winding, &probe);
     }
     it.gfx.grestore();
     built?;
     it.charge_probed_steps(work? / 1024);
+    if boxed {
+        it.gfx.forget_bbox();
+    }
     Ok(())
 }
 
@@ -1057,6 +1073,9 @@ fn rectstroke(it: &mut Interp) -> Result<(), PsError> {
         None
     };
     let rects = pop_rects(it)?;
+    // gs builds the rectangles on an empty current path itself, and a
+    // `setbbox` box applies to them (#1264), except in the form with a matrix.
+    let boxed = matrix.is_none() && gate_rects(it, &rects, true)?;
     it.gfx.gsave();
     it.gfx.newpath();
     let built = append_rects(it, &rects);
@@ -1076,6 +1095,9 @@ fn rectstroke(it: &mut Interp) -> Result<(), PsError> {
         }
     }
     it.gfx.grestore();
+    if boxed && built.is_ok() {
+        it.gfx.forget_bbox();
+    }
     built
 }
 
