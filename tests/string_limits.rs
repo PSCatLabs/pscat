@@ -58,7 +58,13 @@ fn string_copies_are_preflighted_and_charged() {
     }
 
     // Each call counts, so a loop of them meets the step cap.
-    for op in ["token pop", "cvr pop", "s 0 s putinterval", "s s copy pop"] {
+    for op in [
+        "token pop",
+        "cvr pop",
+        "cvi pop",
+        "s 0 s putinterval",
+        "s s copy pop",
+    ] {
         let prog = if op.starts_with("s ") {
             format!("/s {BIG} string def 100 {{ {op} }} repeat")
         } else {
@@ -70,13 +76,7 @@ fn string_copies_are_preflighted_and_charged() {
 
     // The copy is asked of the memory cap before it is made: a 16 MiB string
     // and its 16 MiB copy do not fit in 24 MiB. The operands are still there.
-    for (op, operands) in [
-        ("s token", 1),
-        ("s cvi", 1),
-        ("s cvr", 1),
-        ("s 0 s putinterval", 3),
-        ("s s copy", 2),
-    ] {
+    for (op, operands) in [("s token", 1), ("s 0 s putinterval", 3), ("s s copy", 2)] {
         let mut it = with(Limits::none().with_max_memory(24 * MIB));
         let prog = format!("/s {BIG} string def {op}");
         assert_eq!(it.run_str(&prog), Err(PsError::MemoryExceeded), "{prog}");
@@ -110,6 +110,25 @@ fn string_copies_are_preflighted_and_charged() {
         )) < 100
     );
 
+    // A string that does not fit is a `rangecheck` before the copy is asked of
+    // the limits: the 16 MiB source would not fit beside itself under 24 MiB.
+    for (prog, left) in [("d 0 s putinterval", 3), ("s d copy", 2)] {
+        let mut it = with(Limits::none().with_max_memory(24 * MIB));
+        assert_eq!(
+            it.run_str(&format!(
+                "/d (ab) def /s {BIG} string def \
+                 {{ {prog} }} stopped {{ $error /errorname get = count = }} if"
+            )),
+            Ok(()),
+            "{prog}"
+        );
+        assert_eq!(
+            it.captured_stdout(),
+            format!("rangecheck\n{left}\n").as_bytes(),
+            "{prog}"
+        );
+    }
+
     // An access refusal comes before the copy is asked of the limits: a
     // `noaccess` source, or a `readonly` or `noaccess` destination. Each is
     // `(program, operands left, refused when merely readonly)`: a `readonly`
@@ -126,7 +145,8 @@ fn string_copies_are_preflighted_and_charged() {
         ("(x) s copy", 2, true),
         ("s 0 (x) putinterval", 3, true),
         ("s 0 65 put", 3, true),
-        ("7 s cvs", 2, true),
+        ("s s cvs", 2, true),
+        ("s (xx) cvs", 2, false),
         ("255 16 s cvrs", 3, true),
     ] {
         for access in ["noaccess", "readonly"] {

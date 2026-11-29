@@ -301,20 +301,23 @@ pub enum Value {
 pub struct Object {
     pub value: Value,
     pub executable: bool,
-    /// The write-protect attribute of an array (#1189). Like `executable`
-    /// it belongs to the reference, not the storage: `bind` makes the slot
-    /// that holds a nested procedure read-only and the dictionary's own
-    /// reference to the same array stays writable, as in Ghostscript. Only
-    /// arrays ever carry it; see [`Object::is_readonly`].
+    /// The write-protect attribute of an array (#1189) or a string (#1499).
+    /// Like `executable` it belongs to the reference, not the storage: `bind`
+    /// makes the slot that holds a nested procedure read-only and the
+    /// dictionary's own reference to the same array stays writable, as in
+    /// Ghostscript. Only arrays and strings ever carry it; see
+    /// [`Object::is_readonly`].
     pub(crate) readonly: bool,
     /// A packed array (`packedarray`). Read-only like any other, but `bind`
     /// still enters it and the procedures nested in it, as Ghostscript does.
     pub(crate) packed: bool,
     /// `noaccess` was applied to this string or file reference (#1321):
     /// executing it raises `invalidaccess`, as in Ghostscript, and so do
-    /// `copy`, `cvs`, `cvrs`, `search`, `anchorsearch` and `token` (#1362).
-    /// Nothing else reads it (the other string reads still succeed, see
-    /// `ops/misc.rs`), and only strings and files carry it.
+    /// `copy`, `cvs`, `cvrs`, `search`, `anchorsearch` and `token` (#1362),
+    /// `cvi`, `cvr`, `cvn`, `get`, `getinterval`, `put`, `putinterval` and the
+    /// file reads into a string (#1499); `rcheck` and `wcheck` say false. The
+    /// string reads that are not listed (`length`, `forall`, `eq`, `=`, ...)
+    /// still succeed, see `ops/misc.rs`. Only strings and files carry it.
     pub(crate) noaccess: bool,
 }
 
@@ -339,17 +342,36 @@ impl Object {
         }
     }
 
-    /// True for an array whose reference was made read-only (`readonly`,
-    /// `executeonly`, `noaccess`, `packedarray`, or by `bind` as a nested
-    /// procedure). Access is modelled for arrays only (#1189).
+    /// True for an array or string whose reference was made read-only
+    /// (`readonly`, `executeonly`, `noaccess`, `packedarray`, or by `bind` as
+    /// a nested procedure). Access is modelled for arrays (#1189) and strings
+    /// (#1499), and only the write half; a `noaccess` string is also not read
+    /// (see [`Object::check_readable`]).
     pub fn is_readonly(&self) -> bool {
-        self.readonly && matches!(self.value, Value::Array(_))
+        self.readonly && matches!(self.value, Value::Array(_) | Value::String(_))
     }
 
-    /// `invalidaccess` if this is a read-only array: the check `put`,
-    /// `putinterval`, `astore` and `copy` make before writing one.
+    /// True if a write into this array, string or file is refused: it is
+    /// read-only, or a `noaccess` string (gs refuses to write one too).
+    pub(crate) fn is_unwritable(&self) -> bool {
+        self.is_readonly() || self.noaccess
+    }
+
+    /// `invalidaccess` if this is a read-only array or string, or a
+    /// `noaccess` string: the check `put`, `putinterval`, `astore`, `copy`,
+    /// `cvs`, `cvrs` and the file reads make before writing one.
     pub(crate) fn check_writable(&self) -> Result<(), PsError> {
-        if self.is_readonly() {
+        if self.is_unwritable() {
+            Err(PsError::InvalidAccess)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `invalidaccess` if this is a `noaccess` string: the check every
+    /// operator that reads a string's bytes makes first (#1362, #1499).
+    pub(crate) fn check_readable(&self) -> Result<(), PsError> {
+        if self.noaccess && matches!(self.value, Value::String(_)) {
             Err(PsError::InvalidAccess)
         } else {
             Ok(())
@@ -369,11 +391,18 @@ impl Object {
     }
 
     /// This reference with its write attribute set: a no-op unless it is
-    /// an array.
+    /// an array or a string.
     pub(crate) fn into_readonly(mut self) -> Self {
-        if matches!(self.value, Value::Array(_)) {
+        if matches!(self.value, Value::Array(_) | Value::String(_)) {
             self.readonly = true;
         }
+        self
+    }
+
+    /// This reference with its write attribute set to `readonly`, as it is
+    /// (for a view made from another reference, #1499).
+    pub(crate) fn with_readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
         self
     }
 

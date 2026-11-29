@@ -26,16 +26,35 @@ fn real_to_int(r: f64) -> Result<i64, PsError> {
     Ok(t as i64)
 }
 
-/// Number syntax in strings is the scanner's — radix forms included.
-fn parse_string_number(obj: &Object) -> Result<Num, PsError> {
+/// The longest a name can be: gs says `limitcheck` for `cvn` of a longer
+/// string (1023 bytes pass, 1024 do not), which also keeps a megabyte string
+/// from being interned as one name (#1499).
+const MAX_NAME_LEN: usize = 1023;
+
+/// How much of a string a "not a number" message quotes.
+const QUOTED: usize = 40;
+
+/// Number syntax in strings is the scanner's — radix forms included. A
+/// `noaccess` string is refused (`invalidaccess`) before its text is looked
+/// at. The string is read in place, never copied (a number is ASCII, so a
+/// string that is not UTF-8 is not one), and the pass over it is counted as
+/// work, a step per KiB (#1499).
+fn parse_string_number(it: &mut Interp, obj: &Object) -> Result<Num, PsError> {
     let Value::String(s) = &obj.value else {
         return Err(PsError::Typecheck);
     };
-    let text = s.text();
+    obj.check_readable()?;
+    it.charge_scan(s.len())?;
+    let bytes = s.borrow_bytes();
+    let text = std::str::from_utf8(&bytes).unwrap_or("");
     match parse_number(text.trim()) {
         Some(Token::Integer(i)) => Ok(Num::Int(i)),
         Some(Token::Real(r)) => Ok(Num::Real(r)),
-        _ => Err(PsError::Syntax(format!("not a number: {text}"))),
+        // Quoted up to a limit: a megabyte of text is not an error message.
+        _ => Err(PsError::Syntax(format!(
+            "not a number: {}",
+            String::from_utf8_lossy(&bytes[..bytes.len().min(QUOTED)])
+        ))),
     }
 }
 
@@ -53,7 +72,7 @@ fn cvi(it: &mut Interp) -> Result<(), PsError> {
     let n = match obj.value {
         Value::Integer(i) => i,
         Value::Real(r) => real_to_int(r)?,
-        Value::String(_) => match parse_string_number(&obj)? {
+        Value::String(_) => match parse_string_number(it, &obj)? {
             Num::Int(i) => i,
             Num::Real(r) => real_to_int(r)?,
         },
@@ -68,7 +87,7 @@ fn cvr(it: &mut Interp) -> Result<(), PsError> {
     let r = match obj.value {
         Value::Integer(i) => i as f64,
         Value::Real(r) => r,
-        Value::String(_) => parse_string_number(&obj)?.to_f64(),
+        Value::String(_) => parse_string_number(it, &obj)?.to_f64(),
         _ => return Err(PsError::Typecheck),
     };
     it.push(Object::real(r));
@@ -80,6 +99,10 @@ fn cvn(it: &mut Interp) -> Result<(), PsError> {
     let Value::String(s) = &obj.value else {
         return Err(PsError::Typecheck);
     };
+    obj.check_readable()?;
+    if s.len() > MAX_NAME_LEN {
+        return Err(PsError::Limitcheck);
+    }
     it.push(Object {
         value: Value::Name(crate::name::intern(&s.text())),
         executable: obj.executable,
@@ -92,19 +115,22 @@ fn cvn(it: &mut Interp) -> Result<(), PsError> {
 
 /// any buffer cvs -> the prefix of buffer holding any's text — a view,
 /// which is why `getinterval` semantics had to come first.
+///
+/// gs's order: both operands must be there (`7 cvs` is `stackunderflow`),
+/// the buffer is a string, then it can be written and a string being
+/// converted can be read (`invalidaccess`, for a `readonly` or `noaccess`
+/// buffer or a `noaccess` string), then it is long enough (#1362, #1499).
 fn cvs(it: &mut Interp) -> Result<(), PsError> {
     let buf_obj = it.pop()?;
+    let any = it.pop()?;
     let Value::String(buf) = &buf_obj.value else {
         return Err(PsError::Typecheck);
     };
-    let any = it.pop()?;
-    // A `noaccess` buffer cannot be written and a `noaccess` string cannot
-    // be read, as in gs (#1362). Refused before the length check and before
-    // anything is asked of the limits, so a refused call costs nothing; the
-    // operands are put back by the ledger.
-    if buf_obj.noaccess || (any.noaccess && matches!(any.value, Value::String(_))) {
-        return Err(PsError::InvalidAccess);
-    }
+    // Refused before the length check and before anything is asked of the
+    // limits, so a refused call costs nothing; the operands are put back by
+    // the ledger.
+    buf_obj.check_writable()?;
+    any.check_readable()?;
     // A string is copied as its bytes, not decoded (gs keeps a byte above
     // 127). One too long for the buffer is refused before the copy. The copy
     // that is made (a string as long as its buffer, which may be 16 MiB) is
@@ -115,8 +141,7 @@ fn cvs(it: &mut Interp) -> Result<(), PsError> {
         if src.len() > buf.len() {
             return Err(PsError::Rangecheck);
         }
-        it.check_alloc(src.len())?;
-        it.poll_limits((src.len() / 1024) as u64)?;
+        it.charge_copy(src.len())?;
     }
     let text = any.text_bytes();
     buf.write_at(0, &text)?;
@@ -126,23 +151,28 @@ fn cvs(it: &mut Interp) -> Result<(), PsError> {
 
 /// num radix buffer cvrs -> radix representation (uppercase digits, no
 /// sign handling beyond two's-complement, per the PLRM).
+///
+/// gs's order (#1499): the buffer and the radix must be there, then the radix
+/// is an integer from 2 to 36, the buffer a string it may write, and only
+/// then is the number asked for (`stackunderflow`) and looked at: anything that
+/// is not a number is `rangecheck`, not `typecheck`.
 fn cvrs(it: &mut Interp) -> Result<(), PsError> {
     let buf_obj = it.pop()?;
-    let Value::String(buf) = &buf_obj.value else {
+    let radix_obj = it.pop()?;
+    let Value::Integer(radix) = radix_obj.value else {
         return Err(PsError::Typecheck);
     };
-    let radix = it.pop_int()?;
     if !(2..=36).contains(&radix) {
         return Err(PsError::Rangecheck);
     }
-    // After the radix and before the number, as gs orders them (#1362): a
-    // `noaccess` buffer cannot be written.
-    if buf_obj.noaccess {
-        return Err(PsError::InvalidAccess);
-    }
-    let n = match it.pop_num()? {
-        Num::Int(i) => i,
-        Num::Real(r) => real_to_int(r)?,
+    let Value::String(buf) = &buf_obj.value else {
+        return Err(PsError::Typecheck);
+    };
+    buf_obj.check_writable()?;
+    let n = match it.pop()?.value {
+        Value::Integer(i) => i,
+        Value::Real(r) => real_to_int(r)?,
+        _ => return Err(PsError::Rangecheck),
     };
     let text = if radix == 10 {
         n.to_string()

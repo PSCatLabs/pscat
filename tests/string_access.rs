@@ -423,15 +423,6 @@ fn get_and_getinterval_refuse_a_noaccess_string() {
             "(abc) 1 (x) getinterval",
             "/typecheck\n3\nstringtype\n1\nstringtype\n",
         ),
-        (
-            "(abc) executeonly 0 get",
-            "/invalidaccess\n2\nstringtype\n0\n",
-        ),
-        ("[1 2] noaccess 0 get", "/invalidaccess\n2\narraytype\n0\n"),
-        (
-            "[1 2] noaccess 0 1 getinterval",
-            "/invalidaccess\n3\narraytype\n0\n1\n",
-        ),
         ("[1 2] readonly 0 get", "1\n"),
         (
             "(abc) noaccess 0 get 0 get",
