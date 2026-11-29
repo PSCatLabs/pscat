@@ -3838,3 +3838,177 @@ fn the_images_of_many_foreign_uses_add_up_against_the_memory_limit() {
         "the cap stopped it after {n} images, not at the first or the last"
     );
 }
+
+/// A pattern whose `PaintProc` is `body` (after `pop`), made and set.
+fn paintproc_pattern(name: &str, body: &str) -> String {
+    format!(
+        "/{name} << /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 4] /XStep 4 \
+         /YStep 4 /PaintProc {{ pop {body} }} >> matrix makepattern def\n"
+    )
+}
+
+/// The operand stack, bottom first, as `repr` prints it.
+fn operands(it: &Interp) -> Vec<String> {
+    it.operand_stack().iter().map(|o| o.repr()).collect()
+}
+
+/// A limit that stops the program inside a `PaintProc` leaves the marking
+/// operator's operands as it found them (#1505), as a limit that refuses the
+/// tile at its end does (#1477) and as an unwound `execform` does. The stack
+/// the `PaintProc` had when the limit stopped it (`--pstack-on-error` prints
+/// the operand stack) said `99`, not the operands of the `rectfill` that
+/// started the pattern. Nested patterns put back the outermost operator's.
+#[test]
+fn a_limit_inside_a_paintproc_leaves_the_marking_operands() {
+    let spin = paintproc_pattern("spin", "clear 99 {} loop");
+    let nested = format!(
+        "{spin}{}",
+        paintproc_pattern("outer", "clear 5 6 spin setpattern 1 1 1 1 rectfill")
+    );
+    let limits = [
+        (
+            "steps",
+            pscat::Limits::none().with_max_steps(2_000),
+            pscat::PsError::StepsExceeded,
+        ),
+        (
+            "time",
+            pscat::Limits::none().with_max_time(std::time::Duration::from_millis(100)),
+            pscat::PsError::TimeExceeded,
+        ),
+    ];
+    for (what, limit, want) in limits {
+        // The marking operands alone, and with operands under them.
+        for (setup, mark, left) in [
+            (spin.as_str(), "spin setpattern 1 2 3 4 rectfill", "1 2 3 4"),
+            (
+                spin.as_str(),
+                "7 8 spin setpattern 1 2 3 4 rectfill",
+                "7 8 1 2 3 4",
+            ),
+            (
+                nested.as_str(),
+                "7 8 outer setpattern 1 2 3 4 rectfill",
+                "7 8 1 2 3 4",
+            ),
+        ] {
+            let mut it = Interp::with_page(50, 50).expect("page");
+            it.set_limits(limit).expect("limits");
+            let r = it.run_source(format!("{setup}{mark}").as_bytes());
+            assert_eq!(r, Err(want.clone()), "{what}: {mark}");
+            assert!(it.steps_used() > 0, "{what}: steps are counted");
+            assert_eq!(
+                operands(&it).join(" "),
+                left,
+                "{what}: the operands after `{mark}`"
+            );
+        }
+    }
+}
+
+/// More than eight operands under the marking operator come back too (#1505,
+/// Codex round 1): the `PaintProc` that clears the stack and leaves its own
+/// values took operands below the top eight, which a copy of eight could not
+/// put back. The copy is the top 256, like `execform`'s, charged and asked of
+/// the heap before it is made.
+#[test]
+fn a_limit_inside_a_paintproc_leaves_every_operand_it_found() {
+    let spin = paintproc_pattern("spin", "clear 99 {} loop");
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.set_limits(pscat::Limits::none().with_max_steps(2_000))
+        .expect("limits");
+    let r = it.run_source(
+        format!("{spin}spin setpattern 101 102 103 104 105 106 107 108 109 1 2 3 4 rectfill")
+            .as_bytes(),
+    );
+    assert_eq!(r, Err(pscat::PsError::StepsExceeded));
+    assert!(it.steps_used() > 0, "steps are counted under a limit");
+    assert_eq!(
+        operands(&it).join(" "),
+        "101 102 103 104 105 106 107 108 109 1 2 3 4"
+    );
+    // 304 deep: the top 256 come back, on what the `PaintProc` left (its
+    // `99`); the 48 under them it took are gone, as for `execform`'s copy.
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.set_limits(pscat::Limits::none().with_max_steps(20_000))
+        .expect("limits");
+    let r = it
+        .run_source(format!("{spin}spin setpattern 1 1 300 {{ }} for 1 2 3 4 rectfill").as_bytes());
+    assert_eq!(r, Err(pscat::PsError::StepsExceeded));
+    let left = operands(&it);
+    assert_eq!(left.len(), 257, "the PaintProc's 99 and the top 256");
+    assert_eq!(left[0], "99");
+    assert_eq!(left[1], "49", "the 49th of the 300 is the first kept");
+    assert_eq!(left[252..].join(" "), "300 1 2 3 4");
+}
+
+/// The copy of the operands is work: a step per 64 of them, charged when the
+/// `PaintProc` starts and before anything changes. The same mark costs more
+/// steps the deeper the stack under it when its pattern runs, and no more when
+/// the pattern has run before.
+#[test]
+fn starting_a_paintproc_charges_the_operand_copy() {
+    let body = paintproc_pattern("t", "0 0 1 1 rectfill");
+    let steps = |junk: usize, warm: bool| {
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.run_source(format!("{body}t setpattern").as_bytes())
+            .expect("setup");
+        if warm {
+            // The pattern runs once here, so the marks below only find it made.
+            it.run_source(b"0 0 1 1 rectfill").expect("warm");
+        }
+        it.set_limits(pscat::Limits::none().with_max_steps(1 << 30))
+            .expect("limits");
+        let pad = format!("1 1 {junk} {{ pop 0 }} for ");
+        it.run_source(format!("{pad}0 0 1 1 rectfill").as_bytes())
+            .expect("the mark runs");
+        it.steps_used()
+    };
+    assert!(steps(8, false) > 0, "steps are counted under a limit");
+    let first = |n| steps(n, false) - steps(n, true);
+    assert!(
+        first(250) >= first(8) + 3,
+        "250 operands cost {} steps to copy beside {} for 8",
+        first(250),
+        first(8)
+    );
+}
+
+/// Only a limit puts them back: an error in the `PaintProc` leaves the stack
+/// as the error found it, and `stopped` hands it on, as Ghostscript does.
+#[test]
+fn an_error_inside_a_paintproc_leaves_the_stack_as_it_was() {
+    let fail = paintproc_pattern("fail", "clear 99 1 0 div");
+    // Uncaught, and caught by `stopped`: the same stack, `99 1 0`.
+    let mut it = Interp::with_page(50, 50).expect("page");
+    let r = it.run_source(format!("{fail}fail setpattern 1 2 3 4 rectfill").as_bytes());
+    assert_eq!(r, Err(pscat::PsError::UndefinedResult), "uncaught");
+    assert_eq!(operands(&it).join(" "), "99 1 0", "uncaught");
+    let caught = format!("{fail}fail setpattern {{ 1 2 3 4 rectfill }} stopped pop pstack");
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.capture_stdout();
+    it.run_str(&caught).expect("caught");
+    let ours = String::from_utf8_lossy(it.captured_stdout()).into_owned();
+    assert_eq!(
+        ours.split_whitespace().collect::<Vec<_>>(),
+        ["0", "1", "99"]
+    );
+    if !common::gs_available() {
+        return;
+    }
+    let dir = common::scratch_dir("pscat_paintproc_error");
+    let ps = dir.join("caught.ps");
+    std::fs::write(&ps, &caught).expect("write ps");
+    let out = Command::new("gs")
+        .args(["-q", "-dNOSAFER", "-dNODISPLAY", "-dBATCH"])
+        .arg(&ps)
+        .output()
+        .expect("run gs");
+    let _ = std::fs::remove_dir_all(&dir);
+    let theirs = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(
+        theirs.split_whitespace().collect::<Vec<_>>(),
+        ours.split_whitespace().collect::<Vec<_>>(),
+        "gs prints the same stack"
+    );
+}
