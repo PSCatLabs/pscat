@@ -395,6 +395,7 @@ struct SaveRecord {
     handle: Rc<SaveHandle>,
     /// Journal length at save time; restore undoes back to here.
     journal_mark: usize,
+    embedded_font_count: usize,
     /// `setpacking` is VM state: `restore` brings the old mode back.
     packing: bool,
     /// Backing-store pointers already journaled at this level. The
@@ -4112,6 +4113,7 @@ impl Interp {
         self.save_stack.push(SaveRecord {
             handle: handle.clone(),
             journal_mark: self.journal.len(),
+            embedded_font_count: self.gfx.document_fonts.len(),
             packing: self.packing,
             seen: HashSet::new(),
             gfx_depth,
@@ -4140,6 +4142,7 @@ impl Interp {
         }
         self.save_stack.truncate(idx + 1);
         let rec = self.save_stack.pop().expect("record at idx exists");
+        self.gfx.document_fonts.restore(rec.embedded_font_count);
         self.packing = rec.packing;
         while self.journal.len() > rec.journal_mark {
             match self.journal.pop().expect("length checked") {

@@ -1384,6 +1384,7 @@ pub(crate) struct ClipNode {
 }
 
 pub struct Gfx {
+    pub(crate) document_fonts: crate::font::DocumentFonts,
     pub pixmap: Pixmap,
     state: GraphicsState,
     saved: Vec<GraphicsState>,
@@ -1670,6 +1671,7 @@ impl Gfx {
             source: PageSizeSource::Default,
         });
         Some(Gfx {
+            document_fonts: Default::default(),
             pixmap,
             state: Self::initial_state(base_ctm, device.clone()),
             saved: Vec::new(),
@@ -4528,13 +4530,16 @@ impl Gfx {
     pub(crate) fn paint_glyph(
         &mut self,
         path: &PsPath,
-        text: Option<&crate::textrun::GlyphText>,
+        text: &crate::textrun::GlyphText,
+        face: &ttf_parser::Face,
         built: crate::pdf_font::Built,
         probe: &crate::limits::LimitProbe,
         work: &mut u64,
     ) -> Result<(), PsError> {
-        let svg_text = text.filter(|g| self.svg_text_wanted() && crate::textrun::svg_eligible(g));
-        let pdf_text = text.filter(|g| self.pdf_text_wanted() && crate::textrun::pdf_eligible(g));
+        let svg_text =
+            Some(text).filter(|g| self.svg_text_wanted() && crate::textrun::svg_eligible(g));
+        let pdf_text =
+            Some(text).filter(|g| self.pdf_text_wanted() && crate::textrun::pdf_eligible(g));
         if svg_text.is_none() && pdf_text.is_none() {
             if !path.is_empty() {
                 self.fill_path_direct(path, probe, work)?;
@@ -4574,7 +4579,7 @@ impl Gfx {
                 // glyph's charstring is charged as work, a step per KiB or
                 // part of one (#1026): whole KiB, so the show's per-glyph
                 // rounding down never drops it.
-                Some(g) => match pdf.glyph(g, built, rgb, comp, &chain) {
+                Some(g) => match pdf.glyph(g, face, built, rgb, comp, &chain) {
                     Some(built) => {
                         let kib = built.div_ceil(1024) as u64;
                         *work = work.saturating_add(kib.saturating_mul(1024));

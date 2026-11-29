@@ -1,6 +1,6 @@
 # Fonts
 
-pscat has three kinds of fonts, and they all work through the ordinary
+pscat supports the following kinds of fonts, and they all work through the ordinary
 PostScript operators (`findfont`, `scalefont`, `setfont`, `show`).
 
 - **Standard fonts.** All of the LaserWriter 35, compiled into pscat
@@ -18,6 +18,14 @@ PostScript operators (`findfont`, `scalefont`, `setfont`, `show`).
 - **Type 1 fonts.** The real thing: `currentfile eexec`, encrypted charstrings
   and the `N RD <binary>` idiom. Ghostscript accepts the Type 1 file the test
   suite generates, byte for byte.
+- **Embedded Type 42 fonts.** A document may supply TrueType outlines in
+  `sfnts` and integer glyph indices in `CharStrings`. The native and Wasm
+  builds use the document's Encoding to select those glyphs. Each assembled
+  face is limited to 16 MiB. Its name takes precedence over a host font while
+  the binding is in scope. A PostScript `restore` releases faces defined
+  since the matching save. Dropping the interpreter releases all remaining
+  document faces. A host font installed with the
+  Wasm wrapper's `addFont` remains available for later runs.
 
 This guide covers accented text in the standard fonts, placing each glyph
 yourself, the Type 3 display library, the typewriter, and the runtime catalog of 67 outline faces. For the handwriting font see

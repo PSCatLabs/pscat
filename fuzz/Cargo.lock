@@ -226,6 +226,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "owned_ttf_parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+dependencies = [
+ "ttf-parser",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -249,12 +258,13 @@ dependencies = [
 
 [[package]]
 name = "pscat"
-version = "0.7.0-rc.5"
+version = "0.7.1"
 dependencies = [
  "flate2",
  "libc",
  "libm",
  "memchr",
+ "owned_ttf_parser",
  "ruzstd",
  "serde_json",
  "sha2",

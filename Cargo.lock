@@ -1869,6 +1869,7 @@ dependencies = [
  "libc",
  "libm",
  "memchr",
+ "owned_ttf_parser",
  "pollster",
  "resvg",
  "rqrr",

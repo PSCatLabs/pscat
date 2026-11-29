@@ -144,7 +144,14 @@ pub(crate) fn definefont(it: &mut Interp) -> Result<(), PsError> {
         // `FID`) keeps its face through `font::FACE_KEY` (issue #1022).
         // Anything else gets the substitute face so it still renders.
         let has_charstrings = d.borrow().get("CharStrings").is_some();
-        let fid = if font_type == Some(3) || has_charstrings {
+        let fid = if font_type == Some(42) && (has_charstrings || d.borrow().get("sfnts").is_some())
+        {
+            let probe = it.limit_probe();
+            let mut work = 0;
+            let fid = it.gfx.document_fonts.define(&d.borrow(), &probe, &mut work);
+            it.charge_probed_steps(work);
+            fid?
+        } else if font_type == Some(3) || has_charstrings {
             font::FID_NONE
         } else {
             font::face_entry_fid(&d.borrow()).unwrap_or(font::SUBSTITUTE)
@@ -516,5 +523,84 @@ fn record_glyph_width(it: &mut Interp, w: (f64, f64), op: &str) -> Result<(), Ps
     } else {
         // Outside a glyph procedure these names have no meaning.
         Err(PsError::Undefined(op.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod embedded_tests {
+    use super::*;
+    use std::fmt::Write;
+
+    fn definition() -> String {
+        let bytes = include_bytes!("../../fonts/LiberationSans-Regular.ttf");
+        let mut ps = String::from(
+            "/Probe << /FontType 42 /FontMatrix [1 0 0 1 0 0] /Encoding StandardEncoding /CharStrings << /A 36 /.notdef 0 >> /sfnts [",
+        );
+        for chunk in bytes.chunks(8192) {
+            ps.push('<');
+            for byte in chunk {
+                write!(ps, "{byte:02x}").unwrap();
+            }
+            ps.push_str("00>");
+        }
+        ps.push_str("] >> definefont pop ");
+        ps
+    }
+
+    fn font_dict(it: &Interp) -> Rc<RefCell<Dict>> {
+        let directory = font_directory(it).unwrap();
+        let Value::Dict(dict) = directory.borrow().get("Probe").unwrap().value else {
+            panic!("expected font dictionary");
+        };
+        dict
+    }
+
+    fn weak_face(it: &Interp) -> std::rc::Weak<owned_ttf_parser::OwnedFace> {
+        let Value::Integer(fid) = font_dict(it).borrow().get("FID").unwrap().value else {
+            panic!("expected FID")
+        };
+        Rc::downgrade(it.gfx.document_fonts.get(fid).unwrap())
+    }
+
+    #[test]
+    fn restore_releases_the_face_before_pdf_export() {
+        let mut it = Interp::with_page(80, 60).unwrap();
+        it.gfx.enable_pdf();
+        it.gfx.set_pdf_text(crate::pdf::PdfText::Text);
+        it.run_str(&("save ".to_owned() + &definition())).unwrap();
+        let face = weak_face(&it);
+        it.run_str("/Probe findfont 24 scalefont setfont 10 10 moveto (A) show restore")
+            .unwrap();
+        assert!(face.upgrade().is_none());
+        let pdf = it.gfx.pdf_document().unwrap();
+        assert!(String::from_utf8_lossy(&pdf).contains("+LiberationSans"));
+    }
+
+    #[test]
+    fn an_invalid_face_is_discarded_and_its_read_is_charged() {
+        let mut it = Interp::with_page(80, 60).unwrap();
+        it.set_limits(crate::Limits::none().with_max_steps(1000))
+            .unwrap();
+        it.run_str("/Probe << /FontType 42 /CharStrings <<>> /sfnts [4096 string] >>")
+            .unwrap();
+        let before = it.steps_used();
+        assert_eq!(definefont(&mut it), Err(PsError::InvalidFont));
+        assert_eq!(it.steps_used() - before, 5);
+        assert_eq!(it.gfx.document_fonts.len(), 0);
+    }
+
+    #[test]
+    fn dropping_a_failed_interpreter_releases_its_selected_face() {
+        let mut it = Interp::with_page(80, 60).unwrap();
+        it.run_str(&definition()).unwrap();
+        let face = weak_face(&it);
+        assert!(
+            it.run_str("/Probe findfont dup /self 2 index put setfont unknownTestOperator")
+                .is_err()
+        );
+        let dict = font_dict(&it);
+        drop(it);
+        assert!(face.upgrade().is_none());
+        dict.borrow_mut().undef(&Object::name("self")).unwrap();
     }
 }

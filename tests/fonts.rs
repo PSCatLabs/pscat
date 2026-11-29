@@ -507,3 +507,25 @@ fn a_missing_glyph_advances_by_a_space_as_in_ghostscript() {
         assert!((w - gs).abs() < 0.5, "{face}: glyphshow {w}, gs {gs}");
     }
 }
+
+#[test]
+fn type42_draws_the_glyph_selected_by_its_integer_index() {
+    use pscat::Object;
+    let mut it = run("");
+    let chunks = include_bytes!("../fonts/LiberationSans-Regular.ttf")
+        .chunks(8192)
+        .map(|part| Object::string(part.to_vec()))
+        .collect();
+    it.push(Object::array(chunks));
+    it.run_str(
+        "/chunks exch def /Probe << /FontType 42 /FontMatrix [1 0 0 1 0 0]
+         /Encoding 256 array dup 65 /custom put /sfnts chunks
+         /CharStrings << /.notdef 0 /custom 37 >> >> definefont pop
+         /Probe 32 selectfont 12 12 moveto (A) show",
+    )
+    .unwrap();
+    // The embedded Liberation Sans face maps index 37 to the outline of B.
+    let reference = run("/Helvetica 32 selectfont 12 12 moveto (B) show");
+    assert!(ink_count(&reference) > 0);
+    assert!(it.gfx().pixmap.data() == reference.gfx().pixmap.data());
+}
