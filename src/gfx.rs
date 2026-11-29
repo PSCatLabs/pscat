@@ -138,14 +138,23 @@ fn pixel_box(b: [f32; 4]) -> [f32; 4] {
 struct StrokeCost {
     units: u64,
     bytes: usize,
+    /// The part of `units` that is the path's segments, not its dashes: what
+    /// [`PsPath::groups`] counts, to know whether one stroker call is a group.
+    seg_units: u64,
 }
 
 /// What `Gfx::stroke` paints: a device path for tiny-skia's stroker, a
 /// pen-space outline to fill mapped by L, or a sub-pixel pen's segments
 /// grouped by device width.
 enum StrokeDraw {
-    Device(tiny_skia::Path),
-    PenOutline(tiny_skia::Path, Transform),
+    /// A pen of a pixel or less in device space: the dashed path (the dasher
+    /// has run, so the `Stroke` it is drawn with has no dash), for tiny-skia's
+    /// hairline scan. `None`: the dasher made nothing.
+    Device(Option<tiny_skia::Path>),
+    /// The finished outline in device space, to fill nonzero: made by the
+    /// stroker a group of subpaths at a time and charged what it came to
+    /// before it was kept. `None`: the stroker made nothing.
+    Outline(Option<tiny_skia::Path>),
     Hairlines(Vec<(Stroke, tiny_skia::Path)>),
 }
 
@@ -166,11 +175,9 @@ impl StrokeDraw {
         };
         let reach = |s: &Stroke| s.width * 0.5 * s.miter_limit.max(1.5) + 2.0;
         match self {
-            StrokeDraw::Device(path) => grow(path.bounds(), reach(stroke)),
-            StrokeDraw::PenOutline(outline, l) => match outline.clone().transform(*l) {
-                Some(device) => grow(device.bounds(), 2.0),
-                None => [0, 0, 0, 0],
-            },
+            StrokeDraw::Device(Some(path)) => grow(path.bounds(), reach(stroke)),
+            StrokeDraw::Outline(Some(outline)) => grow(outline.bounds(), 2.0),
+            StrokeDraw::Device(None) | StrokeDraw::Outline(None) => [0, 0, 0, 0],
             StrokeDraw::Hairlines(groups) => groups.iter().fold(
                 [i64::MAX, i64::MAX, i64::MIN, i64::MIN],
                 |b, (thin, path)| {
@@ -598,13 +605,17 @@ impl PsPath {
     /// The points of the segments from `from` on, in a form the `setbbox`
     /// check can walk (control points included).
     fn bbox_allows_from(&self, from: usize) -> bool {
-        self.segs[from.min(self.segs.len())..]
-            .iter()
-            .all(|s| match *s {
-                Seg::Move(p) | Seg::Line(p) => self.bbox_allows(p),
-                Seg::Curve(a, b, p) => [a, b, p].into_iter().all(|q| self.bbox_allows(q)),
-                Seg::Close => true,
-            })
+        self.bbox_allows_segs(&self.segs[from.min(self.segs.len())..])
+    }
+
+    /// Whether every point of `segs` (control points included) lies in the
+    /// `setbbox` box, if there is one.
+    fn bbox_allows_segs(&self, segs: &[Seg]) -> bool {
+        segs.iter().all(|s| match *s {
+            Seg::Move(p) | Seg::Line(p) => self.bbox_allows(p),
+            Seg::Curve(a, b, p) => [a, b, p].into_iter().all(|q| self.bbox_allows(q)),
+            Seg::Close => true,
+        })
     }
 
     /// The subpaths of this path whose box (control points included) meets
@@ -794,14 +805,8 @@ impl PsPath {
     /// don't model `setflat`, and found files that call flattenpath
     /// want the shape, not a particular chord count (documented
     /// deviation; gs honors flatness).
-    pub(crate) fn flattened(&self) -> PsPath {
-        // With no limit to exceed it cannot fail.
-        self.flattened_limited(&crate::limits::LimitProbe::NONE)
-            .map(|(p, _)| p)
-            .unwrap_or_default()
-    }
-
-    /// [`flattened`](Self::flattened) under the limits (#1188): a curve can
+    ///
+    /// Under the limits (#1188): a curve can
     /// come to 65,536 chords (depth 16), so a path of a few thousand huge
     /// curves was gigabytes in one `flattenpath`. The probe is looked at
     /// every [`FLATTEN_POLL`] segments it writes, its heap cap included
@@ -1317,10 +1322,21 @@ impl PsPath {
     /// The length of the path's control polygon in device space, an upper
     /// bound on its arc length (subpath closes included).
     fn device_length(&self) -> f32 {
+        // With no limit to exceed it cannot fail.
+        self.device_length_limited(&crate::limits::LimitProbe::NONE)
+            .unwrap_or(0.0)
+    }
+
+    /// [`device_length`](Self::device_length) looking at the limits every
+    /// [`FLATTEN_POLL`] segments (a step per 1024).
+    fn device_length_limited(&self, probe: &crate::limits::LimitProbe) -> Result<f32, PsError> {
         let mut total = 0.0;
         let (mut cur, mut start) = (None::<DevPoint>, None::<DevPoint>);
         let dist = |a: DevPoint, b: DevPoint| fmath::hypotf(b.x - a.x, b.y - a.y);
-        for seg in &self.segs {
+        for (i, seg) in self.segs.iter().enumerate() {
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((i / 1024) as u64)?;
+            }
             match *seg {
                 Seg::Move(p) => {
                     cur = Some(p);
@@ -1342,7 +1358,7 @@ impl PsPath {
                 }
             }
         }
-        total
+        Ok(total)
     }
 
     /// Append another path's segments (charpath splicing glyph outlines
@@ -2283,6 +2299,47 @@ const FLATTEN_POLL: usize = 4096;
 /// 4096 lines or 512 curves.
 const STROKE_GROUP_UNITS: u64 = 32768;
 
+/// Heap a verb of a tiny-skia path may take with its points (one verb byte,
+/// up to three points of 8 bytes), for asking the heap before a copy.
+const STROKE_PATH_BYTES: usize = 25;
+
+/// How a stroke is cut into stroker calls: the segments of the path stroked
+/// in [`stroke_cost`](Gfx::stroke_cost)'s units, and the units a call is given.
+struct Grouping {
+    seg_units: u64,
+    group_units: u64,
+}
+
+/// Tiny-skia paths joined in order, as one `PathBuilder` is not made for
+/// the common case of a single piece.
+#[derive(Default)]
+struct Joined {
+    one: Option<tiny_skia::Path>,
+    many: Option<PathBuilder>,
+}
+
+impl Joined {
+    fn push(&mut self, piece: tiny_skia::Path) {
+        if let Some(b) = &mut self.many {
+            b.push_path(&piece);
+        } else if let Some(first) = self.one.take() {
+            let mut b = PathBuilder::new();
+            b.push_path(&first);
+            b.push_path(&piece);
+            self.many = Some(b);
+        } else {
+            self.one = Some(piece);
+        }
+    }
+
+    fn finish(self) -> Option<tiny_skia::Path> {
+        match self.many {
+            Some(b) => b.finish(),
+            None => self.one,
+        }
+    }
+}
+
 /// Counts the segments a walk over a path looks at (#1224), looks at the
 /// limits every [`FLATTEN_POLL`] of them (a step per 1024 counted), and
 /// keeps the count for the operator to charge.
@@ -2496,7 +2553,10 @@ impl Gfx {
         &mut self,
         probe: &crate::limits::LimitProbe,
     ) -> Result<usize, PsError> {
-        let (flat, chords) = self.state.path.flattened_limited(probe)?;
+        let (mut flat, chords) = self.state.path.flattened_limited(probe)?;
+        // gs keeps the `setbbox` box through `flattenpath`, on a path that is
+        // only the box too (#1264).
+        flat.bbox = self.state.path.bbox;
         self.state.path = flat;
         Ok(chords)
     }
@@ -4344,15 +4404,40 @@ impl Gfx {
         &mut self,
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
+        self.stroke_limited_in(probe, STROKE_GROUP_UNITS)
+    }
+
+    /// [`stroke_limited`](Self::stroke_limited) with the units of stroking
+    /// work one stroker call is given (a test makes it small to see a path cut
+    /// into many groups paint what one call paints).
+    ///
+    /// tiny-skia's stroker and dasher cannot be stopped once they run, so the
+    /// work is priced first ([`stroke_cost`](Self::stroke_cost): the path's
+    /// segments and the dashes its length makes), before any copy of the path
+    /// is made, and held against the step limit and the heap cap. What the
+    /// stroker and dasher then make is charged too, before it is kept (the
+    /// price of a curve is fixed, its outline is not), a group of subpaths at
+    /// a time, and the total looked at once more before anything is painted.
+    /// A refusal leaves the path, the graphics state and the page as they
+    /// were. What stays open is one stroker call on one group: priced, but not
+    /// interruptible.
+    pub(crate) fn stroke_limited_in(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+        group_units: u64,
+    ) -> Result<u64, PsError> {
         let Some(ink) = self.ink().filter(|_| !self.painting_off()) else {
             self.newpath();
             return Ok(0);
         };
+        let cost = self.stroke_cost(&self.state.path, probe)?;
+        let mut work = (self.state.path.segs.len() as u64).saturating_add(cost.units);
+        probe.check_alloc(cost.bytes)?;
+        probe.check(work / 1024)?;
         // The walks that drop zero-length segments come first and give a
         // new path, so a limit stops here with the path and the graphics
         // state as they were. They are charged a step per 1024 segments
         // looked at: once for the path, and once more for pen space.
-        let mut work = 0;
         let dropped = self.stroke_dropped(probe, &mut work)?;
         let pen = self.stroke_space(
             dropped.as_ref().unwrap_or(&self.state.path),
@@ -4360,69 +4445,69 @@ impl Gfx {
             probe,
             &mut work,
         )?;
-        let (stroke, scaled_dash) = self.stroke_params(pen.as_ref());
+        let (mut stroke, scaled_dash) = self.stroke_params(pen.as_ref());
         // In pen space (#1196) the outline is made here and filled, mapped
         // by L, which is what tiny-skia's `stroke_path` does for any pen it
         // does not treat as a hairline. A pen under a pixel every way it
         // would draw as one device hairline of averaged coverage, losing
         // the anisotropy: `pen_hairlines` draws each segment at its own
         // device width instead.
-        let drawable = match &pen {
-            Some(pen) if pen.is_sub_pixel(stroke.width) => {
-                self.pen_hairlines(pen, &stroke).map(StrokeDraw::Hairlines)
+        let drawable = self.stroke_drawable(
+            dropped.as_ref().unwrap_or(&self.state.path),
+            pen.as_ref(),
+            &stroke,
+            (cost.seg_units, group_units),
+            probe,
+            &mut work,
+        )?;
+        // The dasher has run (or there was no dash), and the hairline scan
+        // must not run it again.
+        stroke.dash = None;
+        // The layout of a fractional TilingType 2 pattern (#1332) comes
+        // before the raster source reads it; its work is charged too.
+        let prepared = match drawable {
+            Some(draw) => {
+                let mut lay_work = 0;
+                self.lay_pattern(probe, &mut lay_work)?;
+                let (src, layer_work) = self.pattern_source(
+                    draw.device_bounds(&stroke),
+                    pen.as_ref().map(|p| p.to_device),
+                    probe,
+                )?;
+                work = work.saturating_add(layer_work).saturating_add(lay_work);
+                Some((draw, src))
             }
-            Some(pen) => self
-                .pen_outline(pen, &stroke)
-                .map(|o| StrokeDraw::PenOutline(o, pen.to_device)),
-            None => dropped
-                .as_ref()
-                .unwrap_or(&self.state.path)
-                .to_skia_for_stroke(stroke.width)
-                .map(StrokeDraw::Device),
+            None => None,
         };
-        if let Some(draw) = drawable {
-            // The layout of a fractional TilingType 2 pattern (#1332) comes
-            // before the raster source reads it; its work is charged too.
-            let mut lay_work = 0;
-            self.lay_pattern(probe, &mut lay_work)?;
-            let (src, layer_work) = self.pattern_source(
-                draw.device_bounds(&stroke),
-                pen.as_ref().map(|p| p.to_device),
-                probe,
-            )?;
-            work = work.saturating_add(layer_work).saturating_add(lay_work);
-            // All of the mark's work together, before anything is painted
-            // (#1505), as `fill` does.
-            if layer_work > 0 {
-                probe.check(work / 1024)?;
-            }
+        // The whole, before anything is painted or recorded, and before
+        // either return: a call over its budget is refused with the page as
+        // it was.
+        probe.check(work / 1024)?;
+        if let Some((draw, src)) = prepared {
             self.prepare_paint();
             let paint = self.paint_from(&src);
             let mask = self.clip_mask();
             match &draw {
-                StrokeDraw::Device(path) => self.pixmap.stroke_path(
+                StrokeDraw::Device(Some(path)) => self.pixmap.stroke_path(
                     path,
                     &paint,
                     &stroke,
                     Transform::identity(),
                     mask.as_deref(),
                 ),
-                // Mapped to device space here rather than by `fill_path`'s
+                // Already mapped to device space (a pen in pen space was
+                // mapped by L group by group), rather than by `fill_path`'s
                 // transform, which would also move a pattern shader off the
-                // device-space placement `makepattern` gave it. tiny-skia
-                // maps the path the same way itself, so a colour stroke is
-                // unchanged.
-                StrokeDraw::PenOutline(outline, l) => {
-                    if let Some(device) = outline.clone().transform(*l) {
-                        self.pixmap.fill_path(
-                            &device,
-                            &paint,
-                            FillRule::Winding,
-                            Transform::identity(),
-                            mask.as_deref(),
-                        )
-                    }
-                }
+                // device-space placement `makepattern` gave it. This is what
+                // tiny-skia's `stroke_path` does for a pen over a pixel.
+                StrokeDraw::Outline(Some(outline)) => self.pixmap.fill_path(
+                    outline,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    mask.as_deref(),
+                ),
+                StrokeDraw::Device(None) | StrokeDraw::Outline(None) => {}
                 StrokeDraw::Hairlines(groups) => {
                     for (thin, path) in groups {
                         self.pixmap.stroke_path(
@@ -4541,6 +4626,183 @@ impl Gfx {
         (stroke, scaled_dash)
     }
 
+    /// What `stroke` paints for `path` (the current path less what
+    /// [`stroke_dropped`](Self::stroke_dropped) drops), by the route the pen
+    /// takes, every stroker and dasher call a group of subpaths at a time
+    /// and charged what it made. `None` for a path tiny-skia cannot be given
+    /// (nothing to draw and nothing to record).
+    fn stroke_drawable(
+        &self,
+        path: &PsPath,
+        pen: Option<&PenSpace>,
+        stroke: &Stroke,
+        (seg_units, group_units): (u64, u64),
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<StrokeDraw>, PsError> {
+        let grouping = Grouping {
+            seg_units,
+            group_units,
+        };
+        match pen {
+            Some(pen) => {
+                let res_scale = tiny_skia::PathStroker::compute_resolution_scale(&pen.to_device);
+                if pen.is_sub_pixel(stroke.width) {
+                    let Some(Some(dashed)) = self
+                        .dashed_in_groups(&pen.path, stroke, res_scale, &grouping, probe, work)?
+                    else {
+                        return Ok(None);
+                    };
+                    Ok(self
+                        .pen_hairlines(pen, dashed, stroke, probe, work)?
+                        .map(StrokeDraw::Hairlines))
+                } else {
+                    self.outlined_in_groups(
+                        &pen.path,
+                        stroke,
+                        res_scale,
+                        Some(pen.to_device),
+                        &grouping,
+                        probe,
+                        work,
+                    )
+                }
+            }
+            // A pen over a pixel wide is stroked to an outline, as tiny-skia's
+            // `stroke_path` does after the dasher, and the outline filled.
+            None if stroke.width > 1.0 => {
+                self.outlined_in_groups(path, stroke, 1.0, None, &grouping, probe, work)
+            }
+            // Under it tiny-skia scans hairlines: only the dasher is run here.
+            None => Ok(self
+                .dashed_in_groups(path, stroke, 1.0, &grouping, probe, work)?
+                .map(StrokeDraw::Device)),
+        }
+    }
+
+    /// Runs `f` on `path` whole when one stroker call is a group (its
+    /// segments come to `grouping.group_units` or less), else on each group
+    /// of its subpaths ([`PsPath::near`] and [`PsPath::groups`], which ask the
+    /// heap before each copy). The stroke of a path is the strokes of its
+    /// subpaths, joined in order.
+    fn for_each_group(
+        path: &PsPath,
+        grouping: &Grouping,
+        probe: &crate::limits::LimitProbe,
+        mut f: impl FnMut(&PsPath) -> Result<(), PsError>,
+    ) -> Result<(), PsError> {
+        if grouping.seg_units <= grouping.group_units {
+            return f(path);
+        }
+        let all = path.near([-f32::MAX, -f32::MAX, f32::MAX, f32::MAX], probe)?;
+        for group in all.groups(grouping.group_units, probe) {
+            f(&group?)?;
+        }
+        Ok(())
+    }
+
+    /// Charges a path the stroker or dasher just made of `elements`, in steps
+    /// and against the heap, before the copies of it that follow are made
+    /// (`copies` of them): what a call made, not what it was priced at, is
+    /// what bounds the sum over the groups (Codex, PR #1460).
+    fn charge_made(
+        elements: usize,
+        copies: usize,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<(), PsError> {
+        *work = work.saturating_add(elements as u64);
+        probe.check(*work / 1024)?;
+        probe.check_alloc(
+            elements
+                .saturating_mul(STROKE_PATH_BYTES)
+                .saturating_mul(copies),
+        )
+    }
+
+    /// `path` (in the space the pen is round in) cut into groups, each given
+    /// to tiny-skia and dashed, the dashed pieces joined: `Some(None)` when the
+    /// dasher made nothing, `None` when there is no path to give it. Without
+    /// a dash, the path itself.
+    fn dashed_in_groups(
+        &self,
+        path: &PsPath,
+        stroke: &Stroke,
+        res_scale: f32,
+        grouping: &Grouping,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<Option<tiny_skia::Path>>, PsError> {
+        let Some(dash) = &stroke.dash else {
+            return Ok(path.to_skia_for_stroke(stroke.width).map(Some));
+        };
+        let (mut given, mut joined) = (false, Joined::default());
+        Self::for_each_group(path, grouping, probe, |group| {
+            let Some(skia) = group.to_skia_for_stroke(stroke.width) else {
+                return Ok(());
+            };
+            given = true;
+            if let Some(dashed) = skia.dash(dash, res_scale) {
+                Self::charge_made(dashed.len(), 2, probe, work)?;
+                joined.push(dashed);
+            }
+            Ok(())
+        })?;
+        Ok(given.then(|| joined.finish()))
+    }
+
+    /// The outline `stroke` paints for `path`, dashed and stroked a group at a
+    /// time and mapped by `to_device` when the pen is in pen space (#1196),
+    /// the pieces joined in order: one nonzero fill of them is what
+    /// tiny-skia's `stroke_path` paints. `None` for a path there is nothing
+    /// to give the stroker.
+    #[allow(clippy::too_many_arguments)]
+    fn outlined_in_groups(
+        &self,
+        path: &PsPath,
+        stroke: &Stroke,
+        res_scale: f32,
+        to_device: Option<Transform>,
+        grouping: &Grouping,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<StrokeDraw>, PsError> {
+        let (mut given, mut joined) = (false, Joined::default());
+        Self::for_each_group(path, grouping, probe, |group| {
+            let Some(skia) = group.to_skia_for_stroke(stroke.width) else {
+                return Ok(());
+            };
+            given = true;
+            let dashed = match &stroke.dash {
+                Some(d) => match skia.dash(d, res_scale) {
+                    Some(p) => {
+                        Self::charge_made(p.len(), 2, probe, work)?;
+                        p
+                    }
+                    None => return Ok(()),
+                },
+                None => skia,
+            };
+            let Some(outline) = dashed.stroke(stroke, res_scale) else {
+                return Ok(());
+            };
+            drop(dashed);
+            // The mapped copy and the joined path are asked of the heap
+            // before they are made.
+            Self::charge_made(outline.len(), 2, probe, work)?;
+            let outline = match to_device {
+                Some(l) => match outline.transform(l) {
+                    Some(p) => p,
+                    None => return Ok(()),
+                },
+                None => outline,
+            };
+            joined.push(outline);
+            Ok(())
+        })?;
+        Ok(given.then(|| StrokeDraw::Outline(joined.finish())))
+    }
+
     /// The stroke outline in pen space, before the map by L: dashed and
     /// stroked at L's resolution scale, as tiny-skia's `stroke_path` would.
     fn pen_outline(&self, pen: &PenSpace, stroke: &Stroke) -> Option<tiny_skia::Path> {
@@ -4573,15 +4835,22 @@ impl Gfx {
     fn pen_hairlines(
         &self,
         pen: &PenSpace,
+        dashed: tiny_skia::Path,
         stroke: &Stroke,
-    ) -> Option<Vec<(Stroke, tiny_skia::Path)>> {
-        let path = pen.path.to_skia_for_stroke(stroke.width)?;
-        let res_scale = tiny_skia::PathStroker::compute_resolution_scale(&pen.to_device);
-        let dashed = match &stroke.dash {
-            Some(d) => path.dash(d, res_scale)?,
-            None => path,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<Vec<(Stroke, tiny_skia::Path)>>, PsError> {
+        // The copies (mapped to device space, as a `PsPath`, flattened) are
+        // asked of the heap before each is made, and the flattening and the
+        // walk below look at the limits.
+        probe.check_alloc(dashed.len().saturating_mul(STROKE_PATH_BYTES))?;
+        let Some(mapped) = dashed.transform(pen.to_device) else {
+            return Ok(None);
         };
-        let device = PsPath::from_skia(&dashed.transform(pen.to_device)?).flattened();
+        probe.check_alloc(mapped.len().saturating_mul(std::mem::size_of::<Seg>() * 2))?;
+        let (device, chords) = PsPath::from_skia(&mapped).flattened_limited(probe)?;
+        *work = work.saturating_add(chords as u64);
+        probe.check(*work / 1024)?;
         let l = pen.to_device;
         let across = |a: DevPoint, b: DevPoint| {
             let (ux, uy) = (b.x - a.x, b.y - a.y);
@@ -4655,7 +4924,10 @@ impl Gfx {
         // moveto (or the start point a closepath leaves) draws nothing.
         let mut pts: Vec<DevPoint> = Vec::new();
         let mut drawn = false;
-        for seg in &device.segs {
+        for (i, seg) in device.segs.iter().enumerate() {
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((*work).saturating_add((i / 1024) as u64) / 1024)?;
+            }
             match *seg {
                 Seg::Move(p) => {
                     if drawn {
@@ -4695,7 +4967,7 @@ impl Gfx {
                 Some((thin, pb.finish()?))
             })
             .collect();
-        (!out.is_empty()).then_some(out)
+        Ok((!out.is_empty()).then_some(out))
     }
 
     /// `strokepath`: replace the current path with the outline `stroke`
@@ -4738,7 +5010,7 @@ impl Gfx {
         let mut out = PsPath::default();
         for group in all.groups(STROKE_GROUP_UNITS, probe) {
             let group = group?;
-            let cost = self.stroke_cost(&group);
+            let cost = self.stroke_cost(&group, probe)?;
             work = work.saturating_add(cost.units);
             probe.check_alloc(cost.bytes)?;
             probe.check(work / 1024)?;
@@ -4800,6 +5072,19 @@ impl Gfx {
         at: DevPoint,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_fill_work(rule, at, probe)?;
+        // The whole, before any answer, as the region forms do: an early
+        // return and a hit found at once are looked at as the long way round.
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_fill_work(
+        &self,
+        rule: FillRule,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
         let Some((px, py)) = Self::hit_pixel(at) else {
             return Ok((false, 0));
         };
@@ -4826,6 +5111,17 @@ impl Gfx {
         at: DevPoint,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_stroke_work(at, probe)?;
+        // The whole, before any answer (see `hit_fill`).
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_stroke_work(
+        &self,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
         // A pen with no area draws nothing, as gs finds.
         let m = &self.state.ctm;
         let det = f64::from(m.sx) * f64::from(m.sy) - f64::from(m.kx) * f64::from(m.ky);
@@ -4846,7 +5142,7 @@ impl Gfx {
         let full_len = || *length.get_or_init(|| full.device_length());
         for group in near.groups(STROKE_GROUP_UNITS, probe) {
             let group = group?;
-            let cost = self.stroke_cost(&group);
+            let cost = self.stroke_cost(&group, probe)?;
             work = work.saturating_add(cost.units);
             probe.check_alloc(cost.bytes)?;
             probe.check(work / 1024)?;
@@ -4963,7 +5259,7 @@ impl Gfx {
         let full_len = || *length.get_or_init(|| full.device_length());
         for group in near.groups(STROKE_GROUP_UNITS, probe) {
             let group = group?;
-            let cost = self.stroke_cost(&group);
+            let cost = self.stroke_cost(&group, probe)?;
             work = work.saturating_add(cost.units);
             probe.check_alloc(cost.bytes)?;
             probe.check(work / 1024)?;
@@ -5195,20 +5491,27 @@ impl Gfx {
     /// estimate is 2 to 4 times the peak. A dash pattern is priced by how many dashes the path's
     /// length makes, since a short pattern on a long path is millions of
     /// pieces. Generous on purpose: it decides only what a limit refuses.
-    fn stroke_cost(&self, path: &PsPath) -> StrokeCost {
+    fn stroke_cost(
+        &self,
+        path: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<StrokeCost, PsError> {
         let (mut lines, mut curves) = (0u64, 0u64);
-        for seg in &path.segs {
+        for (i, seg) in path.segs.iter().enumerate() {
             match seg {
                 Seg::Line(_) | Seg::Close => lines += 1,
                 Seg::Curve(..) => curves += 1,
                 Seg::Move(_) => {}
+            }
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((i / 1024) as u64)?;
             }
         }
         let dashes = match &self.state.dash {
             Some((pattern, _)) => {
                 let period = pattern.iter().map(|d| d.abs()).sum::<f64>() * self.ctm_scale();
                 if period > 0.0 {
-                    let pieces = f64::from(path.device_length()) / period + 1.0;
+                    let pieces = f64::from(path.device_length_limited(probe)?) / period + 1.0;
                     (pieces * pattern.len().max(1) as f64).min(1e15) as u64
                 } else {
                     0
@@ -5216,11 +5519,11 @@ impl Gfx {
             }
             None => 0,
         };
-        StrokeCost {
-            units: lines
-                .saturating_mul(8)
-                .saturating_add(curves.saturating_mul(64))
-                .saturating_add(dashes.saturating_mul(2)),
+        let seg_units = lines
+            .saturating_mul(8)
+            .saturating_add(curves.saturating_mul(64));
+        Ok(StrokeCost {
+            units: seg_units.saturating_add(dashes.saturating_mul(2)),
             bytes: usize::try_from(
                 lines
                     .saturating_mul(256)
@@ -5228,7 +5531,8 @@ impl Gfx {
                     .saturating_add(dashes.saturating_mul(128)),
             )
             .unwrap_or(usize::MAX),
-        }
+            seg_units,
+        })
     }
 
     /// The current path as it is stroked, when that differs from it, and
@@ -6333,6 +6637,81 @@ impl Gfx {
         self.state.path.move_to(p);
     }
 
+    /// [`move_to_device`](Self::move_to_device) for `charpath`, which builds
+    /// the path: a pen that leaves the `setbbox` box is a `rangecheck`, as in
+    /// gs (#1264), where the glyph outlines themselves are not looked at.
+    pub(crate) fn move_to_device_checked(&mut self, p: DevPoint) -> Result<(), PsError> {
+        if !self.state.path.bbox_allows(p) {
+            return Err(PsError::Rangecheck);
+        }
+        self.state.path.move_to(p);
+        Ok(())
+    }
+
+    /// Whether `rectfill` or `rectstroke` of `rects` takes a path the way gs
+    /// does (#1264): gs appends the rectangles to the current path itself,
+    /// without a path of its own, when that path is empty and the call cannot
+    /// be a plain rectangle fill (`rectstroke` always, `rectfill` under a CTM
+    /// that is not rectilinear). The `setbbox` box then applies to every
+    /// corner, a corner outside it is a `rangecheck`, and the box is gone
+    /// after, whatever came of the call. With a current path, or with no box,
+    /// or for a plain rectangle fill, nothing of the sort happens. Gives
+    /// `true` when the box is in play, for the operator to
+    /// [`forget_bbox`](Self::forget_bbox) when it has succeeded; an error
+    /// forgets it here. The corners are looked at under the limits, a step per
+    /// 256 rectangles.
+    pub(crate) fn rects_in_box(
+        &mut self,
+        rects: &[[f64; 4]],
+        always: bool,
+        probe: &crate::limits::LimitProbe,
+        scanned: &mut u64,
+    ) -> Result<bool, PsError> {
+        let m = self.state.ctm;
+        // gs tests for exact zeros. A quarter turn leaves two off-diagonal
+        // entries of rounding noise here (`90 rotate` a cosine of 4e-8, 360 of
+        // 2e-7: `fmath::rotation` is single precision), where gs has exact
+        // zeros, so a pair counts as zero when both are exactly zero or both
+        // are noise, not when one is: a shear of 5e-7, 1e-6 or 1e-9 is not
+        // rectilinear, in gs or here.
+        let scale = m.sx.abs().max(m.sy.abs()).max(m.kx.abs()).max(m.ky.abs());
+        let zero = |a: f32, b: f32| {
+            (a == 0.0 && b == 0.0) || (a != 0.0 && b != 0.0 && a.abs().max(b.abs()) <= 3e-7 * scale)
+        };
+        let rectilinear = zero(m.kx, m.ky) || zero(m.sx, m.sy);
+        if !self.state.path.segs.is_empty()
+            || self.state.path.bbox.is_none()
+            || (!always && rectilinear)
+        {
+            return Ok(false);
+        }
+        for (i, &[x, y, w, h]) in rects.iter().enumerate() {
+            // The rectangles looked at so far, for the operator to charge
+            // whether or not the call goes on (a caught `rangecheck` in a
+            // loop is charged as well, Codex round 1 on PR #1520).
+            *scanned = (i + 1) as u64;
+            if i % 256 == 255 {
+                probe.check((i / 256) as u64)?;
+            }
+            for (cx, cy) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)] {
+                if !self.state.path.bbox_allows(self.user_to_device(cx, cy)) {
+                    // A call over its budget is refused as that, not as the
+                    // `rangecheck`, and leaves the box.
+                    probe.check(*scanned / 256)?;
+                    self.state.path.bbox = None;
+                    return Err(PsError::Rangecheck);
+                }
+            }
+        }
+        probe.check((rects.len() / 256) as u64)?;
+        Ok(true)
+    }
+
+    /// Forget the `setbbox` box (what `newpath` does).
+    pub(crate) fn forget_bbox(&mut self) {
+        self.state.path.bbox = None;
+    }
+
     /// Fill a free-standing path (a glyph outline) with the current
     /// paint and clip, leaving the current path alone. TrueType outlines
     /// are wound for nonzero filling.
@@ -6482,12 +6861,7 @@ impl Gfx {
         Ok(())
     }
 
-    /// Splice a glyph outline into the current path (`charpath`).
-    pub(crate) fn append_path(&mut self, path: &PsPath) {
-        self.state.path.extend_from(path);
-    }
-
-    /// [`append_path`](Self::append_path) under the limits, for `charpath`
+    /// Splice a glyph outline into the current path (`charpath`), under the limits
     /// (#1425, Codex round 1): the current path's growth is held against the
     /// memory cap before it is made (a `charpath` of a million glyphs grew
     /// it far past `--max-memory`), and the bytes appended are added to
@@ -6505,6 +6879,8 @@ impl Gfx {
         let bytes = path.segs.len().saturating_mul(std::mem::size_of::<Seg>());
         probe.check_alloc(bytes)?;
         *work = work.saturating_add(bytes as u64);
+        // The outline is not held to a `setbbox` box, nor is it in gs: only
+        // the pen's move to the next glyph is (`move_to_device_checked`).
         self.state.path.extend_from(path);
         Ok(())
     }
@@ -10419,5 +10795,226 @@ mod tests {
         let (_, want, none) = run(0, "");
         assert!(none.is_empty());
         assert_eq!(page, want, "a refused begingroup left the page as it was");
+    }
+
+    // --- stroke in groups (#1264) ----------------------------------------
+
+    /// The page after a stroke of a scene of many subpaths (lines, curves,
+    /// a closed one, a dot) under `setup`, with `group_units` of stroker work
+    /// a call.
+    fn stroked(setup: impl Fn(&mut Gfx), group_units: u64) -> Vec<u8> {
+        let mut gfx = Gfx::new(120, 120).expect("pixmap");
+        gfx.set_rgb(0.0, 0.0, 0.0);
+        gfx.state_mut().alpha = 0.6;
+        setup(&mut gfx);
+        gfx.newpath();
+        for i in 0..14 {
+            let o = f64::from(i) * 7.0;
+            gfx.moveto(5.0 + o, 8.0);
+            gfx.lineto(30.0 + o, 40.0 + o).expect("lineto");
+            gfx.curveto(60.0, 20.0 + o, 20.0 + o, 90.0, 100.0 - o, 100.0)
+                .expect("curveto");
+            if i % 3 == 0 {
+                gfx.closepath();
+            }
+        }
+        gfx.moveto(50.0, 50.0);
+        gfx.closepath();
+        gfx.stroke_limited_in(&crate::limits::LimitProbe::NONE, group_units)
+            .expect("no limit");
+        gfx.pixmap.data().to_vec()
+    }
+
+    #[test]
+    fn a_stroke_cut_into_groups_paints_what_one_call_paints() {
+        // Translucent ink shows a stroke painted twice where two groups meet:
+        // every pen, cap, join, dash and CTM has to paint the same pixels cut
+        // into groups of a few segments as in one, and one group is what the
+        // old call did.
+        type Setup = fn(&mut Gfx);
+        let cases: [(&str, Setup); 9] = [
+            ("round pen", |g| g.state_mut().line_width = 6.0),
+            ("miter pen", |g| {
+                g.state_mut().line_width = 5.0;
+                g.state_mut().line_join = LineJoin::Miter;
+                g.state_mut().line_cap = LineCap::Square;
+            }),
+            ("dashed", |g| {
+                g.state_mut().line_width = 4.0;
+                g.set_dash(vec![5.0, 3.0, 1.0], 2.0).expect("dash");
+            }),
+            ("round dashed", |g| {
+                g.state_mut().line_width = 4.0;
+                g.state_mut().line_cap = LineCap::Round;
+                g.set_dash(vec![0.5, 6.0], 0.0).expect("dash");
+            }),
+            ("hairline", |g| g.state_mut().line_width = 0.5),
+            ("zero width", |g| g.state_mut().line_width = 0.0),
+            ("hairline dashed", |g| {
+                g.state_mut().line_width = 0.7;
+                g.set_dash(vec![4.0, 2.0], 1.0).expect("dash");
+            }),
+            ("anisotropic pen", |g| {
+                g.state_mut().line_width = 4.0;
+                g.concat_ctm(Transform::from_scale(1.0, 0.3));
+            }),
+            ("sub-pixel pen, dashed", |g| {
+                g.state_mut().line_width = 0.9;
+                g.set_dash(vec![5.0, 2.0], 0.0).expect("dash");
+                g.concat_ctm(Transform::from_scale(1.0, 0.3));
+            }),
+        ];
+        for (what, setup) in cases {
+            let whole = stroked(setup, u64::MAX);
+            assert!(
+                whole.iter().any(|b| *b != 255),
+                "{what}: something is drawn"
+            );
+            for units in [1, 100, 400, 1500] {
+                assert!(
+                    stroked(setup, units) == whole,
+                    "{what}: groups of {units} units differ from one call"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stroke_in_one_group_is_what_tiny_skia_paints() {
+        // The route a pen over a pixel takes (the dasher, the stroker, one
+        // nonzero fill) is what `stroke_path` does inside: same pixels.
+        for (width, dash) in [(3.0, None), (7.0, Some(vec![6.0, 2.0])), (1.5, None)] {
+            let mut gfx = Gfx::new(120, 120).expect("pixmap");
+            gfx.set_rgb(0.0, 0.0, 0.0);
+            gfx.state_mut().line_width = width;
+            gfx.state_mut().line_cap = LineCap::Round;
+            if let Some(d) = &dash {
+                gfx.set_dash(d.clone(), 0.0).expect("dash");
+            }
+            gfx.moveto(5.0, 5.0);
+            gfx.curveto(90.0, 5.0, 5.0, 90.0, 100.0, 100.0).expect("c");
+            gfx.lineto(10.0, 100.0).expect("l");
+            let path = gfx.state.path.clone();
+            let mut reference = tiny_skia::Pixmap::new(120, 120).expect("pixmap");
+            reference.fill(tiny_skia::Color::WHITE);
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color_rgba8(0, 0, 0, 255);
+            paint.anti_alias = true;
+            let stroke = Stroke {
+                width: width as f32,
+                line_cap: LineCap::Round,
+                dash: dash.and_then(|d| {
+                    tiny_skia::StrokeDash::new(d.iter().map(|v| *v as f32).collect(), 0.0)
+                }),
+                ..Stroke::default()
+            };
+            reference.stroke_path(
+                &path.to_skia_for_stroke(width as f32).expect("path"),
+                &paint,
+                &stroke,
+                Transform::identity(),
+                None,
+            );
+            gfx.stroke();
+            assert!(
+                gfx.pixmap.data() == reference.data(),
+                "width {width}: differs from tiny-skia's own stroke"
+            );
+        }
+    }
+
+    #[test]
+    fn the_scans_that_price_a_stroke_look_at_the_limits_as_they_go() {
+        // `stroke_cost` and the walk that measures a dash's length each look
+        // at the limits every FLATTEN_POLL segments: 10 polls' worth of a path
+        // is 10 looks from each.
+        let gfx = Gfx::new(10, 10).expect("pixmap");
+        let mut p = PsPath::default();
+        p.move_to(pt(0.0, 0.0));
+        for i in 0..FLATTEN_POLL * 10 - 1 {
+            p.line_to(pt((i % 7) as f32, (i % 5) as f32));
+        }
+        let looks = |f: &dyn Fn()| {
+            crate::limits::CHECKS.with(|c| c.set(0));
+            f();
+            crate::limits::CHECKS.with(|c| c.get())
+        };
+        let probe = crate::limits::LimitProbe::NONE;
+        assert_eq!(looks(&|| drop(gfx.stroke_cost(&p, &probe))), 10);
+        assert_eq!(looks(&|| drop(p.device_length_limited(&probe))), 10);
+    }
+
+    #[test]
+    fn the_corners_of_rectangles_are_looked_at_as_they_are_checked() {
+        let mut gfx = Gfx::new(10, 10).expect("pixmap");
+        gfx.moveto(1.0, 1.0);
+        gfx.state.path.segs.clear();
+        gfx.state.path.bbox = Some([-1e6, -1e6, 1e6, 1e6]);
+        gfx.concat_ctm(crate::fmath::rotation(45.0));
+        let rects = vec![[1.0, 1.0, 1.0, 1.0]; 256 * 10];
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let boxed = gfx
+            .rects_in_box(&rects, false, &crate::limits::LimitProbe::NONE, &mut 0)
+            .expect("inside the box");
+        assert!(boxed);
+        // Ten inside the loop, one for the whole.
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 11);
+    }
+
+    #[test]
+    fn the_price_is_looked_at_before_anything_is_made() {
+        // 5000 lines under a pen of 3 are a price of 40 steps; a limit of 20
+        // refuses at the price's look: the scan's one poll and that look, two,
+        // and none of the walks', the stroker's or the outline's after it.
+        let mut gfx = Gfx::new(100, 100).expect("pixmap");
+        gfx.state_mut().line_width = 3.0;
+        gfx.moveto(1.0, 1.0);
+        for i in 0..5000 {
+            gfx.lineto(f64::from(i % 90), f64::from(i % 70))
+                .expect("lineto");
+        }
+        let probe = crate::limits::LimitProbe {
+            steps_left: Some(20),
+            deadline_ns: None,
+            memory: None,
+        };
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let r = gfx.stroke_limited(&probe);
+        assert_eq!(r, Err(PsError::StepsExceeded));
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 2);
+        assert!(!gfx.state.path.is_empty(), "the path is as it was");
+    }
+
+    #[test]
+    fn the_walk_over_a_sub_pixel_pens_segments_looks_at_the_limits() {
+        // 10 polls' worth of dashed segments: the flattening looks 10 times
+        // and the walk that groups them by width 10 more.
+        let gfx = Gfx::new(10, 10).expect("pixmap");
+        let pen = PenSpace {
+            path: PsPath::default(),
+            to_device: Transform::from_scale(2.0, 0.5),
+            stretch: 2.0,
+        };
+        let mut pb = PathBuilder::new();
+        pb.move_to(0.0, 0.0);
+        for i in 0..FLATTEN_POLL * 10 - 1 {
+            pb.line_to((i % 7) as f32, (i % 5) as f32 + 1.0);
+        }
+        let dashed = pb.finish().expect("path");
+        let stroke = Stroke {
+            width: 0.5,
+            ..Stroke::default()
+        };
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let r = gfx.pen_hairlines(
+            &pen,
+            dashed,
+            &stroke,
+            &crate::limits::LimitProbe::NONE,
+            &mut 0,
+        );
+        assert!(r.expect("no limit").is_some());
+        let looks = crate::limits::CHECKS.with(|c| c.get());
+        assert!(looks >= 20, "{looks} looks");
     }
 }
