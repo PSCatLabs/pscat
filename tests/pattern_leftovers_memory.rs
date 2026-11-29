@@ -425,6 +425,7 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
             Err(e) => check!(false, "size {size}: {e:?}"),
         }
     }
+    check_eq!(later, 0, "no refusal comes after the PaintProc started");
     check!(
         fitted > 0 && at_gate > 0,
         "the ladder crosses the copy's room: {fitted} fit, {at_gate} refused at the gate, {later} later"
