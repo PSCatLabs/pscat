@@ -21,7 +21,15 @@ struct Peak;
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
 
+/// Allocations of exactly the operand copy's size (256 operands),
+/// counted so a test can tell whether one was made.
+static COPIES: AtomicUsize = AtomicUsize::new(0);
+const COPY_BYTES: usize = 256 * std::mem::size_of::<pscat::Object>();
+
 fn grew(n: usize) {
+    if n == COPY_BYTES {
+        COPIES.fetch_add(1, Relaxed);
+    }
     let live = LIVE.fetch_add(n, Relaxed) + n;
     PEAK.fetch_max(live, Relaxed);
 }
@@ -385,8 +393,8 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         assert_as_it_was(&ran, &quiet, &format!("{what}, one step short"), 0);
     }
 
-    // 6. The copy of the operands a `PaintProc` start keeps (the top 256, 32
-    // bytes each, 8 KiB) is asked of the cap before it is made and before the
+    // 6. The copy of the operands a `PaintProc` start keeps (the top 256, 40
+    // bytes each, 10 KiB) is asked of the cap before it is made and before the
     // `PaintProc` runs. Under a stack 256 deep, a string that leaves the heap
     // less room than the copy refuses the mark at its gate: the `PaintProc`
     // never runs (it would define `ranit`) and every operand is still there.
@@ -403,9 +411,19 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         .expect("setup");
         it.set_limits(capped(cap))
             .expect("the allocator is installed");
-        let r = it.run_source(
-            format!("1 1 256 {{ }} for {size} string /big exch def 0 0 1 1 rectfill").as_bytes(),
+        // The stack and the string first, then the mark alone, so the count
+        // starts after the operand stack grew to its 256 slots (a block of the
+        // copy's own size).
+        let filled = it.run_source(
+            format!("1 1 256 {{ }} for {size} string /big exch def 0 0 0 0").as_bytes(),
         );
+        if filled.is_err() {
+            later += 1;
+            continue;
+        }
+        COPIES.store(0, Relaxed);
+        let r = it.run_source(b"rectfill");
+        let copies = COPIES.load(Relaxed);
         let depth = it.operand_stack().len();
         let gate = r
             .as_ref()
@@ -416,16 +434,23 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
             .expect("probe");
         let ran = it.operand_stack().last().map(|o| o.repr()) == Some("true".into());
         match r {
-            Ok(()) => fitted += 1,
+            Ok(()) => {
+                fitted += 1;
+                check!(
+                    copies >= 1,
+                    "size {size}: the counter sees the copy a start makes"
+                );
+            }
             Err(PsError::MemoryExceeded) if !ran && gate => {
                 at_gate += 1;
+                check_eq!(copies, 0, "size {size}: the operand copy was not made");
                 check_eq!(depth, 256 + 4, "size {size}: every operand is still there");
             }
             Err(PsError::MemoryExceeded) => later += 1,
             Err(e) => check!(false, "size {size}: {e:?}"),
         }
     }
-    // 8 KiB of room in steps of 256 bytes is 32 sizes; the copy's ask is what
+    // 10 KiB of room in steps of 256 bytes is 40 sizes; the copy's ask is what
     // refuses most of them at the gate, the cell's own few hundred bytes only
     // the last two.
     check!(
