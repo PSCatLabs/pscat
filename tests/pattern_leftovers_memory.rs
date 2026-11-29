@@ -349,10 +349,11 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         ran.peak as f64 / MIB as f64
     );
     // The copy's work and the rasteriser's are one budget. A fill of
-    // a big circle rasterises its pixels besides the copy: the fewest
+    // a path of 20000 segments rasterises them besides the copy: the fewest
     // steps that finish it, and one fewer stops it before it paints, though
     // the copy alone would fit (it was asked for its own steps first).
-    let whole = "0.2 0.4 0.8 tile setcolor newpath 500 500 490 0 360 arc fill";
+    let whole = "0.2 0.4 0.8 tile setcolor newpath 0 0 moveto \
+         1 1 20000 { dup 37 mul 997 mod exch 53 mul 991 mod lineto } for fill";
     let all = run(1000, &setup, whole, big);
     check!(
         all.steps > tinted.steps,
