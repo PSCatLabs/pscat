@@ -5,37 +5,58 @@
 
 use pscat::{Interp, Limits, PsError};
 
+use std::alloc::{GlobalAlloc, Layout};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// The tracking allocator, plus the highest live byte count seen since
+/// `peak_growth` last reset it, noted by every allocation itself (#1505). A
+/// thread that sampled the heap on a timer could miss a copy made and freed
+/// between two looks if it was descheduled; this cannot. The cap is read
+/// from the inner `TrackingAllocator`, which stays installed beneath it.
+struct Peak;
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+fn grew(n: usize) {
+    let live = LIVE.fetch_add(n, Relaxed) + n;
+    PEAK.fetch_max(live, Relaxed);
+}
+
+unsafe impl GlobalAlloc for Peak {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        grew(l.size());
+        unsafe { pscat::TrackingAllocator.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        grew(l.size());
+        unsafe { pscat::TrackingAllocator.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        LIVE.fetch_sub(l.size(), Relaxed);
+        unsafe { pscat::TrackingAllocator.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        // Net, as the cap's own count is (`TrackingAllocator` adds the
+        // difference), so a peak here is a peak of what the cap compares.
+        LIVE.fetch_sub(l.size(), Relaxed);
+        grew(new);
+        unsafe { pscat::TrackingAllocator.realloc(p, l, new) }
+    }
+}
+
 #[global_allocator]
-static ALLOC: pscat::TrackingAllocator = pscat::TrackingAllocator;
+static ALLOC: Peak = Peak;
 
 const MIB: usize = 1 << 20;
 
-/// Run `f` while another thread watches the heap: the most it grew past
-/// where it started, as that thread saw it, and `f`'s result. A copy made
-/// before a refusal is freed by the time anyone looks, so this is how a test
-/// sees one.
+/// Run `f` and report the most the heap grew past where it started, as every
+/// allocation saw it, and `f`'s result. A copy made before a refusal is freed
+/// by the time anyone looks, so this is how a test sees one.
 fn peak_growth<R>(f: impl FnOnce() -> R) -> (usize, R) {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let base = pscat::memtrack::live_bytes();
-    let (stop, peak) = (
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicUsize::new(0)),
-    );
-    let watcher = {
-        let (stop, peak) = (stop.clone(), peak.clone());
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                let grown = pscat::memtrack::live_bytes().saturating_sub(base);
-                peak.fetch_max(grown, Ordering::Relaxed);
-                std::thread::sleep(std::time::Duration::from_micros(50));
-            }
-        })
-    };
+    let base = LIVE.load(Relaxed);
+    PEAK.store(base, Relaxed);
     let r = f();
-    stop.store(true, Ordering::Relaxed);
-    watcher.join().expect("watcher");
-    (peak.load(Ordering::Relaxed), r)
+    (PEAK.load(Relaxed).saturating_sub(base), r)
 }
 
 /// An `n` x `n` table of noise as a Type 1 shading's function: a
