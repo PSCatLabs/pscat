@@ -6,11 +6,11 @@ and `setbbox` were undefined (the 2026-11-18 completeness audit). They are
 operators now, in `src/ops/upath.rs`, each case pinned against gs 10.07.1 in
 `tests/upath.rs` (182 programs, re-run through gs where it is installed).
 
-**Left for follow-ups (they raise `typecheck`):** the forms of the hit tests
-whose first operand is a user path in place of an `x y` point (`userpath
-infill`, `userpath1 userpath2 inufill`, ...: gs answers whether the two
-regions share a pixel), and encoded user paths (a data array or string with
-an operator string). `ucache` is a no-op, as in gs.
+**Left for follow-ups:** `stroke` and `ustroke` painting is not priced before
+the stroker (`stroke_limited` is not grouped), and `setbbox` is not enforced by
+`rectfill`/`charpath` nor carried through `flattenpath`/`reversepath`. The
+region forms of the hit tests and encoded user paths, first left out, are the
+second slice (below). `ucache` is a no-op, as in gs.
 
 ### What a user path is
 
@@ -67,7 +67,8 @@ area-coverage rasteriser `fill` uses (`coverage::rasterize_limited`), on a
 1 x 1 mask with the path shifted so the pixel is at the origin, after the
 subpaths that cannot reach the pixel are left out (`PsPath::near`: a closed
 subpath's winding is zero outside its box, so this is exact for fills). A
-pixel the path covers by less than 1/255 is not painted by `fill` and is not a
+pixel the path covers by less than about half of 1/255 (coverage rounds to the
+nearest byte, so it comes to nothing) is not painted by `fill` and is not a
 hit. `instroke` strokes the subpaths that can reach the pixel (the pixel grown
 by half the widest pen times the miter limit or a square cap's corner) with
 tiny-skia's stroker, the way `strokepath` does, a group of subpaths at a
@@ -161,3 +162,117 @@ Each program is pinned on both sides in `tests/upath.rs` (`DEVIATIONS`).
   `rectfill`, `charpath` and the other builders do not enforce the box.
 - `executeonly` and `noaccess` do not exist for arrays here, so gs's
   `invalidaccess` on a user path with them has no counterpart.
+
+## Region hit tests and encoded user paths (issue #1264, second slice, 2026-11-28)
+
+The forms that raised `typecheck` after the first slice are operators now,
+pinned by 597 gs-measured programs in `tests/data/upath_region_cases.txt`
+(`tests/upath_region.rs`, the layout of `tests/params.rs`; 21 differ on purpose,
+listed with their reasons in `DEVIATIONS`).
+
+### Region forms
+
+`userpath infill`, `userpath ineofill` and `userpath instroke` take a user
+path where the point goes (the top operand is an array); `userpath1 userpath2
+inufill`, `inueofill` and `[matrix] inustroke` do the same under the point's
+`x y`. gs answers whether the region (the aperture) shares a pixel with what the
+fill or stroke of the other path paints. Read off gs:
+
+- The aperture is the lower operand (`userpath1`, or the operand of `infill`);
+  the path tested is the top one (`userpath2`, or the current path). `NEST DOT
+  inueofill` is true and `DOT NEST inueofill` false.
+- The aperture is always filled nonzero, whatever the rule of the test.
+- Which form is read from the operand under the user path: an array means the
+  region form, anything else the point form (`SQ 5 SQ inufill` is a `typecheck`).
+- The path tested is built first, so its errors come first
+  (`RNG BAD inufill` is a `typecheck`, `BAD RNG inufill` a `rangecheck`).
+- An aperture with no current point (a box alone) is `nocurrentpoint`; with a
+  lone `moveto` it is an aperture no pixel of which is painted, so `false`. An
+  empty path tested is `false`.
+- The clip, the page and `nulldevice` do not matter, as for the point forms.
+- The aperture is made under the CTM at the call, before the matrix of `inustroke`
+  is concatenated. **gs reads that matrix in the two-userpath form and then
+  does not use it** (the pen, the dash and even a singular matrix change
+  nothing; `2 setlinewidth 46 30 1 10 R VLINE [5 0 0 1 0 0] inustroke` is false
+  in gs and the same without the matrix, true for the point form). pscat
+  applies it, as the PLRM says, so those five cases are in `DEVIATIONS`.
+
+Implementation (`Gfx::hit_fill_region`, `hit_stroke_region`,
+`ink_meets_region`): the aperture is built as a path of its own (the current
+path swapped out and back, on every error path, `aperture`), each side is cut
+to the subpaths that meet the other's box out to whole pixels (`PsPath::near`),
+and the pixels the two boxes share are rasterised, by the same area-coverage
+rasteriser as `fill`, in tiles of at most 1024 x 1024: two masks and a
+comparison buffer, a pixel counting when the rasteriser gives it coverage, as
+in the point tests. The stroke form strokes the near subpaths a group at a
+time as `instroke` does and tests each group's outline. The first tile with a
+shared pixel ends it.
+
+### Encoded user paths
+
+A two-element array of a data array (or an encoded number string) and an
+operator string is a user path wherever one is taken (`uappend`, `ufill`,
+`ueofill`, `ustroke`, `ustrokepath`, every hit test, as path or as aperture).
+Read off gs:
+
+- Operator codes 0 `setbbox`, 1 `moveto`, 2 `rmoveto`, 3 `lineto`, 4 `rlineto`,
+  5 `curveto`, 6 `rcurveto`, 7 `arc`, 8 `arcn`, 9 `arct`, 10 `closepath`,
+  11 `ucache`. A byte from 33 to 255 means the operator after it runs 1 to 223
+  times; a second count before the operator replaces the first, a count with no
+  operator after it does nothing. `ucache` may come first, once, then `setbbox`
+  once, then the rest; anything else is a `typecheck`. Numbers left over are
+  ignored; too few are a `typecheck`. gs also takes a repeat count before the
+  header's `ucache` (`<ff0b00>`, 2 to 223 `ucache`s) and pscat does not: it is
+  a `typecheck` here, as two `ucache` codes in a row are in both (three cases
+  in `DEVIATIONS`).
+- A missing current point is `nocurrentpoint` here (it is `rangecheck` in the
+  array form), and a bad operator code is `rangecheck`. The one precedence gs
+  has that matters: an absolute `lineto` or `curveto` coordinate outside the
+  `setbbox` box is a `rangecheck` before the missing current point is looked
+  at, here too (`rlineto`, `rmoveto`, `rcurveto` and `arct` need the current
+  point first, in both).
+- A data string is an encoded number string: 149, a representation byte, a
+  16-bit count, then the numbers. 0 to 31: 32-bit fixed point with that many
+  fraction bits; 32 to 47: 16-bit, the byte less 32; 48: IEEE real; 49: real in
+  the machine's order; 128 more is the same low byte first (the count too).
+  A string that is short or does not start with 149 is a `typecheck`; an
+  unknown representation or a length that does not hold the count (rounding
+  down: one stray byte is allowed) a `rangecheck`; a NaN or infinity a
+  `typecheck`. `cvx` on the pair or on a part changes nothing.
+- gs, when an operator code is 12 to 32 or a repeat count outruns the numbers,
+  raises the error and empties the operand stack (even what lay under the user
+  path). pscat raises the error with the operands put back; six cases are in
+  `DEVIATIONS` for it. A number past gs's fixed-point range is a `limitcheck`
+  there and is taken here (two cases).
+
+### Limits
+
+- `ink_meets_region`: asks the heap for the two masks and the comparison
+  buffer (3 MiB for a full tile) and 8 MiB for what the rasteriser keeps
+  before any is made. The 8 MiB covers its band accumulators and the edge list
+  it holds before it switches to streaming (at most 5 bytes a cell, 5 MiB for a
+  tile); that list is polled, not asked of the heap, as it is for `fill`, so it
+  is a bounded inherited gap, not one this slice adds. Every tile charges 1/1024
+  of a step per 16 pixels of its scan (at least one unit, so 64 steps for a full
+  tile), the copies it makes of the two paths and the rasteriser's own work, and
+  looks at the clock, the heap and the step count before it starts; the whole
+  is held against the step limit once more before the answer is pushed, so a
+  call over its limit returns no answer. A box of 10^11 tiles with no shared
+  pixel runs until a limit stops it, inside the operator. Boxes that do not
+  overlap cost nothing.
+- Encoded paths: the heap is asked for the next 4096 operators (and for the
+  copy a `Vec` makes of the path when it grows) before they run, and the clock
+  and step count are looked at after every 4096, a step per 1024, counting the
+  operators *run*, not the bytes read, since one count byte makes 223.
+- Every return of a region test, a hit found in the first tile and the early "nothing near" ones included, is held against the step limit first, so a call over its budget is refused inside the operator (Codex, PR #1514). A user path's `setbbox` no longer walks the current path (it joined a box it then threw away); the `setbbox` operator, which does join it, is charged a step per 1024 segments.
+- A refused or stopped call leaves the operands (the ledger), the current path,
+  the CTM and the line settings as they were; the tests assert it for every
+  operator (`tests/upath_region_limits.rs`, `tests/upath_region_memory.rs`).
+  The steps are asserted real: counted and in proportion to the tiles or
+  operators, and each charge was deleted in turn to see a test fail.
+
+### Still open
+
+`stroke` and `ustroke` painting is unpriced before the stroker, and `setbbox`
+is not enforced by `rectfill`/`charpath` nor carried through `flattenpath` and
+`reversepath` (the notes above).

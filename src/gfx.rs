@@ -83,6 +83,57 @@ struct PenSpace {
     stretch: f64,
 }
 
+/// Pixels on a side of the tiles a region hit test works in (#1264): two
+/// masks and a comparison buffer of 3 MiB at most, however large the shapes.
+const REGION_TILE: u32 = 1024;
+
+/// What the coverage rasteriser keeps besides a tile's masks, as a bound for
+/// [`Gfx::ink_meets_region`] to ask of the heap before it makes them: its band
+/// accumulator (a megabyte of floats and as many flags), the edge list it
+/// holds before it switches to streaming (at most 5 bytes a cell, 5 MiB for a
+/// tile; the rasteriser polls it, as it does for `fill`, and does not ask for
+/// it) and a margin for its runs.
+const RASTER_SCRATCH: usize = 8 << 20;
+
+/// The side of a region test that is tested against the other: the filled
+/// subpaths of the current path, or the outline a stroke of it makes.
+enum RegionInk<'a> {
+    Fill(&'a PsPath, tiny_skia::FillRule),
+    Outline(&'a tiny_skia::Path),
+}
+
+impl RegionInk<'_> {
+    /// The ink with every point moved by `(-dx, -dy)`, as the hit tests
+    /// shift the pixel under test to the origin of a mask.
+    fn shifted(
+        &self,
+        dx: f32,
+        dy: f32,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<Option<tiny_skia::Path>, PsError> {
+        match self {
+            RegionInk::Fill(p, _) => p.to_skia_shifted(dx, dy, probe),
+            RegionInk::Outline(o) => {
+                probe.check_alloc(o.len().saturating_mul(9))?;
+                Ok((*o).clone().transform(Transform::from_translate(-dx, -dy)))
+            }
+        }
+    }
+
+    /// Segments it holds, for charging a copy.
+    fn segment_count(&self) -> u64 {
+        match self {
+            RegionInk::Fill(p, _) => p.segs.len() as u64,
+            RegionInk::Outline(o) => o.len() as u64,
+        }
+    }
+}
+
+/// `b` out to whole pixels: the pixels a box touches.
+fn pixel_box(b: [f32; 4]) -> [f32; 4] {
+    [b[0].floor(), b[1].floor(), b[2].ceil(), b[3].ceil()]
+}
+
 /// [`Gfx::stroke_cost`]'s estimate of what a stroker call will do.
 struct StrokeCost {
     units: u64,
@@ -4771,6 +4822,268 @@ impl Gfx {
         Ok((false, work))
     }
 
+    /// `userpath infill` / `userpath ineofill` (#1264): whether any pixel
+    /// that `fill` (`rule`) of the current path would paint is a pixel
+    /// `fill` of `region` (the user path's own path, device space) would
+    /// paint too. The aperture is filled nonzero, whatever `rule` is, as gs
+    /// does. Nothing is painted and the path is not touched.
+    ///
+    /// Only the subpaths of each side that meet the other's box are kept
+    /// ([`PsPath::near`], to whole pixels), and what is left is rasterised
+    /// by [`ink_meets_region`](Self::ink_meets_region) in bounded tiles.
+    /// Gives the work, a step per 1024.
+    pub(crate) fn hit_fill_region(
+        &self,
+        rule: FillRule,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_fill_region_work(rule, region, probe)?;
+        // The whole, before any answer: an early return and a hit found in
+        // the first tile are looked at as the long way round is (Codex, PR
+        // #1514), so a call over its budget is refused inside the operator.
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_fill_region_work(
+        &self,
+        rule: FillRule,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let Some(rb) = region.device_bbox() else {
+            return Ok((false, 0));
+        };
+        let mut work = (self.state.path.segs.len() + region.segs.len()) as u64;
+        let near = self.state.path.near(pixel_box(rb), probe)?;
+        let Some(nb) = near.device_bbox() else {
+            return Ok((false, work));
+        };
+        let region_near = region.near(pixel_box(nb), probe)?;
+        let hit = Self::ink_meets_region(
+            &RegionInk::Fill(&near, rule),
+            &region_near,
+            probe,
+            &mut work,
+        )?;
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    /// `userpath instroke` (#1264): the same for the stroke of the current
+    /// path. The subpaths a stroke of them can reach the aperture from are
+    /// found first, and they are stroked a group at a time as `instroke`
+    /// does, each group priced and held against the limits before the
+    /// stroker runs; the first group whose outline meets the aperture ends
+    /// it.
+    pub(crate) fn hit_stroke_region(
+        &self,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_stroke_region_work(region, probe)?;
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_stroke_region_work(
+        &self,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        // A pen with no area draws nothing, as gs finds.
+        let m = &self.state.ctm;
+        let det = f64::from(m.sx) * f64::from(m.sy) - f64::from(m.kx) * f64::from(m.ky);
+        if !(det.is_finite() && det != 0.0) {
+            return Ok((false, 0));
+        }
+        let Some(rb) = region.device_bbox() else {
+            return Ok((false, 0));
+        };
+        let reach = self.stroke_reach();
+        let grown =
+            |b: [f32; 4]| pixel_box([b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach]);
+        let full = &self.state.path;
+        let mut work = (full.segs.len() + region.segs.len()) as u64;
+        let near = full.near(grown(rb), probe)?;
+        let Some(nb) = near.device_bbox() else {
+            return Ok((false, work));
+        };
+        let region_near = region.near(grown(nb), probe)?;
+        let length = std::cell::OnceCell::new();
+        let full_len = || *length.get_or_init(|| full.device_length());
+        for group in near.groups(STROKE_GROUP_UNITS, probe) {
+            let group = group?;
+            let cost = self.stroke_cost(&group);
+            work = work.saturating_add(cost.units);
+            probe.check_alloc(cost.bytes)?;
+            probe.check(work / 1024)?;
+            let Some(outline) = self.stroke_outline_of(&group, &full_len, probe, &mut work)? else {
+                continue;
+            };
+            // What the stroker made is charged and asked of the heap
+            // before anything is done with it, as `instroke` does.
+            work = work.saturating_add(outline.len() as u64);
+            probe.check(work / 1024)?;
+            if Self::ink_meets_region(
+                &RegionInk::Outline(&outline),
+                &region_near,
+                probe,
+                &mut work,
+            )? {
+                return Ok((true, work));
+            }
+        }
+        Ok((false, work))
+    }
+
+    /// Whether some device pixel is painted by both `ink` and `region`
+    /// (filled nonzero): the area-coverage rasteriser of `fill`, on both,
+    /// over the pixels their boxes share, in tiles of at most
+    /// [`REGION_TILE`] on a side, so the masks never grow with the page or
+    /// the shapes. A pixel counts for each when the rasteriser gives it
+    /// coverage, as for the point tests. The first tile with a shared pixel
+    /// ends it.
+    ///
+    /// Held against the limits as it goes (`work` is the running total, in
+    /// units of 1024 to a step, the same total [`PsPath::near`] and the
+    /// rasteriser add to): the masks are asked of the heap before they are
+    /// made, and every tile charges its copies of the two paths, their
+    /// rasterising and the scan that compares the masks, and looks at the
+    /// clock, the heap and the step count before it starts.
+    fn ink_meets_region(
+        ink: &RegionInk,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<bool, PsError> {
+        use crate::coverage::rasterize_limited;
+        let (ink_box, rule) = match ink {
+            RegionInk::Fill(p, rule) => (p.device_bbox(), *rule),
+            RegionInk::Outline(o) => {
+                let b = o.bounds();
+                (
+                    Some([b.left(), b.top(), b.right(), b.bottom()]),
+                    FillRule::Winding,
+                )
+            }
+        };
+        let (Some(a), Some(b)) = (ink_box, region.device_bbox()) else {
+            return Ok(false);
+        };
+        // The pixels both can paint lie in the overlap of the two boxes,
+        // out to whole pixels.
+        let x0 = f64::from(a[0].max(b[0])).floor();
+        let y0 = f64::from(a[1].max(b[1])).floor();
+        let x1 = f64::from(a[2].min(b[2])).ceil();
+        let y1 = f64::from(a[3].min(b[3])).ceil();
+        if !(x0.is_finite()
+            && y0.is_finite()
+            && x1.is_finite()
+            && y1.is_finite()
+            && x0 < x1
+            && y0 < y1)
+        {
+            return Ok(false);
+        }
+        let tw = (x1 - x0).min(f64::from(REGION_TILE)) as u32;
+        let th = (y1 - y0).min(f64::from(REGION_TILE)) as u32;
+        let tile_px = tw as usize * th as usize;
+        // Two masks and the comparison buffer, and what the rasteriser
+        // keeps for a band: asked of the heap before any is made.
+        probe.check_alloc(tile_px.saturating_mul(3).saturating_add(RASTER_SCRATCH))?;
+        let (Some(mut mask_a), Some(mut mask_b)) =
+            (tiny_skia::Mask::new(tw, th), tiny_skia::Mask::new(tw, th))
+        else {
+            return Ok(false);
+        };
+        let mut seen = vec![0u8; tile_px];
+        let (nx, ny) = (
+            ((x1 - x0) / f64::from(tw)).ceil(),
+            ((y1 - y0) / f64::from(th)).ceil(),
+        );
+        let mut row = 0.0;
+        while row < ny {
+            let mut col = 0.0;
+            while col < nx {
+                let (ox, oy) = (
+                    (x0 + col * f64::from(tw)) as f32,
+                    (y0 + row * f64::from(th)) as f32,
+                );
+                col += 1.0;
+                // A tile costs at least the mask scan, so a box of billions
+                // of empty tiles still runs into a limit.
+                *work = work.saturating_add(tile_px as u64 / 16 + 1);
+                probe.check(*work / 1024)?;
+                let (pa, pb) = (
+                    ink.shifted(ox, oy, probe)?,
+                    region.to_skia_shifted(ox, oy, probe)?,
+                );
+                *work = work.saturating_add(ink.segment_count() + region.segs.len() as u64);
+                let (Some(pa), Some(pb)) = (pa, pb) else {
+                    continue;
+                };
+                let (runs_a, wa) = rasterize_limited(&pa, rule.into(), &mut mask_a, None, probe)?;
+                *work = work.saturating_add(wa);
+                if runs_a.is_empty() {
+                    continue;
+                }
+                let (runs_b, wb) = rasterize_limited(
+                    &pb,
+                    crate::coverage::Rule::NonZero,
+                    &mut mask_b,
+                    None,
+                    probe,
+                )?;
+                *work = work.saturating_add(wb);
+                if runs_b.is_empty() {
+                    continue;
+                }
+                // The comparison: what `ink` paints, as ones, and then a
+                // look for one of them under what `region` paints.
+                let stride = tw as usize;
+                seen.fill(0);
+                for r in &runs_a {
+                    for y in r.rect.y0 as usize..r.rect.y1 as usize {
+                        let (lo, hi) = (
+                            y * stride + r.rect.x0 as usize,
+                            y * stride + r.rect.x1 as usize,
+                        );
+                        if r.solid {
+                            seen[lo..hi].fill(1);
+                        } else {
+                            for (s, m) in seen[lo..hi].iter_mut().zip(&mask_a.data()[lo..hi]) {
+                                *s = u8::from(*m > 0);
+                            }
+                        }
+                    }
+                }
+                for r in &runs_b {
+                    for y in r.rect.y0 as usize..r.rect.y1 as usize {
+                        let (lo, hi) = (
+                            y * stride + r.rect.x0 as usize,
+                            y * stride + r.rect.x1 as usize,
+                        );
+                        let shared = if r.solid {
+                            seen[lo..hi].iter().any(|s| *s != 0)
+                        } else {
+                            seen[lo..hi]
+                                .iter()
+                                .zip(&mask_b.data()[lo..hi])
+                                .any(|(s, m)| *s != 0 && *m > 0)
+                        };
+                        if shared {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            row += 1.0;
+        }
+        Ok(false)
+    }
+
     /// How far, in device pixels, a stroke of the current path can lie from
     /// the path: half the pen's widest extent (the width times the CTM's
     /// Frobenius norm, which is never under its larger singular value)
@@ -7737,6 +8050,13 @@ impl Gfx {
         Some(out)
     }
 
+    /// Whether the user-space point lies in the `setbbox` box (true with
+    /// none): an encoded user path checks an absolute coordinate against it
+    /// before it asks for a current point, as gs does (Codex, PR #1514).
+    pub(crate) fn user_point_in_bbox(&self, x: f64, y: f64) -> bool {
+        self.state.path.bbox_allows(self.user_to_device(x, y))
+    }
+
     /// `setbbox` (PLRM 3rd ed., #1264): the box, in user space, that every
     /// point later added to the current path must lie in (a `rangecheck`
     /// otherwise). As in gs it is kept in device space, widened by
@@ -7773,11 +8093,16 @@ impl Gfx {
         let lo = |v: f32| (((f64::from(v) * 256.0).floor() - BBOX_RIM) / 256.0) as f32;
         let hi = |v: f32| (((f64::from(v) * 256.0).ceil() + BBOX_RIM) / 256.0) as f32;
         b = [lo(b[0]), lo(b[1]), hi(b[2]), hi(b[3])];
-        let held = self
-            .state
-            .path
-            .bbox
-            .or_else(|| self.state.path.device_bbox());
+        // Only the operator joins the path's own box; a user path's does not
+        // look at the path, which can be a million segments (Codex, PR #1514).
+        let held = if join_path {
+            self.state
+                .path
+                .bbox
+                .or_else(|| self.state.path.device_bbox())
+        } else {
+            None
+        };
         if let (true, Some(o)) = (join_path, held) {
             b = [
                 b[0].min(o[0]),
