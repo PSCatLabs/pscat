@@ -197,7 +197,17 @@ runm 5
 [ "$RC" -eq 0 ] && [ -d "$ISSUE_WT" ] && git -C "$TMP/clone" show-ref --verify -q refs/heads/feature/77-demo && [ -d "$ROOT/issue-77" ] \
   || bad "a branch with an unpushed commit must be kept with its worktree and target (rc=$RC): $OUT"
 echo "$OUT" | grep -q "not in the merged head" || bad "the kept branch must be explained: $OUT"
+[ -d "$TMP/clone/.git/work-issue-lock-77" ] || bad "the lock must be kept while unmerged work is kept"
 git --git-dir="$TMP/origin.git" show-ref --verify -q refs/heads/feature/77-demo || bad "the remote branch must be kept too"
+
+# --- remote work beyond the merged head is kept, even with a sibling ref that sorts first --------
+mkissue; ready
+EXTRA=$(git -C "$ISSUE_WT" commit-tree -p "$ISSUE_SHA" -m extra "$ISSUE_SHA^{tree}")
+git -C "$ISSUE_WT" push -q origin "$EXTRA:refs/heads/feature/77-demo" "$ISSUE_SHA:refs/heads/a/feature/77-demo"
+runm 5
+git --git-dir="$TMP/origin.git" show-ref --verify -q refs/heads/feature/77-demo && [ -d "$ISSUE_WT" ] && [ -d "$ROOT/issue-77" ] \
+  || bad "a remote branch with unmerged commits must be kept, sibling ref or not (rc=$RC): $OUT"
+git --git-dir="$TMP/origin.git" update-ref -d refs/heads/a/feature/77-demo
 
 # --- a long-lived feature/ branch with no issue number is never deleted --------------------------
 mkissue

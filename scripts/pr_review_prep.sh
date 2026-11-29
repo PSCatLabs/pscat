@@ -60,8 +60,9 @@ git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null || die "head $HEAD_SHA is not i
 
 # 2. the review worktree
 REV="$SCRATCH_DIR/rev-$PR"
-git worktree prune   # forget a rev-PR folder that was deleted by hand
 registered() { git worktree list --porcelain | grep -Fxq "worktree $1"; }
+# forget a rev-PR folder that was deleted by hand (only this one: other missing trees may be on an unmounted drive)
+if registered "$REV" && [ ! -d "$REV" ]; then git worktree prune; fi
 if registered "$REV"; then
   CUR=$(git -C "$REV" rev-parse HEAD)
   if [ "$CUR" != "$HEAD_SHA" ]; then

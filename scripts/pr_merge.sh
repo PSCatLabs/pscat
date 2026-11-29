@@ -14,7 +14,7 @@
 #      copy): UNKNOWN is re-queried up to 5 times, a false answer up to 3 times, ~10 s apart
 #      (PR_MERGE_WAIT seconds). SKIPPED passes; CodeQL NEUTRAL passes only per the skill's rule.
 #      Anything pending or red refuses; this script never waits for CI to finish.
-#   4. Posts --comment FILE (when given) as a PR comment, re-checks, then
+#   4. Re-checks the head and base once more, posts --comment FILE (when given) as a PR comment, then
 #      `gh pr merge --squash --match-head-commit <sha>`, so a push after the checks cannot slip in.
 #   5. Waits for state MERGED, fetches the base, prints the merge commit and the new base head.
 #   6. Cleans up, each step exact-path and reported: the review worktree $SCRATCH/rev-PR, the issue
@@ -218,7 +218,7 @@ elif [ "$CLEANUP_ONLY" = 0 ]; then
   fi
   if [ "$REFUSED" = 0 ]; then
     # Owner-path note: the dispatcher merges into feature/* under the owner's standing permission.
-    OWNED=$(git diff --name-only "origin/$BASE...$HEAD_SHA" | xargs python3 "$HERE/codeowners_check.py" 2>/dev/null || true)
+    OWNED=$(git diff --no-renames --name-only "origin/$BASE...$HEAD_SHA" | xargs python3 "$HERE/codeowners_check.py" 2>/dev/null || true)
     if [ -n "$OWNED" ]; then
       echo "  NOTE: this PR touches CODEOWNERS paths (owner-merge rule; you merge into $BASE only under the owner's standing permission):"
       printf '%s\n' "$OWNED" | sed 's/^/    /'
@@ -320,11 +320,13 @@ tip_merged() { # SHA: true when empty, the merged head, or contained in it
   [ -z "$1" ] || [ "$1" = "$HEAD_SHA" ] || git merge-base --is-ancestor "$1" "$HEAD_SHA" 2>/dev/null
 }
 LOCAL_TIP=$(git rev-parse -q --verify "refs/heads/$HEAD_REF" || true)
-REMOTE_TIP=$(git ls-remote --heads origin "$HEAD_REF" 2>/dev/null | cut -f1 | head -1 || true)
+# The exact ref only: ls-remote matches by name suffix, so a sibling such as a/$HEAD_REF must not stand in for it.
+remote_tip() { git ls-remote --heads origin "refs/heads/$HEAD_REF" 2>/dev/null | awk -v r="refs/heads/$HEAD_REF" '$2 == r {print $1; exit}' || true; }
+REMOTE_TIP=$(remote_tip)
 TIPS_OK=1
 if ! tip_merged "$LOCAL_TIP"; then TIPS_OK=0; echo "  KEPT: local $HEAD_REF is at ${LOCAL_TIP:0:7}, which is not in the merged head ${HEAD_SHA:0:7} (commits after the push?)"; fi
 if ! tip_merged "$REMOTE_TIP"; then TIPS_OK=0; echo "  KEPT: remote $HEAD_REF is at ${REMOTE_TIP:0:7}, which is not in the merged head ${HEAD_SHA:0:7}"; fi
-[ "$TIPS_OK" = 1 ] || BRANCH_OK=0
+[ "$TIPS_OK" = 1 ] || { BRANCH_OK=0; ISSUE_WT_KEPT=1; }   # unmerged work: keep the tree, branches, target dirs and lock
 WT=$(branch_worktree "$HEAD_REF" || true)
 if [ -n "$WT" ] && [ "$TIPS_OK" = 0 ]; then
   echo "  KEPT $WT: its branch has commits that were not merged"; ISSUE_WT_KEPT=1
@@ -361,7 +363,7 @@ if [ "$BRANCH_OK" = 1 ] && [ "$ISSUE_WT_KEPT" = 0 ]; then
     echo "  absent: local branch $HEAD_REF"
   fi
   [ "$DRY" = 1 ] || git fetch --quiet origin --prune || true
-  if git ls-remote --exit-code --heads origin "$HEAD_REF" >/dev/null 2>&1; then
+  if [ -n "$(remote_tip)" ]; then
     if run git push origin --delete "$HEAD_REF"; then echo "  $DEL remote branch: $HEAD_REF"; else echo "  KEPT remote branch $HEAD_REF"; fi
   else
     echo "  absent: remote branch $HEAD_REF"
@@ -370,7 +372,9 @@ else
   echo "  branches kept"
 fi
 # the work-issue lock dir
-if [ -n "$N" ]; then
+if [ -n "$N" ] && [ "$ISSUE_WT_KEPT" = 1 ]; then
+  echo "  lock kept: the issue worktree or its unmerged work is still there"
+elif [ -n "$N" ]; then
   LOCK="$(git rev-parse --path-format=absolute --git-common-dir)/work-issue-lock-$N"
   if [ -d "$LOCK" ] && [ ! -L "$LOCK" ]; then
     if [ "$DRY" = 1 ]; then echo "DRY-RUN: rm -rf -- $LOCK"; else rm -rf -- "$LOCK" && echo "  $DONE lock: $LOCK"; fi
