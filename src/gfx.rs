@@ -10876,7 +10876,8 @@ mod tests {
         gfx.moveto(1.0, 1.0);
         gfx.state.path.segs.clear();
         gfx.state.path.bbox = Some([-1e6, -1e6, 1e6, 1e6]);
-        gfx.concat_ctm(Transform::from_rotate(45.0));
+        let r = std::f32::consts::FRAC_1_SQRT_2;
+        gfx.concat_ctm(Transform::from_row(r, r, -r, r, 0.0, 0.0));
         let rects = vec![[1.0, 1.0, 1.0, 1.0]; 256 * 10];
         crate::limits::CHECKS.with(|c| c.set(0));
         let boxed = gfx
