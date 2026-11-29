@@ -674,8 +674,14 @@ renders eight examples in both and compares block-downsampled output).
   `tests/upath.rs` (run with stroke adjustment off: with it on gs also hits
   the pixel a stroke edge only touches). `setbbox` is a path property
   (`PsPath::bbox`) the path operators enforce; a hit test is the area-coverage
-  rasteriser on one pixel, so it is "would pscat's `fill` paint it". Not done:
-  the forms with a user path where the point goes, and encoded user paths.
+  rasteriser on one pixel, so it is "would pscat's `fill` paint it". The region
+  forms (`userpath infill`, `userpath1 userpath2 inufill`, ...: do the two share
+  a painted pixel, tested in bounded 1024-pixel tiles) and encoded user paths
+  (a data array or encoded number string plus an operator string) are done too,
+  pinned by `tests/upath_region.rs` against `tests/data/upath_region_cases.txt`
+  (gs-measured, 21 deviations listed). Not done: `stroke`/`ustroke` painting is
+  unpriced before the stroker, and `setbbox` is not enforced by
+  `rectfill`/`charpath` nor carried through `flattenpath`/`reversepath`.
 - `reversepath` (#1266, `notes/1266-reversepath.md`) matches gs on every
   `pathforall` trace pinned in `tests/reversepath.rs`; a trailing lone
   `moveto` is dropped unless it is the whole path (gs does; the PLRM is
@@ -907,7 +913,11 @@ renders eight examples in both and compares block-downsampled output).
   `notes/1494-open-group-query.md`) read `Gfx::groups` for a host (psanim): the
   groups with `captures == 0` (the page's, the ones `swap_canvas` and a
   `PaintProc`'s `endgroup` see), and `Group::serial` from the never-reset
-  `Gfx::groups_opened`. Keep them pure reads on `&self`.
+  `Gfx::groups_opened` (checked since #1502: `begin_group` takes the next serial with
+`checked_add` before anything changes, so after `u64::MAX` groups (the last serial) every
+later `begingroup` is `limitcheck`, never a wrap). Keep them pure reads on `&self`;
+their run time is on the same wall clock as the run (no explicit accounting, but not
+exempt from the time limit).
   `Interp::gsave_depth()` (#1497, `host.rs`, `notes/1497-gsave-depth.md`) is
   `Gfx::saved.len()`: `save` pushes no level, `begingroup`, a `PaintProc` and a
   Type 3 `BuildChar` push one of their own, `endgroup` truncates to the group's
