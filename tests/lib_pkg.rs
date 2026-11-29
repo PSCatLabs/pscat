@@ -1293,3 +1293,26 @@ fn a_file_symlink_marker_is_not_ours_on_windows() {
     });
     assert_all_agree("win-link-to-file", false, &v);
 }
+
+/// Cleanup removes only directories this install created, never one it merely
+/// failed to find first (Codex round 1 on #1529). `PSCAT_HOME` is
+/// `$pkg/missing/..`, so `$pkg/lib` exists already and is empty, yet looks
+/// absent through `missing/` until that is made; the overlap refusal must leave
+/// `$pkg/lib` alone and take away only `$pkg/missing`.
+#[test]
+fn a_refused_install_keeps_an_existing_install_directory_reached_through_dotdot() {
+    let base = common::scratch_dir("lib-refused-keeps-lib");
+    let pkg_src = make_package(&base, "pkg");
+    std::fs::create_dir(pkg_src.join("lib")).unwrap();
+    let home = pkg_src.join("missing").join("..");
+    let before = snapshot(&pkg_src);
+    let o = pscat(&home, &base, &["lib", "install", pkg_src.to_str().unwrap()]);
+    assert!(!o.status.success(), "{}", out(&o));
+    assert!(err(&o).contains("overlap"), "{}", err(&o));
+    assert!(pkg_src.join("lib").is_dir(), "deleted a pre-existing lib/");
+    assert_eq!(
+        before,
+        snapshot(&pkg_src),
+        "a refused install changed the tree"
+    );
+}
