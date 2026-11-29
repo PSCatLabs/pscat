@@ -99,19 +99,6 @@ fn run(page: u32, setup: &str, prog: &str, limits: Limits) -> Ran {
     }
 }
 
-/// The steps `prog` takes after `setup` on a 1000 pt page, recording SVG or not.
-fn steps_of(setup: &str, prog: &str, svg: bool) -> u64 {
-    let mut it = Interp::with_page(1000, 1000).expect("page");
-    if svg {
-        it.gfx_mut().enable_svg();
-    }
-    it.run_source(setup.as_bytes()).expect("setup");
-    it.set_limits(Limits::none().with_max_steps(1 << 40))
-        .expect("limits");
-    it.run_source(prog.as_bytes()).expect("the program runs");
-    it.steps_used()
-}
-
 fn capped(cap: usize) -> Limits {
     Limits::none().with_max_memory(cap)
 }
@@ -391,43 +378,6 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         );
         assert_as_it_was(&ran, &quiet, &format!("{what}, one step short"), 0);
     }
-
-    // 6. A mark in an uncoloured tile with a Type 1 shading pattern: the
-    // tile's recorder writes `currentColor` for it and no image, so the mark
-    // owes the SVG nothing: it costs what it costs with no SVG at all. In a
-    // coloured tile the image is real, and charged.
-    let shading = "<< /PatternType 2 /Shading << /ShadingType 1 /ColorSpace /DeviceRGB \
-         /Matrix [1000 0 0 1000 0 0] /Function << /FunctionType 0 /Domain [0 1 0 1] \
-         /Range [0 1 0 1 0 1] /Size [2 2] /BitsPerSample 8 \
-         /DataSource <ff0000 00ff00 0000ff ffffff> >> >> >> matrix makepattern /grad exch def";
-    let shaded = |paint_type: u32| {
-        let setup = format!(
-            "{shading} {}",
-            tile_def(
-                paint_type,
-                1000,
-                1000,
-                "grad setpattern 0 0 1000 1000 rectfill"
-            )
-        );
-        let mark = if paint_type == 2 {
-            "[/Pattern /DeviceRGB] setcolorspace 0 0 0 tile setcolor 0 0 100 100 rectfill"
-        } else {
-            "tile setpattern 0 0 100 100 rectfill"
-        };
-        (steps_of(&setup, mark, true), steps_of(&setup, mark, false))
-    };
-    let (with_svg, without) = shaded(1);
-    check!(
-        with_svg > without + 1000,
-        "a coloured tile is charged its image: {with_svg} steps against {without}"
-    );
-    let (with_svg, without) = shaded(2);
-    check!(without > 0, "steps are counted");
-    check!(
-        with_svg <= without + 1,
-        "an uncoloured tile is charged an image it never writes: {with_svg} steps against {without}"
-    );
 
     let failed = FAILED.lock().unwrap();
     assert!(

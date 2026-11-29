@@ -35,11 +35,16 @@ the recolour's steps came on top of the rasteriser's or the stroke's, which
 had been held to the limit alone. (`imagemask` has no work of its own before the
 recorders take the stencil, so the recolour's own look is all of it there.)
 
-**An uncoloured tile is not charged an SVG image it never writes**
-(`svg_use_image`). The tile's recorder paints a shading in `currentColor` and
-writes no image, but a mark in it was charged the image's encoding and write. A
-`PaintType 2` tile whose `PaintProc` uses a Type 1 shading pattern cost 157391
-steps with SVG recorded and 63500 without; it costs the same now.
+**An uncoloured tile is charged an image it does write (the ticket's "conservative"
+note is wrong).** The ticket says an uncoloured tile is charged a made-image write
+it never makes. It does make it: the recorder of an uncoloured tile writes a mark
+painted with a pattern through an alpha mask (`SvgRecorder::coverage_mask`, #1340),
+and that mask's paint is `shading_ref`, which writes the shading's image. Run with
+the base and head binaries on a `PaintType 2` tile whose `PaintProc` fills with a
+Type 1 shading pattern, the SVG has one `<image>` and one `<mask>`. A guard that
+skipped the charge in an uncoloured capture (tried, and reverted) changed the SVG:
+the image moved from a shared def into the `<pattern>`, and the charge stopped
+paying for a write the recorder still makes. So the charge stays.
 
 **Operands after a limit stops a `PaintProc`** (`Interp::unwind_all(limit)`).
 `--max-steps 1000 --pstack-on-error` with a `PaintProc` of `{ pop clear 99 {}
