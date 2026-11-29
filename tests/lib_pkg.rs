@@ -1242,6 +1242,13 @@ fn a_junction_as_the_package_directory_is_never_followed_or_removed() {
         .output()
         .unwrap();
     if !made.status.success() {
+        // A hosted CI runner can make one, so there a skip means the setup broke.
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "cannot make a junction on CI: {}{}",
+            out(&made),
+            err(&made)
+        );
         eprintln!("cannot make a junction here: skipping");
         return;
     }
@@ -1268,7 +1275,12 @@ fn a_file_symlink_marker_is_not_ours_on_windows() {
     let probe = common::scratch_dir("lib-ours-winlink-probe");
     let target = probe.join("t");
     std::fs::write(&target, marker_for("/x")).unwrap();
-    if std::os::windows::fs::symlink_file(&target, probe.join("l")).is_err() {
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, probe.join("l")) {
+        // A hosted CI runner can make one, so there a skip means the setup broke.
+        assert!(
+            std::env::var_os("GITHUB_ACTIONS").is_none(),
+            "cannot make a file symlink on CI: {e}"
+        );
         eprintln!("no symlink privilege here: skipping");
         return;
     }

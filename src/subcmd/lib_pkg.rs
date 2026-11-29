@@ -45,8 +45,8 @@ install  copy DIR's files into lib/NAME/ in the per-user data directory (or in
          text install writes; a link there does not count). A refused install
          changes nothing. Dotfiles and symlinks in DIR are not copied.
 list     the installed packages and where they are, and any `.NAME.new-PID`
-         directory an interrupted install left behind (the next install
-         removes one whose process is gone; one whose pid is running is
+         directory an interrupted install left behind (the next install that
+         succeeds removes one whose process is gone; one whose pid is running is
          left, and named so you can remove it by hand)
 remove   delete lib/NAME/, a package that install put there, and say how many
          files went. Refused: a directory that pscat lib did not create (see
@@ -797,7 +797,8 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// The most of a `.pscat-lib` marker `list` will read. `install` writes one
+/// The most of a `.pscat-lib` marker any command will read (see
+/// [`package_source`]). `install` writes one
 /// line, a fixed phrase and the source path, so this is well over any real
 /// marker (a path is at most 4096 bytes on Linux); a longer file is not one.
 const MARKER_MAX_BYTES: u64 = 16 << 10;
@@ -805,8 +806,9 @@ const MARKER_MAX_BYTES: u64 = 16 << 10;
 /// The text of the marker at `path`, or `None` when it is missing, is not a
 /// regular file (a link, a FIFO, a device such as `/dev/zero`), cannot be
 /// read, or runs past [`MARKER_MAX_BYTES`]. Opened as `install` opens what it
-/// copies ([`open_regular`]), so a FIFO cannot block `list` and a link to an
-/// endless device cannot make it allocate without bound.
+/// copies ([`open_regular`]), so a FIFO cannot block a command and a link to an
+/// endless device cannot make it allocate without bound. Callers ask
+/// [`package_source`], which also checks what the marker says.
 fn read_marker(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
@@ -896,8 +898,9 @@ fn count_all(dir: &Path, skip: &Path) -> std::io::Result<usize> {
 }
 
 /// `pscat lib remove NAME [--force]`: delete `lib/NAME/` from the install
-/// directory. Only a directory `install` made (one holding a `.pscat-lib`
-/// marker that is a regular file) goes without `--force`; a symbolic link or a
+/// directory. Only a directory `install` made ([`package_source`]: a `.pscat-lib`
+/// marker that is a regular file holding install's text) goes without `--force`;
+/// `--force` is the documented override for a real directory (#1345). A symbolic link or a
 /// plain file named NAME is never removed, `--force` or not. NAME is one plain
 /// component, so nothing outside `lib/` can be named.
 fn remove(lib: &Path, name: &str, force: bool) -> Result<(), Failure> {
