@@ -211,7 +211,7 @@ gh issue comment <N> --body "Opened <PR URL>."
 6. Post it on the PR, even when clean: `gh pr comment <PR#> --body "$(jq -r '"## Codex review\n\n" + .codex.stdout' <SCRATCH>/codex-review-<N>.json)"`
 7. Read every finding. Decide for each: fix it, or state why not. From round 2 on, a nitpick (SDLC.md step 8: a
    crafted-input edge case with bounded effect) is not fixed here: say so in the round's table and propose it as a
-   `codex-nitpick` follow-up (step 10; the dispatcher files it). A one-line fix pinned against gs may go in instead.
+   `codex-nitpick` follow-up (step 10; the dispatcher files it only under DISPATCH.md's issue-filing rule). A one-line fix pinned against gs may go in instead.
 8. Post the round on the issue (`## Codex review, round <R>` or `## Agent review, round <R>`, each with `(PR <URL>, reviewed
    head <sha>)`: template in codex-review.md).
 9. If you fixed anything: commit, `git push` (no force), re-run the gate (5.5). Then, if R < `MAXR`, go back to 4 (Agent

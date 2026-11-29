@@ -35,3 +35,11 @@ jobs:
       # The helper that keeps a worktree's target/ on PSCAT_TARGET_ROOT (#1281): no-op and path-safety cases.
       - name: worktree_target.sh tests
         run: /bin/bash scripts/test_worktree_target.sh
+      # The dispatcher's scripts (#1527): merge-and-clean-up and review prep against a throw-away repo with a
+      # fake gh, the Codex review prompt (and that the three copies of the limits checklist agree), and the
+      # review-round comment renderer. No network.
+      - name: Dispatcher script tests
+        run: |
+          /bin/bash scripts/test_pr_merge.sh
+          python3 scripts/test_codex_review_prompt.py
+          python3 scripts/test_post_round.py

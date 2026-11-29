@@ -41,6 +41,33 @@ what the agents hand back.
 The goals preamble at the top of the work-issue skill covers quality first, performance as a guard,
 no Ghostscript timing and waiting for CI. The prompt adds only what the skill cannot know: the issue
 number, the lane (which files are this agent's), and whether the PR is expected to need the owner.
+The standard boilerplate (the 0.8.0 branch model, the hard rules, the hand-back format) is in
+[`dispatch-prompt-template.md`](dispatch-prompt-template.md), so a dispatch is a short message that
+fills in those few blanks.
+
+### First-pass limits checklist (#1527)
+
+Codex rounds keep finding the same few defects in code that touches the interpreter's limits (the
+step, time and memory budgets). Hand an agent that edits `src/` this list in its prompt, so each
+item is done the first time and the review has less to find. The same list is in the prompt template and in the
+work-issue skill's `pitfalls.md`, and `scripts/codex_review_prompt.py` copies it into every Codex
+review prompt, so the author and the reviewer use one list. This copy is the canonical one: edit it
+here and `python3 scripts/test_codex_review_prompt.py` tells you which other copies to update.
+
+<!-- limits-checklist:start -->
+1. Every allocation goes through the central allocation check (`Interp::check_alloc`) BEFORE it happens, never after the memory is taken.
+2. Work is charged in proportion to its size (bytes copied or scanned, items visited: `charge_steps`, `charge_copy`, `charge_scan`), not a flat one step per call.
+3. Every loop that can run long polls the clock and the step limit (`poll_limits`), including a loop inside one operator.
+4. A final cumulative budget look comes before EVERY return of a limited operation: the successful return, each early return and each error return.
+5. A refused or stopped call leaves its operands and the interpreter state unchanged (the operand ledger: take operands through `pop`, `pop_num` and `pop_int`; check before changing `ostack` directly; call `keep_operand_stack` where the code sets the stack by hand).
+6. Each test of a limit sets one and asserts `steps_used()` is nonzero, so a charge that went missing fails the test.
+7. Mutation-check each new charge: delete it, run its test, see the test fail, put it back.
+8. A heap-peak test uses names and strings that are not already interned (a name is stored once: reuse one and the heap grows by nothing, so the test passes for the wrong reason).
+9. The repro snippet from each review finding goes into a test (a `tests/*.rs` case or a `%%SelfTest` block) in the same commit as its fix.
+<!-- limits-checklist:end -->
+
+The operator cost-conformance test and the Ghostscript grid pages are not written yet; link them from
+this list when they exist.
 
 ## Review
 
@@ -66,11 +93,11 @@ the dispatcher batches the Codex reviews, so agents don't each wait on their own
   pass alone. Then Codex reviews that branch against `origin/main`, and the dispatcher pushes
   each fix to the PR it belongs to.
 - **Round cap.** Two rounds, as in `SDLC.md`. After round 2, only real correctness, security or
-  data-loss defects block. The rest become follow-ups (filed when they have user-visible impact,
+  data-loss defects block. The rest become follow-ups (filed only under the issue-filing rule,
   "Follow-ups" below). From round 2 on, a nitpick (a crafted-input edge case with bounded effect;
   `SDLC.md` step 8 defines it and says it wins over "correctness") does not block: the working
   agent makes the call, records it in the round's table and proposes it as a `codex-nitpick`
-  follow-up, which the dispatcher files ("Follow-ups" below). A finding about PostScript semantics is settled by a `gs` run quoted in the
+  follow-up, which the dispatcher files only if it meets the issue-filing rule ("Follow-ups" below). A finding about PostScript semantics is settled by a `gs` run quoted in the
   response, not by another round.
 - **No stale PRs.** At each wave start, every open PR with no activity for `stale_pr_days` (7)
   days goes into this wave's review or gets closed with a comment saying why (the branch stays,
@@ -78,6 +105,23 @@ the dispatcher batches the Codex reviews, so agents don't each wait on their own
   status label, so the picker can choose it again. Exempt: PRs waiting on the owner (tier (c),
   a Decision block), which go back on the owner's list instead, and bot PRs (Dependabot), which
   follow `merge_policy.bot_merge_authors`.
+
+## Dispatcher scripts
+
+The mechanical part of a wave is one command each (#1527). They live in `scripts/`, are read-only
+until they say otherwise, and have tests (`scripts/test_pr_merge.sh`,
+`scripts/test_codex_review_prompt.py`, `scripts/test_post_round.py`).
+
+| Command | What it does |
+|---|---|
+| `SCRATCH=<dir> scripts/pr_review_prep.sh <PR> [--no-build]` | Fetches the PR, makes (or reuses) the detached review worktree `<dir>/rev-<PR>` at its head, prints the head sha, base, review tier and CODEOWNERS answer, and builds the head binary in the issue worktree when that worktree sits at the head. Safe to run again after a push. |
+| `python3 scripts/codex_review_prompt.py <PR> --tier src\|lib` | Prints the standard Codex review prompt: head sha, worktree and binary paths, gs path, the limits checklist above, spot-check counts. Its wording is "correctness and robustness"; see its header for the words OpenAI's content filter refuses. |
+| `python3 scripts/post_round.py <PR> --round <R> --findings FILE` | Renders `## Codex review, round <R> (PR <URL>, reviewed head <sha>)` from a findings table and posts it on the PR and its issue. `--dry-run` prints it. |
+| `scripts/pr_merge.sh <PR> [--comment FILE] [--dry-run]` | Merges one PR and cleans up. It refuses any base that is not `feature/*` (never `main`), never uses `--admin`, refuses a PR with a conflict, a pending or red check, or a head that moved, and removes only the review and issue worktrees, the local and remote branch, the lock, and the exact target dirs `/Volumes/T7/pscat-target/issue-<N>` and `idbase-<N>`. |
+
+Use `--dry-run` on a closed PR to see what a run would do without touching anything. A PR that
+touches a CODEOWNERS path is the owner's to merge: `pr_review_prep.sh` prints `OWNER MERGE` for it,
+and the dispatcher merges only into `feature/*` under the owner's standing permission, never `main`.
 
 ## Merges
 
@@ -97,15 +141,30 @@ Agents merge their own tier (a) and tier (b) PRs (`SDLC.md`, "Who merges"). The 
 ## Follow-ups
 
 Agents do not file issues. Each lists proposed follow-ups in its final report, with the
-user-visible impact of each. The dispatcher:
+user-visible impact of each, and marks which kind it is. The dispatcher applies the rule below.
 
-- **files only those with a stated user-visible impact** (a wrong render, an error a user hits, a
-  missing capability someone asked for);
-- **adds polish ideas to the parent epic**, which is parked by default (the `deferred` label), not
-  as new tickets;
-- **files each `codex-nitpick` follow-up as its own issue**, labelled `codex-nitpick`, in the
-  `Backlog` milestone, with the reviewer's repro, even with no user-visible impact (`SDLC.md`
-  step 8);
+### The issue-filing rule (#1527)
+
+**A follow-up becomes an issue only for one of three things:**
+
+1. a crash or panic;
+2. wrong output on realistic input (a wrong render, a wrong number, an error a user hits);
+3. a repeatable slowdown above 2x.
+
+**Everything else does not go in the backlog.** It goes into the feature's `DEVIATIONS` table (the
+list of known differences from Ghostscript that sits beside the feature's tests, for example in
+`tests/params.rs`) or into the feature's notes file (`notes/<N>-<slug>.md`), which are already
+maintained per feature, and a polish idea goes to the parent epic, which is parked by default (the
+`deferred` label). That keeps the backlog to work that someone will pick up.
+
+The dispatcher:
+
+- **files an issue only when the follow-up meets the rule above**, with the reviewer's or agent's
+  repro in the body;
+- **files a `codex-nitpick` follow-up only when it meets that same bar** (label `codex-nitpick`,
+  milestone `Backlog`, with the reviewer's repro); a nitpick that does not (a sub-pixel difference
+  from gs, a limit overshoot under 2x, a crafted-input edge case with bounded effect) is recorded in
+  `DEVIATIONS` or the notes and nowhere else (`SDLC.md` step 8 defines a nitpick);
 - **never files anything that assigns physical work to the owner** (photographing references,
   buying hardware, printing samples).
 
