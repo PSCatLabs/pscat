@@ -156,8 +156,3 @@ newpath 0 0 10 10 setbbox 180 rotate 3 1 scale 20 20 1 1 rectfill 20 20 moveto	[
 newpath 0 0 10 10 setbbox 3 1 scale 90 rotate 20 20 1 1 rectfill 20 20 moveto	[20 20 /rangecheck]
 newpath 0 0 10 10 setbbox 90 rotate 3 1 scale 20 20 1 1 rectfill 20 20 moveto	[20 20 /rangecheck]
 newpath 0 0 10 10 setbbox 270 rotate 0.5 2 scale 20 20 1 1 rectfill 20 20 moveto	[20 20 /rangecheck]
-180 rotate matrix currentmatrix	[[-1.0 0.0 0.0 1.0 0.0 792.0] null]
-270 rotate matrix currentmatrix	[[0.0 1.0 1.0 0.0 0.0 792.0] null]
-360 rotate matrix currentmatrix	[[1.0 0.0 0.0 -1.0 0.0 792.0] null]
--90 rotate matrix currentmatrix	[[0.0 1.0 1.0 0.0 0.0 792.0] null]
-36000 rotate matrix currentmatrix	[[1.0 0.0 0.0 -1.0 0.0 792.0] null]

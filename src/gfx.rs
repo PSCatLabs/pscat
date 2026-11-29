@@ -6626,10 +6626,17 @@ impl Gfx {
         scanned: &mut u64,
     ) -> Result<bool, PsError> {
         let m = self.state.ctm;
-        // gs tests for exact zeros, and a rotation by a multiple of 90 degrees
-        // gives them here too (`fmath::rotation`); a shear of 1e-9 is not
-        // rectilinear in either.
-        let rectilinear = (m.kx == 0.0 && m.ky == 0.0) || (m.sx == 0.0 && m.sy == 0.0);
+        // gs tests for exact zeros. A quarter turn leaves two off-diagonal
+        // entries of rounding noise here (`90 rotate` a cosine of 4e-8, 360 of
+        // 2e-7: `fmath::rotation` is single precision), where gs has exact
+        // zeros, so a pair counts as zero when both are exactly zero or both
+        // are noise, not when one is: a shear of 5e-7, 1e-6 or 1e-9 is not
+        // rectilinear, in gs or here.
+        let scale = m.sx.abs().max(m.sy.abs()).max(m.kx.abs()).max(m.ky.abs());
+        let zero = |a: f32, b: f32| {
+            (a == 0.0 && b == 0.0) || (a != 0.0 && b != 0.0 && a.abs().max(b.abs()) <= 3e-7 * scale)
+        };
+        let rectilinear = zero(m.kx, m.ky) || zero(m.sx, m.sy);
         if !self.state.path.segs.is_empty()
             || self.state.path.bbox.is_none()
             || (!always && rectilinear)

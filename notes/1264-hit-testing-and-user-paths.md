@@ -295,11 +295,15 @@ and the premise was half wrong:
   (even a lone `moveto`) nothing of that happens. `rectstroke` does it for every
   CTM except in the form with a matrix operand. pscat builds the rectangles on a
   path of its own under `gsave`; `Gfx::rects_in_box` makes the same decision
-  (rectilinear means `kx`, `ky` or `sx`, `sy` are exactly zero, as in gs: a shear
-  of 1e-6 or 1e-9 is not, pinned in the table. So that a quarter turn is
-  exact here too, `fmath::rotation` gives the exact matrix for a multiple of 90
-  degrees and reduces an angle modulo 360 first, as gs does: `90 rotate`
-  used to leave a cosine of 4e-8, `36000 rotate` 1e-5), and `forget_bbox` runs
+  (rectilinear means the pair `kx`, `ky` or `sx`, `sy` is zero. gs tests for exact
+  zeros; ours are single precision and a quarter turn leaves noise of 4e-8 (90) to
+  2e-7 (360), so a pair counts when both entries are exactly zero, or both are
+  nonzero and under 3e-7 of the largest entry. A shear has one entry, so one of 5e-7,
+  1e-6 or 1e-9 is not rectilinear, as in gs (pinned). The two entries both at 1e-9,
+  a rotation by 1e-8 degrees, and `36000 rotate` (noise 1e-5, where gs reduces the
+  angle exactly) differ: four `DEVIATIONS` rows. Making `fmath::rotation` exact at
+  quarter turns would remove them and moves a pixel in 6 of the 140 identity files),
+  and `forget_bbox` runs
   only after a call that succeeded, so a limit that refuses it leaves the box. The
   corners are charged a step per 256 rectangles on every path out, a caught
   `rangecheck` included (a loop of caught errors is charged for its scans,

@@ -142,23 +142,9 @@ pub fn sin_cos_f32(x: f32) -> (f32, f32) {
 }
 
 /// A rotation by `angle` degrees: `Transform::from_rotate` with this module's
-/// sine and cosine (tiny-skia's own calls the platform libm). A multiple of 90
-/// degrees is exact (a cosine of 0, not 4e-8), as it is in gs, and an angle is
-/// reduced modulo 360 in degrees first (`36000 rotate` is the identity, not a
-/// rounding error of 1e-5 in the off-diagonals): `rects_in_box` and other
-/// callers can then tell a quarter turn from a shear by exact zeros (#1264).
+/// sine and cosine (tiny-skia's own calls the platform libm).
 #[inline]
 pub fn rotation(angle: f32) -> tiny_skia::Transform {
-    let turn = f64::from(angle) % 360.0;
-    if turn % 90.0 == 0.0 {
-        let (b, a) = match (turn / 90.0).rem_euclid(4.0) as u8 {
-            0 => (0.0, 1.0),
-            1 => (1.0, 0.0),
-            2 => (0.0, -1.0),
-            _ => (-1.0, 0.0),
-        };
-        return tiny_skia::Transform::from_row(a, b, -b, a, 0.0, 0.0);
-    }
-    let (b, a) = sin_cos_f32((turn as f32).to_radians());
+    let (b, a) = sin_cos_f32(angle.to_radians());
     tiny_skia::Transform::from_row(a, b, -b, a, 0.0, 0.0)
 }

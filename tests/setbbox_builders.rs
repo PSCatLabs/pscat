@@ -56,12 +56,40 @@ fn cases() -> Vec<(String, String)> {
 
 /// `(body, what gs prints, what pscat prints)`. Why they differ:
 ///
+/// * gs tests the CTM for exact zeros. pscat's rotations are single precision
+///   and leave noise of 4e-8 to 2e-7 in the two off-diagonals of a quarter turn
+///   (`90 rotate`, `360 rotate`), so a pair that is nonzero in both and under
+///   3e-7 of the largest entry counts as zero. That is the same as gs for every
+///   quarter turn and for a shear that has one entry (5e-7, 1e-6, 1e-9: pinned),
+///   and differs for a matrix whose two entries are both a rotation or shear
+///   of 1e-9 (a rotation by 1e-8 degrees) and for `36000 rotate`, whose noise
+///   is 1e-5 (gs reduces the angle modulo 360 exactly);
 /// * `show` and the other painting show operators move the current point
 ///   past each glyph, and gs raises `rangecheck` when that moves it out of the
 ///   box (`ashow` and the others leave their operands where `show` does not).
 ///   pscat enforces the box for `charpath` only, the show that builds a path;
 ///   a box set by a program is for building user paths.
 const DEVIATIONS: &[(&str, &str, &str)] = &[
+    (
+        r#"newpath 0 0 10 10 setbbox [0.000000001 1 -1 0.000000001 0 0] concat 20 20 1 1 rectfill 20 20 moveto"#,
+        r#"[20 20 1 1 /rangecheck]"#,
+        r#"[20 20 /rangecheck]"#,
+    ),
+    (
+        r#"newpath 0 0 10 10 setbbox [1 0.000000001 -0.000000001 1 0 0] concat 20 20 1 1 rectfill 20 20 moveto"#,
+        r#"[20 20 1 1 /rangecheck]"#,
+        r#"[20 20 /rangecheck]"#,
+    ),
+    (
+        r#"newpath 0 0 10 10 setbbox 0.00000001 rotate 20 20 1 1 rectfill 20 20 moveto"#,
+        r#"[20 20 1 1 /rangecheck]"#,
+        r#"[20 20 /rangecheck]"#,
+    ),
+    (
+        r#"newpath 0 0 10 10 setbbox 36000 rotate 20 20 1 1 rectfill 20 20 moveto"#,
+        r#"[20 20 /rangecheck]"#,
+        r#"[20 20 1 1 /rangecheck]"#,
+    ),
     (
         r#"newpath 0 0 10 10 setbbox 20 F 5 5 moveto (A) show"#,
         r#"[/rangecheck]"#,
