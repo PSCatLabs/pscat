@@ -28,7 +28,8 @@ on it with them. For conventions start with [`AGENTS.md`](../../AGENTS.md) and
 | [`DOCS_PLAN.md`](DOCS_PLAN.md) | How the documentation is organized, and why. |
 | [`TASTE.md`](TASTE.md) | The owner's taste in renders: what the perceptual reviewer checks a visible change against. |
 | [`site/llms.txt`](../../site/llms.txt) | The file AI assistants read to find pscat (llmstxt.org format), published at `/llms.txt`. Add each new `docs/guides/*.md` guide to it: `scripts/check_site_links.py` fails the site build when a guide is missing or a link is dead. |
-| [`DISPATCH.md`](DISPATCH.md) | Running many issues with agents: waves, the concurrency cap, file lanes, follow-ups. |
+| [`DISPATCH.md`](DISPATCH.md) | Running many issues with agents: waves, the concurrency cap, file lanes, the dispatcher scripts, the first-pass limits checklist, the issue-filing rule. |
+| [`dispatch-prompt-template.md`](dispatch-prompt-template.md) | The standard prompt a dispatcher sends an issue agent on the 0.8.0 branch model, so a dispatch is a short message. |
 | [`review-log/`](review-log/README.md) | Visible changes merged after a perceptual review, for the owner's read before each release. |
 | [`../STABILITY.md`](../STABILITY.md) | Which surfaces are stable, experimental or internal, pre-1.0 semver and the deprecation rule. |
 | [`../../SECURITY.md`](../../SECURITY.md) | The threat model: what untrusted PostScript and the MCP server can do today, and the limits that do not exist yet. Update it with any change to file, process or MCP behaviour. |
