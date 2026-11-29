@@ -60,6 +60,7 @@ git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null || die "head $HEAD_SHA is not i
 
 # 2. the review worktree
 REV="$SCRATCH_DIR/rev-$PR"
+git worktree prune   # forget a rev-PR folder that was deleted by hand
 registered() { git worktree list --porcelain | grep -Fxq "worktree $1"; }
 if registered "$REV"; then
   CUR=$(git -C "$REV" rev-parse HEAD)
@@ -112,7 +113,7 @@ if [ -n "$ISSUE_WT" ] && [ "$ISSUE_WT" != "$MAIN" ]; then
     echo "building the head binary in $ISSUE_WT (release) ..." >&2
     (cd "$ISSUE_WT" && cargo build --release --bin pscat) >&2 || die "cargo build failed in $ISSUE_WT"
     TDIR=$(cd "$ISSUE_WT" && cargo metadata --format-version 1 --no-deps 2>/dev/null \
-      | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
+      | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' || true)
     [ -n "$TDIR" ] || TDIR="$ISSUE_WT/target"
     BIN="$TDIR/release/pscat"
     [ -x "$BIN" ] || die "built, but $BIN is missing"

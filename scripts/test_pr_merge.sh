@@ -141,6 +141,10 @@ runm abc; [ "$RC" -ne 0 ] || bad "a non-numeric PR must be refused"
 runm 5 --comment /nonexistent/file; [ "$RC" -ne 0 ] && ! merged_called || bad "a missing comment file must be refused"
 PR_MERGE_TARGET_ROOT=/ runm 5; [ "$RC" -ne 0 ] || bad "a target root of / must be refused"
 PR_MERGE_TARGET_ROOT=relative/dir runm 5; [ "$RC" -ne 0 ] || bad "a relative target root must be refused"
+for r in // /Volumes /Volumes/ "//x" "/a//b" "/a/../b" "/a/./b"; do
+  PR_MERGE_TARGET_ROOT="$r" runm 5; [ "$RC" -ne 0 ] || bad "target root '$r' must be refused"
+done
+runm 5 --issue 78; [ "$RC" -eq 1 ] && ! merged_called && echo "$OUT" | grep -q "disagrees with the branch" || bad "--issue that disagrees with the branch must be refused: $OUT"
 
 # --- a dry run on a ready PR: reports, changes nothing -------------------------------------------
 ready
@@ -185,6 +189,26 @@ OUT=$(cd "$ISSUE_WT" && SCRATCH="$TMP/scratch" bash "$M" 5 2>&1); RC=$?
   || bad "a run from inside the issue worktree must finish its cleanup (rc=$RC): $OUT"
 git -C "$TMP/clone" show-ref --verify -q refs/heads/feature/77-demo && bad "from inside the worktree: local branch still there"
 git --git-dir="$TMP/origin.git" show-ref --verify -q refs/heads/feature/77-demo && bad "from inside the worktree: remote branch still there"
+
+# --- commits that were never pushed are never thrown away ---------------------------------------
+mkissue; ready
+git -C "$ISSUE_WT" commit -q --allow-empty -m "after the push"
+runm 5
+[ "$RC" -eq 0 ] && [ -d "$ISSUE_WT" ] && git -C "$TMP/clone" show-ref --verify -q refs/heads/feature/77-demo && [ -d "$ROOT/issue-77" ] \
+  || bad "a branch with an unpushed commit must be kept with its worktree and target (rc=$RC): $OUT"
+echo "$OUT" | grep -q "not in the merged head" || bad "the kept branch must be explained: $OUT"
+git --git-dir="$TMP/origin.git" show-ref --verify -q refs/heads/feature/77-demo || bad "the remote branch must be kept too"
+
+# --- a long-lived feature/ branch with no issue number is never deleted --------------------------
+mkissue
+git -C "$ISSUE_WT" branch -q -m feature/77-demo feature/3d-engine 2>/dev/null
+git -C "$ISSUE_WT" push -q origin feature/3d-engine
+mkpr OPEN feature/0.8.0 feature/3d-engine "$ISSUE_SHA" "" MERGEABLE CLEAN "$OKCHECKS"
+runm 5
+[ "$RC" -eq 0 ] && [ -d "$ISSUE_WT" ] && git -C "$TMP/clone" show-ref --verify -q refs/heads/feature/3d-engine \
+  && git --git-dir="$TMP/origin.git" show-ref --verify -q refs/heads/feature/3d-engine || bad "feature/3d-engine must survive (rc=$RC): $OUT"
+git -C "$TMP/clone" worktree remove --force "$ISSUE_WT" 2>/dev/null; git -C "$TMP/clone" branch -q -D feature/3d-engine 2>/dev/null
+git --git-dir="$TMP/origin.git" update-ref -d refs/heads/feature/3d-engine
 
 # --- cleanup keeps a dirty worktree, its branch and its target ----------------------------------
 mkissue; ready

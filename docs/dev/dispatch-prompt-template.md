@@ -20,9 +20,9 @@ Lane: <the files this agent owns; nobody else edits them meanwhile>.
 Expected tier: <agent | cross-family | owner (CODEOWNERS paths: <paths>)>.
 <Include one of these lines if it applies:>
 <Combined wave review: stop after green CI, the dispatcher runs Codex for the batch (pitfalls.md "Combined wave review").>
-<Merge: you merge your own tier (a) PR into feature/0.8.0 | Do not merge: stop at green CI.>
+<Merge line, keep one: "Do not merge: stop at green CI." (the default) | "You merge your own tier (a) or (b) PR into feature/0.8.0 after review, per SDLC.md.">
 
-Hard rules: never merge into main; never touch main; never run `gh issue create` (propose follow-ups in the
+Hard rules: never merge into main; never touch main; merge nothing unless the Merge line above says you may; never run `gh issue create` (propose follow-ups in the
 final report); work only in your own worktree; build via the worktree's target symlink on
 /Volumes/T7/pscat-target; never pkill by pattern.
 

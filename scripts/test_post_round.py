@@ -69,6 +69,16 @@ class Parse(unittest.TestCase):
         self.assertEqual(rows[0]["decision"], "ok")
         self.assertEqual(rows[0]["severity"], "P2")
 
+    def test_a_row_with_the_wrong_cell_count_is_an_error(self):
+        # an unescaped bar inside a code span shifts the columns: fail loudly, never misfile
+        t = "| # | Finding | Decision |\n|--|--|--|\n| 1 | `a || b` is wrong | Fixed |\n"
+        with self.assertRaises(ValueError):
+            pr.parse_findings(t)
+
+    def test_json_nulls_are_empty(self):
+        rows = pr.parse_findings('[{"number":null,"real":null,"finding":"x","decision":"y"}]')
+        self.assertEqual((rows[0]["number"], rows[0]["real"]), ("", ""))
+
     def test_header_only_is_a_clean_pass(self):
         self.assertEqual(pr.parse_findings("| Finding | Decision |\n|---|---|\n"), [])
 
@@ -118,6 +128,11 @@ class Render(unittest.TestCase):
         self.assertEqual(len(re.findall(r"(?<!\\)\|", line)), 5)
         self.assertIn("a \\| b<br>c", line)
 
+    def test_a_huge_verbatim_block_is_cut(self):
+        body = pr.render([], "Codex", 1, False, URL, SHA, "x" * 200000)
+        self.assertLess(len(body), 65536)
+        self.assertIn("output cut here", body)
+
     def test_verbatim_block(self):
         body = pr.render([], "Codex", 1, False, URL, SHA, "raw reviewer text\n")
         self.assertIn("<details><summary>Codex output, verbatim</summary>", body)
@@ -140,6 +155,14 @@ class Main(unittest.TestCase):
         self.assertEqual(gh.posted, [])
         self.assertIn("DRY-RUN: gh issue comment 1599", out)
         self.assertIn("## Codex review, round 1", out)
+
+    def test_a_short_head_is_expanded_when_it_is_the_pr_head(self):
+        path = write(TABLE)
+        rc, out, gh = run_main(["1600", "--round", "1", "--head", SHA[:7], "--findings", path, "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertIn(f"reviewed head {SHA})", out)
+        rc, out, gh = run_main(["1600", "--round", "1", "--head", "b" * 7, "--findings", path, "--dry-run"])
+        self.assertEqual(rc, 2)
 
     def test_head_current_and_a_moved_head(self):
         path = write(TABLE)

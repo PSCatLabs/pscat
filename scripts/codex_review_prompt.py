@@ -188,10 +188,11 @@ def build_prompt(f, tier, checklist, round_no=1, prior=""):
         checklist,
         "",
         "## Spot checks",
-        f"The diff adds {items} new {kind}. Pick at least {sc} of them and run each against the "
-        "prebuilt binary, through the operator or procedure that reaches it, with an ordinary input and with an edge input (empty, one element, "
-        "largest allowed, a value just past a limit). Say which you ran and what they printed. "
-        "A finding without a command that shows it is a guess: give the command.",
+        (f"The diff adds {items} new {kind}. Pick at least {sc} of them and run each against the "
+         if items else f"The diff adds no new {kind}. Pick at least {sc} of the changed ones and run each against the ")
+        + "prebuilt binary, through the operator or procedure that reaches it, with an ordinary input and with an "
+        "edge input (empty, one element, largest allowed, a value just past a limit). Say which you ran and what "
+        "they printed. A finding without a command that shows it is a guess: give the command.",
         "",
     ]
     if round_no > 1:
@@ -217,6 +218,18 @@ def build_prompt(f, tier, checklist, round_no=1, prior=""):
     return "\n".join(lines)
 
 
+def fresh_binary(binary, worktree, head_sha, runner):
+    """True when the worktree is at the PR head and the binary is newer than that commit: after an
+    agent pushes a fix, an older build must not be offered as the head binary."""
+    try:
+        if runner(["git", "-C", worktree, "rev-parse", "HEAD"]).strip() != head_sha:
+            return False
+        commit_time = int(runner(["git", "-C", worktree, "log", "-1", "--format=%ct"]).strip())
+        return os.path.getmtime(binary) >= commit_time
+    except (RuntimeError, ValueError, OSError):
+        return False
+
+
 def gather(args, runner=run, which=shutil.which):
     """The facts the prompt needs: from gh and git unless a flag gives them."""
     j = runner(["gh", "pr", "view", str(args.pr), "--json",
@@ -228,11 +241,11 @@ def gather(args, runner=run, which=shutil.which):
     if not worktree:
         raise ValueError("no review worktree: pass --worktree, or set SCRATCH (pr_review_prep.sh makes SCRATCH/rev-PR)")
     binary = args.binary
-    if binary is None:
+    if binary is None:  # found, not given: it must be at the head and fresh
         issue_wt = parse_worktrees(runner(["git", "worktree", "list", "--porcelain"], cwd=REPO)).get(
             f"refs/heads/{head_ref}")
         cand = os.path.join(issue_wt, "target", "release", "pscat") if issue_wt else ""
-        binary = cand if cand and os.access(cand, os.X_OK) else ""
+        binary = cand if cand and os.access(cand, os.X_OK) and fresh_binary(cand, issue_wt, head_sha, runner) else ""
     gs = args.gs if args.gs is not None else (which("gs") or "")
     rng = f"origin/{base}...{head_sha}"
     numstat = runner(["git", "diff", "--numstat", rng], cwd=REPO)

@@ -23,6 +23,7 @@ COPIES = [
     "docs/dev/dispatch-prompt-template.md",
 ]
 SHA = "1be06b15676466c82c5edd7f9e4ae79e41b3fae9"
+HEAD_AT = {"sha": SHA}   # what `git -C <worktree> rev-parse HEAD` answers
 PORCELAIN = """worktree /repo
 HEAD 1111111111111111111111111111111111111111
 branch refs/heads/feature/0.8.0
@@ -59,6 +60,10 @@ def fake_runner(calls=None, binary_exists=False):
             return "Title with tab-free text\x1fhttps://x/pull/9\x1ffeature/0.8.0\x1ffeature/9-thing\x1f" + SHA + "\n"
         if cmd[:3] == ["git", "worktree", "list"]:
             return PORCELAIN
+        if cmd[:2] == ["git", "-C"] and cmd[3:] == ["rev-parse", "HEAD"]:
+            return HEAD_AT["sha"] + "\n"
+        if cmd[:2] == ["git", "-C"] and cmd[3:5] == ["log", "-1"]:
+            return "1000\n"
         if cmd[:3] == ["git", "diff", "--numstat"]:
             return NUMSTAT
         if cmd[:3] == ["git", "diff", "-U0"]:
@@ -169,6 +174,14 @@ class Facts(unittest.TestCase):
         self.assertEqual(crp.spot_checks({"rust_fns": 100, "ps_defs": 0}, "src"), 10)
         self.assertEqual(crp.spot_checks({"rust_fns": 10**6, "ps_defs": 0}, "src"), 12)
 
+    def test_no_new_items_changes_the_instruction(self):
+        f = {"files": 1, "added": 1, "deleted": 0, "tests": 0, "rust_fns": 0, "ps_defs": 0}
+        facts = {"pr": 9, "title": "t", "url": "u", "base": "b", "head_ref": "h", "head_sha": SHA,
+                 "worktree": "/w", "binary": "", "gs": "", "diff": f}
+        p = crp.build_prompt(facts, "src", "1. x")
+        self.assertIn("adds no new functions. Pick at least 3 of the changed ones", p)
+        self.assertNotIn("adds 0", p)
+
     def test_worktree_parse(self):
         self.assertEqual(crp.parse_worktrees(PORCELAIN)["refs/heads/feature/9-thing"], "/repo-issue-9")
 
@@ -184,6 +197,17 @@ class Facts(unittest.TestCase):
             runner = lambda cmd, cwd=None: porcelain if cmd[:3] == ["git", "worktree", "list"] else base(cmd, cwd)  # noqa: E731
             _, p = prompt(runner=runner)
             self.assertIn(b + " (built from the head sha", p)
+            # the worktree moved past the PR head (an unpushed fix): the old build is not offered
+            HEAD_AT["sha"] = "f" * 40
+            try:
+                _, p = prompt(runner=runner)
+                self.assertIn("none was built", p)
+            finally:
+                HEAD_AT["sha"] = SHA
+            # a binary older than the head commit is not offered either
+            os.utime(b, (500, 500))
+            _, p = prompt(runner=runner)
+            self.assertIn("none was built", p)
 
 
 class Checklist(unittest.TestCase):

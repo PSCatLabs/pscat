@@ -60,8 +60,16 @@ case "$PR" in ''|*[!0-9]*) die "usage: pr_merge.sh PR [--comment FILE] [--dry-ru
 case "$ISSUE" in *[!0-9]*) die "--issue must be a number" ;; esac
 case "$WAIT" in ''|*[!0-9]*) die "PR_MERGE_WAIT must be whole seconds" ;; esac
 [ -z "$COMMENT" ] || [ -f "$COMMENT" ] || die "--comment file '$COMMENT' not found"
-case "$TARGET_ROOT" in /?*) ;; *) die "PR_MERGE_TARGET_ROOT must be an absolute path, not '/'" ;; esac
 while [ "${#TARGET_ROOT}" -gt 1 ] && [ "${TARGET_ROOT%/}" != "$TARGET_ROOT" ]; do TARGET_ROOT=${TARGET_ROOT%/}; done
+# An absolute path at least two folders deep (so never / or /Volumes), with no //, ./ or ../ parts.
+case "$TARGET_ROOT" in
+  /[!/]*/[!/]*) ;;
+  *) die "PR_MERGE_TARGET_ROOT must be an absolute path at least two folders deep (got '$TARGET_ROOT')" ;;
+esac
+case "$TARGET_ROOT/" in *//*|*/./*|*/../*) die "PR_MERGE_TARGET_ROOT must not contain //, ./ or ../ (got '$TARGET_ROOT')" ;; esac
+if [ -n "${PSCAT_TARGET_ROOT:-}" ] && [ "${PSCAT_TARGET_ROOT%/}" != "$TARGET_ROOT" ]; then
+  echo "pr_merge.sh: note: PSCAT_TARGET_ROOT is '$PSCAT_TARGET_ROOT' but target dirs are looked for under '$TARGET_ROOT' (set PR_MERGE_TARGET_ROOT to change)" >&2
+fi
 
 TOP=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this inside the pscat repo"
 cd "$TOP"
@@ -111,6 +119,9 @@ esac
 case "$BRANCH_N" in *[!0-9]*) BRANCH_N="" ;; esac
 BODY_NS=$(printf '%s\n' "$BODY" | grep -Eio '(closes|fixes|resolves) #[0-9]+' | grep -Eo '[0-9]+' | sort -u | tr '\n' ' ' || true)
 N="$ISSUE"
+if [ -n "$N" ] && [ -n "$BRANCH_N" ] && [ "$N" != "$BRANCH_N" ]; then
+  refuse "--issue $N disagrees with the branch $HEAD_REF (issue #$BRANCH_N)"
+fi
 if [ -z "$N" ] && [ -n "$BRANCH_N" ]; then
   N=$BRANCH_N
   if [ -n "${BODY_NS// /}" ]; then
@@ -197,18 +208,25 @@ elif [ "$CLEANUP_ONLY" = 0 ]; then
   conflict_check || true
   [ "$REFUSED" = 1 ] || ready_or_refuse "pre-merge" || true
   if [ "$REFUSED" = 0 ]; then
-    if [ -n "$COMMENT" ]; then
-      run gh pr comment "$PR" --body-file "$COMMENT"
-    fi
     # State settles late: the skill's immediate pre-merge re-check.
     conflict_check || true
     [ "$REFUSED" = 1 ] || ready_or_refuse "immediately before merging" || true
   fi
   if [ "$REFUSED" = 0 ]; then
-    NOW=$(gh pr view "$PR" --json headRefOid --jq .headRefOid)
-    [ "$NOW" = "$HEAD_SHA" ] || refuse "the head moved while checking ($HEAD_SHA -> $NOW): re-run"
+    NOW=$(gh pr view "$PR" --json headRefOid,baseRefName --jq '.headRefOid + " " + .baseRefName')
+    [ "$NOW" = "$HEAD_SHA $BASE" ] || refuse "the head or base moved while checking ($HEAD_SHA $BASE -> $NOW): re-run"
   fi
   if [ "$REFUSED" = 0 ]; then
+    # Owner-path note: the dispatcher merges into feature/* under the owner's standing permission.
+    OWNED=$(git diff --name-only "origin/$BASE...$HEAD_SHA" | xargs python3 "$HERE/codeowners_check.py" 2>/dev/null || true)
+    if [ -n "$OWNED" ]; then
+      echo "  NOTE: this PR touches CODEOWNERS paths (owner-merge rule; you merge into $BASE only under the owner's standing permission):"
+      printf '%s\n' "$OWNED" | sed 's/^/    /'
+    fi
+    # The comment goes up only now that the PR is known to be ready (a refused PR carries no "merging" note).
+    if [ -n "$COMMENT" ]; then
+      run gh pr comment "$PR" --body-file "$COMMENT"
+    fi
     # Never --admin, never --delete-branch (the repo deletes the remote branch; cleanup does the local).
     run gh pr merge "$PR" --squash --match-head-commit "$HEAD_SHA"
     if [ "$DRY" = 0 ]; then
@@ -295,9 +313,22 @@ case "$HEAD_REF" in
   *) PROTECTED=0 ;;
 esac
 BRANCH_OK=0
-case "$HEAD_REF" in feature/[0-9]*-*|fix/[0-9]*-*) [ "$PROTECTED" = 0 ] && BRANCH_OK=1 ;; esac
+case "$HEAD_REF" in feature/[0-9]*-*|fix/[0-9]*-*) [ "$PROTECTED" = 0 ] && [ -n "$BRANCH_N" ] && BRANCH_OK=1 ;; esac
+# Never delete work that was not merged: the local branch and the remote branch must each be
+# the merged head or an ancestor of it.
+tip_merged() { # SHA: true when empty, the merged head, or contained in it
+  [ -z "$1" ] || [ "$1" = "$HEAD_SHA" ] || git merge-base --is-ancestor "$1" "$HEAD_SHA" 2>/dev/null
+}
+LOCAL_TIP=$(git rev-parse -q --verify "refs/heads/$HEAD_REF" || true)
+REMOTE_TIP=$(git ls-remote --heads origin "$HEAD_REF" 2>/dev/null | cut -f1 | head -1 || true)
+TIPS_OK=1
+if ! tip_merged "$LOCAL_TIP"; then TIPS_OK=0; echo "  KEPT: local $HEAD_REF is at ${LOCAL_TIP:0:7}, which is not in the merged head ${HEAD_SHA:0:7} (commits after the push?)"; fi
+if ! tip_merged "$REMOTE_TIP"; then TIPS_OK=0; echo "  KEPT: remote $HEAD_REF is at ${REMOTE_TIP:0:7}, which is not in the merged head ${HEAD_SHA:0:7}"; fi
+[ "$TIPS_OK" = 1 ] || BRANCH_OK=0
 WT=$(branch_worktree "$HEAD_REF" || true)
-if [ -n "$WT" ] && [ "$BRANCH_OK" = 1 ]; then
+if [ -n "$WT" ] && [ "$TIPS_OK" = 0 ]; then
+  echo "  KEPT $WT: its branch has commits that were not merged"; ISSUE_WT_KEPT=1
+elif [ -n "$WT" ] && [ "$BRANCH_OK" = 1 ]; then
   if [ "$WT" = "$MAIN" ]; then echo "  KEPT: $HEAD_REF is checked out in the main checkout"; ISSUE_WT_KEPT=1
   else remove_worktree "$WT" nofault; [ "$WT_REMOVED" = 1 ] || ISSUE_WT_KEPT=1; fi
 elif [ -n "$WT" ]; then

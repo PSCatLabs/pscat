@@ -51,6 +51,7 @@ ALIASES = {
     "decision": ("decision", "response", "our response", "disposition"),
 }
 REVIEWERS = ("Codex", "Agent", "Fallback")
+MAX_VERBATIM = 50000
 
 
 def split_row(line):
@@ -100,17 +101,22 @@ def parse_findings(text):
         for i, d in enumerate(data, 1):
             if not isinstance(d, dict) or not d.get("finding") or not d.get("decision"):
                 raise ValueError(f"JSON finding {i} needs 'finding' and 'decision'")
-            rows.append({k: str(d.get(k, "")) for k in ("number", "severity", "finding", "real", "decision")})
+            rows.append({k: "" if d.get(k) is None else str(d[k])
+                         for k in ("number", "severity", "finding", "real", "decision")})
         return rows
     table = [ln for ln in text.splitlines() if ln.strip().startswith("|")]
     if not table:
         raise ValueError("no Markdown table (a line starting with |) in the findings file")
-    cols = column_map(split_row(table[0]))
+    header = split_row(table[0])
+    cols = column_map(header)
     rows = []
     for ln in table[1:]:
         cells = split_row(ln)
         if all(re.fullmatch(r":?-{2,}:?", c) or not c for c in cells):
             continue  # the |---|---| separator line
+        if len(cells) != len(header):
+            raise ValueError(f"a findings row has {len(cells)} cells but the header has {len(header)} "
+                             f"(write a literal bar as \\|): {ln.strip()}")
         row = {}
         for field in ALIASES:
             i = cols.get(field)
@@ -130,10 +136,12 @@ def render(rows, reviewer, round_no, confirmation, url, head, verbatim=""):
     """The comment body."""
     kind = f"round {round_no} confirmation" if confirmation else f"round {round_no}"
     out = [f"## {reviewer} review, {kind} (PR {url}, reviewed head {head})", ""]
+    if len(verbatim) > MAX_VERBATIM:  # GitHub caps a comment at 65536 characters
+        verbatim = verbatim[:MAX_VERBATIM] + "\n\n[output cut here to fit GitHub's comment size limit]"
     if verbatim.strip():
         out += ["<details><summary>" + reviewer + " output, verbatim</summary>", "",
                 verbatim.strip(), "", "</details>", ""]
-    out += ["| # | Finding (the reviewer's words, with its [P#] tag) | Real defect? | Our response |",
+    out += [f"| # | Finding ({reviewer}'s words, with its [P#] tag) | Real defect? | Our response |",
             "|---|---|---|---|"]
     if not rows:
         out.append("| - | no findings | n/a | nothing to fix |")
@@ -218,6 +226,12 @@ def main(argv=None, runner=run, out=sys.stdout):
         print(f"post_round: {e}", file=sys.stderr)
         return 2
     head = pr_head if a.head == "current" else a.head
+    if len(head) < 40:  # the skill records the full sha: expand an abbreviation of the PR head
+        if not pr_head.startswith(head):
+            print(f"post_round: --head {head} is short and is not the PR head {pr_head[:7]}: pass the full sha",
+                  file=sys.stderr)
+            return 2
+        head = pr_head
     n = issue_number(a.issue, pr_body, branch)
     body = render(rows, a.reviewer, a.round_no, a.confirmation, url, head, verbatim)
     targets = []
@@ -228,7 +242,7 @@ def main(argv=None, runner=run, out=sys.stdout):
             print("post_round: no issue number (use --issue N, or --pr-only)", file=sys.stderr)
             return 2
         targets.append(("issue", n))
-    if a.head != "current" and not pr_head.startswith(a.head):
+    if a.head != "current" and head != pr_head:
         print(f"post_round: note: the PR head is now {pr_head[:7]}, the reviewed head is {head[:7]}", file=out)
     if a.dry_run:
         out.write(body + "\n")
