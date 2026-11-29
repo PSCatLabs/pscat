@@ -109,7 +109,7 @@ fn the_corner_scan_of_a_call_that_fails_is_charged_too() {
 fn a_failing_scan_over_the_budget_is_refused_as_that_not_as_the_rangecheck() {
     // 700 rectangles, the last outside the box: no look inside the scan sees
     // more than 2 polls' worth, and the scan comes to 2 steps. With one step
-    // left the call is refused for its budget, with the box as it was, not
+    // left (a limit of 3, the two tokens being 2) the call is refused for its budget, with the box as it was, not
     // with the `rangecheck` that would have forgotten it.
     let mut it = Interp::with_page(100, 100).expect("page");
     it.run_str(
@@ -117,7 +117,7 @@ fn a_failing_scan_over_the_budget_is_refused_as_that_not_as_the_rangecheck() {
          newpath 0 0 20 20 setbbox",
     )
     .expect("setup");
-    it.set_limits(steps(2)).expect("limits");
+    it.set_limits(steps(3)).expect("limits");
     let err = it.run_str("r rectstroke").expect_err("refused");
     assert_eq!(err, PsError::StepsExceeded);
     assert!(

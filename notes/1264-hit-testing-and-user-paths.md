@@ -295,10 +295,15 @@ and the premise was half wrong:
   (even a lone `moveto`) nothing of that happens. `rectstroke` does it for every
   CTM except in the form with a matrix operand. pscat builds the rectangles on a
   path of its own under `gsave`; `Gfx::rects_in_box` makes the same decision
-  (rectilinear means `kx`, `ky` or `sx`, `sy` are zero to a relative 1e-6, since a
-  rotation by 90 degrees leaves a cosine of 1e-16 here and exactly zero in gs),
-  and `forget_bbox` runs only after a call that succeeded, so a limit that
-  refuses it leaves the box. The corners are charged a step per 256 rectangles.
+  (rectilinear means `kx`, `ky` or `sx`, `sy` are exactly zero, as in gs: a shear
+  of 1e-6 or 1e-9 is not, pinned in the table. So that a quarter turn is
+  exact here too, `fmath::rotation` gives the exact matrix for a multiple of 90
+  degrees and reduces an angle modulo 360 first, as gs does: `90 rotate`
+  used to leave a cosine of 4e-8, `36000 rotate` 1e-5), and `forget_bbox` runs
+  only after a call that succeeded, so a limit that refuses it leaves the box. The
+  corners are charged a step per 256 rectangles on every path out, a caught
+  `rangecheck` included (a loop of caught errors is charged for its scans,
+  Codex round 1 on PR #1520), and a scan over the budget is refused as that.
 - **`charpath` enforces the box at the pen's advance, not on the outlines**: a
   glyph far outside a box in y is added without a word, and the `moveto` to the
   next glyph is the `rangecheck` (so is the advance of a space, and of a Type 3
@@ -351,7 +356,10 @@ for `strokepath`). What stays open, as for `strokepath`: one stroker call on one
 group of subpaths, and one subpath of very many segments, is priced and not
 interruptible; the per-curve price is fixed, but a curve of 1e8 under a pen 1e6
 wide makes millions of segments, so the outline is charged as it comes and the
-heap asked before it is copied.
+heap asked before the copies of it are made. **The outline itself is allocated by
+tiny-skia before its size is known, so it is not asked of the heap first**
+(#1523); and a pen of 1e10 wide panics in the rasteriser, on the base as well
+(#1522). Both are filed, not fixed here.
 
 The point-form hit tests (`infill`, `ineofill`, `instroke`, first slice) had no
 look at the whole before they answered either; they have it now (`hit_fill`,
