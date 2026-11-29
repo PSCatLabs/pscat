@@ -1,0 +1,42 @@
+# Unchecked allocation sites in src/ops/** and src/gfx.rs that predate scripts/check_alloc_sites.py (#1526).
+# A site on this list is grandfathered; a NEW one fails CI unless it has a preflight or an `// alloc-checked:` note.
+# Format: file <TAB> count <TAB> the line, whitespace normalised. Regenerate with `python3 scripts/check_alloc_sites.py --update`;
+# docs/dev/lint-checks.md says when that is allowed (the PR body must give the reason for every line it adds).
+#
+src/gfx.rs	1	bbox.map(|q| q.to_vec()),
+src/gfx.rs	1	corners.to_vec()
+src/gfx.rs	1	domain.to_vec(),
+src/gfx.rs	1	let mut alpha = Vec::with_capacity(w * h);
+src/gfx.rs	1	let mut bits = vec![0u8; row_bytes * h];
+src/gfx.rs	1	let mut corners: Vec<(i32, i32)> = Vec::with_capacity(n);
+src/gfx.rs	1	let mut out: Vec<(f64, f64)> = poly.to_vec();
+src/gfx.rs	1	let mut ramp = Vec::with_capacity(stops.len() + 2);
+src/gfx.rs	1	let mut rgb = Vec::with_capacity(w * h * 3);
+src/gfx.rs	1	segs: Vec::with_capacity(cap),
+src/ops/color.rs	1	Some(Value::String(s)) => s.to_vec(),
+src/ops/convert.rs	1	String::from_utf8_lossy(&out).into_owned()
+src/ops/dict.rs	1	it.push(Object::lit(Value::Dict(Rc::new(RefCell::new(Dict::new())))));
+src/ops/file.rs	2	Value::String(s) => PsFile::from_bytes(s.to_vec()),
+src/ops/file.rs	1	let access = pop_ps_string(it)?.to_vec();
+src/ops/file.rs	1	let name = name.to_vec();
+src/ops/file.rs	1	let name = pop_ps_string(it)?.to_vec();
+src/ops/file.rs	1	let new = pop_ps_string(it)?.to_vec();
+src/ops/file.rs	1	let old = pop_ps_string(it)?.to_vec();
+src/ops/file.rs	1	let template = pop_ps_string(it)?.to_vec();
+src/ops/font.rs	1	Object::lit(Value::Dict(Rc::new(RefCell::new(Dict::new())))),
+src/ops/font.rs	1	it.begin_show(font::ShowCtx::cshow(s.to_vec(), proc, base))
+src/ops/font.rs	1	let text = s.to_vec();
+src/ops/font.rs	1	text.to_vec(),
+src/ops/graphics.rs	1	Ok(nums.as_chunks::<4>().0.to_vec())
+src/ops/graphics.rs	1	let mut pattern = Vec::with_capacity(a.len());
+src/ops/image.rs	1	Value::String(s) => ImageSource::Bytes(s.to_vec()),
+src/ops/image.rs	1	let mut d = Vec::with_capacity(ncomp as usize * 2);
+src/ops/level2.rs	1	let mut items = Vec::with_capacity(n as usize);
+src/ops/params.rs	1	PVal::Str(s) => Object::string(s.to_vec()),
+src/ops/params.rs	1	let mut out = Vec::with_capacity(table.len());
+src/ops/pdfmark.rs	1	Ok(s.borrow_bytes().to_vec())
+src/ops/pdfmark.rs	1	let mut entries = Vec::with_capacity(pairs.len());
+src/ops/pdfmark.rs	1	let mut items = Vec::with_capacity(a.len());
+src/ops/pdfmark.rs	1	let operands: Vec<Object> = it.ostack[len - depth..].to_vec();
+src/ops/realsio.rs	1	let mut buf: Vec<u8> = Vec::with_capacity(CHUNK.min(len) * fmt.width());
+src/ops/realsio.rs	1	let name = path.to_vec();
