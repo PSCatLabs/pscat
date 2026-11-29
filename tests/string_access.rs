@@ -78,7 +78,7 @@ fn ps_path(p: &Path) -> String {
 /// `cvi`, `cvr` and `cvn` read the string, so gs refuses a `noaccess` one
 /// (`invalidaccess`) before it looks at the text (`(ab) noaccess cvi` is not a
 /// syntax error), and leaves it. Only the reference that was restricted is
-/// refused, and a name is at most 1023 bytes long (`limitcheck` above it).
+/// refused.
 #[test]
 fn a_noaccess_string_is_refused_by_cvi_cvr_and_cvn() {
     let cases: &[(&str, &str)] = &[
@@ -108,8 +108,6 @@ fn a_noaccess_string_is_refused_by_cvi_cvr_and_cvn() {
         ("(7) cvi", "7\n"),
         ("7 cvi", "7\n"),
         ("1023 string cvn length", "1023\n"),
-        ("1024 string cvn pop", "/limitcheck\n1\nstringtype\n"),
-        ("1024 string cvn length", "/limitcheck\n1\nstringtype\n"),
     ];
     check(
         &cases

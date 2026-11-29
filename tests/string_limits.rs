@@ -94,21 +94,19 @@ fn string_copies_are_preflighted_and_charged() {
         assert_eq!(it.run_str(&prog), Ok(()), "{prog}");
     }
 
-    // A name is at most 1023 bytes (gs: `limitcheck`), so `cvn` of a big string
-    // makes no copy and interns nothing: a limit error would be a copy made.
+    // `cvn` makes the text of its string and interns it (up to four times the
+    // string): asked of the memory cap first, and counted as work.
     let mut it = with(Limits::none().with_max_memory(24 * MIB));
     assert_eq!(
-        it.run_str(&format!(
-            "/s {BIG} string def {{ s cvn }} stopped {{ $error /errorname get = count = }} if"
-        )),
-        Ok(())
+        it.run_str(&format!("/s {BIG} string def s cvn")),
+        Err(PsError::MemoryExceeded)
     );
-    assert_eq!(it.captured_stdout(), b"limitcheck\n1\n");
-    assert!(
-        steps_of(&format!(
-            "/s {BIG} string def {{ s cvn }} stopped pop clear"
-        )) < 100
-    );
+    assert_eq!(it.operand_count(), 1);
+    let small = steps_of("{ (7) cvn } stopped pop clear");
+    let big = steps_of(&format!(
+        "/s {BIG} string def {{ s cvn pop }} stopped pop clear"
+    ));
+    assert!(big >= small + 16000, "cvn: {small} -> {big}");
 
     // A string that does not fit is a `rangecheck` before the copy is asked of
     // the limits: the 16 MiB source would not fit beside itself under 24 MiB.

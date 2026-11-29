@@ -623,8 +623,7 @@ renders eight examples in both and compares block-downsampled output).
   `cvr`, `cvn`, `get`, `getinterval`, `put` and `putinterval` (#1499) `invalidaccess`
   (`length`, `forall`, `eq`, `=` and `print` still read it, where gs refuses). `cvs`
   and `cvrs` check their operands in gs's order (stack depth, radix, buffer type and
-  access, then the number: a non-number is `rangecheck`), `cvn` is `limitcheck` over
-  1023 bytes, and every copy of a string's bytes (`token`, `putinterval`, `copy`,
+  access, then the number: a non-number is `rangecheck`), and every copy of a string's bytes (`token`, `putinterval`, `copy`,
   `cvs`) is charged by `Interp::charge_copy`. `wcheck` on a name or operator answers true where gs raises
   `typecheck`, and procedures scanned under `true setpacking` stay
   writable arrays. See `notes/1189-bind-read-only.md`, `notes/1499-string-access.md`.

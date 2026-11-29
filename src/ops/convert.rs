@@ -26,11 +26,6 @@ fn real_to_int(r: f64) -> Result<i64, PsError> {
     Ok(t as i64)
 }
 
-/// The longest a name can be: gs says `limitcheck` for `cvn` of a longer
-/// string (1023 bytes pass, 1024 do not), which also keeps a megabyte string
-/// from being interned as one name (#1499).
-const MAX_NAME_LEN: usize = 1023;
-
 /// How much of a string a "not a number" message quotes.
 const QUOTED: usize = 40;
 
@@ -100,9 +95,12 @@ fn cvn(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Typecheck);
     };
     obj.check_readable()?;
-    if s.len() > MAX_NAME_LEN {
-        return Err(PsError::Limitcheck);
-    }
+    // A name is as long as its string (gs refuses one over 1023 bytes, but
+    // names of 64 KiB and more are built on purpose here, see
+    // `tests/host_api.rs`). Its text is made and interned: up to four times
+    // the string, asked of the memory cap and counted as work first (#1499).
+    it.check_alloc(s.len().saturating_mul(4))?;
+    it.charge_scan(s.len())?;
     it.push(Object {
         value: Value::Name(crate::name::intern(&s.text())),
         executable: obj.executable,

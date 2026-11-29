@@ -18,7 +18,6 @@ each is gs's). `tests/string_limits.rs` is the limits half (one test, tracking a
 | `1 cvs`, `16 cvrs` | `stackunderflow` | `typecheck` |
 | `255 40 1 cvrs`, `255 16 cvrs` (stack `255 16`: buffer 16, radix 255) | `rangecheck`: the radix is checked before the buffer's type | `typecheck` |
 | `(a) 16 (xx) cvrs` | `rangecheck`: a number that is not a number is a range error here, but after the buffer's access (`(a) 16 (xx) readonly cvrs` is `invalidaccess`) | `typecheck` |
-| `1024 string cvn` | `limitcheck` (1023 bytes pass) | interned a name of any length, `16777216 string cvn` included |
 
 A string now takes the write half of access as an array does since #1189: `Object::readonly` is set by
 `readonly`, `executeonly`, `noaccess` on a string too (`Object::is_readonly`, `check_writable`), and a
@@ -42,8 +41,8 @@ costs nothing: `token` (the scanner owns its bytes, so the whole string is copie
 last item of the issue), `putinterval` and `copy` of a string (the copy made for overlapping views) and
 `cvs` (moved onto the helper). `cvi` and `cvr` read the string in place now (no `text()` copy, which also
 cost up to three times the string for bytes above 127, and no copy of it into the "not a number" message,
-which is cut at 40 bytes) and count the pass (`charge_scan`). `cvn` refuses a string over 1023 bytes before
-it interns anything. `tests/string_limits.rs` asserts the steps with `Interp::steps_used` (zero extra for a
+which is cut at 40 bytes) and count the pass (`charge_scan`). `cvn` (its text is made and interned, up to four
+times the string) asks the memory cap for that and counts the string as work before it makes it. `tests/string_limits.rs` asserts the steps with `Interp::steps_used` (zero extra for a
 short string, 16000+ more for a 16 MiB one), the memory refusal (`MemoryExceeded`, operands left), that a
 refusal by access or by `rangecheck` is not charged, and that a hundred of each pass a 1000-step cap.
 Each new charge and check was removed in turn and the test run: every one fails its test.
@@ -56,6 +55,9 @@ Each new charge and check was removed in turn and the test run: every one fails 
 - `length`, `forall`, `eq`, `=` and `print` of a `noaccess` string are `invalidaccess` in gs, and `==`
   prints `-string-`; `noaccess` arrays refuse `get`/`getinterval` too; the search/token result views do not
   carry `executable` as gs's do; a `noaccess` filename string is still accepted by `file`.
+- `cvn` of a string over 1023 bytes is `limitcheck` in gs; names of 64 KiB and more are built on purpose in
+  `tests/host_api.rs` and `tests/host_utf8_text_1446.rs`, so it stays allowed (a first version refused it
+  and broke them).
 - `wcheck` of a file that is not `noaccess` (gs: false for a read file).
 - `(a) cvi` is `typecheck` in gs, `syntaxerror` here. `-1 16 cvrs` is 64-bit in gs (`FFFFFFFFFFFFFFFF`),
   32-bit here; `1e20 10 cvrs` is `(1e+20)` in gs, `rangecheck` here.
