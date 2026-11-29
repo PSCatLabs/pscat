@@ -5030,6 +5030,19 @@ impl Gfx {
         at: DevPoint,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_fill_work(rule, at, probe)?;
+        // The whole, before any answer, as the region forms do: an early
+        // return and a hit found at once are looked at as the long way round.
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_fill_work(
+        &self,
+        rule: FillRule,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
         let Some((px, py)) = Self::hit_pixel(at) else {
             return Ok((false, 0));
         };
@@ -5052,6 +5065,17 @@ impl Gfx {
     /// depend on any other subpath, so the strokes of the groups together
     /// are the stroke of the whole.
     pub(crate) fn hit_stroke(
+        &self,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_stroke_work(at, probe)?;
+        // The whole, before any answer (see `hit_fill`).
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_stroke_work(
         &self,
         at: DevPoint,
         probe: &crate::limits::LimitProbe,
@@ -10865,25 +10889,25 @@ mod tests {
 
     #[test]
     fn the_price_is_looked_at_before_anything_is_made() {
-        // 10 lines under a dash of 0.01 are some 18,000 units a price of 36
-        // steps; a limit of 5 refuses at the first look, the price's, and no
-        // later one (the dasher's, the stroker's) is reached.
+        // 5000 lines under a pen of 3 are a price of 40 steps; a limit of 20
+        // refuses at the price's look: the scan's one poll and that look, two,
+        // and none of the walks', the stroker's or the outline's after it.
         let mut gfx = Gfx::new(100, 100).expect("pixmap");
-        gfx.set_dash(vec![0.01, 0.01], 0.0).expect("dash");
+        gfx.state_mut().line_width = 3.0;
         gfx.moveto(1.0, 1.0);
-        for i in 0..10 {
-            gfx.lineto(9.0 * f64::from(i % 2 + 1), 1.0 + f64::from(i))
+        for i in 0..5000 {
+            gfx.lineto(f64::from(i % 90), f64::from(i % 70))
                 .expect("lineto");
         }
         let probe = crate::limits::LimitProbe {
-            steps_left: Some(5),
+            steps_left: Some(20),
             deadline_ns: None,
             memory: None,
         };
         crate::limits::CHECKS.with(|c| c.set(0));
         let r = gfx.stroke_limited(&probe);
         assert_eq!(r, Err(PsError::StepsExceeded));
-        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 1);
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 2);
         assert!(!gfx.state.path.is_empty(), "the path is as it was");
     }
 
