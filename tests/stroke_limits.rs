@@ -183,3 +183,113 @@ fn a_sub_pixel_pen_is_priced_before_it_is_built() {
         PsError::StepsExceeded,
     );
 }
+
+/// One curve of 1e8 under a pen 1e6 wide: priced as one curve (64 units), and
+/// the stroker makes millions of segments of it.
+const WIDE: &str =
+    "1000000 setlinewidth newpath 0 0 moveto 0 100000000 100000000 -100000000 100000000 0 curveto";
+
+#[test]
+fn what_the_stroker_made_is_charged_not_only_what_it_was_priced_at() {
+    // Codex, PR #1460, for `strokepath`: a price that undercuts the output.
+    // 2.7 million outline segments are some 2600 steps, a curve priced at
+    // 64 units a step or so.
+    let n = steps_of(WIDE, "stroke");
+    assert!(n >= 2000, "{n}");
+    refused(WIDE, "77", "stroke", steps(1000), PsError::StepsExceeded);
+    refused(
+        &format!("{WIDE} 20 1 scale"),
+        "77",
+        "stroke",
+        steps(1000),
+        PsError::StepsExceeded,
+    );
+    let up = "/up { -1e9 -1e9 1e9 1e9 setbbox 0 0 moveto 0 100000000 100000000 -100000000 100000000 0 curveto } cvlit def 1000000 setlinewidth";
+    assert!(steps_of(up, "up ustroke") >= 2000);
+    refused(up, "77 up", "ustroke", steps(1000), PsError::StepsExceeded);
+}
+
+#[test]
+fn a_dashed_hairline_is_charged_what_the_dasher_made() {
+    // Under a pixel the dasher is run here and its pieces measured; the
+    // price (a dash 2 units) and the measure (a line 1 element) both count.
+    let setup = "newpath 5 5 moveto 4000 5 lineto 0.5 setlinewidth [0.05 0.05] 0 setdash";
+    assert!(steps_of(setup, "stroke") >= 100);
+    refused(setup, "77", "stroke", steps(50), PsError::StepsExceeded);
+}
+
+#[test]
+fn the_clock_stops_a_stroke_of_a_hundred_thousand_huge_curves_inside_it() {
+    // The stroker is handed a group of subpaths at a time and the clock looked
+    // at between: one call over the whole path would run for minutes.
+    let setup = "newpath 100000 { 0 0 moveto 600 700 -300 900 612 792 curveto \
+                 0 792 lineto closepath } repeat 3 setlinewidth";
+    common::within_cpu_budget(
+        "stroke stopped by the clock",
+        std::time::Duration::from_secs(5),
+        1,
+        || {
+            refused(
+                setup,
+                "77",
+                "stroke",
+                Limits::none().with_max_time(std::time::Duration::from_millis(200)),
+                PsError::TimeExceeded,
+            );
+        },
+    );
+}
+
+/// Every route a stroke can take, as a program: a pen over a pixel (round,
+/// miter and dashed, many subpaths), a pixel or under (hairline, dashed), a pen
+/// in pen space and a sub-pixel pen in pen space, and a curve the price
+/// undercuts. For each, the whole charge is what the call costs, and a limit
+/// one under it stops the call inside the operator with the page unpainted:
+/// a charge left out of the total, or the look at the total before painting,
+/// would let it through.
+#[test]
+fn every_route_is_held_to_its_whole_charge() {
+    let zigzag = "newpath 5 5 moveto 2000 { 90 0 rlineto -90 0 rlineto } repeat";
+    // 100,000 subpaths of 0.01: the dasher makes a dash of each, which the
+    // price (a length over a period) cannot see.
+    let specks = "newpath 100000 { 5 5 moveto 5.01 5 lineto } repeat";
+    for (what, setup) in [
+        ("round pen", format!("{zigzag} 3 setlinewidth")),
+        (
+            "miter, square caps, dashed",
+            format!("{zigzag} 3 setlinewidth 0 setlinejoin 2 setlinecap [3 1] 0 setdash"),
+        ),
+        ("hairline", format!("{zigzag} 0.5 setlinewidth")),
+        ("zero width", format!("{zigzag} 0 setlinewidth")),
+        (
+            "hairline, dashed",
+            format!("{zigzag} 0.5 setlinewidth [3 1] 0 setdash"),
+        ),
+        (
+            "specks, dashed",
+            format!("{specks} 3 setlinewidth [0.005 0.005] 0 setdash"),
+        ),
+        (
+            "specks, hairline dashed",
+            format!("{specks} 0.5 setlinewidth [0.005 0.005] 0 setdash"),
+        ),
+        ("pen space", format!("{zigzag} 3 setlinewidth 5 1 scale")),
+        (
+            "pen space, dashed",
+            format!("{zigzag} 3 setlinewidth [3 1] 0 setdash 5 1 scale"),
+        ),
+        (
+            "sub-pixel pen in pen space",
+            format!("{zigzag} 0.9 setlinewidth 1 0.3 scale"),
+        ),
+        (
+            "sub-pixel pen in pen space, dashed",
+            format!("{zigzag} 0.9 setlinewidth [3 1] 0 setdash 1 0.3 scale"),
+        ),
+        ("a priced curve", WIDE.to_string()),
+    ] {
+        let n = steps_of(&setup, "stroke");
+        assert!(n >= 2, "{what}: {n} steps");
+        refused(&setup, "77", "stroke", steps(n - 2), PsError::StepsExceeded);
+    }
+}

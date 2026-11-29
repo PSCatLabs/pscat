@@ -31,8 +31,8 @@ like gs's fixed-point path; `pathbbox` answers it; `newpath` forgets it and
 points and any box already set; a user path's own box does not, so
 `50 50 moveto { 0 0 10 10 setbbox 50 5 lineto } uappend` is a `rangecheck`.
 Enforced by `moveto`, `lineto`, `rmoveto`, `rlineto`, `curveto`, `rcurveto`,
-`arc`, `arcn`, `arcto` and `arct` (the last three whole or not at all), not by
-`rectfill`, `charpath` and the other builders.
+`arc`, `arcn`, `arcto` and `arct` (the last three whole or not at all); the
+builders besides these are the third slice below.
 
 `uappend` runs the array as those operators, against a path that has lost
 its current point (a user path starting with a `lineto` is a `rangecheck`, not
@@ -157,9 +157,9 @@ Each program is pinned on both sides in `tests/upath.rs` (`DEVIATIONS`).
   to a 1/256 grid after computing the curve, pscat does not.
 - gs drops a current path that lies outside a user path's box when it is
   appended; pscat keeps it.
-- `flattenpath` and `reversepath` do not carry a `setbbox` box over (gs does,
-  oddly, for `reversepath`; `flattenpath` is a `rangecheck` there).
-  `rectfill`, `charpath` and the other builders do not enforce the box.
+- (The first slice recorded `flattenpath`, `reversepath`, `rectfill` and
+  `charpath` as differing from gs over `setbbox`. That was mis-read: the third
+  slice measured each, and what differs is listed below.)
 - `executeonly` and `noaccess` do not exist for arrays here, so gs's
   `invalidaccess` on a user path with them has no counterpart.
 
@@ -271,8 +271,87 @@ Read off gs:
   The steps are asserted real: counted and in proportion to the tiles or
   operators, and each charge was deleted in turn to see a test fail.
 
-### Still open
+## `stroke` pricing and `setbbox` in the other builders (issue #1264, third slice, 2026-11-28)
 
-`stroke` and `ustroke` painting is unpriced before the stroker, and `setbbox`
-is not enforced by `rectfill`/`charpath` nor carried through `flattenpath` and
-`reversepath` (the notes above).
+Nothing of the issue is left after this slice.
+
+### `setbbox` in `rectfill`, `rectstroke`, `charpath`, `flattenpath`, `reversepath`
+
+The issue assumed the box is enforced by `rectfill` and `charpath` and carried
+by `flattenpath` and `reversepath`. It was measured, 123 programs under gs
+10.07.1 (`tests/data/setbbox_builders_cases.txt`, `tests/setbbox_builders.rs`),
+and the premise was half wrong:
+
+- **`flattenpath` carries the box**, also over a path that is only the box
+  (`0 0 100 100 setbbox flattenpath pathbbox` is the box; a point past it is
+  still a `rangecheck`). pscat dropped it: fixed.
+- **`reversepath` drops it** (the first slice's note said the opposite; its
+  claim is withdrawn). pscat already did the same: pinned, no change.
+- **`rectfill` does not enforce the box and leaves it standing** (path and box
+  untouched), as long as the CTM is rectilinear. Under a rotated or sheared CTM
+  gs builds the rectangles on the current path itself when that is empty: each
+  device corner must be in the box (`rangecheck`, operands left) and the box is
+  forgotten after, whether the call succeeded or not. With a current path
+  (even a lone `moveto`) nothing of that happens. `rectstroke` does it for every
+  CTM except in the form with a matrix operand. pscat builds the rectangles on a
+  path of its own under `gsave`; `Gfx::rects_in_box` makes the same decision
+  (rectilinear means `kx`, `ky` or `sx`, `sy` are zero to a relative 1e-6, since a
+  rotation by 90 degrees leaves a cosine of 1e-16 here and exactly zero in gs),
+  and `forget_bbox` runs only after a call that succeeded, so a limit that
+  refuses it leaves the box. The corners are charged a step per 256 rectangles.
+- **`charpath` enforces the box at the pen's advance, not on the outlines**: a
+  glyph far outside a box in y is added without a word, and the `moveto` to the
+  next glyph is the `rangecheck` (so is the advance of a space, and of a Type 3
+  glyph, which has no outline). The outline of the glyph being drawn when the
+  advance fails stays in the path, and so do the glyphs before it (gs does the
+  same; counts differ since the fonts' outlines do). The operands are consumed,
+  which they are in pscat too (the show frame popped them). The advance is
+  `move_to_device_checked`; the Type 1 outline path went through the unlimited
+  `append_path` and now through `append_path_limited` like the rest.
+- **Deviation:** gs raises the same `rangecheck` for `show`, `widthshow` and
+  `xshow` and for `ashow` (which leaves its operands, where `show` does not).
+  pscat enforces the box in `charpath`, the show that builds a path, and not in
+  the painting shows; six programs in `DEVIATIONS` record the gs line and ours.
+
+### `stroke` and `ustroke` priced before the stroker
+
+tiny-skia's stroker and dasher cannot be stopped, so the work is priced first
+and what they made is charged before it is kept, as `strokepath` has been since
+the first slice (`Gfx::stroke_limited_in`):
+
+1. **Price, before any copy** (`stroke_cost`, now polled and giving the heap
+   too): the path's segments (a line 8 units, a curve 64) and the dashes its
+   length makes (2 units, 128 bytes each), held against the step limit and the
+   heap cap (`check_alloc`) before the walks that drop zero-length segments, the
+   pen-space copy or the skia path are made. A refusal leaves the operands, the
+   path, the CTM, the line settings and the page as they were
+   (`tests/stroke_limits.rs`, `tests/stroke_limits_memory.rs`).
+2. **Grouped, measured.** A pen over a pixel wide is stroked as tiny-skia's
+   `stroke_path` does it (dash, stroke, one nonzero fill), but here: a group of
+   subpaths (about 4096 lines) at a time when the path is bigger than one,
+   each group's dashed path and outline charged (`charge_made`: one step per
+   1024 elements, and the heap asked for the copies before they are made)
+   before it is mapped by L (pen space) and joined to the others. The strokes of
+   the subpaths are independent, the joined outlines are one path, and one fill
+   of it is what one stroker call paints (`a_stroke_cut_into_groups_paints_what_one_call_paints`
+   in `src/gfx.rs` checks the pixels of nine pens against groups of 1 to 1500
+   units, with translucent ink so a doubled edge shows). A pen of a pixel or
+   less (a hairline scan) has the dasher run here, by groups, and the dashed
+   path handed to `stroke_path` with no dash; a sub-pixel pen in pen space
+   (`pen_hairlines`) takes the dashed pieces, its heap copies asked first and
+   its flattening and walk polled. Painting groups separately would composite
+   the overlaps of translucent strokes twice, so only the outlines are grouped.
+3. **A look at the whole before painting**, and on the early `Ok` returns:
+   `probe.check(work / 1024)` before `prepare_paint`, so a call over its limit
+   paints nothing (`the_budget_is_looked_at_once_more_before_the_page_is_painted`,
+   a hairline stroke whose last walk is the only thing past the limit).
+
+`ustroke`, `rectstroke` and `ustrokepath` share the code (the last already did
+for `strokepath`). What stays open, as for `strokepath`: one stroker call on one
+group of subpaths, and one subpath of very many segments, is priced and not
+interruptible; the per-curve price is fixed, but a curve of 1e8 under a pen 1e6
+wide makes millions of segments, so the outline is charged as it comes and the
+heap asked before it is copied.
+
+Not changed, and proposed instead: the `hit_stroke` return after a pixel that
+inks does not look at the whole once more, as the region forms do.
