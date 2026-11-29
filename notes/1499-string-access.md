@@ -2,7 +2,7 @@
 
 Follow-up to #1362 (`notes/1362-noaccess-string-operators.md`, Codex nitpicks on PR #1490). Every item
 was probed against gs 10.07.1 (`gs -q -dNODISPLAY -dNOSAFER -dBATCH -dNOPAUSE -c`) and is pinned in
-`tests/string_access.rs`, which runs gs too when it is installed (216 programs; the expected output of
+`tests/string_access.rs`, which runs gs too when it is installed (223 programs; the expected output of
 each is gs's). `tests/string_limits.rs` is the limits half (one test, tracking allocator).
 
 ### What gs does, and what pscat now does
@@ -58,6 +58,10 @@ Each new charge and check was removed in turn and the test run: every one fails 
 - `cvn` of a string over 1023 bytes is `limitcheck` in gs; names of 64 KiB and more are built on purpose in
   `tests/host_api.rs` and `tests/host_utf8_text_1446.rs`, so it stays allowed (a first version refused it
   and broke them).
+- The kernel's own writers (`kfstore` and the `Buf` writer in `src/kernel/mod.rs`) write through
+  `borrow_bytes_mut` without `check_writable`: a crafted state dict reached through `execstack` could
+  hand them a read-only string. `[1] readonly 0 1 putinterval` is `typecheck` here, `invalidaccess` in gs
+  (the array arm checks its source type first).
 - `wcheck` of a file that is not `noaccess` (gs: false for a read file).
 - `(a) cvi` is `typecheck` in gs, `syntaxerror` here. `-1 16 cvrs` is 64-bit in gs (`FFFFFFFFFFFFFFFF`),
   32-bit here; `1e20 10 cvrs` is `(1e+20)` in gs, `rangecheck` here.

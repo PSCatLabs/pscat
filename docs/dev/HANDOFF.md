@@ -624,7 +624,8 @@ renders eight examples in both and compares block-downsampled output).
   (`length`, `forall`, `eq`, `=` and `print` still read it, where gs refuses). `cvs`
   and `cvrs` check their operands in gs's order (stack depth, radix, buffer type and
   access, then the number: a non-number is `rangecheck`), and every copy of a string's bytes (`token`, `putinterval`, `copy`,
-  `cvs`) is charged by `Interp::charge_copy`. `wcheck` on a name or operator answers true where gs raises
+  `cvs`) is asked of the memory cap and counted as work by `Interp::charge_copy`; `cvi` and
+  `cvr` read the string in place and count the scan (`charge_scan`), `cvn` does both. `wcheck` on a name or operator answers true where gs raises
   `typecheck`, and procedures scanned under `true setpacking` stay
   writable arrays. See `notes/1189-bind-read-only.md`, `notes/1499-string-access.md`.
 - `systemdict` is the one read-only dictionary (#1337), as in gs: `put`,

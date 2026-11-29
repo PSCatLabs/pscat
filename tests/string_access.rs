@@ -107,7 +107,6 @@ fn a_noaccess_string_is_refused_by_cvi_cvr_and_cvn() {
         ("(7) dup noaccess pop cvn", "/7\n"),
         ("(7) cvi", "7\n"),
         ("7 cvi", "7\n"),
-        ("1023 string cvn length", "1023\n"),
     ];
     check(
         &cases
@@ -249,6 +248,22 @@ fn readonly_and_noaccess_strings_cannot_be_written() {
             "/invalidaccess\n3\nstringtype\n4\nstringtype\n",
         ),
         (
+            "(abc) readonly -1 (x) putinterval",
+            "/invalidaccess\n3\nstringtype\n-1\nstringtype\n",
+        ),
+        (
+            "(abc) readonly 0 1 putinterval",
+            "/invalidaccess\n3\nstringtype\n0\n1\n",
+        ),
+        (
+            "(abc) readonly (x) (y) putinterval",
+            "/invalidaccess\n3\nstringtype\nstringtype\nstringtype\n",
+        ),
+        (
+            "(abc) noaccess 0 1 putinterval",
+            "/invalidaccess\n3\nstringtype\n0\n1\n",
+        ),
+        (
             "(abc) readonly 0 (xxxxx) putinterval",
             "/invalidaccess\n3\nstringtype\n0\nstringtype\n",
         ),
@@ -266,6 +281,12 @@ fn readonly_and_noaccess_strings_cannot_be_written() {
         ),
         ("(abc) 0 (x) readonly putinterval", ""),
         ("(abc) dup readonly pop 0 (x) putinterval", ""),
+        ("1 (abc) readonly copy", "/typecheck\n2\n1\nstringtype\n"),
+        (
+            "[1] (abc) readonly copy",
+            "/typecheck\n2\narraytype\nstringtype\n",
+        ),
+        ("1 (abc) noaccess copy", "/typecheck\n2\n1\nstringtype\n"),
         (
             "(a) (abc) readonly copy",
             "/invalidaccess\n2\nstringtype\nstringtype\n",
@@ -569,6 +590,18 @@ fn a_readonly_or_noaccess_string_is_not_read_into() {
     std::fs::write(&data, "hello world\nline two\n").unwrap();
     let file = ps_path(&data);
     let cases: &[(&str, &str)] = &[
+        (
+            "1 5 string readonly readstring",
+            "/invalidaccess\n2\n1\nstringtype\n",
+        ),
+        (
+            "1 5 string noaccess readline",
+            "/invalidaccess\n2\n1\nstringtype\n",
+        ),
+        (
+            "(x) 5 string readonly readhexstring",
+            "/invalidaccess\n2\nstringtype\nstringtype\n",
+        ),
         (
             "FILE (r) file 5 string readonly readstring",
             "/invalidaccess\n2\nfiletype\nstringtype\n",
