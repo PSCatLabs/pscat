@@ -464,3 +464,120 @@ fn asking_is_free_under_the_step_limit() {
     it.run_str("<< >> begingroup probe probe probe endgroup")
         .expect("runs");
 }
+
+// ---- #1502: the gaps Codex found in the first round --------------------------
+
+/// `grestore` (and `grestoreall`) stop at a group's level, as they do at a
+/// `save`: they give back the group's starting state, never pop the group,
+/// and the page's count and serial do not move. Nor does a `save` taken
+/// inside or around the group make a `grestore` close it.
+#[test]
+fn grestore_does_not_close_a_group() {
+    let r = read(
+        "<< >> begingroup probe
+         gsave probe grestore probe
+         grestore probe
+         grestore grestore grestore probe
+         grestoreall probe
+         gsave gsave grestoreall probe
+         save grestore grestore grestoreall probe restore probe
+         gsave << >> begingroup probe grestore grestore grestoreall probe endgroup probe
+         endgroup probe",
+    );
+    // The outer group is serial 1 through its nine probes (the `save` line
+    // took no serial); the inner one is serial 2, open for two probes.
+    let mut want = vec![(1, 1); 9];
+    want.extend([(2, 2), (2, 2), (1, 1), (0, 0)]);
+    assert_eq!(r, want);
+}
+
+/// A `grestore` that reaches below the group is the same: the group is
+/// still the page's, with the `gsave` level it was opened over.
+#[test]
+fn grestore_leaves_the_gsave_level_under_a_group_alone() {
+    let depth = Rc::new(RefCell::new(Vec::new()));
+    let (mut it, log) = interp(20);
+    let sink = depth.clone();
+    it.register_operator("depth", move |i| {
+        sink.borrow_mut().push(i.gsave_depth());
+        Ok(())
+    })
+    .expect("registers");
+    it.run_str(
+        "gsave gsave << >> begingroup depth probe
+         grestore grestore grestoreall depth probe
+         endgroup depth probe grestore depth",
+    )
+    .expect("runs");
+    // The group's level stays (3), the two `gsave`s under it stay with it.
+    assert_eq!(*depth.borrow(), [3, 3, 2, 1]);
+    assert_eq!(counts(&log), [1, 1, 0]);
+}
+
+/// The pixel cap: the layers the open groups hold together are capped at
+/// 2^28 pixels (1 GiB of RGBA), refused as `limitcheck` before the layer is
+/// made. On a 4096 x 4096 page the 17th group is the first past it. The
+/// layers are never painted, so the zeroed pages are never touched.
+#[test]
+fn a_begingroup_refused_at_the_pixel_cap_changes_nothing() {
+    let (mut it, log) = interp(4096);
+    let depth = Rc::new(RefCell::new(Vec::new()));
+    let sink = depth.clone();
+    it.register_operator("depth", move |i| {
+        sink.borrow_mut().push(i.gsave_depth());
+        Ok(())
+    })
+    .expect("registers");
+    // A step limit, so the steps are really counted.
+    it.set_limits(Limits::none().with_max_steps(1_000_000))
+        .expect("limits");
+    it.run_str(
+        "16 { << >> begingroup } repeat probe depth
+         { << >> begingroup } stopped probe depth
+         endgroup probe depth
+         << >> begingroup probe depth
+         { << >> begingroup } stopped probe depth",
+    )
+    .expect("a refusal at the cap is a caught limitcheck");
+    assert!(it.steps_used() > 0, "the steps are really counted");
+    // The stack holds the refused calls' dicts and `stopped`'s two true.
+    let trues = it
+        .operand_stack()
+        .iter()
+        .filter(|o| matches!(o.value, pscat::Value::Boolean(true)))
+        .count();
+    assert_eq!(trues, 2, "both refused");
+    let r = log.borrow().clone();
+    // Sixteen open; the refusal changes neither count nor serial; closing
+    // one and opening another takes serial 17 (the refusal took none); and
+    // at the cap again the refusal is the same.
+    assert_eq!(r, [(16, 16), (16, 16), (15, 15), (16, 17), (16, 17)]);
+    let d = depth.borrow().clone();
+    assert_eq!(d, [16, 16, 15, 16, 16], "a refusal pushes no gsave level");
+    drop(it);
+}
+
+/// A time limit that stops a run with groups open: the queries read what the
+/// run had open while it ran, and nothing after it. The groups' serials were
+/// used, so the next group is a later one. The step limit is set too, so the
+/// run is really being counted.
+#[test]
+fn a_time_limit_stop_leaves_no_group_counted() {
+    let (mut it, log) = interp(20);
+    it.set_limits(
+        Limits::none()
+            .with_max_steps(1 << 40)
+            .with_max_time(std::time::Duration::from_millis(50)),
+    )
+    .expect("limits");
+    let e = it.run_str("<< >> begingroup << >> begingroup probe { } loop");
+    assert_eq!(e, Err(pscat::PsError::TimeExceeded));
+    assert!(it.steps_used() > 0, "the steps are really counted");
+    assert_eq!(*log.borrow(), [(2, 2)]);
+    assert_eq!(it.open_group_count(), 0);
+    assert_eq!(it.innermost_group_serial(), None);
+    // The interpreter is usable, and the stopped run's serials are spent.
+    it.set_limits(Limits::none()).expect("limits");
+    it.run_str("<< >> begingroup probe").expect("runs");
+    assert_eq!(log.borrow()[1], (1, 3));
+}

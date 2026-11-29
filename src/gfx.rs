@@ -2136,7 +2136,8 @@ pub struct Gfx {
     groups: Vec<Group>,
     /// Groups ever opened (#1494): the serial of the latest. Kept outside
     /// everything `save`, `restore` and the page's boundaries touch, so
-    /// no serial repeats.
+    /// no serial repeats. At `u64::MAX` no serial is left: `begingroup` is
+    /// `limitcheck` from then on (#1502), never a wrap.
     groups_opened: u64,
     /// The time and memory limits for a group that ends with no operator
     /// to charge it (a page boundary, a `restore`, the end of a program):
@@ -6717,6 +6718,14 @@ impl Gfx {
         if self.groups.len() >= MAX_GROUP_DEPTH {
             return Err(PsError::Limitcheck);
         }
+        // Taken before anything changes, so a refusal leaves no trace; the
+        // counter itself moves only when the group is pushed. 2^64 groups
+        // are out of reach in practice, and a serial is never reused, so
+        // the last one is the end of the line.
+        let serial = self
+            .groups_opened
+            .checked_add(1)
+            .ok_or(PsError::Limitcheck)?;
         // A NaN alpha paints nothing, as `setalpha` with NaN does; so it is
         // 0 for every output.
         let a = self.state.alpha * alpha.unwrap_or(1.0);
@@ -6759,7 +6768,7 @@ impl Gfx {
         self.gsave();
         self.state.alpha = 1.0;
         self.state.blend = BlendMode::Normal;
-        self.groups_opened += 1;
+        self.groups_opened = serial;
         self.groups.push(Group {
             below,
             comp,
@@ -6767,7 +6776,7 @@ impl Gfx {
             state: Box::new(self.state.clone()),
             captures: self.captures.len(),
             recorded,
-            serial: self.groups_opened,
+            serial,
         });
         Ok(pixels)
     }
@@ -9935,5 +9944,74 @@ mod tests {
             "the colour before the group"
         );
         assert_eq!(gfx.state.line_width, 3.0, "the line width before the group");
+    }
+
+    /// #1502: the group serial is checked. The 2^64th group is the last
+    /// one that can have a serial; the next `begingroup` is `limitcheck`,
+    /// as at the depth cap, and for the rest of the interpreter's life, so
+    /// a serial is never reused and nothing wraps. A refused call changes
+    /// nothing (the count, serial, `gsave` depth and page are as they were).
+    #[test]
+    fn an_exhausted_group_serial_refuses_begingroup_and_changes_nothing() {
+        use std::{cell::RefCell, rc::Rc};
+        let mut it = crate::Interp::with_page(20, 20).expect("page");
+        // Two serials left: the next group is `u64::MAX - 1`, then `u64::MAX`.
+        it.gfx.groups_opened = u64::MAX - 2;
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let log = seen.clone();
+        it.register_operator("probe", move |i| {
+            log.borrow_mut().push((
+                i.open_group_count(),
+                i.innermost_group_serial(),
+                i.gsave_depth(),
+                i.canvas_premultiplied_rgba8().to_vec(),
+            ));
+            Ok(())
+        })
+        .expect("registers");
+        // `stopped` catches a `limitcheck`; it leaves true for a refusal.
+        it.run_str(
+            "1 0 0 setrgbcolor 0 0 20 20 rectfill
+             << >> begingroup probe
+             << >> begingroup probe
+             { << >> begingroup } stopped probe
+             endgroup probe endgroup probe
+             { << >> begingroup } stopped probe",
+        )
+        .expect("a refused begingroup is a caught limitcheck");
+        let refused: Vec<bool> = it
+            .operand_stack()
+            .iter()
+            .filter_map(|o| match o.value {
+                crate::object::Value::Boolean(b) => Some(b),
+                _ => None, // the refused call's dict stays on the stack
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            [true, true],
+            "both attempts past the end are refused"
+        );
+        let r = seen.borrow();
+        let serials: Vec<Option<u64>> = r.iter().map(|x| x.1).collect();
+        assert_eq!(
+            serials,
+            [
+                Some(u64::MAX - 1),
+                Some(u64::MAX),
+                Some(u64::MAX), // refused: the innermost is still the last group
+                Some(u64::MAX - 1),
+                None,
+                None, // refused after the page is clear: still no group
+            ]
+        );
+        let counts: Vec<usize> = r.iter().map(|x| x.0).collect();
+        assert_eq!(counts, [1, 2, 2, 1, 0, 0]);
+        // The refusal pushed no `gsave` level, and the page is as it was.
+        assert_eq!(r[2].2, r[1].2, "no gsave level from the refused call");
+        assert_eq!(r[2].3, r[1].3, "the layer stack is the same");
+        assert_eq!(r[5].3, r[4].3);
+        drop(r);
+        assert_eq!(it.gfx.groups_opened, u64::MAX, "the counter did not move");
     }
 }
