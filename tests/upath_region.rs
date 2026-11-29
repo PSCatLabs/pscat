@@ -96,6 +96,9 @@ fn cases() -> Vec<(String, String)> {
 ///   fill, make gs raise the error and empty the operand stack (even what lay
 ///   under the user path); pscat raises the same error with the operands put
 ///   back;
+/// * a repeated `ucache` in an encoded header (`ucache` repeated 2 to 223
+///   times) is taken by gs and a `typecheck` here, as two `ucache` codes in
+///   a row are in both;
 /// * a number past gs's fixed-point range is a `limitcheck` in gs; pscat's
 ///   path holds single-precision device coordinates and takes it.
 const DEVIATIONS: &[(&str, &str, &str)] = &[
@@ -188,6 +191,21 @@ const DEVIATIONS: &[(&str, &str, &str)] = &[
         r#"2 setlinewidth ELINE ESQ inustroke"#,
         r#"[true null]"#,
         r#"[false null]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100] (\377\013\000) E uappend currentpoint"#,
+        r#"[/nocurrentpoint]"#,
+        r#"[[[0 0 100 100] (\377\013\000)] /typecheck]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100] (\042\013\000) E uappend currentpoint"#,
+        r#"[/nocurrentpoint]"#,
+        r#"[[[0 0 100 100] ("\013\000)] /typecheck]"#,
+    ),
+    (
+        r#"newpath [0 0 100 100 5 5] (\377\013\000\001) E uappend currentpoint"#,
+        r#"[5.0 5.0 null]"#,
+        r#"[[[0 0 100 100 5 5] (\377\013\000\001)] /typecheck]"#,
     ),
 ];
 

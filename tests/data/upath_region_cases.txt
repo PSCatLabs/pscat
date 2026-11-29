@@ -630,3 +630,23 @@ ESQ 1 array astore ufill	[[[[0 0 100 100 40 40 60 40 60 60 40 60] (\000\001\003\
 [1 0] ufill	[[1 0] /typecheck]
 [1 0 0 1 0 0] ufill	[[1 0 0 1 0 0] /typecheck]
 
+# encoded absolute coordinates outside the box are a rangecheck before a missing current point is nocurrentpoint (relative ones, and arct, stay nocurrentpoint)
+newpath [0 0 100 100 101 0] (\000\003) E uappend	[[[0 0 100 100 101 0] (\000\003)] /rangecheck]
+newpath [0 0 100 100 101 0] (\000\001) E uappend	[[[0 0 100 100 101 0] (\000\001)] /rangecheck]
+newpath [0 0 100 100 10 10 101 0] (\000\001\003) E uappend	[[[0 0 100 100 10 10 101 0] (\000\001\003)] /rangecheck]
+newpath [0 0 100 100 101 0 5 5 6 6] (\000\005) E uappend	[[[0 0 100 100 101 0 5 5 6 6] (\000\005)] /rangecheck]
+newpath [0 0 100 100 1 1 2 2 101 3] (\000\005) E uappend	[[[0 0 100 100 1 1 2 2 101 3] (\000\005)] /rangecheck]
+newpath [0 0 100 100 1 1 2 2 3 3] (\000\005) E uappend	[[[0 0 100 100 1 1 2 2 3 3] (\000\005)] /nocurrentpoint]
+newpath [0 0 100 100 101 1 2 2 3 3] (\000\005) E uappend	[[[0 0 100 100 101 1 2 2 3 3] (\000\005)] /rangecheck]
+newpath [0 0 100 100 1 101 2 2 3 3] (\000\005) E uappend	[[[0 0 100 100 1 101 2 2 3 3] (\000\005)] /rangecheck]
+newpath [0 0 100 100 1 1 2 2 3 3] (\000\006) E uappend	[[[0 0 100 100 1 1 2 2 3 3] (\000\006)] /nocurrentpoint]
+newpath [0 0 100 100 1 1 101 2 3] (\000\011) E uappend	[[[0 0 100 100 1 1 101 2 3] (\000\t)] /nocurrentpoint]
+newpath [0 0 100 100 1 1 2 2 3] (\000\011) E uappend	[[[0 0 100 100 1 1 2 2 3] (\000\t)] /nocurrentpoint]
+newpath [0 0 100 100 101 0] (\000\004) E uappend	[[[0 0 100 100 101 0] (\000\004)] /nocurrentpoint]
+newpath [0 0 100 100 101 0] (\000\002) E uappend	[[[0 0 100 100 101 0] (\000\002)] /nocurrentpoint]
+# a repeated ucache in the header: gs takes it, pscat takes ucache once
+newpath [0 0 100 100] (\377\013\000) E uappend currentpoint	[/nocurrentpoint]
+newpath [0 0 100 100] (\042\013\000) E uappend currentpoint	[/nocurrentpoint]
+newpath [0 0 100 100] (\041\013\000) E uappend currentpoint	[/nocurrentpoint]
+newpath [0 0 100 100 5 5] (\377\013\000\001) E uappend currentpoint	[5.0 5.0 null]
+

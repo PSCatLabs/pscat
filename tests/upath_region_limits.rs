@@ -324,3 +324,61 @@ fn a_long_operator_string_of_repeat_counts_alone_is_charged_by_its_bytes() {
         PsError::StepsExceeded,
     );
 }
+
+#[test]
+fn the_budget_is_looked_at_before_a_successful_answer_too() {
+    // Codex, round 1 on PR #1514: the answer of a stroke test that found a
+    // shared pixel was pushed after the step limit had passed, and the error
+    // blamed the `pop`. A path of 4000 segments in a 900-long zigzag, stroked,
+    // is some 190 steps of work (the tests count from the operator on); every
+    // look inside passes under a limit of 110 or more, and only the last one,
+    // before any return, stops a call at 150.
+    let setup = "newpath 10 10 moveto 2000 { 900 900 lineto 10 10 lineto } repeat 2 setlinewidth \
+        /sq { -10000 -10000 10000 10000 setbbox 0 0 moveto 1000 0 lineto 1000 1000 lineto 0 1000 lineto closepath } cvlit def";
+    let n = steps_of(setup, "77 sq instroke pop pop");
+    assert!((190..200).contains(&n), "{n}");
+    refused(
+        setup,
+        "77 sq",
+        "instroke",
+        steps(150),
+        PsError::StepsExceeded,
+    );
+}
+
+#[test]
+fn setbbox_of_a_user_path_does_not_walk_the_current_path() {
+    // Codex, round 1 on PR #1514: every `uappend` of a user path, encoded or
+    // not, walked the whole current path to find a box it then threw away
+    // (`join_path` false). 2000 of them over a million segments are 2 billion
+    // segment visits, which no step limit saw.
+    let mut it = with(
+        "newpath 0 0 moveto 1000000 { 1 1 rlineto } repeat /enc [[0 0 100 100] <00>] def \
+                       /arr { 0 0 100 100 setbbox } cvlit def",
+    );
+    common::within_cpu_budget(
+        "2000 box-only uappends of a million segment path",
+        Duration::from_millis(500),
+        3,
+        || {
+            it.run_str("2000 { enc uappend arr uappend } repeat")
+                .expect("runs");
+        },
+    );
+}
+
+#[test]
+fn the_setbbox_operator_charges_the_walk_over_the_path() {
+    // The operator joins the path's own box and does walk it, so it is charged
+    // a step per 1024 segments: 600,000 segments are 586 steps a call.
+    let setup = "newpath 0 0 moveto 300000 { 1 1 rlineto -1 -1 rlineto } repeat";
+    let n = steps_of(setup, "0 0 1 1 setbbox");
+    assert!(n >= 500, "{n}");
+    refused(
+        setup,
+        "0 0 1 1",
+        "setbbox",
+        steps(100),
+        PsError::StepsExceeded,
+    );
+}
