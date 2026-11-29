@@ -30,9 +30,10 @@ step per KiB of its pixels, returned as the mark's work), made in rows with the
 clock polled every 64 and once after the last, and kept only when it is whole.
 `lay`'s own recolour (the fractional TilingType 2 layout) was already in
 `lay_out_cost`, so it is polled but not charged twice. The mark's work is also
-looked at as a whole (`fill`, `stroke`, `imagemask`) before anything paints:
-the recolour's steps came on top of the rasteriser's, which had been held to
-the limit alone.
+looked at as a whole (`fill`, `stroke`) before anything paints:
+the recolour's steps came on top of the rasteriser's or the stroke's, which
+had been held to the limit alone. (`imagemask` has no work of its own before the
+recorders take the stencil, so the recolour's own look is all of it there.)
 
 **An uncoloured tile is not charged an SVG image it never writes**
 (`svg_use_image`). The tile's recorder paints a shading in `currentColor` and
