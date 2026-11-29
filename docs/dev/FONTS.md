@@ -603,6 +603,17 @@ older display library:
   the glyph box (advance less the gap: `(.......)` on the 8-column monospaced
   faces, `(..)` with `/Gap 1` on the Diode faces); psanim's `pkpixel.ps` pads
   monospaced columns to 7, so a wider row would widen its space.
+- **A face with its own grid in the same file (#1539).** `/Pinpoint-Sparse`
+  is a `pf-variant` of `/Pinpoint-Draft` whose dials include its own
+  `/Cell 6`, `/FontBBox`, `/Bitmaps` and `/Glyphs`. The glyphs are prepared
+  with the shared `prep` while Draft's font dict and then the new face's
+  key dict are on the dictionary stack (in that order, so `/Cell 6` wins);
+  the key dict is anonymous, so the file still leaves only `pf-variant`.
+  Every row of its glyphs is exactly 5 wide, `(.....)` for `/space`: a host
+  that takes a glyph's width from its first row and pads to `/Cell` - 1
+  (pkpixel) sees five dot columns, the same cell as psanim's own 9-pin font.
+  Its name is written once in the file, on the `pf-variant` line, while the
+  owner's face-naming decision is open.
 
 All the work is PostScript, so it counts against `--max-steps`,
 `--max-time` and `--max-memory` like any program. `pscat fonts list` now

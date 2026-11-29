@@ -1,5 +1,5 @@
 %!PS-Adobe-3.0
-%%Title: pinpoint.ps — /Pinpoint-Draft and /Pinpoint-NLQ, a 9-pin dot-matrix printer font
+%%Title: pinpoint.ps — /Pinpoint-Draft, /Pinpoint-NLQ and /Pinpoint-Sparse, 9-pin dot-matrix printer fonts
 %%Creator: pscat — issue #1426, the retro screen and printer faces
 %%EndComments
 
@@ -9,8 +9,14 @@
 % and eight dot columns, one-dot strokes, a slashed zero. /Pinpoint-NLQ
 % is its near-letter-quality mode: the head makes a second pass of
 % slightly smaller dots between every pair of neighbouring dots, so the
-% strokes print solid and the diagonals smooth. The dots are marks in
-% the current colour (ribbon ink):
+% strokes print solid and the diagonals smooth. /Pinpoint-Sparse (#1539)
+% is the same printer on a sparser grid: five dot columns and a blank
+% sixth instead of seven and a blank eighth, every row exactly five
+% wide, one-dot strokes and a one-dot period, and dots a little under
+% the pitch. It is for a small print size and for a host that reads
+% /Bitmaps and draws its own dots, where Draft's eight columns run
+% together into lines. The dots are marks in the current colour
+% (ribbon ink):
 %
 %   0.15 setgray
 %   /Pinpoint-NLQ findfont 18 scalefont setfont
@@ -24,7 +30,7 @@
 % defined font, which Ghostscript makes read-only):
 %   /DotShape  /round or /square           (default /round)
 %   /DotSize   dot diameter, fraction of the pin pitch (Draft 1.05,
-%              NLQ 0.9; below 1 the dots stand apart)
+%              NLQ 0.9, Sparse 0.95; below 1 the dots stand apart)
 %   /Interpolate  true adds the NLQ in-between dots (NLQ true)
 %   /ScanGap   fraction of each row left dark (square marks only)
 %
@@ -53,7 +59,8 @@
 %
 % /Bitmaps /space is one row of dark pixels as wide as the face's glyph
 % box: the 8-column cell less its last column, which every glyph but
-% underscore leaves dark, so (.......). The proportional faces in
+% underscore leaves dark, so (.......); on /Pinpoint-Sparse the 6-column
+% cell less its last, (.....), which every glyph leaves dark. The proportional faces in
 % diode7.ps and diode5.ps follow the same rule with /Gap as the gap. A
 % program reading the rows needs no special case for it.
 %
@@ -1133,7 +1140,7 @@ currentdict end
 10 dict begin                    % the face's own keys: anonymous (#1492)
   /Cell 6 def
   /FontBBox [0 -2 6 7] def
-  /DotSize 0.85 def
+  /DotSize 0.95 def              % just under the pitch: the dots stay apart
   /Bitmaps 100 dict def
   Bitmaps begin
     /.notdef [] def

@@ -362,7 +362,7 @@ fn ghostscript_accepts_every_face() {
 #[test]
 fn the_specimen_sheet_renders() {
     let src = std::fs::read("examples/retro_fonts.ps").expect("specimen present");
-    let mut it = Interp::with_page(760, 1400).expect("page");
+    let mut it = Interp::with_page(760, 1540).expect("page");
     it.run_source(&src)
         .unwrap_or_else(|e| panic!("retro_fonts.ps failed: {}", it.error_report(&e)));
     assert_eq!(it.gfx().pages().len(), 1);

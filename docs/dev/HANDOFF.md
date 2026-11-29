@@ -39,7 +39,7 @@ font library `lib/fonts/` — /Neon, /Marquee, /Constellation,
 /Lapidary + specimen (15), the browser build — wasm + web/pscat.js (16), the Pages site + pipeline — site/, scripts/build_site.sh, .github/workflows/pages.yml (17), and the font catalog —
 `fonts/catalog/` runtime loader completing the standard 35, plus
 /Circuitry, /Stitchwork, /Confetti (18; and the retro bitmap faces
-/Phosphor, /Pinpoint-Draft/-NLQ, /Diode7, /Diode5, #1426), the art toolkit —
+/Phosphor, /Pinpoint-Draft/-NLQ/-Sparse, /Diode7, /Diode5, #1426, #1539), the art toolkit —
 pathforall/flattenpath, lib/artkit.ps, the psart skill, Hortus
 Machinalis (19), and the style packs — `lib/styles/`
 steampunk/psychedelic/scifi/toon motif libraries over artkit, with
@@ -3158,6 +3158,10 @@ exempt from the time limit).
   leave exactly one name in the current dictionary, `pf-variant` (#1492):
   psanim calls it by that name from a private dictionary, so its name, form
   and place stay; `tests/retro_fonts.rs` checks nothing else leaks.
+  `/Pinpoint-Sparse` (#1539) is a `pf-variant` of Draft carrying its own
+  `/Cell 6`, `/Bitmaps` and `/Glyphs`; Draft and NLQ must stay
+  byte-identical (psanim's films use them), and its name is written once,
+  on its `pf-variant` line, until the owner settles the face names.
 - Test Interps at 100×100; golden runs at 500×500/r72. Metric
   assertions use 1e-3 tolerances where the pen is f32.
 - **Program output goes through `Interp::write_stdout`** (#252), not
