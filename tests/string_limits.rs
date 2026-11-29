@@ -1,0 +1,162 @@
+//! String operators against the execution limits (#1499, after #1428 and
+//! #1362). Every copy of a string's bytes is asked of `--max-memory` before it
+//! is made and counted as work against `--max-steps`, a step per KiB as a file
+//! read is: `token`, `cvi`, `cvr`, `putinterval` and `copy`. A refusal (an
+//! access error, a name too long) comes before any of it, so it costs nothing,
+//! and an operator that is stopped by a limit leaves its operands. The memory
+//! limit counts the whole process's heap, so this is a test binary of its own
+//! with one test, as `tests/cvs_limits.rs`.
+
+use pscat::{Interp, Limits, PsError};
+
+#[global_allocator]
+static ALLOC: pscat::TrackingAllocator = pscat::TrackingAllocator;
+
+const MIB: usize = 1 << 20;
+const BIG: &str = "16777216";
+
+fn with(limits: Limits) -> Interp {
+    let mut it = Interp::new();
+    it.set_limits(limits).expect("the allocator is installed");
+    it.capture_stdout();
+    it
+}
+
+/// The steps `prog` costs under a limit loose enough never to stop it.
+fn steps_of(prog: &str) -> u64 {
+    let mut it = with(Limits::none().with_max_steps(u64::MAX / 2));
+    it.run_str(prog).unwrap_or_else(|e| panic!("{prog}: {e:?}"));
+    it.steps_used()
+}
+
+#[test]
+fn string_copies_are_preflighted_and_charged() {
+    assert!(pscat::memtrack::installed());
+
+    // A step per KiB: a 16 MiB string costs 16384 more steps than a small one.
+    // (A string of NULs is all white space to `token`, and not a number to
+    // `cvi`, which raises a catchable error after the copy was made.)
+    for op in ["token pop", "cvi", "cvr"] {
+        let small = steps_of(&format!("{{ (7) {op} }} stopped pop clear"));
+        let big = steps_of(&format!(
+            "/s {BIG} string def {{ s {op} }} stopped pop clear"
+        ));
+        assert!(small < 100, "{op}: a short string costs few steps: {small}");
+        assert!(
+            big >= small + 16000,
+            "{op}: a 16 MiB string is counted as work: {small} -> {big}"
+        );
+    }
+    for (name, prog) in [
+        ("putinterval", "s 0 s putinterval"),
+        ("copy", "s s copy pop"),
+    ] {
+        let small = steps_of(&format!("/s (7) def {prog}"));
+        let big = steps_of(&format!("/s {BIG} string def {prog}"));
+        assert!(small < 100, "{name}: {small}");
+        assert!(big >= small + 16000, "{name}: {small} -> {big}");
+    }
+
+    // Each call counts, so a loop of them meets the step cap.
+    for op in ["token pop", "cvr pop", "s 0 s putinterval", "s s copy pop"] {
+        let prog = if op.starts_with("s ") {
+            format!("/s {BIG} string def 100 {{ {op} }} repeat")
+        } else {
+            format!("/s {BIG} string def 100 {{ {{ s {op} }} stopped {{ clear }} if }} repeat")
+        };
+        let mut it = with(Limits::none().with_max_steps(1000));
+        assert_eq!(it.run_str(&prog), Err(PsError::StepsExceeded), "{prog}");
+    }
+
+    // The copy is asked of the memory cap before it is made: a 16 MiB string
+    // and its 16 MiB copy do not fit in 24 MiB. The operands are still there.
+    for (op, operands) in [
+        ("s token", 1),
+        ("s cvi", 1),
+        ("s cvr", 1),
+        ("s 0 s putinterval", 3),
+        ("s s copy", 2),
+    ] {
+        let mut it = with(Limits::none().with_max_memory(24 * MIB));
+        let prog = format!("/s {BIG} string def {op}");
+        assert_eq!(it.run_str(&prog), Err(PsError::MemoryExceeded), "{prog}");
+        assert_eq!(it.operand_count(), operands, "{prog}: operands left");
+    }
+    // With room for it the same calls succeed.
+    for op in [
+        "s token pop",
+        "s cvr pop",
+        "s 0 s putinterval",
+        "s s copy pop",
+    ] {
+        let mut it = with(Limits::none().with_max_memory(100 * MIB));
+        let prog = format!("/s {BIG} string def {{ {op} }} stopped {{ clear }} if");
+        assert_eq!(it.run_str(&prog), Ok(()), "{prog}");
+    }
+
+    // A name is at most 1023 bytes (gs: `limitcheck`), so `cvn` of a big string
+    // makes no copy and interns nothing: a limit error would be a copy made.
+    let mut it = with(Limits::none().with_max_memory(24 * MIB));
+    assert_eq!(
+        it.run_str(&format!(
+            "/s {BIG} string def {{ s cvn }} stopped {{ $error /errorname get = count = }} if"
+        )),
+        Ok(())
+    );
+    assert_eq!(it.captured_stdout(), b"limitcheck\n1\n");
+    assert!(
+        steps_of(&format!(
+            "/s {BIG} string def {{ s cvn }} stopped pop clear"
+        )) < 100
+    );
+
+    // An access refusal comes before the copy is asked of the limits: a
+    // `noaccess` source, or a `readonly` or `noaccess` destination. Each is
+    // `(program, operands left, refused when merely readonly)`: a `readonly`
+    // string may still be read, only a write into it refuses.
+    for (prog, left, writes) in [
+        ("s token", 1, false),
+        ("s cvi", 1, false),
+        ("s cvr", 1, false),
+        ("s cvn", 1, false),
+        ("s 0 get", 2, false),
+        ("s 0 1 getinterval", 3, false),
+        ("s (x) copy", 2, false),
+        ("(x) 0 s putinterval", 3, false),
+        ("(x) s copy", 2, true),
+        ("s 0 (x) putinterval", 3, true),
+        ("s 0 65 put", 3, true),
+        ("7 s cvs", 2, true),
+        ("255 16 s cvrs", 3, true),
+    ] {
+        for access in ["noaccess", "readonly"] {
+            if access == "readonly" && !writes {
+                continue;
+            }
+            // Not even the memory cap is looked at: the string alone is 16 MiB
+            // under a 24 MiB cap, and a copy would not fit beside it.
+            let mut it = with(Limits::none().with_max_memory(24 * MIB));
+            assert_eq!(
+                it.run_str(&format!(
+                    "/s {BIG} string {access} def {{ {prog} }} stopped {{ $error /errorname get = count = }} if"
+                )),
+                Ok(()),
+                "{access}: {prog}"
+            );
+            assert_eq!(
+                it.captured_stdout(),
+                format!("invalidaccess\n{left}\n").as_bytes(),
+                "{access}: {prog}"
+            );
+            // And no work is counted: a hundred refusals pass a 1000-step cap.
+            let mut it = with(Limits::none().with_max_steps(1000));
+            assert_eq!(
+                it.run_str(&format!(
+                    "/s {BIG} string {access} def 100 {{ {{ {prog} }} stopped pop clear }} repeat"
+                )),
+                Ok(()),
+                "{access}: {prog}: refused calls cost no steps"
+            );
+        }
+    }
+}
