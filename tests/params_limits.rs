@@ -19,16 +19,24 @@ fn stack_after(it: &mut Interp, src: &str) -> String {
         .to_string()
 }
 
-/// A mark with a million operands above it: `aload` pushes them in one
-/// step, so building it is cheap and walking it down is the cost.
+/// A mark with a million operands above it. Making it is charged too (a step
+/// per 64 slots for `array` and `aload`, #1524), so it is made with no limit
+/// set and the walk down it is the only cost under one.
 const DEEP: &str = "mark 1000000 array aload pop";
+
+/// An interpreter holding `setup`'s operands, made with no limits, then under
+/// `limits` (a fresh step count).
+fn holding(setup: &str, limits: Limits) -> Interp {
+    let mut it = Interp::new();
+    it.set_limits(Limits::none()).expect("no memory limit");
+    it.run_str(setup).expect("a deep stack");
+    it.set_limits(limits).expect("no memory limit");
+    it
+}
 
 #[test]
 fn setcacheparams_charges_the_walk_down_a_deep_stack() {
-    let mut it = Interp::new();
-    it.set_limits(Limits::none().with_max_steps(5_000))
-        .expect("no memory limit");
-    it.run_str(DEEP).expect("a deep stack is cheap to make");
+    let mut it = holding(DEEP, Limits::none().with_max_steps(5_000));
     assert_eq!(it.run_str("setcacheparams"), Err(PsError::StepsExceeded));
     // Refused before anything was done: the mark and the million operands
     // are still there, and the cache parameters are the defaults.
@@ -43,10 +51,7 @@ fn setcacheparams_charges_the_walk_down_a_deep_stack() {
 
 #[test]
 fn setucacheparams_charges_the_walk_down_a_deep_stack() {
-    let mut it = Interp::new();
-    it.set_limits(Limits::none().with_max_steps(5_000))
-        .expect("no memory limit");
-    it.run_str(DEEP).expect("a deep stack is cheap to make");
+    let mut it = holding(DEEP, Limits::none().with_max_steps(5_000));
     assert_eq!(it.run_str("setucacheparams"), Err(PsError::StepsExceeded));
     assert_eq!(
         stack_after(&mut it, "count = ucachestatus 5 1 roll pop pop pop pop ="),
@@ -168,17 +173,12 @@ fn a_mark_search_that_fails_is_charged_too() {
 fn a_failing_mark_search_costs_steps_in_proportion_to_the_stack() {
     // The charge is real, not only a limit that happened to trip: a failed
     // call over 100000 operands costs at least 1500 steps.
-    let mut it = Interp::new();
-    it.set_limits(Limits::none().with_max_steps(u64::MAX / 2))
-        .expect("no memory limit");
-    it.run_str("100000 array aload pop").unwrap();
-    let before = it.steps_used();
-    it.run_str("{ setcacheparams } stopped pop").unwrap();
-    assert!(
-        it.steps_used() - before >= 1_500,
-        "{}",
-        it.steps_used() - before
+    let mut it = holding(
+        "100000 array aload pop",
+        Limits::none().with_max_steps(u64::MAX / 2),
     );
+    it.run_str("{ setcacheparams } stopped pop").unwrap();
+    assert!(it.steps_used() >= 1_500, "{}", it.steps_used());
 }
 
 #[test]
