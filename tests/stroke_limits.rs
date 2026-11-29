@@ -316,15 +316,14 @@ fn every_route_is_held_to_its_whole_charge() {
 fn a_price_over_the_limit_is_refused_before_the_stroker_runs() {
     // One subpath of a million page-sized curves is a single group, a single
     // stroker call that runs for 20 seconds: it is refused on its price,
-    // 64 million units or 62,000 steps, before it runs (that the price is
-    // looked at first, ahead of any walk, is `the_price_is_looked_at_before_anything_is_made`
-    // in `src/gfx.rs`).
+    // 64 million units or 62,000 steps, before it runs. The walks over the path
+    // come to 3000 steps, so a limit of 20,000 passes every look but the price's.
     let setup =
         "newpath 0 0 moveto 1000000 { 300 0 300 700 600 700 curveto } repeat 3 setlinewidth";
     common::within_cpu_budget(
         "stroke refused by its price",
         std::time::Duration::from_secs(3),
         1,
-        || refused(setup, "77", "stroke", steps(1000), PsError::StepsExceeded),
+        || refused(setup, "77", "stroke", steps(20_000), PsError::StepsExceeded),
     );
 }
