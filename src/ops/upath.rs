@@ -60,6 +60,10 @@ fn setbbox(it: &mut Interp) -> Result<(), PsError> {
     let urx = it.pop_f64()?;
     let lly = it.pop_f64()?;
     let llx = it.pop_f64()?;
+    // The operator joins the path's own box, which is a walk over the path:
+    // a step per 1024 segments, looked at before it is made.
+    let walk = (it.gfx.state().path.seg_count() / 1024) as u64;
+    it.poll_limits(walk)?;
     it.gfx.set_bbox(llx, lly, urx, ury, true)
 }
 
@@ -234,6 +238,21 @@ fn run_userpath(it: &mut Interp, up: &PsArray) -> Result<(), PsError> {
     Ok(())
 }
 
+/// In an encoded user path an absolute coordinate outside the `setbbox` box
+/// is a `rangecheck` before a missing current point is a `nocurrentpoint`, as
+/// gs has it (`lineto` and `curveto`; the relative operators and `arct` need
+/// the current point first). An array already turns the one into the other.
+fn check_box(it: &Interp, in_array: bool, points: &[(f64, f64)]) -> Result<(), PsError> {
+    if !in_array
+        && points
+            .iter()
+            .any(|(x, y)| !it.gfx.user_point_in_bbox(*x, *y))
+    {
+        return Err(PsError::Rangecheck);
+    }
+    Ok(())
+}
+
 /// One path operator of a user path, run on the current path. In an array
 /// of operators a missing current point is a `rangecheck`, not
 /// `nocurrentpoint` (gs); in an encoded path it stays one.
@@ -241,13 +260,18 @@ fn apply(it: &mut Interp, op: UOp, n: &[f64], in_array: bool) -> Result<(), PsEr
     let fix = |e: PsError| if in_array { in_userpath(e) } else { e };
     match op {
         UOp::Moveto => it.gfx.moveto_checked(n[0], n[1])?,
-        UOp::Lineto => it.gfx.lineto(n[0], n[1]).map_err(fix)?,
+        UOp::Lineto => {
+            check_box(it, in_array, &[(n[0], n[1])])?;
+            it.gfx.lineto(n[0], n[1]).map_err(fix)?;
+        }
         UOp::Rmoveto => it.gfx.rmoveto(n[0], n[1]).map_err(fix)?,
         UOp::Rlineto => it.gfx.rlineto(n[0], n[1]).map_err(fix)?,
-        UOp::Curveto => it
-            .gfx
-            .curveto(n[0], n[1], n[2], n[3], n[4], n[5])
-            .map_err(fix)?,
+        UOp::Curveto => {
+            check_box(it, in_array, &[(n[0], n[1]), (n[2], n[3]), (n[4], n[5])])?;
+            it.gfx
+                .curveto(n[0], n[1], n[2], n[3], n[4], n[5])
+                .map_err(fix)?;
+        }
         UOp::Rcurveto => it
             .gfx
             .rcurveto(n[0], n[1], n[2], n[3], n[4], n[5])

@@ -67,7 +67,8 @@ area-coverage rasteriser `fill` uses (`coverage::rasterize_limited`), on a
 1 x 1 mask with the path shifted so the pixel is at the origin, after the
 subpaths that cannot reach the pixel are left out (`PsPath::near`: a closed
 subpath's winding is zero outside its box, so this is exact for fills). A
-pixel the path covers by less than 1/255 is not painted by `fill` and is not a
+pixel the path covers by less than about half of 1/255 (coverage rounds to the
+nearest byte, so it comes to nothing) is not painted by `fill` and is not a
 hit. `instroke` strokes the subpaths that can reach the pixel (the pixel grown
 by half the widest pen times the miter limit or a square cap's corner) with
 tiny-skia's stroker, the way `strokepath` does, a group of subpaths at a
@@ -165,8 +166,8 @@ Each program is pinned on both sides in `tests/upath.rs` (`DEVIATIONS`).
 ## Region hit tests and encoded user paths (issue #1264, second slice, 2026-11-28)
 
 The forms that raised `typecheck` after the first slice are operators now,
-pinned by 580 gs-measured programs in `tests/data/upath_region_cases.txt`
-(`tests/upath_region.rs`, the layout of `tests/params.rs`; 18 differ on purpose,
+pinned by 597 gs-measured programs in `tests/data/upath_region_cases.txt`
+(`tests/upath_region.rs`, the layout of `tests/params.rs`; 21 differ on purpose,
 listed with their reasons in `DEVIATIONS`).
 
 ### Region forms
@@ -220,9 +221,16 @@ Read off gs:
   times; a second count before the operator replaces the first, a count with no
   operator after it does nothing. `ucache` may come first, once, then `setbbox`
   once, then the rest; anything else is a `typecheck`. Numbers left over are
-  ignored; too few are a `typecheck`.
+  ignored; too few are a `typecheck`. gs also takes a repeat count before the
+  header's `ucache` (`<ff0b00>`, 2 to 223 `ucache`s) and pscat does not: it is
+  a `typecheck` here, as two `ucache` codes in a row are in both (three cases
+  in `DEVIATIONS`).
 - A missing current point is `nocurrentpoint` here (it is `rangecheck` in the
-  array form), and a bad operator code is `rangecheck`.
+  array form), and a bad operator code is `rangecheck`. The one precedence gs
+  has that matters: an absolute `lineto` or `curveto` coordinate outside the
+  `setbbox` box is a `rangecheck` before the missing current point is looked
+  at, here too (`rlineto`, `rmoveto`, `rcurveto` and `arct` need the current
+  point first, in both).
 - A data string is an encoded number string: 149, a representation byte, a
   16-bit count, then the numbers. 0 to 31: 32-bit fixed point with that many
   fraction bits; 32 to 47: 16-bit, the byte less 32; 48: IEEE real; 49: real in
@@ -256,6 +264,7 @@ Read off gs:
   copy a `Vec` makes of the path when it grows) before they run, and the clock
   and step count are looked at after every 4096, a step per 1024, counting the
   operators *run*, not the bytes read, since one count byte makes 223.
+- Every return of a region test, a hit found in the first tile and the early "nothing near" ones included, is held against the step limit first, so a call over its budget is refused inside the operator (Codex, PR #1514). A user path's `setbbox` no longer walks the current path (it joined a box it then threw away); the `setbbox` operator, which does join it, is charged a step per 1024 segments.
 - A refused or stopped call leaves the operands (the ledger), the current path,
   the CTM and the line settings as they were; the tests assert it for every
   operator (`tests/upath_region_limits.rs`, `tests/upath_region_memory.rs`).

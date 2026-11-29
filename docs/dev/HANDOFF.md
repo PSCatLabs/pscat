@@ -671,7 +671,7 @@ renders eight examples in both and compares block-downsampled output).
   a painted pixel, tested in bounded 1024-pixel tiles) and encoded user paths
   (a data array or encoded number string plus an operator string) are done too,
   pinned by `tests/upath_region.rs` against `tests/data/upath_region_cases.txt`
-  (gs-measured, 18 deviations listed). Not done: `stroke`/`ustroke` painting is
+  (gs-measured, 21 deviations listed). Not done: `stroke`/`ustroke` painting is
   unpriced before the stroker, and `setbbox` is not enforced by
   `rectfill`/`charpath` nor carried through `flattenpath`/`reversepath`.
 - `reversepath` (#1266, `notes/1266-reversepath.md`) matches gs on every

@@ -4827,6 +4827,20 @@ impl Gfx {
         region: &PsPath,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_fill_region_work(rule, region, probe)?;
+        // The whole, before any answer: an early return and a hit found in
+        // the first tile are looked at as the long way round is (Codex, PR
+        // #1514), so a call over its budget is refused inside the operator.
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_fill_region_work(
+        &self,
+        rule: FillRule,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
         let Some(rb) = region.device_bbox() else {
             return Ok((false, 0));
         };
@@ -4853,6 +4867,16 @@ impl Gfx {
     /// stroker runs; the first group whose outline meets the aperture ends
     /// it.
     pub(crate) fn hit_stroke_region(
+        &self,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_stroke_region_work(region, probe)?;
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_stroke_region_work(
         &self,
         region: &PsPath,
         probe: &crate::limits::LimitProbe,
@@ -4900,7 +4924,6 @@ impl Gfx {
                 return Ok((true, work));
             }
         }
-        probe.check(work / 1024)?;
         Ok((false, work))
     }
 
@@ -7989,6 +8012,13 @@ impl Gfx {
         Some(out)
     }
 
+    /// Whether the user-space point lies in the `setbbox` box (true with
+    /// none): an encoded user path checks an absolute coordinate against it
+    /// before it asks for a current point, as gs does (Codex, PR #1514).
+    pub(crate) fn user_point_in_bbox(&self, x: f64, y: f64) -> bool {
+        self.state.path.bbox_allows(self.user_to_device(x, y))
+    }
+
     /// `setbbox` (PLRM 3rd ed., #1264): the box, in user space, that every
     /// point later added to the current path must lie in (a `rangecheck`
     /// otherwise). As in gs it is kept in device space, widened by
@@ -8025,11 +8055,16 @@ impl Gfx {
         let lo = |v: f32| (((f64::from(v) * 256.0).floor() - BBOX_RIM) / 256.0) as f32;
         let hi = |v: f32| (((f64::from(v) * 256.0).ceil() + BBOX_RIM) / 256.0) as f32;
         b = [lo(b[0]), lo(b[1]), hi(b[2]), hi(b[3])];
-        let held = self
-            .state
-            .path
-            .bbox
-            .or_else(|| self.state.path.device_bbox());
+        // Only the operator joins the path's own box; a user path's does not
+        // look at the path, which can be a million segments (Codex, PR #1514).
+        let held = if join_path {
+            self.state
+                .path
+                .bbox
+                .or_else(|| self.state.path.device_bbox())
+        } else {
+            None
+        };
         if let (true, Some(o)) = (join_path, held) {
             b = [
                 b[0].min(o[0]),
