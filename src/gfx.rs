@@ -3106,6 +3106,12 @@ impl Gfx {
         let Some(svg) = &self.svg else {
             return Ok(0);
         };
+        // An uncoloured tile's recorder paints a shading in `currentColor` and
+        // writes no image for it (`SvgRecorder::paint_for`), so a mark in one
+        // has nothing to make, hold room for or be charged (#1505).
+        if self.capturing_uncolored() {
+            return Ok(0);
+        }
         // What the mark's layer left of the step limit.
         let mut left = *probe;
         left.steps_left = left.steps_left.map(|l| l.saturating_sub(spent / 1024));

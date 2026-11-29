@@ -65,6 +65,8 @@ struct Ran {
     peak: usize,
     r: Result<(), PsError>,
     steps: u64,
+    /// The error report when the run stopped, else empty.
+    report: String,
     svg: String,
     pdf: Vec<u8>,
     px: Vec<u8>,
@@ -80,15 +82,34 @@ fn run(page: u32, setup: &str, prog: &str, limits: Limits) -> Ran {
     it.run_source(setup.as_bytes()).expect("setup");
     it.set_limits(limits).expect("the allocator is installed");
     let (peak, r) = peak_growth(|| it.run_source(prog.as_bytes()));
+    let report = r
+        .as_ref()
+        .err()
+        .map(|e| it.error_report(e))
+        .unwrap_or_default();
     Ran {
         peak,
         r,
         steps: it.steps_used(),
+        report,
         svg: it.gfx().svg_pages().expect("svg on").concat(),
         pdf: it.gfx().pdf_document().unwrap_or_default(),
         px: it.gfx().pixmap.data().to_vec(),
         depth: it.operand_stack().len(),
     }
+}
+
+/// The steps `prog` takes after `setup` on a 1000 pt page, recording SVG or not.
+fn steps_of(setup: &str, prog: &str, svg: bool) -> u64 {
+    let mut it = Interp::with_page(1000, 1000).expect("page");
+    if svg {
+        it.gfx_mut().enable_svg();
+    }
+    it.run_source(setup.as_bytes()).expect("setup");
+    it.set_limits(Limits::none().with_max_steps(1 << 40))
+        .expect("limits");
+    it.run_source(prog.as_bytes()).expect("the program runs");
+    it.steps_used()
 }
 
 fn capped(cap: usize) -> Limits {
@@ -181,6 +202,13 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
     check_eq!(ran.r, Ok(()), "the cell fits a 32 MiB cap");
     let ran = run(1000, "", &greedy, capped(32 * MIB));
     check_eq!(ran.r, Err(PsError::MemoryExceeded), "12 MB more does not");
+    // Refused where the PaintProc asks for it: the mask's room is held, not
+    // left for the fill to find gone.
+    check!(
+        ran.report.contains("OffendingCommand: string"),
+        "refused at the string, not at the fill: {}",
+        ran.report
+    );
     check!(
         ran.peak <= 32 * MIB + margin,
         "the heap grew {:.2} MiB past its start under a 32 MiB cap",
@@ -314,22 +342,74 @@ fn what_a_tile_and_a_fill_make_answers_to_the_limits() {
         "a budget between refuses it"
     );
     assert_as_it_was(&ran, &quiet, "steps", 4);
-    // The copy's work and the rasteriser's are one budget: the fewest steps
-    // that finish the mark, and one fewer stops it before it paints, though
-    // each part alone fits (the copy was asked for its own steps first).
-    let (mut lo, mut hi) = (plain.steps, tinted.steps + 64);
+    // Refused before the copy is made, not after: no 34 MiB copy in the heap.
+    check!(
+        ran.peak < 4 * MIB,
+        "the copy was made before the steps refused it: {:.2} MiB",
+        ran.peak as f64 / MIB as f64
+    );
+    // The copy's work and the rasteriser's are one budget. A fill of
+    // a big circle rasterises its pixels besides the copy: the fewest
+    // steps that finish it, and one fewer stops it before it paints, though
+    // the copy alone would fit (it was asked for its own steps first).
+    let whole = "0.2 0.4 0.8 tile setcolor newpath 500 500 490 0 360 arc fill";
+    let all = run(1000, &setup, whole, big);
+    check!(
+        all.steps > tinted.steps,
+        "the page's own work is counted too: {} against {}",
+        all.steps,
+        tinted.steps
+    );
+    let (mut lo, mut hi) = (plain.steps, all.steps + 64);
     while lo < hi {
         let mid = (lo + hi) / 2;
-        let ok = run(1000, &setup, blue, Limits::none().with_max_steps(mid)).r == Ok(());
+        let ok = run(1000, &setup, whole, Limits::none().with_max_steps(mid)).r == Ok(());
         if ok {
             hi = mid;
         } else {
             lo = mid + 1;
         }
     }
-    let ran = run(1000, &setup, blue, Limits::none().with_max_steps(lo - 1));
+    let ran = run(1000, &setup, whole, Limits::none().with_max_steps(lo - 1));
     check_eq!(ran.r, Err(PsError::StepsExceeded), "one step short of {lo}");
-    assert_as_it_was(&ran, &quiet, "one step short", 4);
+    assert_as_it_was(&ran, &quiet, "one step short", 0);
+
+    // 6. A mark in an uncoloured tile with a Type 1 shading pattern: the
+    // tile's recorder writes `currentColor` for it and no image, so the mark
+    // owes the SVG nothing: it costs what it costs with no SVG at all. In a
+    // coloured tile the image is real, and charged.
+    let shading = "<< /PatternType 2 /Shading << /ShadingType 1 /ColorSpace /DeviceRGB \
+         /Matrix [1000 0 0 1000 0 0] /Function << /FunctionType 0 /Domain [0 1 0 1] \
+         /Range [0 1 0 1 0 1] /Size [2 2] /BitsPerSample 8 \
+         /DataSource <ff0000 00ff00 0000ff ffffff> >> >> >> matrix makepattern /grad exch def";
+    let shaded = |paint_type: u32| {
+        let setup = format!(
+            "{shading} {}",
+            tile_def(
+                paint_type,
+                1000,
+                1000,
+                "grad setpattern 0 0 1000 1000 rectfill"
+            )
+        );
+        let mark = if paint_type == 2 {
+            "[/Pattern /DeviceRGB] setcolorspace 0 0 0 tile setcolor 0 0 100 100 rectfill"
+        } else {
+            "tile setpattern 0 0 100 100 rectfill"
+        };
+        (steps_of(&setup, mark, true), steps_of(&setup, mark, false))
+    };
+    let (with_svg, without) = shaded(1);
+    check!(
+        with_svg > without + 1000,
+        "a coloured tile is charged its image: {with_svg} steps against {without}"
+    );
+    let (with_svg, without) = shaded(2);
+    check!(without > 0, "steps are counted");
+    check!(
+        with_svg <= without + 1,
+        "an uncoloured tile is charged an image it never writes: {with_svg} steps against {without}"
+    );
 
     let failed = FAILED.lock().unwrap();
     assert!(
