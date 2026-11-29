@@ -6623,13 +6623,13 @@ impl Gfx {
         rects: &[[f64; 4]],
         always: bool,
         probe: &crate::limits::LimitProbe,
+        scanned: &mut u64,
     ) -> Result<bool, PsError> {
         let m = self.state.ctm;
-        // gs rotates by a multiple of 90 degrees exactly; the cosines of ours
-        // are a rounding error from zero.
-        let tiny = |a: f32, b: f32| a.abs() <= 1e-6 * (a.abs() + b.abs());
-        let rectilinear =
-            (tiny(m.kx, m.sx) && tiny(m.ky, m.sy)) || (tiny(m.sx, m.kx) && tiny(m.sy, m.ky));
+        // gs tests for exact zeros, and a rotation by a multiple of 90 degrees
+        // gives them here too (`fmath::rotation`); a shear of 1e-9 is not
+        // rectilinear in either.
+        let rectilinear = (m.kx == 0.0 && m.ky == 0.0) || (m.sx == 0.0 && m.sy == 0.0);
         if !self.state.path.segs.is_empty()
             || self.state.path.bbox.is_none()
             || (!always && rectilinear)
@@ -6637,11 +6637,18 @@ impl Gfx {
             return Ok(false);
         }
         for (i, &[x, y, w, h]) in rects.iter().enumerate() {
+            // The rectangles looked at so far, for the operator to charge
+            // whether or not the call goes on (a caught `rangecheck` in a
+            // loop is charged as well, Codex round 1 on PR #1520).
+            *scanned = (i + 1) as u64;
             if i % 256 == 255 {
                 probe.check((i / 256) as u64)?;
             }
             for (cx, cy) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)] {
                 if !self.state.path.bbox_allows(self.user_to_device(cx, cy)) {
+                    // A call over its budget is refused as that, not as the
+                    // `rangecheck`, and leaves the box.
+                    probe.check(*scanned / 256)?;
                     self.state.path.bbox = None;
                     return Err(PsError::Rangecheck);
                 }
@@ -10876,12 +10883,11 @@ mod tests {
         gfx.moveto(1.0, 1.0);
         gfx.state.path.segs.clear();
         gfx.state.path.bbox = Some([-1e6, -1e6, 1e6, 1e6]);
-        let r = std::f32::consts::FRAC_1_SQRT_2;
-        gfx.concat_ctm(Transform::from_row(r, r, -r, r, 0.0, 0.0));
+        gfx.concat_ctm(crate::fmath::rotation(45.0));
         let rects = vec![[1.0, 1.0, 1.0, 1.0]; 256 * 10];
         crate::limits::CHECKS.with(|c| c.set(0));
         let boxed = gfx
-            .rects_in_box(&rects, false, &crate::limits::LimitProbe::NONE)
+            .rects_in_box(&rects, false, &crate::limits::LimitProbe::NONE, &mut 0)
             .expect("inside the box");
         assert!(boxed);
         // Ten inside the loop, one for the whole.

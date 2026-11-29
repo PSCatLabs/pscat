@@ -1011,11 +1011,12 @@ fn pop_rect_under_height(it: &mut Interp, h: f64) -> Result<Vec<[f64; 4]>, PsErr
 /// [`Gfx::rects_in_box`] with its work charged: a step per 256 rectangles.
 fn gate_rects(it: &mut Interp, rects: &[[f64; 4]], always: bool) -> Result<bool, PsError> {
     let probe = it.limit_probe();
-    let boxed = it.gfx.rects_in_box(rects, always, &probe)?;
-    if boxed {
-        it.charge_probed_steps(rects.len() as u64 / 256);
-    }
-    Ok(boxed)
+    let mut scanned = 0;
+    let boxed = it.gfx.rects_in_box(rects, always, &probe, &mut scanned);
+    // What was scanned is charged on every path out, a refusal and a caught
+    // `rangecheck` included.
+    it.charge_probed_steps(scanned / 256);
+    boxed
 }
 
 fn append_rects(it: &mut Interp, rects: &[[f64; 4]]) -> Result<(), PsError> {

@@ -77,3 +77,55 @@ fn a_rectilinear_fill_is_not_charged_for_the_box() {
         it.steps_used() - before
     );
 }
+
+#[test]
+fn the_corner_scan_of_a_call_that_fails_is_charged_too() {
+    // Codex, round 1 on PR #1520: a rectangle past the box ends the scan with
+    // a `rangecheck`, which a program catches and repeats. 10,000 rectangles
+    // a call, the last one outside, are 39 steps of scanning each time: 390,000
+    // over 10,000 caught errors, which the limit must see. Without the charge
+    // the loop's own 130,000 steps pass a limit of 400,000.
+    for (what, prefix) in [
+        ("rectstroke", "newpath"),
+        ("rectfill", "newpath 5 5 translate 45 rotate"),
+    ] {
+        let mut it = Interp::with_page(100, 100).expect("page");
+        it.run_str("/r 40000 array def 0 1 39999 { r exch 1 put } for r 39996 100 put")
+            .expect("setup");
+        let src = format!(
+            "10000 {{ {prefix} 0 0 20 20 setbbox {{ r {what} }} stopped pop clear }} repeat (done) ="
+        );
+        it.set_limits(steps(400_000)).expect("limits");
+        let err = it.run_str(&src).expect_err(what);
+        assert_eq!(err, PsError::StepsExceeded, "{what}");
+        // The same loop with the scan not charged is what the limit lets by.
+        it.set_limits(steps(u64::MAX / 2)).expect("limits");
+        it.run_str(&src.replace(what, "pop")).expect("runs");
+        assert!(it.steps_used() < 400_000, "{} steps", it.steps_used());
+    }
+}
+
+#[test]
+fn a_failing_scan_over_the_budget_is_refused_as_that_not_as_the_rangecheck() {
+    // 700 rectangles, the last outside the box: no look inside the scan sees
+    // more than 2 polls' worth, and the scan comes to 2 steps. With one step
+    // left the call is refused for its budget, with the box as it was, not
+    // with the `rangecheck` that would have forgotten it.
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.run_str(
+        "/r 2800 array def 0 1 2799 { r exch 1 put } for r 2796 100 put \
+         newpath 0 0 20 20 setbbox",
+    )
+    .expect("setup");
+    it.set_limits(steps(2)).expect("limits");
+    let err = it.run_str("r rectstroke").expect_err("refused");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(
+        it.error_report(&err)
+            .contains("OffendingCommand: rectstroke;")
+    );
+    it.set_limits(Limits::none()).expect("none");
+    it.capture_stdout();
+    it.run_str("{ 50 50 moveto } stopped =").expect("runs");
+    assert_eq!(it.captured_stdout(), b"true\n", "the box is still there");
+}
