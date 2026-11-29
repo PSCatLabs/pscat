@@ -1,5 +1,5 @@
 //! The retro screen and printer faces (lib/fonts/, #1426): /Phosphor,
-//! /Pinpoint-Draft and -NLQ, /Diode7 and /Diode5. They are bitmap Type 3
+//! /Pinpoint-Draft, -NLQ and -Sparse (#1539), /Diode7 and /Diode5. They are bitmap Type 3
 //! fonts drawn in the caller's colour, so unlike the display library
 //! (tests/fontlib.rs) they can be checked pixel by pixel against their own
 //! `/Bitmaps` at true size.
@@ -12,10 +12,18 @@ use common::CommandDeadline as _;
 /// (file, every face it defines)
 const FILES: [(&str, &[&str]); 4] = [
     ("lib/fonts/phosphor.ps", &["Phosphor", "Phosphor-Scan"]),
-    ("lib/fonts/pinpoint.ps", &["Pinpoint-Draft", "Pinpoint-NLQ"]),
+    (
+        "lib/fonts/pinpoint.ps",
+        &["Pinpoint-Draft", "Pinpoint-NLQ", SPARSE],
+    ),
     ("lib/fonts/diode7.ps", &["Diode7"]),
     ("lib/fonts/diode5.ps", &["Diode5"]),
 ];
+
+/// The sparse 9-pin face (#1539). Its name is an owner decision still open, so
+/// the tests name it here only: a rename is this line and the `pf-variant`
+/// line at the end of lib/fonts/pinpoint.ps.
+const SPARSE: &str = "Pinpoint-Sparse";
 
 fn loaded(path: &str, w: u32, h: u32) -> Interp {
     let src = std::fs::read(path).expect("font file present");
@@ -82,11 +90,12 @@ fn every_bitmap_fits_its_cell() {
     // the cell. Proportional faces: every row of a glyph the same width
     // (the width is the advance), and no taller than the cell.
     for (path, faces) in FILES {
-        let mut it = loaded(path, 10, 10);
-        run(
-            &mut it,
-            &format!(
-                "/F /{} findfont def
+        for face in faces {
+            let mut it = loaded(path, 10, 10);
+            run(
+                &mut it,
+                &format!(
+                    "/F /{face} findfont def
                  /rows F /FontBBox get dup 3 get exch 1 get sub def
                  /bad [ F /Bitmaps get {{
                    /r exch def /n exch def
@@ -97,11 +106,11 @@ fn every_bitmap_fits_its_cell() {
                      r {{ length F /Cell get gt {{ n exit }} if }} forall
                    }} ifelse
                  }} forall ] def
-                 bad length 0 eq",
-                faces[0]
-            ),
-        );
-        assert_eq!(top(&it), "true", "{path}: a bitmap outside its cell");
+                 bad length 0 eq"
+                ),
+            );
+            assert_eq!(top(&it), "true", "{face}: a bitmap outside its cell");
+        }
     }
 }
 
@@ -121,6 +130,14 @@ fn true_size_square_marks_match_the_bitmaps_pixel_for_pixel() {
             2,
             "/DotShape /square /DotSize 1",
             "AgQ@0~_",
+        ),
+        (
+            "lib/fonts/pinpoint.ps",
+            SPARSE,
+            9,
+            2,
+            "/DotShape /square /DotSize 1",
+            "AgQ@0~_.%M",
         ),
         (
             "lib/fonts/diode7.ps",
@@ -541,6 +558,7 @@ fn the_space_row_is_one_dark_row_as_wide_as_its_glyph_box() {
         ("lib/fonts/phosphor.ps", "Phosphor-Scan", 8, 1),
         ("lib/fonts/pinpoint.ps", "Pinpoint-Draft", 8, 1),
         ("lib/fonts/pinpoint.ps", "Pinpoint-NLQ", 8, 1),
+        ("lib/fonts/pinpoint.ps", SPARSE, 6, 1),
         ("lib/fonts/diode7.ps", "Diode7", 3, 1),
         ("lib/fonts/diode5.ps", "Diode5", 3, 1),
     ];
@@ -565,4 +583,166 @@ fn the_space_row_is_one_dark_row_as_wide_as_its_glyph_box() {
             "{face}: /space is not one dark row as wide as its advance {adv}"
         );
     }
+}
+
+/// A glyph's `/Bitmaps` rows, top to bottom.
+fn bitmap(path: &str, face: &str, glyph: &str) -> Vec<String> {
+    let mut it = loaded(path, 10, 10);
+    run(
+        &mut it,
+        &format!("/{face} findfont /Bitmaps get /{glyph} get"),
+    );
+    top(&it)
+        .trim_matches(|c| c == '[' || c == ']')
+        .split_whitespace()
+        .map(|r| r.trim_matches(|c| c == '(' || c == ')').to_string())
+        .collect()
+}
+
+/// The glyph names of the printable ASCII codes 32..126, from a face's
+/// `/Encoding`.
+fn ascii_glyph_names(path: &str, face: &str) -> Vec<String> {
+    let mut it = loaded(path, 10, 10);
+    run(
+        &mut it,
+        &format!("[ 32 1 126 {{ /{face} findfont /Encoding get exch get }} for ]"),
+    );
+    top(&it)
+        .trim_matches(|c| c == '[' || c == ']')
+        .split_whitespace()
+        .map(|n| n.trim_start_matches('/').to_string())
+        .collect()
+}
+
+/// A bitmap as psanim's pkpixel reads it: one bit mask per column, bit r
+/// for row r counted from the top, as wide as the first row.
+fn columns(rows: &[String]) -> Vec<u32> {
+    let w = rows.first().map_or(0, String::len);
+    (0..w)
+        .map(|c| {
+            rows.iter()
+                .enumerate()
+                .filter(|(_, row)| row.as_bytes().get(c) == Some(&b'#'))
+                .map(|(r, _)| 1u32 << r)
+                .sum()
+        })
+        .collect()
+}
+
+/// #1539: the sparse face is the shape a host that draws its own dots reads.
+/// Six columns a cell (five dot columns and a dark one), every row exactly
+/// five wide (pkpixel takes a glyph's width from its first row and pads to
+/// /Cell - 1), the widest letter five columns, a period of one dot.
+#[test]
+fn the_sparse_face_has_five_dot_columns_and_a_one_dot_period() {
+    let path = "lib/fonts/pinpoint.ps";
+    let mut it = loaded(path, 10, 10);
+    run(
+        &mut it,
+        &format!(
+            "/F /{SPARSE} findfont def
+             F /Cell get 6 eq F /Proportional get not and
+             F /FontName get /{SPARSE} eq and"
+        ),
+    );
+    assert_eq!(
+        top(&it),
+        "true",
+        "{SPARSE}: /Cell, /Proportional, /FontName"
+    );
+    for name in ascii_glyph_names(path, SPARSE) {
+        let rows = bitmap(path, SPARSE, &name);
+        assert!(
+            !rows.is_empty() && rows.len() <= 9,
+            "{name}: {} rows",
+            rows.len()
+        );
+        for row in &rows {
+            assert_eq!(row.len(), 5, "{name}: row {row:?} is not five wide");
+        }
+    }
+    assert_eq!(columns(&bitmap(path, SPARSE, "period")), [0, 0, 64, 0, 0]);
+    assert_eq!(columns(&bitmap(path, SPARSE, "M")).len(), 5);
+    // and Draft keeps its own (#1539 leaves it as it was)
+    assert_eq!(
+        columns(&bitmap(path, "Pinpoint-Draft", "period")),
+        [0, 0, 96, 96, 0, 0, 0]
+    );
+}
+
+/// #1539: on a 5-column grid some glyphs have few forms; no two printable
+/// ASCII glyphs of the sparse face may share one.
+#[test]
+fn the_sparse_face_draws_every_ascii_glyph_differently() {
+    let path = "lib/fonts/pinpoint.ps";
+    let mut seen = std::collections::HashMap::new();
+    for name in ascii_glyph_names(path, SPARSE) {
+        let mut rows = bitmap(path, SPARSE, &name);
+        // a trailing blank row draws nothing: compare what is drawn
+        while rows.last().is_some_and(|r| !r.contains('#')) && rows.len() > 1 {
+            rows.pop();
+        }
+        if let Some(other) = seen.insert(rows.clone(), name.clone()) {
+            panic!("{SPARSE}: {name} and {other} have the same dots {rows:?}");
+        }
+    }
+    assert_eq!(seen.len(), 95);
+}
+
+/// #1539: Phosphor's percent sign is two rings and a diagonal that touches
+/// neither (edge-connected), not a slash between two dots: three lit
+/// strokes and two enclosed holes.
+#[test]
+fn phosphors_percent_is_two_rings_and_a_separate_diagonal() {
+    let rows = bitmap("lib/fonts/phosphor.ps", "Phosphor", "percent");
+    let h = rows.len() + 2;
+    let w = rows.iter().map(String::len).max().unwrap_or(0) + 2;
+    // padded grid, true = lit
+    let lit = |r: usize, c: usize| -> bool {
+        r >= 1 && c >= 1 && rows.get(r - 1).and_then(|row| row.as_bytes().get(c - 1)) == Some(&b'#')
+    };
+    let components = |want: bool| -> Vec<Vec<(usize, usize)>> {
+        let mut seen = vec![vec![false; w]; h];
+        let mut out = Vec::new();
+        for r in 0..h {
+            for c in 0..w {
+                if seen[r][c] || lit(r, c) != want {
+                    continue;
+                }
+                let mut stack = vec![(r, c)];
+                let mut comp = Vec::new();
+                seen[r][c] = true;
+                while let Some((y, x)) = stack.pop() {
+                    comp.push((y, x));
+                    let near = [
+                        (y.wrapping_sub(1), x),
+                        (y + 1, x),
+                        (y, x.wrapping_sub(1)),
+                        (y, x + 1),
+                    ];
+                    for (ny, nx) in near {
+                        if ny < h && nx < w && !seen[ny][nx] && lit(ny, nx) == want {
+                            seen[ny][nx] = true;
+                            stack.push((ny, nx));
+                        }
+                    }
+                }
+                out.push(comp);
+            }
+        }
+        out
+    };
+    assert_eq!(
+        components(true).len(),
+        3,
+        "two rings and a diagonal, none touching: {rows:?}"
+    );
+    // the dark regions: the outside (it holds the padding corner) and the holes
+    let holes = components(false)
+        .into_iter()
+        .filter(|comp| !comp.contains(&(0, 0)))
+        .count();
+    assert_eq!(holes, 2, "each ring encloses a hole: {rows:?}");
+    // the face's cell and the dark last column stay
+    assert!(rows.iter().all(|r| r.len() == 7), "{rows:?}");
 }
