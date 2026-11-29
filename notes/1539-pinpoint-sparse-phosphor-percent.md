@@ -123,8 +123,8 @@ every row five wide, one-dot strokes and 20 dots, all in the Sparse face
 as they were). It is drawn leaning, as an italic `#`: stems on columns 2 and 4
 in rows 0-1, 1 and 3 in row 3, 0 and 2 in rows 5-6, joined by full bars on rows
 2 and 4. The upright form (stems on columns 1 and 3, bars on rows 2 and 4) is
-the one every 5x7 face has, and very likely the one psanim drew, so it was left
-alone: the file's "27 glyphs match" count in the provenance paragraph is
+the common 5x7 form and could coincide with another face's, so it was not used:
+the file's "27 glyphs match" count in the provenance paragraph is
 unchanged. A bars-on-rows-1-and-5 form was tried and read as a ladder or an
 `I`, not a `#`. At 9 to 11 pt text, and at a 13.5 pt banner of `#` letters
 (HEY), the new mark prints about 15% darker than the old one over the same
