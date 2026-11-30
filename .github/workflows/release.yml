@@ -187,7 +187,7 @@ jobs:
           toolchain: ${{ env.RELEASE_TOOLCHAIN }}
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: cargo-about,cargo-semver-checks
       # The gate, the MCP checks and the crate acceptance run in ci.yml and
