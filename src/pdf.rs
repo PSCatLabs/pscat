@@ -182,10 +182,10 @@ pub struct PdfRecorder {
     /// The text run being collected (`--pdf-text`), written before the
     /// next mark. Always `None` without text output.
     run: Option<PdfRun>,
-    /// Embedded fonts (#1193): FID and the glyphs used, document-global,
+    /// Embedded fonts (#1193): subset name and the glyphs used, document-global,
     /// numbered after the named objects. Empty without text output, so
     /// such documents keep every object number they had.
-    fonts: Vec<(i64, UsedGlyphs)>,
+    fonts: Vec<(String, UsedGlyphs)>,
     font_ids: HashMap<i64, usize>,
     /// Which fonts each finished page references.
     page_fonts: Vec<Vec<usize>>,
@@ -1137,9 +1137,14 @@ impl PdfRecorder {
     /// (#1026). `built` is the charstring the show engine made from its
     /// own outline walk when [`would_build`](Self::would_build) said one
     /// was needed; the recorder never walks an outline itself.
+    /// `font_name` is a document (Type 42) face's `/FontName`, read only
+    /// when the font joins the document (`font::pdf_face_name`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn glyph(
         &mut self,
         g: &GlyphText,
+        face: &ttf_parser::Face,
+        font_name: Option<&str>,
         built: crate::pdf_font::Built,
         rgb: (f32, f32, f32),
         comp: Composite,
@@ -1148,7 +1153,6 @@ impl PdfRecorder {
         let Some(p) = Placement::of(g) else {
             return Some(0);
         };
-        let face = crate::font::pdf_face(g.fid)?;
         let known = self.font_ids.get(&g.fid).copied();
         // A font joins the document with its first embeddable glyph, so a
         // face whose every glyph is refused writes no font objects.
@@ -1164,7 +1168,8 @@ impl PdfRecorder {
                 let cid = used.cid(g.gid, g.ch, g.advance, built)?;
                 let built = used.charstring_len(g.gid);
                 let i = self.fonts.len();
-                self.fonts.push((g.fid, used));
+                self.fonts
+                    .push((crate::font::pdf_face_name(g.fid, face, font_name), used));
                 self.font_ids.insert(g.fid, i);
                 (i, cid, built)
             }
@@ -2139,20 +2144,10 @@ Q",
             obj.write_pdf(out, &refs);
             out.end_obj()?;
         }
-        for (i, (fid, used)) in self.fonts.iter().enumerate() {
-            let face = crate::font::embed_face(*fid);
-            // `face` gives the descriptor's metrics and the name; the
-            // glyphs were built as they were shown.
+        for (i, (name, used)) in self.fonts.iter().enumerate() {
             let first = font_base + i * OBJECTS_PER_FONT;
             debug_assert_eq!(first, out.objects() + 1);
-            let objs = match crate::pdf_font::font_objects(
-                face.as_ref().map(|(f, _)| *f),
-                face.as_ref().map_or("Font", |(_, n)| n.as_str()),
-                i,
-                used,
-                first,
-                out.probe,
-            ) {
+            let objs = match crate::pdf_font::font_objects(name, i, used, first, out.probe) {
                 Ok(objs) => objs,
                 Err(e) => return out.fail(e),
             };

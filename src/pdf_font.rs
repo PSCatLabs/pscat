@@ -61,6 +61,8 @@ pub(crate) struct CidGlyph {
 /// takes CID = glyph id; another character drawn with the same glyph gets
 /// a CID from `number_of_glyphs` up.
 pub(crate) struct UsedGlyphs {
+    // Snapshot at first use: a PS restore can release the face before PDF export.
+    metrics: Option<Metrics>,
     pub(crate) cids: BTreeMap<u16, CidGlyph>,
     pairs: HashMap<(u16, char), u16>,
     /// Glyphs whose outline cannot be embedded: they stay paths.
@@ -79,6 +81,7 @@ impl UsedGlyphs {
         // A face whose glyph count cannot be read embeds nothing.
         let glyph_count = u32::from(catch(|| face.number_of_glyphs()).unwrap_or(0));
         UsedGlyphs {
+            metrics: metrics(face),
             cids: BTreeMap::new(),
             pairs: HashMap::new(),
             refused: HashSet::new(),
@@ -742,15 +745,13 @@ fn metrics(face: &Face) -> Option<Metrics> {
 
 /// The five objects of document font `font_index`, numbered from `first`.
 /// The glyphs come from `used` (their charstrings were built as they were
-/// shown); `face` only gives the descriptor's metrics (no outline), and
-/// is `None` only if the face vanished, which the registry never does.
+/// shown). The descriptor metrics were captured with the first glyph.
 ///
 /// Under `--max-memory` (`probe`, #1026) the font program, which copies
 /// every charstring twice on its way into the CFF, and the deflated
 /// streams ask the cap before they are built; a refusal is the writer's
 /// memory error.
 pub(crate) fn font_objects(
-    face: Option<&Face>,
     ps_name: &str,
     font_index: usize,
     used: &UsedGlyphs,
@@ -775,9 +776,8 @@ pub(crate) fn font_objects(
         widths(&used.cids)
     )
     .into_bytes();
-    let (bbox, ascent, descent, cap, italic, flags) = face
-        .and_then(metrics)
-        .unwrap_or(([0; 4], 0.0, 0.0, 0.0, 0.0, 4));
+    let (bbox, ascent, descent, cap, italic, flags) =
+        used.metrics.unwrap_or(([0; 4], 0.0, 0.0, 0.0, 0.0, 4));
     // `.notdef` is never shown as text (glyph 0 keeps its outline in the
     // content stream), so it is always the empty charstring. Its outline is
     // never walked while writing: a hostile face's `.notdef` can be a
@@ -941,7 +941,7 @@ mod tests {
             &used.cids[&36].charstring,
             &used.cids[&n].charstring
         ));
-        let objs = |probe| font_objects(Some(&face), "LiberationSans", 0, &used, 10, probe);
+        let objs = |probe| font_objects("LiberationSans", 0, &used, 10, probe);
         let free = objs(LimitProbe::NONE).expect("no cap");
         let roomy = objs(LimitProbe::memory_only(Some((0, usize::MAX / 2)))).expect("room");
         assert_eq!(free, roomy);
