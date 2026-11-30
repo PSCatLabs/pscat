@@ -42,7 +42,11 @@ fn parse_string_number(it: &mut Interp, obj: &Object) -> Result<Num, PsError> {
     it.charge_scan(s.len())?;
     let bytes = s.borrow_bytes();
     let text = std::str::from_utf8(&bytes).unwrap_or("");
-    match parse_number(text.trim()) {
+    let parsed = parse_number(text.trim());
+    // The pass may have passed the clock: looked at before the number is
+    // pushed, so a stop leaves the string (#1524).
+    it.look_before_publish(bytes.len() / 1024)?;
+    match parsed {
         Some(Token::Integer(i)) => Ok(Num::Int(i)),
         Some(Token::Real(r)) => Ok(Num::Real(r)),
         // Quoted up to a limit: a megabyte of text is not an error message.
@@ -110,6 +114,9 @@ fn cvn(it: &mut Interp) -> Result<(), PsError> {
     let name = crate::name::intern(&text);
     drop(text);
     drop(bytes);
+    // Interning may have passed the clock: looked at before the name is
+    // pushed, so a stop leaves the string (#1524).
+    it.look_before_publish(text_len / 1024)?;
     it.push(Object {
         value: Value::Name(name),
         executable: obj.executable,
@@ -175,6 +182,9 @@ fn cvs(it: &mut Interp) -> Result<(), PsError> {
         it.charge_copy(len)?;
     }
     let text = any.text_bytes();
+    // The copy may have passed the clock: looked at before it is written,
+    // so a stop leaves the operands (#1524).
+    it.look_before_publish(text.len() / 1024)?;
     buf.write_at(0, &text)?;
     it.push(Object::lit(Value::String(buf.interval(0, text.len())?)));
     Ok(())

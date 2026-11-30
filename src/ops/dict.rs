@@ -233,7 +233,37 @@ fn bind(it: &mut Interp) -> Result<(), PsError> {
             // writable as it was: only the nested procedures `bind`
             // walks into are made read-only (#1189).
             if !obj.is_readonly() || obj.packed {
-                bind_proc(it, body, 0, &mut BindWalk::default())?;
+                // Under limits, `bind` walks the procedure (looking names up,
+                // charged as it goes) without changing it, collecting what it
+                // would change; then asks the limits for the journal's
+                // copies; then makes the changes, which is quick and is not
+                // stopped. A limit stops it before it has changed anything,
+                // never with the procedure half bound (#1524), as gs's `bind`
+                // is never stopped half way.
+                if it.limits_set() {
+                    let mut plan = BindWalk {
+                        plan: Some(Vec::new()),
+                        ..BindWalk::default()
+                    };
+                    bind_proc(it, body, 0, &mut plan)?;
+                    it.check_alloc(
+                        plan.journal_slots
+                            .saturating_mul(std::mem::size_of::<Object>()),
+                    )?;
+                    it.poll_limits((plan.journal_slots / 64) as u64)?;
+                    for (array, i, edit) in plan.plan.unwrap_or_default() {
+                        it.journal_array(&array);
+                        if let Some(mut el) = array.get(i) {
+                            match edit {
+                                Some(resolved) => el = resolved,
+                                None => el.readonly = true,
+                            }
+                            array.put(i, el)?;
+                        }
+                    }
+                } else {
+                    bind_proc(it, body, 0, &mut BindWalk::default())?;
+                }
             }
             it.push(obj);
             Ok(())
@@ -265,6 +295,14 @@ struct BindWalk {
     /// Work (elements, and dictionaries searched for names) since the last
     /// look at the limits.
     walked: usize,
+    /// A planning walk (under limits): nothing is journalled or changed;
+    /// each change is listed instead, as (procedure view, index in it, the
+    /// operator a name resolves to, or `None` to make a nested procedure's
+    /// slot read-only).
+    plan: Option<Vec<(PsArray, usize, Option<Object>)>>,
+    /// The journal slots the changes will copy (each backing store once).
+    journal_slots: usize,
+    journalled: std::collections::HashSet<usize>,
 }
 
 /// Replace executable names that currently resolve to operators with the
@@ -292,7 +330,22 @@ fn bind_proc(
     }
     // bind mutates VM contents like any put — journaled so restore
     // un-binds, matching Adobe's VM semantics.
-    it.journal_array(body);
+    if walk.plan.is_some() {
+        // The list may take an entry per element, in a vector that holds its
+        // old buffer and its new one while it grows: asked of the memory cap
+        // before the walk adds to it (#1524).
+        it.check_alloc(
+            body.len()
+                .saturating_mul(3 * std::mem::size_of::<(PsArray, usize, Option<Object>)>()),
+        )?;
+        if walk.journalled.insert(body.identity().0) {
+            walk.journal_slots = walk
+                .journal_slots
+                .saturating_add(it.array_snapshot_slots(body));
+        }
+    } else {
+        it.journal_array(body);
+    }
     let mut nested: Vec<PsArray> = Vec::new();
     // Distinct views can still overlap (every suffix of one array), and each
     // name is looked up through the whole dictionary stack, so the walk is
@@ -308,12 +361,36 @@ fn bind_proc(
     // borrowed — the self-referential case.
     body.for_each_mut(|el| {
         let here = (storage, slot);
+        let index = slot - first;
         slot += 1;
         if stopped.is_some() {
             return;
         }
         walk.walked += 1;
         match (&el.value, el.executable) {
+            // The planning walk: what the binding walk below does, listed.
+            // A slot it would make read-only is left writable, so a second
+            // visit enters it as the binding walk's `restricted` lets it.
+            (Value::Name(n), true) if walk.plan.is_some() => {
+                walk.walked += lookup;
+                if let Some(resolved) = it.load_id(n.id())
+                    && resolved.executable
+                    && matches!(resolved.value, Value::Operator(_))
+                    && let Some(plan) = walk.plan.as_mut()
+                {
+                    plan.push((body.clone(), index, Some(resolved)));
+                }
+            }
+            (Value::Array(inner), true) if walk.plan.is_some() => {
+                if !el.readonly || el.packed {
+                    nested.push(inner.clone());
+                    if !el.readonly
+                        && let Some(plan) = walk.plan.as_mut()
+                    {
+                        plan.push((body.clone(), index, None));
+                    }
+                }
+            }
             (Value::Name(n), true) => {
                 walk.walked += lookup;
                 // By interned id, as name execution looks it up: through

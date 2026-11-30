@@ -1935,6 +1935,41 @@ impl Interp {
         self.poll_limits((bytes / 1024) as u64)
     }
 
+    /// A copy of `slots` array elements or dictionary entries is about to be
+    /// made (`copy`, `putinterval`, #1524): the memory cap is asked for the
+    /// copy first, then it counts as work, a step per 64 slots as the
+    /// `UserObjects` copies are (`ops/level2.rs`). Free under 64 slots, so an
+    /// ordinary copy reads no clock.
+    pub(crate) fn charge_slots(&mut self, slots: usize) -> Result<(), PsError> {
+        if slots < 64 {
+            return Ok(());
+        }
+        self.check_alloc(slots.saturating_mul(std::mem::size_of::<Object>()))?;
+        self.poll_limits((slots / 64) as u64)
+    }
+
+    /// [`charge_slots`](Self::charge_slots) for a copy of `slots` elements
+    /// written into `dst`, with the journal's copy of `dst`'s whole backing
+    /// store that the first write inside a `save` makes (however short the
+    /// view): both asked of the memory cap and counted, before either is made
+    /// (#1524, as `ops::control::preflight_write` does for `execstack`).
+    pub(crate) fn charge_slots_into(&mut self, dst: &PsArray, slots: usize) -> Result<(), PsError> {
+        let journal = self.array_snapshot_slots(dst);
+        self.charge_slots(slots.saturating_add(journal))
+    }
+
+    /// The look an operator takes after it made a large result and before
+    /// it publishes it (pushes it, or writes it into an operand), #1524. The
+    /// clock or the heap can pass a limit while the result is made, after
+    /// the operator's last look; refused here, the operand ledger still puts
+    /// the operands back and nothing was changed. Free under 1024 items.
+    pub(crate) fn look_before_publish(&mut self, items: usize) -> Result<(), PsError> {
+        if items < 1024 {
+            return Ok(());
+        }
+        self.poll_limits(0)
+    }
+
     /// Refuse an allocation of `bytes` that would pass the memory cap,
     /// before making it. For the operators that can ask for megabytes in
     /// one step (`array`, `string`); everything else is caught by the

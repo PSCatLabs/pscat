@@ -89,6 +89,9 @@ fn search(it: &mut Interp) -> Result<(), PsError> {
     // Borrowed, not copied: the two may be views of one string, which two
     // shared borrows allow. Both end before the result views are made.
     let found = find_bytes(&s.borrow_bytes(), &seek.borrow_bytes());
+    // The scan may have passed the clock: looked at before the results are
+    // pushed, so a stop leaves the operands (#1524).
+    it.look_before_publish(s.len().saturating_add(seek.len()) / 1024)?;
     match found {
         Some(i) => {
             let n = seek.len();
@@ -115,6 +118,7 @@ fn anchorsearch(it: &mut Interp) -> Result<(), PsError> {
     let n = seek.len();
     it.charge_scan(n.min(s.len()))?;
     let matches = n <= s.len() && s.borrow_bytes()[..n] == *seek.borrow_bytes();
+    it.look_before_publish(n.min(s.len()) / 1024)?;
     if matches {
         it.push(view_of(&s_obj, s.interval(n, s.len() - n)?));
         it.push(view_of(&s_obj, s.interval(0, n)?));
@@ -151,7 +155,11 @@ fn token(it: &mut Interp) -> Result<(), PsError> {
     // each token (it may be 16 MiB): asked of the memory cap first and counted
     // as work, a step per KiB (#1499).
     it.charge_copy(s.len())?;
-    match it.scan_token_from(s.to_vec())? {
+    let scanned = it.scan_token_from(s.to_vec())?;
+    // The scan may have passed the clock: looked at before the results are
+    // pushed, so a stop leaves the string (#1524).
+    it.look_before_publish(s.len() / 1024)?;
+    match scanned {
         Some((obj, consumed)) => {
             let consumed = consumed.min(s.len());
             it.push(view_of(&src, s.interval(consumed, s.len() - consumed)?));
@@ -343,14 +351,18 @@ fn putinterval(it: &mut Interp) -> Result<(), PsError> {
     match (&dst.value, &src.value) {
         (Value::Array(d), Value::Array(s)) => {
             dst.check_writable()?;
-            it.journal_array(d);
-            it.forget_positions(d);
+            if off > d.len() || s.len() > d.len() - off {
+                return Err(PsError::Rangecheck);
+            }
+            // The copy is work, and inside a `save` so is the journal's copy
+            // of the destination: both charged before any of it (#1524).
+            it.charge_slots_into(d, s.len())?;
             // Snapshot first so overlapping views over the same storage
             // copy correctly.
             let items = s.snapshot();
-            if off > d.len() || items.len() > d.len() - off {
-                return Err(PsError::Rangecheck);
-            }
+            it.look_before_publish(items.len())?;
+            it.journal_array(d);
+            it.forget_positions(d);
             for (i, el) in items.into_iter().enumerate() {
                 d.put(off + i, el)?;
             }
@@ -362,10 +374,29 @@ fn putinterval(it: &mut Interp) -> Result<(), PsError> {
             }
             it.charge_copy(s.len())?;
             let bytes = s.to_vec();
+            // The copy may have passed the clock: looked at before it is
+            // written, so a stop leaves the operands (#1524).
+            it.look_before_publish(bytes.len() / 1024)?;
             d.write_at(off, &bytes)
         }
         _ => Err(PsError::Typecheck),
     }
+}
+
+/// The heap a dictionary `copy` of `entries` entries takes at its peak, for
+/// the memory cap (#1524): the `(key, value)` list `pairs` makes (with the
+/// sort scratch for exotic keys), the destination's table holding `after`
+/// entries (twice, as a hash table that grows holds its old table and its new
+/// one at once, at up to half full), and `journal` slots of the destination's
+/// journal copy. An over-estimate, as `ops::level2`'s `DICT_SLOT_BYTES` is.
+fn dict_copy_peak(entries: usize, after: usize, journal: usize) -> usize {
+    let obj = std::mem::size_of::<Object>();
+    let pair = 2 * obj + std::mem::size_of::<usize>();
+    let slot = 2 * (2 * obj + 16 + 1);
+    entries
+        .saturating_mul(pair)
+        .saturating_add(after.saturating_mul(2 * slot))
+        .saturating_add(journal.saturating_mul(slot))
 }
 
 /// `copy` is polymorphic: `n copy` duplicates the top n stack entries;
@@ -381,12 +412,16 @@ pub(crate) fn copy(it: &mut Interp) -> Result<(), PsError> {
                 return Err(PsError::Typecheck);
             };
             top.check_writable()?;
-            it.journal_array(dst);
-            it.forget_positions(dst);
-            let items = src.snapshot();
-            if items.len() > dst.len() {
+            if src.len() > dst.len() {
                 return Err(PsError::Rangecheck);
             }
+            // The copy is work, and inside a `save` so is the journal's copy
+            // of the destination: both charged before any of it (#1524).
+            it.charge_slots_into(dst, src.len())?;
+            let items = src.snapshot();
+            it.look_before_publish(items.len())?;
+            it.journal_array(dst);
+            it.forget_positions(dst);
             for (i, el) in items.iter().enumerate() {
                 dst.put(i, el.clone())?;
             }
@@ -414,6 +449,9 @@ pub(crate) fn copy(it: &mut Interp) -> Result<(), PsError> {
             }
             it.charge_copy(src.len())?;
             let bytes = src.to_vec();
+            // The copy may have passed the clock: looked at before it is
+            // written, so a stop leaves the operands (#1524).
+            it.look_before_publish(bytes.len() / 1024)?;
             dst.write_at(0, &bytes)?;
             it.push(Object {
                 value: Value::String(dst.interval(0, bytes.len())?),
@@ -432,8 +470,19 @@ pub(crate) fn copy(it: &mut Interp) -> Result<(), PsError> {
             if it.is_systemdict(dst) {
                 return Err(it.refuse_system_write(None));
             }
-            it.journal_dict(dst);
+            // Every entry is copied: work, charged before any of it, with
+            // the heap the copy takes at its peak asked of the memory cap
+            // first (#1524): the list of pairs, the destination's table
+            // grown to hold them, and inside a `save` the journal's copy of
+            // the destination.
+            let entries = src.borrow().len();
+            let journal = it.dict_snapshot_slots(dst);
+            let after = dst.borrow().len().saturating_add(entries);
+            it.check_alloc(dict_copy_peak(entries, after, journal))?;
+            it.charge_slots(entries.saturating_add(journal))?;
             let pairs = src.borrow().pairs();
+            it.look_before_publish(entries)?;
+            it.journal_dict(dst);
             {
                 let mut d = dst.borrow_mut();
                 for (k, v) in pairs {
@@ -479,8 +528,12 @@ fn array(it: &mut Interp) -> Result<(), PsError> {
     if n > ALLOC_LIMIT {
         return Err(PsError::Limitcheck);
     }
+    // Asked of the memory cap, and every slot it fills is work (#1524).
+    it.charge_slots(n as usize)?;
     it.check_alloc(n as usize * std::mem::size_of::<Object>())?;
-    it.push(Object::array(vec![Object::lit(Value::Null); n as usize]));
+    let items = vec![Object::lit(Value::Null); n as usize];
+    it.look_before_publish(items.len())?;
+    it.push(Object::array(items));
     Ok(())
 }
 
@@ -493,8 +546,29 @@ fn string(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Limitcheck);
     }
     it.check_alloc(n as usize)?;
-    it.push(Object::string(vec![0u8; n as usize]));
+    let bytes = vec![0u8; n as usize];
+    it.look_before_publish(bytes.len() / 1024)?;
+    it.push(Object::string(bytes));
     Ok(())
+}
+
+/// The heap `aload` of `n` elements takes at its peak onto an operand stack
+/// of `len` objects in a buffer of `cap`: the snapshot, and the stack's new
+/// buffer if `n + 1` more do not fit (Codex round 2 on PR #1535: a stack just
+/// under a doubling doubled past the estimate).
+fn aload_peak(len: usize, cap: usize, n: usize) -> usize {
+    let obj = std::mem::size_of::<Object>();
+    let need = len.saturating_add(n).saturating_add(1);
+    let grown = if need > cap {
+        need.max(cap.saturating_mul(2))
+    } else {
+        0
+    };
+    // Twice the array besides: the snapshot, and the copy the measured peak
+    // shows on top of it (78 MiB for 1M elements with no growth to make).
+    n.saturating_mul(2)
+        .saturating_add(grown)
+        .saturating_mul(obj)
 }
 
 fn aload(it: &mut Interp) -> Result<(), PsError> {
@@ -504,8 +578,15 @@ fn aload(it: &mut Interp) -> Result<(), PsError> {
     };
     // `aload` multiplies memory in one step (a 16M-element array pushes 16M
     // operands), so it is checked against a memory limit like `array` is.
-    it.check_alloc(a.len() * std::mem::size_of::<Object>())?;
-    for el in a.snapshot() {
+    // So is pushing them: work, a step per 64 (#1524). The heap it takes at
+    // its peak is the snapshot and, when the operand stack must grow to hold
+    // them (and the array itself), its new buffer: at least twice its old
+    // capacity, as a `Vec` grows, allocated while the old one is still held.
+    it.check_alloc(aload_peak(it.ostack.len(), it.ostack.capacity(), a.len()))?;
+    it.charge_slots(a.len())?;
+    let items = a.snapshot();
+    it.look_before_publish(items.len())?;
+    for el in items {
         it.push(el);
     }
     it.push(obj.clone());

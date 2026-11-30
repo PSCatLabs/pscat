@@ -555,8 +555,11 @@ fn the_journal_copy_is_refused_before_the_write() {
         let out = Command::new(env!("CARGO_BIN_EXE_pscat"))
             .args([
                 "--headless",
+                // `1000000 array` itself costs 15625 steps (a step per 64
+                // slots, #1524); the journal's copy of the million slots
+                // costs as much again, past the cap.
                 "--max-steps",
-                "100",
+                "20000",
                 "-e",
                 &format!("/A 1000000 array def save A 0 10 getinterval {op} length = quit"),
             ])
