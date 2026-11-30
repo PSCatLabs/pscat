@@ -111,3 +111,27 @@ strokes enclosing two holes.
 The specimen (`examples/retro_fonts.ps`, `docs/dev/design/retro_fonts/specimen.png`)
 gained the Sparse rows; the page grew from 1400 to 1540 points tall to fit
 them.
+
+### Follow-up: a full-height `#` (2026-11-29)
+
+psanim's blind review of the finished film found Sparse lighter than its own
+banner font where the Banner film builds its big letters from `#` (4388 dark
+pixels against 5220 on one page): Sparse's `#` was 6 rows with a blank row 0
+(five dots high) and 16 dots, psanim's is 7 rows and 20. `#` is now seven rows,
+every row five wide, one-dot strokes and 20 dots, all in the Sparse face
+(`/numbersign` in `lib/fonts/pinpoint.ps`; the cell and every other glyph are
+as they were). It is drawn leaning, as an italic `#`: stems on columns 2 and 4
+in rows 0-1, 1 and 3 in row 3, 0 and 2 in rows 5-6, joined by full bars on rows
+2 and 4. The upright form (stems on columns 1 and 3, bars on rows 2 and 4) is
+the common 5x7 form and could coincide with another face's, so it was not used:
+the file's "27 glyphs match" count in the provenance paragraph is
+unchanged. A bars-on-rows-1-and-5 form was tried and read as a ladder or an
+`I`, not a `#`. On one review page (a 64 pt zoom, 9 to 11 pt text and a 13.5 pt banner of
+`#` letters spelling HEY) the whole page has about 15% more dark pixels
+(17361 against 15156 at 144 dpi; a page-level figure, not per region).
+Test: `the_sparse_hash_is_a_full_height_seven_row_mark_of_one_dot_strokes`
+(7 rows, 5 wide, dots on rows 0 and 6, at least 20 dots, no 2x2 block; the
+distinct-from-the-other-94 check was already
+`the_sparse_face_draws_every_ascii_glyph_differently`). The specimen
+(`docs/dev/design/retro_fonts/specimen.png`) shows the new `#`; the only pixels
+that changed are the Sparse row's `#`.
