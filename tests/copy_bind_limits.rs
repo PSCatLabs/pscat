@@ -111,3 +111,25 @@ fn a_stopped_bind_leaves_the_procedure_unbound() {
         String::from_utf8_lossy(it.captured_stdout())
     );
 }
+
+#[test]
+fn aload_counts_the_operand_stack_growing() {
+    // 131070 operands sit just under a doubling of the stack's buffer, so
+    // pushing 100 more doubles it (Codex round 2 on PR #1535): asked of the
+    // memory cap first, so the refusal leaves every operand and the array.
+    let out = pscat(&[
+        "--headless",
+        "--max-memory",
+        "6",
+        "--pstack-on-error",
+        "-e",
+        "/A 100 array def 131070 {0} repeat A aload",
+    ]);
+    assert!(out.contains("limitexceeded (memory)"), "{out}");
+    assert!(out.contains("OffendingCommand: aload;"), "{out}");
+    assert!(
+        out.contains("Operand stack (131071):"),
+        "{}",
+        &out[..out.len().min(300)]
+    );
+}

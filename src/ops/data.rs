@@ -552,6 +552,25 @@ fn string(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
+/// The heap `aload` of `n` elements takes at its peak onto an operand stack
+/// of `len` objects in a buffer of `cap`: the snapshot, and the stack's new
+/// buffer if `n + 1` more do not fit (Codex round 2 on PR #1535: a stack just
+/// under a doubling doubled past the estimate).
+fn aload_peak(len: usize, cap: usize, n: usize) -> usize {
+    let obj = std::mem::size_of::<Object>();
+    let need = len.saturating_add(n).saturating_add(1);
+    let grown = if need > cap {
+        need.max(cap.saturating_mul(2))
+    } else {
+        0
+    };
+    // Twice the array besides: the snapshot, and the copy the measured peak
+    // shows on top of it (78 MiB for 1M elements with no growth to make).
+    n.saturating_mul(2)
+        .saturating_add(grown)
+        .saturating_mul(obj)
+}
+
 fn aload(it: &mut Interp) -> Result<(), PsError> {
     let obj = it.pop()?;
     let Value::Array(a) = &obj.value else {
@@ -560,11 +579,10 @@ fn aload(it: &mut Interp) -> Result<(), PsError> {
     // `aload` multiplies memory in one step (a 16M-element array pushes 16M
     // operands), so it is checked against a memory limit like `array` is.
     // So is pushing them: work, a step per 64 (#1524). The heap it takes at
-    // its peak is the snapshot and the operand stack grown to hold them,
-    // which while it moves holds its old buffer and its new one at once: up
-    // to three times the array (the memory check of #1524 measured 78 MiB
-    // for 1M elements).
-    it.check_alloc(a.len().saturating_mul(3 * std::mem::size_of::<Object>()))?;
+    // its peak is the snapshot and, when the operand stack must grow to hold
+    // them (and the array itself), its new buffer: at least twice its old
+    // capacity, as a `Vec` grows, allocated while the old one is still held.
+    it.check_alloc(aload_peak(it.ostack.len(), it.ostack.capacity(), a.len()))?;
     it.charge_slots(a.len())?;
     let items = a.snapshot();
     it.look_before_publish(items.len())?;

@@ -82,3 +82,15 @@ the sweep beyond the one known program.
   for those that publish anyway: `rectstroke`), and
   `tests/operator_cost_memory.rs` checks the memory cap (`memory (known gap)`
   rows: `kernelcompile`, `writereals`). At most three shards run at once.
+
+### Codex round 2 (confirmation)
+
+- `aload` asks the memory cap for the operand stack's actual growth (its
+  length and capacity decide whether pushing doubles its buffer), not a
+  fixed multiple: a stack just under a doubling had passed the estimate.
+- Left as `late (known gap)` rows: array `copy`, `aload` and array
+  `putinterval` look at the clock before they copy the elements, so a time
+  stop that lands during the copy can find the operands taken. The effect is
+  bounded by one copy of the operand, and how often it happens depends on
+  the machine's load.
+
