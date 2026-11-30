@@ -609,6 +609,57 @@ mod embedded_tests {
         assert_eq!(it.gfx.document_fonts.len(), 0);
     }
 
+    /// The budget looks `DocumentFonts::define` makes on a dict whose
+    /// `sfnts` is `parts` (no `CharStrings` when `charstrings` is false),
+    /// and whether it parsed.
+    fn looks(parts: Vec<Vec<u8>>, charstrings: bool) -> (bool, u64) {
+        let mut it = Interp::with_page(10, 10).unwrap();
+        it.push(Object::array(
+            parts.into_iter().map(Object::string).collect(),
+        ));
+        it.run_str(if charstrings {
+            "/parts exch def << /sfnts parts /CharStrings << /.notdef 0 >> >>"
+        } else {
+            "/parts exch def << /sfnts parts >>"
+        })
+        .unwrap();
+        let Value::Dict(d) = it.pop().unwrap().value else {
+            panic!("expected a dict");
+        };
+        let before = crate::limits::CHECKS.with(std::cell::Cell::get);
+        let parsed =
+            it.gfx
+                .document_fonts
+                .define(&d.borrow(), &crate::limits::LimitProbe::NONE, &mut 0);
+        let looks = crate::limits::CHECKS.with(std::cell::Cell::get) - before;
+        (parsed.is_ok(), looks)
+    }
+
+    /// Every return of `define` ends with a budget look, the error returns
+    /// after the sfnts copy included: one there that ran out the clock is
+    /// `limitexceeded`, not `invalidfont` (checklist item 4). A wall-clock
+    /// test of it would race the copy, so this counts the looks.
+    #[test]
+    fn every_return_of_define_ends_with_a_budget_look() {
+        let face = include_bytes!("../../fonts/LiberationSans-Regular.ttf")
+            .chunks(8192)
+            .map(<[u8]>::to_vec)
+            .collect();
+        let (ok, on_success) = looks(face, true);
+        assert!(ok);
+        // A collection, and bytes that are no face: both fail after the copy.
+        let (ok, on_collection) = looks(vec![b"ttcf\0\x01\0\0".to_vec()], true);
+        assert!(!ok);
+        assert_eq!(on_collection, on_success);
+        let (ok, on_garbage) = looks(vec![vec![0; 64]], true);
+        assert!(!ok);
+        assert_eq!(on_garbage, on_success);
+        // An early return, before the walk of sfnts, still looks once.
+        let (ok, early) = looks(vec![vec![0; 64]], false);
+        assert!(!ok);
+        assert_eq!(early, 1);
+    }
+
     #[test]
     fn dropping_a_failed_interpreter_releases_its_selected_face() {
         let mut it = Interp::with_page(80, 60).unwrap();

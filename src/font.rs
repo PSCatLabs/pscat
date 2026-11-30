@@ -846,7 +846,22 @@ impl DocumentFonts {
     /// it: `definefont` registers it with [`Self::commit`] only once every
     /// other fallible step has succeeded, so a refused call leaves no face
     /// behind.
+    ///
+    /// The final cumulative budget look comes after every return of the
+    /// parse, successful or not: a copy that ran out the clock reports
+    /// `limitexceeded`, not the `invalidfont` its bytes would earn.
     pub(crate) fn define(
+        &self,
+        d: &Dict,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<PendingFace, PsError> {
+        let parsed = self.parse(d, probe, work);
+        probe.check(*work)?;
+        parsed
+    }
+
+    fn parse(
         &self,
         d: &Dict,
         probe: &crate::limits::LimitProbe,
@@ -901,7 +916,6 @@ impl DocumentFonts {
             .max(1)
             .checked_add(1)
             .ok_or(PsError::Limitcheck)?;
-        probe.check(*work)?;
         Ok(PendingFace { serial, face })
     }
 
