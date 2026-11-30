@@ -87,18 +87,18 @@ const CASES: &[(&str, &str, &str)] = &[
     ("7 2 div", "0 3.5 false", "0 3.5 false"),
     (
         "9223372036854775807 1 add",
-        "0 9.223372036854776e18 false",
-        "0 9.223372036854776e18 false",
+        "0 9.223372036854776e+18 false",
+        "0 9.223372036854776e+18 false",
     ),
     (
         "-9223372036854775808 1 sub",
-        "0 -9.223372036854776e18 false",
-        "0 -9.223372036854776e18 false",
+        "0 -9.223372036854776e+18 false",
+        "0 -9.223372036854776e+18 false",
     ),
     (
         "-9223372036854775808 -1 mul",
-        "0 9.223372036854776e18 false",
-        "0 9.223372036854776e18 false",
+        "0 9.223372036854776e+18 false",
+        "0 9.223372036854776e+18 false",
     ),
     ("3 4 mul 2.5 add 1 sub", "0 13.5 false", "0 13.5 false"),
     ("1 2 add 3 mul", "0 9 false", "0 9 false"),
@@ -1149,7 +1149,8 @@ fn the_step_cap_counts_loops_as_before() {
         ("0 1 1 3000 { add } for pop", 6007),
         ("0 1 1 3000 { add } bind for pop", 6008),
         ("0 { 1 add dup 2500 eq { exit } if } bind loop pop", 20006),
-        ("2000 array { pop } forall", 4004),
+        // `array` charges a step per 64 slots it fills (#1524): 31 more.
+        ("2000 array { pop } forall", 4035),
         ("1500 string { pop } bind forall", 3005),
         ("50 { 50 { 1 pop } repeat } repeat", 7703),
         (

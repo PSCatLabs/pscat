@@ -57,7 +57,9 @@ fn stdout_is_closed() -> bool {
 
 /// Flush stdout, noting a reader that has gone like [`stdout_text`].
 fn flush_stdout() {
-    if let Err(e) = io::stdout().flush()
+    // A timed run's held-back stdout first (#1457); its failure is this
+    // flush's, as it would be from std's buffer.
+    if let Err(e) = pscat::hand_over_stdout().and_then(|()| io::stdout().flush())
         && e.kind() == io::ErrorKind::BrokenPipe
     {
         note_stdout_closed();
@@ -88,7 +90,10 @@ fn stdout_text(args: std::fmt::Arguments<'_>) {
     if STDOUT_CLOSED.load(Relaxed) {
         return;
     }
-    if let Err(e) = io::stdout().lock().write_fmt(args) {
+    // Program stdout a timed run held back comes before the CLI's own
+    // (#1457), as it does without a limit, and a failure to send it fails
+    // this write, as std's buffered bytes would.
+    if let Err(e) = pscat::hand_over_stdout().and_then(|()| io::stdout().lock().write_fmt(args)) {
         if e.kind() != io::ErrorKind::BrokenPipe {
             panic!("failed printing to stdout: {e}");
         }
@@ -332,6 +337,10 @@ impl Options {
         self.check_pixel_cap()?;
         let mut interp = Interp::with_page_scaled(w, h, scale)
             .ok_or_else(|| format!("unusable page size {w}x{h}"))?;
+        // A timed run's buffered stdout leaves at this binary's own flushes
+        // (`stdout_text`, `flush_stdout`), as std's buffer does, not when a
+        // sweep frame's or band worker's interpreter is dropped (#1457).
+        interp.leave_stdout_to_process();
         let gfx = interp.gfx_mut();
         gfx.set_page_origin(self.page_origin.0, self.page_origin.1);
         gfx.set_page_size_source(self.page_source);
@@ -339,6 +348,7 @@ impl Options {
         if self.lint {
             interp.trace_operator_shadows();
             interp.trace_stack_leaks();
+            interp.trace_utf8_text();
         }
         // `currentfilename` (#1056) answers with the file as given; `-e`
         // wins over a file argument, `-` is stdin, which has no name, and an
@@ -458,6 +468,17 @@ fn main() -> ExitCode {
     flush_stdout();
     if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
         return ExitCode::from(EXIT_STDOUT_CLOSED);
+    }
+    // A run that finished under `--max-time` with a partial line its stdout
+    // did not take within the limit: the line was dropped where it would
+    // have been flushed, after everything else, so the limit is reported
+    // here (#1457).
+    if pscat::stdout_dropped_at_limit() {
+        eprintln!(
+            "pscat: limitexceeded (time): the program's last stdout bytes were not taken \
+             within --max-time and were dropped"
+        );
+        return ExitCode::FAILURE;
     }
     code
 }
@@ -962,6 +983,9 @@ fn exit_with_parent(parent: u32) {
                     // that just died, and a failed write would panic this
                     // thread instead of ending the process.
                     let _ = writeln!(io::stderr(), "pscat: the parent process is gone; stopping");
+                    // What a timed run held back of stdout: as much as goes
+                    // out at once (std's exit flush does its own buffer).
+                    pscat::drain_stdout_now();
                     std::process::exit(1);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(500));
@@ -1113,7 +1137,7 @@ fn run_headless(interp: &mut Interp, source: &[u8], options: &Options) -> bool {
             false
         }
         Err(e) => {
-            eprintln!("{}", interp.error_report(&e));
+            print_error(interp, &e);
             if options.pstack_on_error {
                 print_pstack(interp);
             }
@@ -1126,6 +1150,39 @@ fn run_headless(interp: &mut Interp, source: &[u8], options: &Options) -> bool {
     // A failed run flushes too: what it wrote before it died is on disk.
     let flushed = flush_outputs_or_report(interp);
     ok && flushed && profiled
+}
+
+/// Frames of a backtrace `print_error` shows.
+const BACKTRACE_SHOWN: usize = 8;
+
+/// The error report, then, for an error inside procedures, one line for each
+/// that was running, innermost first, with where it is written (#1405):
+///
+/// ```text
+/// %%[ Error: typecheck; OffendingCommand: add; Line: 15 ]%%
+///   in inner, line 3 (art.ps): ... 2 add pop (x) 3 >>> add <<< pop
+/// ```
+///
+/// The first line is the report alone, as every tool that reads it expects
+/// (`Line:` is where execution was, the line that called the procedure); the
+/// rest is for a person or an agent who wants to jump to the procedure.
+fn print_error(interp: &Interp, e: &PsError) {
+    eprintln!("{}", interp.error_report(e));
+    let trace = interp.error_details(e).backtrace;
+    // A name a program made can hold a line break: one frame stays one line.
+    let one_line = |s: &str| s.replace('\n', "%0A").replace('\r', "%0D");
+    for frame in trace.iter().take(BACKTRACE_SHOWN) {
+        let name = one_line(frame.procedure.as_deref().unwrap_or("a procedure"));
+        let at = match (frame.line, frame.file.as_deref()) {
+            (Some(line), Some(file)) => format!(", line {line} ({file})"),
+            (Some(line), None) => format!(", line {line}"),
+            (None, _) => String::new(),
+        };
+        eprintln!("  in {name}{at}: {}", one_line(&frame.excerpt));
+    }
+    if trace.len() > BACKTRACE_SHOWN {
+        eprintln!("  ... and {} more", trace.len() - BACKTRACE_SHOWN);
+    }
 }
 
 /// gs-style post-mortem: the operand stack, bottom to top, in `==`
@@ -1700,7 +1757,7 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
                 }
                 Err(e) => {
                     eprintln!("pscat: sweep: frame {}/{n} ({label}) failed:", i + 1);
-                    eprintln!("{}", interp.error_report(&e));
+                    print_error(&interp, &e);
                     if options.pstack_on_error {
                         print_pstack(&interp);
                     }
@@ -2702,7 +2759,7 @@ fn repl(interp: &mut Interp, options: &Options) -> ExitCode {
                         note_stdout_closed();
                         return repl_exit(interp);
                     }
-                    eprintln!("{}", interp.error_report(&e));
+                    print_error(interp, &e);
                     if options.pstack_on_error {
                         print_pstack(interp);
                     }
