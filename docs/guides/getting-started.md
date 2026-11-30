@@ -47,7 +47,10 @@ cargo run -- --lint --png out.png file.ps # self-check: blank page? unbalanced
                                           # an operator name (/sub) redefined
                                           # as a plain value? (silence it with
                                           # a %lint: allow shadowed-operator
-                                          # comment line)
+                                          # comment line) UTF-8 text (π, ≠)
+                                          # shown in a font that reads bytes?
+                                          # (the fix is /PSCatUnicode true;
+                                          # %lint: allow utf8-in-byte-font)
 cargo run -- --lint-strict file.ps        # ...and exit non-zero on any finding
                                           # (a run that errored is never "clean":
                                           # lint prints [run-error] and exits 1)
@@ -283,7 +286,15 @@ More on the less obvious ones:
   `--bands` band, for steps and time; memory is shared by the bands);
   `handwrite`, `typewrite` and `photo-etch` run a measuring pass and then the
   render and give each the full limits. Reading a whole file (`file`, `run`)
-  charges one step per KiB.
+  charges one step per KiB. On Linux and macOS a program's write to stdout or
+  `%stderr` that waits on a pipe or stream socket nobody reads stops at
+  `--max-time` too (what was written stays written), and with the limit not
+  reached the output and its order against stderr are what they are without
+  one. The guarantee is for pscat as the pipe's one writer: another process
+  writing into the same pipe can still leave a write waiting. To a terminal,
+  a file, a datagram socket or (macOS) a named FIFO, on Windows, and for
+  pscat's own messages after the run, a write still waits for as long as it
+  takes.
 - **Parallel bands.** `--bands N` (1 to 64) renders a PNG on N threads and
   stitches it into one page; the PNG is byte for byte the plain `--png`
   render. The page is cut into more horizontal bands than threads (by
@@ -566,7 +577,7 @@ places. NAME defaults to DIR's own name and is letters, digits, `-` and `_`.
 Running `install` again replaces the package: the new copy is built beside
 the old one and swapped in, so a file that DIR no longer has is removed
 (the command says which), never merged. It refuses a directory it did not
-create. It also refuses any NAME that matches a library built into pscat
+create (same test as `remove`), and a refused install changes nothing. It also refuses any NAME that matches a library built into pscat
 (`artkit`, `qr`, `fonts`, ...; case does not matter), because a file in the
 per-user `lib/` ranks before the built-in copy and would replace it for
 every program and for the MCP server; no file of a package may land on a
@@ -574,10 +585,12 @@ built-in name either. Nothing about the search order or the read roots
 changes.
 
 `pscat lib remove NAME` deletes `lib/NAME/` again and prints how many files
-went and from where. It removes only a directory `install` made (one holding
-the `.pscat-lib` marker); a directory you made by hand under `lib/` is refused,
-and `--force` deletes it anyway (`pscat lib list` marks those "not made by pscat
-lib install"). A file or a symbolic link named NAME is never removed. If it is
+went and from where. It removes only a directory `install` made (one whose
+`.pscat-lib` marker is a plain file, not a link, holding the line `install`
+writes); `install`, `list` and `remove` all use that one test. A directory you
+made by hand under `lib/`, or one whose marker is a link or any other text, is
+refused, and `--force` deletes it anyway (`pscat lib list` marks those "not made
+by pscat lib install"). A file or a symbolic link named NAME is never removed. If it is
 interrupted and leaves part of a directory, `pscat lib remove NAME --force`
 finishes the job.
 
@@ -626,9 +639,24 @@ name as the program gave it, and the chain of open `run` frames, innermost first
 %%[ Error: undefinedresult; OffendingCommand: div; Line: 5 (inner3.ps); Run chain: inner3.ps:5 <- lib/util.ps:12 <- line 2 ]%%
 ```
 
-A procedure keeps no record of where it was written, so an error inside one
-reports the line of the token being read when it ran: a procedure from a
-library, called from your program, reports your program's line that called it.
+`Line` is where execution was, so an error inside a procedure reports the line
+that called it: a procedure from a library, called from your program, reports
+your program's line. The lines after the report say where each procedure that
+was running is written, innermost first, with the element that was running
+marked (`>>> ... <<<`), so you can jump to it:
+
+```
+%%[ Error: typecheck; OffendingCommand: add; Line: 15 ]%%
+  in inner, line 3 (art.ps): ... 2 add pop (x) 3 >>> add <<< pop
+  in mid, line 8 (art.ps): 0 pop >>> inner <<< 1 pop
+  in outer, line 12 (art.ps): >>> mid <<< 2 pop
+```
+
+A procedure made while the program ran (`array`, `copy`), or read from a string,
+has no line; its entry shows the name and the elements. At most eight are
+shown. A tool reading the error should read the `%%[ ... ]%%` line only. The
+same fields are `frame.line`, `frame.file` and `frame.procedure` for a program
+that embeds pscat ([library guide](library.md)).
 `;`, `]` and line breaks in a file name are shown percent-escaped (`%3B`,
 `%5D`, `%0A`, `%0D`). `--pstack-on-error`
 adds the operand stack to the report.
@@ -658,6 +686,69 @@ Ghostscript's `(3010)`: compare `revision`, never `version cvr`.
 A procedure that keeps one of these four names as a local variable (`dict
 begin /version exch def ... end`) and is `bind`-ed gets the operator instead,
 as in Ghostscript: rename the local.
+
+## Caching objects by number
+
+`defineuserobject` stores an object under an integer index, `execuserobject`
+runs it (a procedure runs, anything else is pushed) and `undefineuserobject`
+clears the slot. This is the Level 2 way for a generated program to name a
+procedure once and call it by number:
+
+```postscript
+0 { 72 72 moveto 100 0 rlineto stroke } defineuserobject
+1 (cached text) defineuserobject
+0 execuserobject      % draws the line
+1 execuserobject      % pushes (cached text)
+0 undefineuserobject
+```
+
+The objects live in the `UserObjects` array in `userdict`, which grows as
+needed. An index over 65535 is `rangecheck`, an index never defined holds
+`null`, and the error names and growth are those of Ghostscript.
+
+## Parameters, caches and jobs
+
+A prolog written for a printer often sets parameters before it draws. These
+all run, as Ghostscript runs them, with the cheapest honest meaning:
+
+```postscript
+<< /JobName (poster) /MaxFormItem 50000 >> setuserparams
+currentuserparams /JobName get =        % (poster)
+10000 setcachelimit cachestatus 7 array astore ==   % [0 1000000 0 200 0 5000 10000]
+0.5 setsmoothness true setoverprint     % stored, read back, kept by gsave
+```
+
+`setuserparams`/`currentuserparams` and `setsystemparams`/`currentsystemparams`
+store and read back the PLRM parameters that mean something here (cache sizes,
+`JobName`, `VMThreshold`, ...); a bad value is `typecheck` or `rangecheck` and
+changes nothing. User parameters follow `save` and `restore`. A parameter that
+would change a limit or reach outside the sandbox (`MaxOpStack`, the file
+permission arrays, a password, `setdevparams` on `%os%`) is `invalidaccess`.
+Nothing is cached, overprinted or smoothed: `cachestatus` reports an empty
+cache, overprint is a flag, and `startjob` always answers `false` (there is
+no job server to leave). `shareddict`, `setshared` and `currentshared` are
+`globaldict`, `setglobal` and `currentglobal`.
+
+## Drawing a form more than once
+
+A form is a dictionary with a `/FormType 1`, a `/BBox`, a `/Matrix` and a
+`/PaintProc`. `execform` paints it: it saves the graphics state, applies the
+`/Matrix`, clips to the `/BBox`, runs the `/PaintProc` with the form on the
+stack, and restores the state (when the `/PaintProc`'s own `gsave`s and
+`grestore`s balance, as they should). Draw the same picture at any size or place by
+moving the page before the call:
+
+```postscript
+/Badge << /FormType 1 /BBox [0 0 40 40] /Matrix [1 0 0 1 0 0]
+  /PaintProc { pop 0.9 0.3 0.1 setrgbcolor 20 20 18 0 360 arc fill } >> def
+gsave  20 20 translate Badge execform grestore
+gsave 100 20 translate 2 2 scale Badge execform grestore
+```
+
+The `/PaintProc` gets the form to `pop` (or `begin`). Anything it draws
+outside the `/BBox` is clipped. `/Badge /Form defineresource` and `/Badge
+/Form findresource` keep a form by name. A form that calls itself stops with
+`execstackoverflow`.
 
 ## Where next
 

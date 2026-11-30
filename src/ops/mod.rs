@@ -18,10 +18,12 @@ pub mod matrix;
 pub mod misc;
 pub mod noise;
 pub mod pagedevice;
+pub mod params;
 pub mod pdfmark;
 pub mod realsio;
 pub mod shading;
 pub mod stack;
+pub mod upath;
 pub mod vm;
 
 use crate::object::{Dict, Object, OpFn, Operator, Value};
@@ -58,7 +60,9 @@ pub fn install_all(dict: &mut Dict) {
     noise::install(dict);
     crate::kernel::install(dict);
     pagedevice::install(dict);
+    params::install(dict);
     pdfmark::install(dict);
+    upath::install(dict);
 
     // Constants: executing a name bound to a literal object pushes the
     // object, which is exactly the behavior `true`, `mark`, etc. need —

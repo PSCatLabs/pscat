@@ -276,6 +276,14 @@ from the program, should call `check_limits(steps)` as it goes and return its
 error with `?`. It charges the steps and gives the same uncatchable error the
 interpreter would, or `PsError::Interrupted` for a raised flag.
 
+With a time limit or an interrupt flag set, a program's write to the
+process's stdout or stderr that waits on a pipe or socket (Linux, macOS) is
+held to them as well: it stops with the limit's error, or `Interrupted`,
+instead of blocking on a reader that never reads. With neither set, or with
+stdout captured (`capture_stdout`), writing is unchanged, and on that path
+stdout keeps std's line buffering, so the output and its order against
+stderr are the same as without a limit.
+
 ```rust
 interp.register_operator("spin", |i| {
     let n = i.pop_int()?;
@@ -303,7 +311,10 @@ past `host::MAX_VALUE_NODES` (about a million elements and entries, however
 deep, a string or a dictionary key counting by its size) `pop_value` is
 `limitcheck`, and inside an operator the copy, by `pop_value` or `lookup`,
 counts against the program's limits like any other work (`lookup`'s at the
-program's next look at its limits). A dictionary key that is not a name or a
+program's next look at its limits). A dictionary that once held many entries
+keeps its table after `undef`, and copying it passes over the empty slots, so
+they count as steps (about 4,096 slots to a step) even when few entries are
+left, and a copy that passes over more than 64 million of them is `limitcheck`. A dictionary key that is not a name or a
 string comes back as the text `==` prints for it, shortened past a few hundred
 bytes.
 
@@ -325,8 +336,143 @@ progress with no copy. `swap_canvas` exchanges the raster the program paints
 on for another `Page` of the same size, leaving the graphics state alone: a
 host paints part of a picture on a `Page::transparent` layer and composites it
 itself (`Page::premultiplied_rgba8_mut`), or keeps a picture from one run to
-the next. Inside a pattern's `PaintProc` there is no page to exchange, and the
-`Page` comes back as the error.
+the next. Inside a pattern's `PaintProc` with no page group open there is no page to
+exchange, and the `Page` comes back as the error.
+
+**The fill shadow.** Fills and glyphs that blend with the canvas composite in 16 bits
+behind it, so a stack of faint layers reaches the colour the arithmetic gives (1000
+fills of white at alpha 0.002 over black reach 221). What blends: translucent fills and
+glyphs, Multiply at any alpha, the anti-aliased edge pixels of an opaque fill or glyph,
+and a group's composite at `endgroup`; the pixels an opaque Normal fill covers
+entirely, strokes and images do not read it. `swap_canvas` throws
+that precision away, even swapping out and straight back with no pixel changed: five
+faint fills, a swap, and a sixth fill differ from six fills in a row by one level at
+every pixel. `drop_fill_shadow()` does the same to the shadow and nothing else, so a
+host whose frames must agree however they were reached (played in order, or sought
+from a checkpoint, a `Page` rebuilt from 8-bit pixels has no shadow) can say "from
+here, painting starts from the 8-bit pixels" without the swap. No pixel changes, no
+limit is charged and the shadow's memory (8 bytes a pixel, twice the canvas) is
+freed. Unlike the swap it leaves an armed `showpage` erase armed and does not make a
+trailing page. With a group open it drops the shadow of the page below the outermost
+group, the canvas `swap_canvas` exchanges, and not the shadows of the groups' layers;
+inside a `PaintProc` with no page group it does nothing and returns `false`
+(`notes/1506-fill-shadow-drop.md`). A host that never calls it sees no change.
+
+```rust
+let mut interp = pscat::Interp::with_page(64, 64).expect("valid page size");
+interp.run_str("0 setgray 0 0 64 64 rectfill 1 setgray 0.02 setalpha")?;
+for _ in 0..5 {
+    interp.run_str("0 0 64 64 rectfill")?;
+}
+let before = interp.canvas_premultiplied_rgba8().to_vec();
+assert!(interp.drop_fill_shadow()); // true: there was a canvas
+assert_eq!(interp.canvas_premultiplied_rgba8(), &before[..]); // no pixel moved
+interp.run_str("0 0 64 64 rectfill")?; // rounds from the 8-bit pixels now
+```
+
+**Files from memory.** `add_virtual_file(name, bytes)` serves a named source to
+the program, so `(components/foo.ps) run`, `(components/foo.ps) (r) file`,
+`readreals` and `status` work with no disk: for WebAssembly, a sandboxed
+service, or an application with several library files of its own.
+
+```rust
+let mut interp = pscat::Interp::with_page(100, 100).expect("valid page size");
+interp.add_virtual_file("components/dot.ps", b"/dot { 50 50 5 0 360 arc fill } def")?;
+interp.run_str("(components/dot.ps) run dot")?;
+```
+
+The name is matched whole and exactly (a leading `./` is ignored), before the
+search order: a registered name shadows a disk file and the embedded `lib/` copy
+of the same name, which is how a host replaces a library. Every other name
+resolves as it always did, so registering a file changes nothing else, and under
+read roots an unregistered name outside them is still `invalidfileaccess`.
+Virtual files are memory, not disk, so read roots do not gate them, **by
+design**: only the host's own code can register a file, so a program can read
+exactly the names the host registered and nothing it did not. A sandbox that
+confines a program with read roots (`pscat-mcp`, `--allow-read`) stays closed:
+registering `components/foo.ps` grants the program that one name and no disk
+path. Only reading is served: `(name) (w) file`, `deletefile`, `renamefile` and
+`filenameforall` do not see them. An error inside a file run this way names it,
+in `ErrorDetails::file` and in a frame's `file` and `line`, as for a file on disk.
+
+`bytes` is an owned `Vec<u8>` (moved in, never copied) or a borrowed slice
+(copied once). Every check runs before the copy, so a refused registration
+allocates nothing; a borrowed copy is also held to `--max-memory` and, from a
+host operator, charged a step per KiB to the running program. A file is at most
+`host::MAX_VIRTUAL_FILE_BYTES` (64 MiB, the bound for a `lib/` file on disk), a
+name at most `MAX_VIRTUAL_NAME_BYTES` (4096), a store holds at most
+`MAX_VIRTUAL_FILES` (4096) files and `MAX_VIRTUAL_TOTAL_BYTES` (512 MiB, the
+bound for any one resource). The store counts what it keeps: each file's name
+and its buffer's *capacity*, so `shrink_to_fit` a `Vec` that reserved more than
+it holds. An empty name, a NUL, a `%` device name or a `..` component are
+refused. A registration past a bound is `limitcheck` and changes nothing. Each
+read copies the file into the program's file object and is charged as a read of
+that size (a step per KiB, the memory cap checked before the copy), so a program
+that loads a large file in a loop meets its limits; with no limits set it costs a
+lookup.
+
+**A raster under the transformation.** `draw_page(&page, Sampling)` paints a
+`Page` the host holds through the current transformation, clip, `setalpha` and
+`setblendmode`, as `image` does for samples a program supplied, so a layer a host
+keeps (a motion layer, a rendered component) goes through pscat's own sampler
+instead of the host's compositor. The page's pixel grid fills the user-space
+unit square with its first row on top, the mapping of
+`w h 8 [w 0 0 -h 0 h] image`; the host places it with the PostScript it
+already has and scales it to size.
+
+```rust
+use pscat::{Interp, Page, host::Sampling};
+
+let mut interp = Interp::with_page(200, 100).expect("valid page size");
+let layer = Page::transparent(64, 64).expect("valid size"); // painted elsewhere
+interp.run_str("gsave 100 50 translate 30 rotate 0.8 setalpha 80 80 scale -0.5 -0.5 translate")?;
+interp.draw_page(&layer, Sampling::Bilinear)?;
+interp.run_str("grestore")?;
+```
+
+`Sampling::Nearest` takes the pixel under each device pixel's centre (a 1:1
+placement reproduces the raster exactly); `Bilinear` blends the four nearest
+pixels, which suits a rotated or enlarged layer of soft art. The raster's edge is
+anti-aliased either way, its own transparency composes with `setalpha` and the
+blend mode, and the clip in force applies. `Page::from_premultiplied_rgba8`
+takes premultiplied pixels.
+
+It paints where the program paints: the layer while a transparency group is open
+(so a host operator that places a raster inside `begingroup` ... `endgroup` is
+composited at the group's alpha and blend mode, and a host reading the canvas
+meanwhile still sees the page below), the tile inside a pattern's `PaintProc`
+(in an uncoloured one, the raster's coverage in the pattern's colour; SVG
+records that as a mask of its alpha and PDF as an image mask, one bit a pixel,
+set where the alpha is at least half, since PDF allows no colour image there). A group is closed when a run ends, so draw into one from a host
+operator, or between `step_n` slices. A call that has nothing to paint
+(`nulldevice`, a singular or non-finite transformation, a footprint wholly off the
+canvas) is `Ok` and changes nothing; a transformation so large that the corners
+are 1e20 pixels away still covers the canvas it covers (that is decided in the
+raster's own unit coordinates; where an edge crosses the canvas at such a scale,
+the matrix's single precision decides where).
+
+SVG and PDF output **embed the raster as an image** at its placement, with the
+clip, alpha, blend mode and group, as they record `image`: a PNG in SVG, an RGB
+image with a soft mask in PDF (no mask when no pixel is transparent). Recording
+copies the pixels, so a raster over `host::MAX_EMBEDDED_RASTER_PIXELS` (16
+million) is `limitcheck` while either recorder is on, with nothing painted or
+recorded; PNG output paints the page in place and has no such limit. (Unlike
+`swap_canvas`, whose raster the recorders never see.) A raster wholly off the page
+is not embedded either.
+
+Under `--bands` only the band's rows are filled (and charged).
+
+The work is charged before anything is painted. From a host operator, a call
+counts a step per 1024 device pixels its footprint reaches on the canvas (not
+how far the transformation stretches it) plus a step per 1024 pixels recorded,
+looks at the time and memory caps and the interrupt flag, and is refused whole
+when one is passed: the canvas stays as it was. The time and memory caps and the
+interrupt flag are looked at again between the heavy steps (the recorders' pixel
+copies every million pixels, and strips of the fill), and the recorders are
+written only after their copies are made, so a limit that fires part way leaves
+the canvas and the output as they were. The PNG encode and the zlib compression
+inside one SVG or PDF image are single calls, polled before and after, not within. Between runs only the memory cap
+(for the recorders' copies) and the interrupt flag apply.
 
 **Transparency groups.** While a program has a group open (`begingroup`, between
 slices of `begin_source` and `step_n`, or inside a host operator) its marks go to a
@@ -338,6 +484,84 @@ run the host stops with its interrupt flag drops the open groups, as a time
 limit does; a step limit composites what they painted. Either way the next run
 starts on a whole page.
 
+`open_group_count()` says how many groups are open on the page (by whatever route
+a program opened them: `systemdict /begingroup get exec` too; closed by
+`endgroup`, `erasepage`, `showpage`, `copypage`, a `restore` or the end of the
+run, but not by a caught error, which leaves a group open as it leaves a
+`gsave`), and `innermost_group_serial()` is a number for the innermost one,
+`None` with none open. A serial is never reused by the interpreter, so equal
+serials are the same group; a count alone cannot tell that a procedure closed
+the group and opened another at the same depth. Above 0, `swap_canvas` exchanges
+the page below the group's layer (except for a group opened under `nulldevice`,
+which has no layer). Both answer for the page from anywhere: inside a pattern's
+`PaintProc` they report the page's groups, not the `PaintProc`'s own, and the
+`PaintProc`'s `endgroup` with none of its own open does not change them (with no
+page group open, the count there is 0 and `swap_canvas` hands the page back).
+They are reads: they are charged no steps, take no memory and draw nothing
+differently. Their run time is not exempt from the time limit, though: it passes
+on the same wall clock as the program's. The serial counter is checked, not
+wrapped: after `u64::MAX` groups (out of reach in practice) every `begingroup` is
+`limitcheck` and no serial is ever reused
+(`notes/1494-open-group-query.md`, `notes/1502-open-group-serial-checked.md`).
+
+```rust
+let mut interp = pscat::Interp::with_page(100, 100).expect("valid page size");
+interp.begin_source(b"<< >> begingroup 1 0 0 setrgbcolor 0 0 40 48 rectfill");
+while interp.open_group_count() == 0 {
+    interp.step_n(1)?;
+}
+let group = interp.innermost_group_serial(); // Some(1)
+assert!(group.is_some()); // so `swap_canvas` now addresses the page below it
+while interp.step_n(100)? {}
+assert_eq!(interp.open_group_count(), 0); // the end of the run closed it
+```
+
+`gsave_depth()` is how many `gsave`s are open now (0 on a fresh interpreter), so a
+host that runs a caller's procedure reads it before and after and takes the
+difference. Do not assume the procedure balanced anything. The rules, each with its
+condition (`d` is the depth read just before a `begingroup`):
+
+- `save` adds no level; it records the depth it found. `restore` and `grestoreall`
+  only truncate: the depth becomes the lower of what it is and that record, so a
+  record left above the depth (a `save` made inside a group that then ended) is never
+  raised to. `restore` closes every group opened since the `save`; `grestoreall` is
+  stopped by one at its level instead.
+- `grestore` stops (restores the state, pops nothing) at the innermost `save`'s record
+  or a group's own level, whichever is higher, else at 0, so a difference can be
+  negative.
+- `begingroup` takes a level of its own: the depth is `d + 1` in the body and
+  `d + 1 + k` after the body's `k` unmatched `gsave`s, and `d` after `endgroup`, so a
+  body that left `gsave`s open loses them there. `erasepage`, `showpage`, `copypage`,
+  the end of a run, an uncaught error, a limit and the interrupt flag land on `d` too.
+  A `restore` of a `save` made before the group lands on that `save`'s record
+  instead, which is lower than `d` when levels were opened between the two
+  (`gsave save gsave << >> begingroup gsave restore`: `d` is 2, the depth after is 1).
+- A `PaintProc` or a Type 3 `BuildChar` runs one level up and drops what it left open
+  when it ends. An error that escapes one, even one an outer `stopped` catches,
+  unwinds it and removes its levels, so the depth after the catch is the one before
+  the fill or `show`. Today one that `grestore`s more than it `gsave`d pops its
+  caller's levels (below a page group too), which the landing points above do not
+  allow for.
+- Any other caught error (`stopped`) does not unwind the levels `gsave`d since the
+  `stopped`. Neither does the end of a run or an uncaught error: the next run starts
+  from that depth (a group open at the end is closed).
+
+A read, free against the limits (`notes/1497-gsave-depth.md`).
+
+```rust
+let mut interp = pscat::Interp::with_page(100, 100).expect("valid page size");
+interp.run_str("gsave")?;
+let before = interp.gsave_depth(); // 1
+interp.begin_source(b"<< >> begingroup gsave gsave");
+while interp.open_group_count() == 0 {
+    interp.step_n(1)?;
+}
+interp.step_n(2)?; // the body's two `gsave`s ...
+assert!(interp.gsave_depth() > before); // ... and the group's own level
+while interp.step_n(100)? {}
+assert_eq!(interp.gsave_depth(), before); // the group's end took them all
+```
+
 **Errors as data.** `error_details` gives the error's name, offending command,
 line and file as fields, and a backtrace: the procedures that were running,
 innermost first, each with the element that was running marked among its
@@ -347,6 +571,82 @@ neighbours.
 label:  10 20 moveto >>> show <<<
 page:   gsave 42 >>> label <<< grestore
 ```
+
+**Where a procedure is written.** Each frame also has `line` and `file`: the
+line of the running element in the text it was written in, so an editor or an
+agent can jump to it. `ErrorDetails::line` is where *execution* was (the line
+that called the procedure); a frame's `line` is where the procedure *is*.
+
+```rust
+let mut interp = pscat::Interp::new();
+interp.set_main_file_name(Some("scene.ps"));
+interp.run_str("/label {\n  10 20 moveto\n  show\n} def")?;
+interp.set_main_file_name(None);
+let err = interp.run_str("1 label").unwrap_err();
+let frame = &interp.error_details(&err).backtrace[0];
+assert_eq!((frame.file.as_deref(), frame.line), (Some("scene.ps"), Some(3)));
+# Ok::<(), pscat::PsError>(())
+```
+
+A `run` file's frames name the file as `run` was given it. The main program's
+frames are named only if the host did so while the procedure was read, with
+`set_main_file_name`, because every `run_str` is a text whose line 1 is its
+own. A host that loads a prelude with one `run_str` and runs frames with
+others therefore names the load, then clears the name: set it before the
+load and reset it with `set_main_file_name(None)` after, since it stays set
+across runs. A procedure read by an earlier *unnamed* program has `line: None`
+(its line 3 is not the next program's line 3), and so does one made at run
+time (`array`, `copy`, `astore`), read from an executable string, `token` or
+`eexec`, or beyond the table's cap of a few million entries; the frame still
+has its name and excerpt. `bind`, `cvx`, `cvlit` and `getinterval` keep the
+line (they change the procedure in place or look at it); an element written
+into a procedure with `put` keeps the line of the token it replaced, and one
+written into with `copy`, `astore` or `putinterval` has none.
+
+The table that holds this costs about 43 bytes per procedure plus 8 for each
+further line it spans, nothing while the program runs, and under 2% of the time
+to load the artkit and paintkit libraries (`notes/1405-source-positions.md` has
+the figures). An entry of a freed procedure is dropped at the next sweep (when the
+table has quadrupled, or a program runs out of names), and the unnamed main
+program's go when the next program begins.
+
+**Text in the wrong font mode.** `(aπb) show` in Helvetica reads the two bytes
+of `π` as two characters and draws a stray accent. That is correct PostScript,
+so it runs without an error; a font with `/PSCatUnicode true` reads the string
+as UTF-8 (see [Fonts](fonts.md)). `pscat --lint` reports it as
+`[utf8-in-byte-font]`, and a host that builds its own `Interp` turns the same
+check on with `set_utf8_text_check(true)` and reads what it found with
+`utf8_text_findings()`, a `host::Utf8TextReport` of one `Utf8TextFinding` per
+font: the font's name, the characters (as `char`s), and the `line` and `file`.
+It is the check psanim's `check` uses.
+
+```rust
+let mut interp = pscat::Interp::with_page(100, 100).expect("valid page size");
+interp.set_utf8_text_check(true);
+interp.set_main_file_name(Some("scene.ps"));
+interp.run_str("/Helvetica findfont 12 scalefont setfont 5 40 moveto\n(aπb) show")?;
+let report = interp.utf8_text_findings();
+let finding = &report.fonts[0];
+assert_eq!(finding.font, "Helvetica");
+assert_eq!(finding.characters, ['π']);
+assert_eq!((finding.file.as_deref(), finding.line), (Some("scene.ps"), Some(2)));
+```
+
+It is off by default and costs a show one extra branch while off; turning it on
+never changes what a program draws, leaves on its stacks or how many steps it
+takes. `line` and `file` are where execution was, as for `ErrorDetails::line`:
+the line of the most recent token scanned, which for a show inside a procedure
+is the line that called it. The file is a `run` file's name or, for a line of
+the main program, the name given to `set_main_file_name`. The findings belong
+to the program that ran last (starting the next one forgets them, so read them
+after each run, one that returned an error too), and are bounded:
+`MAX_UTF8_TEXT_FONTS` fonts (more are counted in `more_fonts`),
+`MAX_UTF8_TEXT_CHARS` characters each and a font name of at most
+`MAX_UTF8_TEXT_NAME_BYTES`. The check is deliberately narrow (a string that is
+wholly well-formed UTF-8 in an outline face with no `/PSCatUnicode`, and no
+custom `Encoding`; `kshow` and strings over 4096 bytes are not examined), so a
+clean report is not a proof. Like the rest of the crate API it is
+[Experimental](../STABILITY.md#experimental): it can change in any release.
 
 **Stopping a program.** `set_interrupt` takes an `Arc<AtomicBool>`; raising it
 from another thread makes `run_str` return `PsError::Interrupted` at its next

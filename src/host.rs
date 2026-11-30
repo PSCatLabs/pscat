@@ -4,7 +4,7 @@
 //! The rest of the supported API runs a program and reads its pages. This
 //! module is for a host that does more than that: an animation engine that
 //! calls one procedure per frame, an editor that feeds a program live input,
-//! a server that gives programs a few operators of its own. It has five
+//! a server that gives programs a few operators of its own. It has eleven
 //! parts, all methods on [`Interp`]:
 //!
 //! - **Operators.** [`Interp::register_operator`] adds an operator backed by
@@ -25,6 +25,40 @@
 //! - **Interruption.** [`Interp::set_interrupt`] gives the interpreter a flag
 //!   another thread can raise to stop a running program with
 //!   [`PsError::Interrupted`].
+//! - **Virtual files.** [`Interp::add_virtual_file`] serves a named source
+//!   from memory to `run` and `(name) (r) file`, so a program can load
+//!   `components/foo.ps` where no disk (or no right to read it) exists.
+//! - **A raster under the transformation.** [`Interp::draw_page`] paints a
+//!   [`Page`](crate::Page) the host holds through the current transformation,
+//!   clip, `setalpha` and `setblendmode`, as `image` paints a program's own
+//!   samples.
+//! - **A check for text in the wrong font mode.**
+//!   [`Interp::set_utf8_text_check`] turns on the `[utf8-in-byte-font]` lint
+//!   for a host that runs programs itself, and [`Interp::utf8_text_findings`]
+//!   reads what it found, with the file and line.
+//! - **Open transparency groups.** [`Interp::open_group_count`] says how many
+//!   `begingroup`s are open on the page, by whatever route they were opened,
+//!   and [`Interp::innermost_group_serial`] names the innermost one, so a host
+//!   that composes its own layers with
+//!   [`swap_canvas`](crate::Interp::swap_canvas) can tell when the canvas is
+//!   not the page, and whether it is still the same group.
+//! - **The `gsave` depth.** [`Interp::gsave_depth`] reads how many graphics
+//!   states are saved now, so a host that runs a caller's procedure can see
+//!   how many levels it left open (or closed), `endgroup`'s truncation
+//!   included.
+//! - **The 16-bit fill shadow.** Fills and glyphs that blend with the canvas
+//!   (translucent ones, Multiply, the anti-aliased edges of opaque ones, a
+//!   group's composite) composite in 16 bits behind the 8-bit canvas, and
+//!   [`swap_canvas`](crate::Interp::swap_canvas) drops that shadow, so painting
+//!   after a swap rounds from the 8-bit pixels (up to a level off the same
+//!   painting with no swap). [`Interp::drop_fill_shadow`] drops it on purpose,
+//!   without the swap: no pixel changes, no limit is charged, and it acts on
+//!   the canvas `swap_canvas` would exchange (the page below the outermost
+//!   open group; nothing inside a `PaintProc` with no page group).
+//!
+//! Like the rest of the crate API, all of it is Experimental
+//! ([`docs/STABILITY.md`](https://github.com/PSCatLabs/pscat/blob/main/docs/STABILITY.md)):
+//! it can change in any release.
 //!
 //! The canvas itself is reached through [`Page`](crate::Page):
 //! [`Interp::swap_canvas`](crate::Interp::swap_canvas) exchanges the raster a
@@ -67,6 +101,33 @@ use crate::object::{Dict, Object, OpFn, Operator, Value as Raw};
 /// [`Interp::register_operator`].
 pub const MAX_HOST_OPERATORS: usize = 256;
 
+pub use crate::virtual_files::{
+    MAX_VIRTUAL_FILE_BYTES, MAX_VIRTUAL_FILES, MAX_VIRTUAL_NAME_BYTES, MAX_VIRTUAL_TOTAL_BYTES,
+};
+
+/// The largest raster (in pixels) [`Interp::draw_page`] embeds in SVG or PDF
+/// output. PNG output paints the host's page in place and needs no copy, so
+/// it has no such limit; the recorders keep a straight-alpha copy of the
+/// pixels (and, for SVG, its PNG encoding), which this bounds.
+pub const MAX_EMBEDDED_RASTER_PIXELS: usize = 16 << 20;
+
+/// How [`Interp::draw_page`] reads a raster where it is scaled.
+///
+/// `Nearest` takes the pixel that contains each device pixel's centre, as
+/// `image` does; it keeps hard pixel edges and is what a 1:1 placement
+/// reproduces exactly. `Bilinear` blends the four nearest pixels, which is
+/// what a rotated or enlarged layer of soft art wants. Both leave the edge of
+/// the raster anti-aliased.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Sampling {
+    /// The nearest pixel.
+    #[default]
+    Nearest,
+    /// A bilinear blend of the four nearest pixels.
+    Bilinear,
+}
+
 /// How deep [`Interp::pop_value`] and [`Interp::lookup`] follow nested arrays
 /// and dictionaries before giving the rest back as [`Value::Other`]. A
 /// structure that contains itself stops here too, and [`MAX_VALUE_NODES`]
@@ -80,6 +141,8 @@ pub const MAX_VALUE_DEPTH: usize = 32;
 /// which within [`MAX_VALUE_DEPTH`] alone could be billions of nodes
 /// (`/a 2 array def a 0 a put a 1 a put`). A larger value is `limitcheck`
 /// from `pop_value`, and comes back whole as [`Value::Other`] from `lookup`.
+/// The empty slots a dictionary keeps after `undef` count as steps, and past
+/// 64 times this many in one copy it is a `limitcheck` too.
 pub const MAX_VALUE_NODES: usize = 1 << 20;
 
 /// How a dictionary key that is not a name or a string is spelled in a
@@ -98,10 +161,26 @@ const STRING_BYTES_PER_NODE: usize = 32;
 /// stands for.
 const NODES_PER_STEP: usize = 1024;
 
+/// Empty dictionary slots passed over that cost as much as one node. A
+/// dictionary keeps the table of its largest size after `undef`, and a copy
+/// walks all of it, so the copy is charged for the empty slots too (#1422).
+const SLOTS_PER_NODE: usize = 4;
+
+/// The most empty dictionary slots one conversion may pass over. Slots count
+/// as steps, which bound a run but not a copy made between runs, and a
+/// dictionary that holds itself twice is copied again for every path to it
+/// (up to [`MAX_VALUE_NODES`] nodes): each visit walks the whole retained
+/// table. No one dictionary keeps anything near this many slots, so a copy
+/// that reaches it is `limitcheck`, like one past the node cap.
+const MAX_SCAN_SLOTS: usize = 64 * MAX_VALUE_NODES;
+
 /// One conversion's running count, held to the interpreter's limits.
 struct Walk<'a> {
     interp: &'a Interp,
     nodes: usize,
+    /// Empty dictionary slots passed over; they count as steps, not nodes, so
+    /// they never push a small dictionary past [`MAX_VALUE_NODES`].
+    slots: usize,
 }
 
 impl Walk<'_> {
@@ -121,9 +200,23 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Count `n` empty slots about to be passed over, and look at the
+    /// limits when they add up to another step.
+    fn scan(&mut self, n: usize) -> Result<(), PsError> {
+        let before = self.steps();
+        self.slots = self.slots.saturating_add(n);
+        if self.slots > MAX_SCAN_SLOTS {
+            return Err(PsError::Limitcheck);
+        }
+        if self.steps() != before {
+            self.interp.host_look(self.steps(), 0)?;
+        }
+        Ok(())
+    }
+
     /// The steps the copy so far stands for.
     fn steps(&self) -> u64 {
-        (self.nodes / NODES_PER_STEP) as u64
+        (self.nodes / NODES_PER_STEP + self.slots / (SLOTS_PER_NODE * NODES_PER_STEP)) as u64
     }
 }
 
@@ -319,6 +412,8 @@ impl Value {
                     len,
                     len.saturating_mul(size_of::<(String, Value)>() + 2 * size_of::<Object>()),
                 )?;
+                // `pairs` walks every slot the tables retain, live or not.
+                walk.scan(d.borrow().slot_overhead())?;
                 // Copied out first: the borrow must end before a member
                 // that is this dictionary is read.
                 let pairs = d.borrow().pairs();
@@ -458,9 +553,9 @@ pub const MAX_TRACE_FRAMES: usize = 16;
 
 /// One procedure that was running when an error happened.
 ///
-/// The interpreter does not record which line of the source a procedure's
-/// body came from, so a frame locates the error in the procedure itself:
-/// the element that was running, shown among its neighbours.
+/// A frame locates the error in the procedure itself: the element that was
+/// running, shown among its neighbours, and, when the procedure was written
+/// in program text, the `line` and `file` of that element.
 ///
 /// A procedure is on the execution stack only until it issues its last
 /// element (that is what makes tail calls free), so a procedure whose
@@ -480,6 +575,38 @@ pub struct TraceFrame {
     /// shortened): `0 0 moveto >>> show <<< grestore`. A leading or
     /// trailing `...` means the body goes on.
     pub excerpt: String,
+    /// The 1-based line of the element that was running, where it was
+    /// written: in the main program or in a `run` file. `None` when the
+    /// procedure has no source line: it was made at run time (`array`,
+    /// `copy`, `astore`, `aload`), came from an executable string, a `token`
+    /// or an `eexec` stream (whose lines are not the program's), was read by
+    /// an earlier program that had no name (see `file`), or the interpreter
+    /// holds too many procedures to keep every position. `bind`, `cvx`,
+    /// `cvlit` and `getinterval` keep the line; an element changed with `put`
+    /// keeps the line of the token it replaced; a procedure written into with
+    /// `copy`, `astore` or `putinterval` has none. Unlike
+    /// [`ErrorDetails::line`], which is where execution was, this is where
+    /// the procedure is *written*.
+    pub line: Option<usize>,
+    /// The file `line` is in: the name a `run` file was run under, or the
+    /// name the host gave the main program with
+    /// [`Interp::set_main_file_name`] while the procedure was read. `None`
+    /// for the main program of the run that failed when no name was set, so
+    /// a host that runs several programs on one interpreter (a library
+    /// loaded by one, called from the next) names the one that defines
+    /// procedures before running it, then clears the name:
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::new();
+    /// interp.set_main_file_name(Some("scene.ps"));
+    /// interp.run_str("/label {\n  10 20 moveto\n  show\n} def")?;
+    /// interp.set_main_file_name(None);
+    /// let err = interp.run_str("1 label").unwrap_err();
+    /// let frame = &interp.error_details(&err).backtrace[0];
+    /// assert_eq!((frame.file.as_deref(), frame.line), (Some("scene.ps"), Some(3)));
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub file: Option<String>,
 }
 
 /// Names leaked for [`Operator::name`], which is `&'static str`. Each
@@ -693,6 +820,7 @@ impl Interp {
         let mut walk = Walk {
             interp: self,
             nodes: 0,
+            slots: 0,
         };
         let value = walk
             .take(1, 0)
@@ -1085,5 +1213,449 @@ impl Interp {
         self.interrupt
             .as_ref()
             .is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+}
+
+impl Interp {
+    /// Serve `bytes` to programs under `name`: `(name) run`, `(name) (r) file`,
+    /// `readreals` and `status` then read these bytes, with no disk involved.
+    /// A second registration of the same name replaces the first. A program
+    /// that was already running a file under the name keeps its own copy.
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::new();
+    /// interp.add_virtual_file("components/dot.ps", b"/dot { 3 3 moveto } def")?;
+    /// interp.run_str("(components/dot.ps) run dot currentpoint")?;
+    /// assert_eq!((interp.pop_f64()?, interp.pop_f64()?), (3.0, 3.0));
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    ///
+    /// `bytes` is an owned `Vec<u8>` (moved in, never copied) or a borrowed
+    /// slice (copied once, after every check below has passed, so a refused
+    /// call allocates nothing). The sizes are looked at first: a borrowed
+    /// copy is also held to `--max-memory` (`memoryexceeded` before it is made)
+    /// and, called from a host operator, charged a step per KiB to the
+    /// running program like any host work.
+    ///
+    /// The name is matched whole and exactly (one leading `./` is ignored),
+    /// and wins over a disk file and the embedded `lib/` copy of the same
+    /// name, so a host can replace a library. Any other name is resolved as
+    /// before: registering files changes nothing else, and under read roots
+    /// ([`set_read_roots`](Self::set_read_roots)) an unregistered name outside
+    /// them is still `invalidfileaccess`. Virtual files are not disk reads, so
+    /// the roots do not gate them: a program can read exactly the names the
+    /// host registered, which is how a sandbox (`pscat-mcp`, `--allow-read`)
+    /// stays closed, since only the host's own code registers a file. Only
+    /// reading is served: opening one for writing, `deletefile`,
+    /// `renamefile` and `filenameforall` do not see them. An error inside a
+    /// file `run` this way is reported with the name (`error_details().file`,
+    /// the backtrace frames, `currentfilename`).
+    ///
+    /// Refused, with nothing changed: an empty name or one with a NUL
+    /// (`rangecheck`); a name that starts with `%` (a device) or has a `..`
+    /// component (`invalidfileaccess`); a name over
+    /// [`MAX_VIRTUAL_NAME_BYTES`], a file over [`MAX_VIRTUAL_FILE_BYTES`], a
+    /// store that would pass [`MAX_VIRTUAL_FILES`] files or
+    /// [`MAX_VIRTUAL_TOTAL_BYTES`] bytes (`limitcheck`). The store counts what
+    /// it keeps: each file's name and its buffer's *capacity*, so
+    /// `shrink_to_fit` a `Vec` that reserved more than it holds.
+    ///
+    /// Each read of a virtual file copies it into the program's file object,
+    /// and is charged like reading that many bytes from disk (a step per KiB
+    /// against `--max-steps`, the memory cap checked before the copy), so a
+    /// program that loads a large file in a loop meets its limits.
+    pub fn add_virtual_file<'a>(
+        &mut self,
+        name: &str,
+        bytes: impl Into<std::borrow::Cow<'a, [u8]>>,
+    ) -> Result<(), PsError> {
+        use std::borrow::Cow;
+        let bytes = bytes.into();
+        let (len, capacity) = match &bytes {
+            Cow::Borrowed(b) => (b.len(), b.len()),
+            Cow::Owned(v) => (v.len(), v.capacity()),
+        };
+        self.virtual_files.check(name, len, capacity)?;
+        if matches!(bytes, Cow::Borrowed(_)) {
+            // A copy is about to be made: under the memory cap, and as host
+            // work for the program that is running (a host operator).
+            self.check_alloc(len)?;
+            self.charge_host_steps((len / 1024) as u64 + 1)?;
+        }
+        self.virtual_files.add(name, bytes.into_owned())
+    }
+
+    /// Stop serving `name` (see [`add_virtual_file`](Self::add_virtual_file));
+    /// whether it was registered. Reads of it fall back to the ordinary
+    /// search order.
+    pub fn remove_virtual_file(&mut self, name: &str) -> bool {
+        self.virtual_files.remove(name)
+    }
+
+    /// The bytes of a registered virtual file, shared, for the readers of
+    /// files (`run`, `file`, `readreals`, `status`). `None` when `name` is
+    /// not registered; the caller charges the copy it makes.
+    pub(crate) fn virtual_file(&self, name: &str) -> Option<std::rc::Rc<Vec<u8>>> {
+        self.virtual_files.get(name)
+    }
+}
+
+/// Fonts a [`Utf8TextReport`] names, the rest being counted in
+/// [`Utf8TextReport::more_fonts`].
+pub const MAX_UTF8_TEXT_FONTS: usize = crate::lint::UTF8_FONTS_SHOWN;
+
+/// Distinct characters a [`Utf8TextFinding`] names.
+pub const MAX_UTF8_TEXT_CHARS: usize = crate::lint::UTF8_CHARS_SHOWN;
+
+/// The most fonts past [`MAX_UTF8_TEXT_FONTS`] that [`Utf8TextReport::more_fonts`]
+/// counts, so it is a floor ("at least") for a program that uses more.
+pub const MAX_UTF8_TEXT_MORE_FONTS: usize = crate::lint::UTF8_MORE_FONTS_COUNTED;
+
+/// The longest [`Utf8TextFinding::font`], in bytes before a closing `...`
+/// that marks a longer name as cut.
+pub const MAX_UTF8_TEXT_NAME_BYTES: usize = crate::font::UTF8_FONT_NAME_MAX;
+
+/// UTF-8 text that a program showed in a font that reads one character per
+/// byte, the finding behind the `[utf8-in-byte-font]` lint. From
+/// [`Interp::utf8_text_findings`].
+///
+/// `(aπb) show` in Helvetica reads the two bytes of `π` as two codes and
+/// draws stray accents. That is correct PostScript, so nothing fails; a font
+/// with `/PSCatUnicode true` reads the string as UTF-8 instead.
+///
+/// One finding per font, for the first show in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Utf8TextFinding {
+    /// The font dict's `FontName` (`?` when it has none), cut to
+    /// [`MAX_UTF8_TEXT_NAME_BYTES`] bytes.
+    pub font: String,
+    /// The non-ASCII characters shown, in order of first appearance, at most
+    /// [`MAX_UTF8_TEXT_CHARS`] distinct ones.
+    pub characters: Vec<char>,
+    /// More distinct characters were shown than `characters` holds.
+    pub more_characters: bool,
+    /// The 1-based line of the most recent token scanned from program text
+    /// when the first such show ran: where execution was, as for
+    /// [`ErrorDetails::line`], which for a show inside a procedure is the
+    /// line that called it, not the line that wrote the show. `None` when
+    /// no line is known.
+    pub line: Option<usize>,
+    /// The file `line` is in: the name a `run` file was run under, or, for a
+    /// line of the main program, the name the host gave it with
+    /// [`Interp::set_main_file_name`] when the show ran. `None` when `line`
+    /// is `None` or the main program has no name.
+    pub file: Option<String>,
+}
+
+/// What [`Interp::utf8_text_findings`] found: at most
+/// [`MAX_UTF8_TEXT_FONTS`] findings, so the report is bounded however much
+/// text a program shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Utf8TextReport {
+    /// One finding per font, in the order the fonts were first used.
+    pub fonts: Vec<Utf8TextFinding>,
+    /// Distinct fonts past [`MAX_UTF8_TEXT_FONTS`] that were shown UTF-8 text,
+    /// not named in `fonts` (counted up to [`MAX_UTF8_TEXT_MORE_FONTS`]).
+    pub more_fonts: usize,
+}
+
+impl Interp {
+    /// Turn the check for UTF-8 text shown in a byte-mode font on or off:
+    /// the `[utf8-in-byte-font]` finding of `pscat --lint` (issue #1412), for
+    /// a host that builds its own interpreter. Read what it found with
+    /// [`utf8_text_findings`](Self::utf8_text_findings).
+    ///
+    /// Off by default. While off, a show costs one extra branch and nothing
+    /// else changes; turning it on never changes what a program draws, what
+    /// it leaves on its stacks or how many steps it takes. While on, a show
+    /// of a string with a high byte in a font with no `/PSCatUnicode true`
+    /// looks at the string (at most 4096 bytes, so the work per show is
+    /// bounded; a longer string is not examined) and at the font's name (at
+    /// most [`MAX_UTF8_TEXT_NAME_BYTES`] bytes). It is deliberately narrow, as a false report is worse than
+    /// a miss: it needs a string that is wholly well-formed UTF-8 with a
+    /// non-ASCII character, an outline face that is not Symbol or
+    /// ZapfDingbats, and no custom `Encoding`; `kshow` is not checked, and a
+    /// font with `/PSCatUnicode false` is taken to want bytes. The
+    /// findings it keeps are bounded by [`MAX_UTF8_TEXT_FONTS`] and
+    /// [`MAX_UTF8_TEXT_CHARS`].
+    ///
+    /// The findings belong to the program that ran last: starting the next one
+    /// (`run_str`, `run_source`, `begin_source`) forgets them, so read them after
+    /// each run, including a run that returned an error (the show before the
+    /// error is still reported). Turning the check off forgets them too.
+    ///
+    /// Like the rest of the crate API this is Experimental
+    /// (`docs/STABILITY.md`): it can change in any release.
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::with_page(100, 100).expect("valid page size");
+    /// interp.set_utf8_text_check(true);
+    /// interp.set_main_file_name(Some("scene.ps"));
+    /// interp.run_str("/Helvetica findfont 12 scalefont setfont 5 40 moveto\n(aπb) show")?;
+    /// let report = interp.utf8_text_findings();
+    /// assert_eq!(report.fonts.len(), 1);
+    /// let finding = &report.fonts[0];
+    /// assert_eq!((finding.font.as_str(), finding.characters.as_slice()), ("Helvetica", ['π'].as_slice()));
+    /// assert_eq!((finding.file.as_deref(), finding.line), (Some("scene.ps"), Some(2)));
+    ///
+    /// // The same text in a font that reads UTF-8 is not reported.
+    /// interp.run_str("/Helvetica findfont dup length dict copy dup /PSCatUnicode true put
+    ///                 /Helvetica-U exch definefont 12 scalefont setfont 5 40 moveto (aπb) show")?;
+    /// assert!(interp.utf8_text_findings().fonts.is_empty());
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn set_utf8_text_check(&mut self, on: bool) {
+        self.set_utf8_text_trace(on);
+    }
+
+    /// What the check turned on by
+    /// [`set_utf8_text_check`](Self::set_utf8_text_check) found in the
+    /// program that ran last. Empty when the check is off.
+    pub fn utf8_text_findings(&self) -> Utf8TextReport {
+        self.utf8_text_trace()
+            .map(crate::lint::Utf8TextTrace::report)
+            .unwrap_or_default()
+    }
+
+    /// How many transparency groups (`begingroup`) are open on the page now,
+    /// as the interpreter itself counts them (#1494). A group counts however
+    /// it was opened (the operator named in a program, `systemdict /begingroup
+    /// get exec`, a procedure that calls it) and stops counting the moment
+    /// the interpreter closes it: at its `endgroup`, at `erasepage`,
+    /// `showpage` or `copypage`, at a `restore` that unwinds past it, when
+    /// the program ends, and when an uncaught error, a limit or the
+    /// interrupt flag stops it. A caught error does not close a group:
+    /// `{ ... begingroup ... error } stopped` leaves it open, as it leaves a
+    /// `gsave` open. A program that a host runs in slices
+    /// ([`begin_source`](Interp::begin_source), [`step_n`](Interp::step_n))
+    /// keeps its groups open between slices until it finishes.
+    ///
+    /// This is the host's answer to "is the canvas the page?". With a group
+    /// open, the raster the program paints on is the group's layer, and
+    /// [`swap_canvas`](Interp::swap_canvas) exchanges the page *below* it,
+    /// which the group still composites onto at its `endgroup`. So a host
+    /// that paints its own layers with `swap_canvas` finds that a layer
+    /// swapped in while the count is above 0 is not painted on until the
+    /// group closes. One exception: a group opened while nothing paints
+    /// (after `nulldevice`) has no layer, is counted, and displaces
+    /// nothing.
+    ///
+    /// The count is the page's, from anywhere. Inside a pattern's
+    /// `PaintProc` it is still the number of groups the page has open (the
+    /// ones opened before the pattern was painted), and the `PaintProc`'s own
+    /// groups are not counted: they live on the tile, which a host cannot
+    /// reach with `swap_canvas`. A `PaintProc` cannot close the page's
+    /// groups either: its `endgroup` with none of its own open does nothing,
+    /// so the count does not change. With no page group open the count is 0
+    /// inside a `PaintProc`, where `swap_canvas` hands the page back
+    /// unchanged (there is no page to exchange).
+    ///
+    /// A read of the interpreter's state: it is charged no steps and takes
+    /// no memory, and changes nothing. It has no time accounting of its
+    /// own, but the time it takes is not exempt from the time limit: it
+    /// passes on the same wall clock as the rest of the run (a count of at
+    /// most 64 groups, so a few comparisons). Like the rest of the crate
+    /// API this is Experimental (`docs/STABILITY.md`): it can change in any
+    /// release. [`innermost_group_serial`](Self::innermost_group_serial)
+    /// says which group the innermost is.
+    ///
+    /// ```
+    /// use std::{cell::RefCell, rc::Rc};
+    /// let mut interp = pscat::Interp::with_page(2, 2).expect("valid page size");
+    /// // A host operator reads the count while the program runs.
+    /// let seen = Rc::new(RefCell::new(Vec::new()));
+    /// let log = seen.clone();
+    /// interp.register_operator("groups", move |i| {
+    ///     log.borrow_mut().push(i.open_group_count());
+    ///     Ok(())
+    /// })?;
+    /// interp.run_str("groups << >> begingroup groups
+    ///                 << >> systemdict /begingroup get exec groups
+    ///                 endgroup groups erasepage groups")?;
+    /// // None, one, two (opened through `systemdict`), one again, and
+    /// // `erasepage` closed the last.
+    /// assert_eq!(*seen.borrow(), [0, 1, 2, 1, 0]);
+    /// assert_eq!(interp.open_group_count(), 0); // and none after the run
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn open_group_count(&self) -> usize {
+        self.gfx().page_group_count()
+    }
+
+    /// Which group is the innermost one open on the page: its serial, or
+    /// `None` with no group open (#1494). A serial is the number of groups
+    /// the interpreter has opened when this one began, counting from 1, so it
+    /// is the group's own, fixed when it opens (groups opened and closed inside
+    /// it do not change it), monotonic, and never repeats for the life of the interpreter: not
+    /// after the group is closed, not after a `restore` or a page boundary
+    /// closed it, not across runs. Equal serials mean the same group. The
+    /// counter is checked, not wrapped: after `u64::MAX` groups (out of
+    /// reach in practice) the last serial is `u64::MAX` and every later
+    /// `begingroup` is `limitcheck`, a refusal that changes nothing.
+    ///
+    /// A count alone cannot say this. A procedure the host calls can close
+    /// the group it is inside and open another at the same depth, and
+    /// [`open_group_count`](Self::open_group_count) is the same before and
+    /// after; the serial differs. Compare serials to ask "is the innermost
+    /// group still the one I saw?".
+    ///
+    /// Like the count, it is the page's: inside a pattern's `PaintProc` it is
+    /// the innermost group the page has open (the `PaintProc`'s own groups,
+    /// which the tile holds, are not reported, though they take a serial from
+    /// the same counter), and a `PaintProc`'s `endgroup` with none of its own
+    /// open does not change it. A read: it is charged no steps and takes no
+    /// memory, and its run time is not exempt from the time limit (it
+    /// passes on the same wall clock as the run). Experimental like the rest
+    /// of the crate API.
+    ///
+    /// ```
+    /// use std::{cell::RefCell, rc::Rc};
+    /// let mut interp = pscat::Interp::with_page(10, 10).expect("valid page size");
+    /// let seen = Rc::new(RefCell::new(Vec::new()));
+    /// let log = seen.clone();
+    /// interp.register_operator("serial", move |i| {
+    ///     log.borrow_mut().push(i.innermost_group_serial());
+    ///     Ok(())
+    /// })?;
+    /// // Close a group and open another at the same depth: the count is 1
+    /// // both times, the serial is not.
+    /// interp.run_str("serial << >> begingroup serial serial endgroup
+    ///                 << >> begingroup serial")?;
+    /// let s = seen.borrow();
+    /// assert_eq!(s[0], None);
+    /// assert_eq!(s[1], s[2]); // the same group twice
+    /// assert!(s[3] > s[1]);   // a different one, later
+    /// assert_eq!(interp.innermost_group_serial(), None); // closed with the run
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn innermost_group_serial(&self) -> Option<u64> {
+        self.gfx().innermost_page_group_serial()
+    }
+
+    /// How many graphics states are saved on the `gsave` stack now (#1497):
+    /// the number of `gsave`s not yet matched by a `grestore`, as the
+    /// interpreter itself counts them. A fresh interpreter reads 0, and a
+    /// `gsave` makes it 1. It is the one stack the whole program shares, so
+    /// a host that runs a caller's procedure and wants to know what the
+    /// procedure left behind reads it before and after and subtracts. The
+    /// difference can be negative: a procedure can `grestore` the levels the
+    /// host pushed, down to the floors below.
+    ///
+    /// What moves it, each rule pinned by a test, with its condition. `d` is
+    /// the depth read just before a `begingroup`.
+    ///
+    /// - `gsave` adds one, and `grestore` takes one off. `save` does **not**
+    ///   add a level: it records the depth it found (its *record*) and the
+    ///   state.
+    /// - `restore` **only truncates**: the depth becomes the lower of what it
+    ///   is now and the `save`'s record, and every group opened since the
+    ///   `save` is closed. It never raises the depth. Usually the depth is the
+    ///   record's (the levels opened since are dropped), but the record can be
+    ///   higher than the depth when something removed levels beneath it, as
+    ///   closing a group opened before the `save` does
+    ///   (`gsave << >> begingroup save endgroup restore`: the record is 2, the
+    ///   depth after `endgroup` is 1, and it stays 1 after `restore`).
+    ///   `grestoreall` with a `save` live truncates to the record the same
+    ///   way, except that a group opened since the `save` stops it at the
+    ///   group's level and is not closed.
+    /// - `grestore` has floors where it restores a state and pops nothing: the
+    ///   innermost `save`'s record, a group's own level (a group opened since
+    ///   that `save`), and 0; the higher one applies. A record above the
+    ///   current depth (the case above) makes `grestore` pop nothing at all
+    ///   until the depth is past it. `grestoreall` pops to the same floors at
+    ///   once. So `after - before` can be negative.
+    /// - `begingroup` takes a `gsave` level of its own, so inside a group the
+    ///   depth is `d + 1`, then `d + 1 + k` after the body's `k` unmatched
+    ///   `gsave`s. `endgroup` truncates the stack to the group's level and
+    ///   pops that too, so afterwards it is `d`: the group's level and the `k`
+    ///   levels the body left are gone, whether the body balanced its `gsave`s
+    ///   or not. A `grestore` the body did extra stops at the group's level,
+    ///   so `endgroup` lands on `d`. **Conditions:** the group is not a
+    ///   `PaintProc`'s own over-restoring (below), and the body did not
+    ///   `restore` a `save` made before the group.
+    /// - A group closed by something other than its `endgroup`: `erasepage`,
+    ///   `showpage`, `copypage`, the end of the run, an uncaught error, a limit
+    ///   or the interrupt flag lands on `d` as `endgroup` does. A group closed
+    ///   by a `restore` (or `grestoreall`) of a `save` made **before** it lands
+    ///   on that `save`'s record, which is at most `d` and lower when
+    ///   levels opened between the `save` and the group:
+    ///   `gsave save gsave << >> begingroup gsave restore` has `d` = 2, 3 in
+    ///   the group, 4 after the `gsave`, and 1 after the `restore`.
+    ///   [`open_group_count`](Self::open_group_count) says whether a group is
+    ///   open.
+    /// - A pattern's `PaintProc` runs one level above the depth the fill
+    ///   began at, and the host sees the page's levels as well as the
+    ///   `PaintProc`'s own (unlike `open_group_count`, which reports the
+    ///   page's groups only). When it ends, the levels it left open are
+    ///   dropped, so a `PaintProc` that balances its `gsave`s leaves the depth
+    ///   as it was before the pattern painted. A Type 3 glyph's `BuildChar`
+    ///   or `BuildGlyph` is the same: one level up while it runs, back after
+    ///   it. **Today a `PaintProc` or `BuildChar` that `grestore`s more than
+    ///   it `gsave`d is not stopped at its own level**, as a `save` and a
+    ///   group stop one: it pops levels of its caller's (a `PaintProc` even
+    ///   ones below a page group, since a page group is no floor inside it,
+    ///   after which the page's `endgroup` lands below its `d`), and the
+    ///   depth stays lowered after it ends. Ghostscript raises an error there
+    ///   instead. This is the interpreter's current behaviour, not a promise,
+    ///   and a later release may stop at the level; a host that cannot trust
+    ///   its callers' procedures should read the depth again afterwards, not
+    ///   assume the landing points above.
+    /// - A caught error (`stopped`, `stop`) does not unwind the levels
+    ///   `gsave`d in the code between the `stopped` and the error: they stay,
+    ///   exactly as a group stays open. **The exception is a callback the
+    ///   interpreter runs:** an error that escapes a `PaintProc` or a
+    ///   `BuildChar`, even one an outer `stopped` catches, unwinds that
+    ///   callback and removes the levels it opened, so the depth after the
+    ///   catch is the one before the fill or `show` (`gsave << /PatternType 1
+    ///   ... /PaintProc { pop gsave gsave nosuchop } >> matrix makepattern
+    ///   setpattern { 0 0 30 30 rectfill } stopped pop` reads 1 before, 4 in
+    ///   the callback, 1 after). A `stopped` inside the callback is not
+    ///   escaping it: the levels stay until the callback ends. An error that
+    ///   is not caught and ends the run leaves the levels `gsave`d outside any
+    ///   callback on the stack, and nothing resets the depth between runs
+    ///   either: the next `run_str` starts from that depth, so a host that
+    ///   wants a known depth reads it before running. The one exception is a
+    ///   group open at the end of the run, which is closed (above).
+    /// - Nothing else moves it: `showpage`, `erasepage`, `initgraphics`,
+    ///   `setpagedevice` and `nulldevice` leave the depth as it is (a group
+    ///   opened after `nulldevice` takes its level like any other).
+    ///
+    /// **A host that wants "what did this procedure leave"** reads the depth
+    /// before and after and uses the difference, and must not assume the
+    /// procedure balanced anything: a body can leave levels, pop its
+    /// caller's, close a group by `restore`, or die in a callback. The rules
+    /// above say what happens to each case; none of them makes the
+    /// difference independent of what the procedure did.
+    ///
+    /// A read of the interpreter's state: it is charged no steps and takes
+    /// no memory, and changes nothing; its run time is not exempt from the
+    /// time limit (it passes on the same wall clock as the run). Between the
+    /// slices of [`begin_source`](Interp::begin_source) and
+    /// [`step_n`](Interp::step_n) it answers for the program so far. Like the rest of the crate API this
+    /// is Experimental (`docs/STABILITY.md`): it can change in any release.
+    /// There is no PostScript operator for it (Ghostscript has none either).
+    ///
+    /// ```
+    /// use std::{cell::RefCell, rc::Rc};
+    /// let mut interp = pscat::Interp::with_page(2, 2).expect("valid page size");
+    /// // A host operator reads the depth while the program runs.
+    /// let seen = Rc::new(RefCell::new(Vec::new()));
+    /// let log = seen.clone();
+    /// interp.register_operator("depth", move |i| {
+    ///     log.borrow_mut().push(i.gsave_depth());
+    ///     Ok(())
+    /// })?;
+    /// interp.run_str("depth gsave depth gsave depth grestore depth
+    ///                 << >> begingroup depth gsave gsave depth endgroup depth")?;
+    /// // Group opened at depth 1: its own level makes 2, the body's two
+    /// // `gsave`s make 4, and `endgroup` is back to the 1 it began at.
+    /// assert_eq!(*seen.borrow(), [0, 1, 2, 1, 2, 4, 1]);
+    /// assert_eq!(interp.gsave_depth(), 1); // the program left one open
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn gsave_depth(&self) -> usize {
+        self.gfx().gsave_depth()
     }
 }
