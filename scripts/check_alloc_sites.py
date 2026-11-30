@@ -66,7 +66,10 @@ PATTERNS = (
     ("rc_dict", re.compile(r"\bRc::new\s*\(\s*RefCell::new\s*\(\s*(?:(?:Dict|PsDict)::(?!new\s*\()|vec!|Vec\b)")),
 )
 # `vec![0; 16]` or `vec![x; N]` with a literal or CONSTANT length is a fixed size.
-FIXED_LEN_RE = re.compile(r"^\s*(?:(?:\d[\d_]*(?:usize|u32)?|[A-Z][A-Z0-9_]*)\s*(?:[*+-]\s*)?)+$")
+# One term, then any number of `<op> term`: each term and operator has one way to match, so no
+# backtracking blow-up (CodeQL py/redos).
+_LEN_TERM = r"(?:\d[\d_]*(?:usize|u32)?|[A-Z][A-Z0-9_]*)"
+FIXED_LEN_RE = re.compile(r"^\s*" + _LEN_TERM + r"(?:\s*[*+-]\s*" + _LEN_TERM + r")*\s*$")
 # A `.to_vec()` of text that is already constant: `b"..."`, `"...".as_bytes()`, `env!(...)`.
 CONST_RECEIVER_RE = re.compile(r'(?:"|env!\s*\([^)]*\)(?:\s*\.as_bytes\s*\(\s*\))?|"\s*\.as_bytes\s*\(\s*\))\s*$')
 
