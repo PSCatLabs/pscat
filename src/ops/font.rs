@@ -123,6 +123,13 @@ pub(crate) fn findfont(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
+/// The FID `definefont` gives a dict that lacks one.
+enum NewFid {
+    Known(i64),
+    /// A Type 42 face, registered only when the call succeeds.
+    Embedded(font::PendingFace),
+}
+
 /// key font definefont → font. Installs into FontDirectory; gives dicts
 /// that lack one an FID (the seam to the outline registry — see docs/dev/FONTS.md).
 pub(crate) fn definefont(it: &mut Interp) -> Result<(), PsError> {
@@ -132,7 +139,11 @@ pub(crate) fn definefont(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Typecheck);
     };
     let needs_fid = d.borrow().get("FID").is_none();
-    if needs_fid {
+    // Only the FID is decided here; the face, the FID and the directory
+    // entry are all stored after the last fallible step, so a refused call
+    // (a null key, a bad face, a limit) leaves the dict and the interpreter
+    // as they were.
+    let new_fid = if needs_fid {
         let font_type = match d.borrow().get("FontType").as_ref().map(|o| &o.value) {
             Some(Value::Integer(t)) => Some(*t),
             _ => None,
@@ -144,24 +155,33 @@ pub(crate) fn definefont(it: &mut Interp) -> Result<(), PsError> {
         // `FID`) keeps its face through `font::FACE_KEY` (issue #1022).
         // Anything else gets the substitute face so it still renders.
         let has_charstrings = d.borrow().get("CharStrings").is_some();
-        let fid = if font_type == Some(42) && (has_charstrings || d.borrow().get("sfnts").is_some())
-        {
-            let probe = it.limit_probe();
-            let mut work = 0;
-            let fid = it.gfx.document_fonts.define(&d.borrow(), &probe, &mut work);
-            it.charge_probed_steps(work);
-            fid?
-        } else if font_type == Some(3) || has_charstrings {
-            font::FID_NONE
-        } else {
-            font::face_entry_fid(&d.borrow()).unwrap_or(font::SUBSTITUTE)
+        Some(
+            if font_type == Some(42) && (has_charstrings || d.borrow().get("sfnts").is_some()) {
+                let probe = it.limit_probe();
+                let mut work = 0;
+                let parsed = it.gfx.document_fonts.define(&d.borrow(), &probe, &mut work);
+                it.charge_probed_steps(work);
+                NewFid::Embedded(parsed?)
+            } else if font_type == Some(3) || has_charstrings {
+                NewFid::Known(font::FID_NONE)
+            } else {
+                NewFid::Known(font::face_entry_fid(&d.borrow()).unwrap_or(font::SUBSTITUTE))
+            },
+        )
+    } else {
+        None
+    };
+    let dir = font_directory(it)?;
+    it.journal_dict(&dir);
+    dir.borrow_mut().put_obj(&key, font_obj.clone())?;
+    if let Some(new_fid) = new_fid {
+        let fid = match new_fid {
+            NewFid::Known(fid) => fid,
+            NewFid::Embedded(face) => it.gfx.document_fonts.commit(face),
         };
         it.journal_dict(d);
         d.borrow_mut().put("FID".into(), Object::int(fid));
     }
-    let dir = font_directory(it)?;
-    it.journal_dict(&dir);
-    dir.borrow_mut().put_obj(&key, font_obj.clone())?;
     it.push(font_obj);
     Ok(())
 }

@@ -815,6 +815,12 @@ pub(crate) struct DocumentFonts {
     serial: i64,
 }
 
+/// A face [`DocumentFonts::define`] parsed and has not registered yet.
+pub(crate) struct PendingFace {
+    serial: i64,
+    face: OwnedFace,
+}
+
 impl DocumentFonts {
     pub(crate) fn len(&self) -> usize {
         self.faces.len()
@@ -836,12 +842,16 @@ impl DocumentFonts {
         Some(&self.faces[i].1)
     }
 
+    /// Parse the Type 42 face `d`'s `sfnts` describes, without registering
+    /// it: `definefont` registers it with [`Self::commit`] only once every
+    /// other fallible step has succeeded, so a refused call leaves no face
+    /// behind.
     pub(crate) fn define(
-        &mut self,
+        &self,
         d: &Dict,
         probe: &crate::limits::LimitProbe,
         work: &mut u64,
-    ) -> Result<i64, PsError> {
+    ) -> Result<PendingFace, PsError> {
         let Some(Value::Array(parts)) = d.get("sfnts").map(|v| v.value) else {
             return Err(PsError::InvalidFont);
         };
@@ -892,9 +902,15 @@ impl DocumentFonts {
             .checked_add(1)
             .ok_or(PsError::Limitcheck)?;
         probe.check(*work)?;
-        self.faces.push((serial, Rc::new(face)));
-        self.serial = serial;
-        Ok(-serial)
+        Ok(PendingFace { serial, face })
+    }
+
+    /// Register a face [`Self::define`] parsed; infallible, so it can run
+    /// after the last fallible step of `definefont`.
+    pub(crate) fn commit(&mut self, pending: PendingFace) -> i64 {
+        self.faces.push((pending.serial, Rc::new(pending.face)));
+        self.serial = pending.serial;
+        -pending.serial
     }
 }
 
