@@ -1935,9 +1935,9 @@ fn the_whole_range_is_the_default() {
 }
 
 /// `/From 0 /To t` for a growing t leaves the part already drawn alone:
-/// every row of pixels behind the pen's last dozen points agrees between
-/// frames to within a few levels of edge anti-aliasing, whatever the
-/// stroke's profile, lanes and dropouts (they are the whole stroke's).
+/// every pixel behind the pen's last dozen points is the same in every
+/// frame, whatever the stroke's profile, lanes and dropouts (they are the
+/// whole stroke's, and so is each run's ink branch, #1419).
 #[test]
 fn a_growing_stroke_keeps_what_it_has_drawn() {
     let bare = data(&board(PW, PH, 2.0, ""));
@@ -1958,7 +1958,7 @@ fn a_growing_stroke_keeps_what_it_has_drawn() {
             let d = col_diffs(&data(&frames[k]), &data(&frames[k + 1]), 0, behind);
             let worst = d.iter().copied().max().unwrap();
             assert!(
-                worst <= 24,
+                worst == 0,
                 "`{opts}`: frame {k} -> {} changed its drawn part by up to {worst}",
                 k + 1
             );
@@ -2004,6 +2004,396 @@ fn adjacent_pieces_make_the_whole_stroke() {
                 "`{opts}` {name}: {loud} of {ink} inked pixels differ clearly"
             );
         }
+    }
+}
+
+/// Issue #1419: a part is inked the way its whole run is. drykit fills a run
+/// whose width varies (a disc per stop and a quadrilateral per segment) and
+/// strokes one whose width does not, and the two anti-alias an edge
+/// differently. A growing part that stopped short of the run's first change
+/// of width used to be stroked, then filled from the frame that reached it,
+/// so every edge pixel already drawn moved in that one frame (up to about
+/// 30 levels on chalk, 80 on charcoal). Here the width steps up 60% of the
+/// way along; the frames before and after the step agree exactly behind the
+/// pen, through to the whole stroke. With a low `dkbudget`, drykit draws
+/// the run in several chunks; the growing frames still agree, but the whole
+/// stroke (not a part) thins and inks each chunk by its own stops, so its
+/// frame may differ from the last part's (a run that long is thousands of
+/// points at the shipped budget).
+#[test]
+fn a_part_is_inked_as_its_whole_run_is() {
+    for (budget, tos) in [
+        ("", &[0.35, 0.45, 0.55, 0.65, 0.8, 1.0][..]),
+        (
+            "/dkbudget 1500 def",
+            &[0.35, 0.45, 0.55, 0.65, 0.8, 0.95][..],
+        ),
+    ] {
+        let opts = "/Seed 4 /Pressure { 0.6 gt { 1.5 } { 1 } ifelse }";
+        let frames: Vec<Vec<u8>> = tos
+            .iter()
+            .map(|t| {
+                data(&board(
+                    PW,
+                    PH,
+                    2.0,
+                    &format!("{budget} {CURVE} << /Width 3 {opts} /From 0 /To {t} >> dkstroke"),
+                ))
+            })
+            .collect();
+        for k in 0..tos.len() - 1 {
+            let behind = ((10.0 + 180.0 * tos[k] - 12.0) * 2.0) as u32;
+            let d = col_diffs(&frames[k], &frames[k + 1], 0, behind);
+            let moved = d.iter().filter(|&&v| v > 0).count();
+            let worst = d.iter().copied().max().unwrap();
+            assert!(
+                moved == 0,
+                "`{budget}`: /To {} -> {} moved {moved} pixels of the drawn part, by up to {worst}",
+                tos[k],
+                tos[k + 1]
+            );
+        }
+    }
+}
+
+/// Issue #1419: a stroke drawn as many short pieces, each `/From` where the
+/// last one stopped (an animation that adds only what the pen drew since
+/// the last frame), keeps the whole stroke's weight. A piece cut at its
+/// start begins flat there, so it does not paint its faint level and halo
+/// back over the piece before it; its round end is painted over by the
+/// next piece. Before, 300 pieces a fifth of a width long drew the stroke
+/// about a quarter lighter.
+#[test]
+fn many_short_pieces_keep_the_strokes_weight() {
+    let bare = data(&board(PW, PH, 2.0, ""));
+    let line = "newpath 10 30 moveto 70 36 lineto 190 24 lineto";
+    let opts = "/Seed 4 /Width 6";
+    let whole = data(&board(
+        PW,
+        PH,
+        2.0,
+        &format!("{line} << {opts} >> dkstroke"),
+    ));
+    let mask: Vec<usize> = (0..whole.len() / 4)
+        .filter(|&i| (0..3).any(|c| whole[i * 4 + c].abs_diff(bare[i * 4 + c]) > 2))
+        .collect();
+    let weight = |img: &[u8]| {
+        mask.iter()
+            .map(|&i| {
+                (0..3)
+                    .map(|c| f64::from(img[i * 4 + c].abs_diff(bare[i * 4 + c])))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+    };
+    let n = 300;
+    let pieces = data(&board(
+        PW,
+        PH,
+        2.0,
+        &format!(
+            "0 1 {} {{ /i exch def {line} << {opts} /From i {n} div /To i 1 add {n} div >> dkstroke }} for",
+            n - 1
+        ),
+    ));
+    let ratio = weight(&pieces) / weight(&whole);
+    assert!(
+        (0.95..1.08).contains(&ratio),
+        "{n} pieces drew {ratio:.3} of the whole stroke's weight"
+    );
+}
+
+/// The flat start of a piece takes away only what the piece before it
+/// already covers (its round end): a piece that starts just before a corner
+/// keeps the ink of the leg after the corner, and pieces cut at a sharp
+/// vertex leave no hole, nor does a piece whose width steps up just past
+/// its start. Measured on the ink of the whole stroke: no pixel
+/// the whole inks clearly is left bare by the pieces.
+#[test]
+fn a_flat_start_leaves_no_notch_at_a_corner() {
+    let bare = data(&board(PW, PH, 2.0, ""));
+    // a box (perimeter 2 * (160 + 40) = 400): the first corner is at 160
+    let boxed = "newpath 20 10 moveto 180 10 lineto 180 50 lineto 20 50 lineto closepath";
+    let zig = "newpath 10 10 moveto 40 50 lineto 70 10 lineto 100 50 lineto 130 10 lineto";
+    // and a width that doubles just past the cut (review finding on #1441):
+    // the wider stop must not take out more than the previous piece covers
+    let line = "newpath 10 30 moveto 190 30 lineto";
+    let step = "/Width 12 /Seed 2 /Pressure { 0.5 gt { 2 } { 1 } ifelse }";
+    for (path, cut, opts) in [
+        (boxed, "158.5 400 div", "/Width 6 /Seed 2"),
+        (boxed, "159.5 400 div", "/Width 6 /Seed 2"),
+        (zig, "0.25", "/Width 6 /Seed 2"),
+        (zig, "0.5", "/Width 6 /Seed 2"),
+        (line, "0.499", step),
+        (line, "0.4995", step),
+    ] {
+        let whole = data(&board(
+            PW,
+            PH,
+            2.0,
+            &format!("{path} << {opts} >> dkstroke"),
+        ));
+        let halves = data(&board(
+            PW,
+            PH,
+            2.0,
+            &format!(
+                "{path} << {opts} /To {cut} >> dkstroke {path} << {opts} /From {cut} >> dkstroke"
+            ),
+        ));
+        let holes = (0..whole.len() / 4)
+            .filter(|&i| {
+                let d = |img: &[u8]| {
+                    (0..3)
+                        .map(|c| img[i * 4 + c].abs_diff(bare[i * 4 + c]))
+                        .max()
+                        .unwrap()
+                };
+                d(&whole) > 96 && d(&halves) < 16
+            })
+            .count();
+        assert_eq!(
+            holes, 0,
+            "`{path}` cut at {cut}: {holes} pixels of ink left bare"
+        );
+    }
+}
+
+/// Issue #1444: a /From cut at a touch band change, or within one reach
+/// before it, joins two pieces without a ring. The run of the new band starts
+/// round there, and drykit draws levels faint-first, so in the whole stroke
+/// that round start's faint level lies under the earlier band's bright one;
+/// the second piece used to paint it over the first piece's finished ink, a
+/// darker arc (up to 82 levels on 21 to 90 pixels at 216 dpi). Touch rising,
+/// falling, and coming back to a band the stroke has already drawn (which
+/// dkrender draws first in each pass), with three levels, at the band change
+/// (0.5 or 0.75), just before it and just after it: now no pixel differs by
+/// more than an ordinary seam's.
+#[test]
+fn a_cut_at_a_touch_band_change_leaves_no_ring() {
+    let line = "newpath 10 20 moveto 90 20 lineto";
+    for (touch, cuts) in [
+        ("{ 0.4 mul 0.3 add }", &["0.5", "0.47"][..]),
+        ("{ 0.4 mul 0.3 add } /Levels 3", &["0.5", "0.47"][..]),
+        ("{ 0.4 mul 0.7 exch sub }", &["0.5", "0.47", "0.53"][..]),
+        ("{ 0.5 sub abs 0.8 mul 0.3 add }", &["0.75", "0.73"][..]),
+    ] {
+        let opts = format!("/Width 8 /Touch {touch} /Seed 3");
+        let whole = data(&board(
+            100,
+            40,
+            3.0,
+            &format!("{line} << {opts} >> dkstroke"),
+        ));
+        for cut in cuts {
+            let halves = data(&board(
+                100,
+                40,
+                3.0,
+                &format!(
+                    "{line} << {opts} /To {cut} >> dkstroke {line} << {opts} /From {cut} >> dkstroke"
+                ),
+            ));
+            let ring = (0..whole.len() / 4)
+                .filter(|&i| {
+                    (0..3)
+                        .map(|c| whole[i * 4 + c].abs_diff(halves[i * 4 + c]))
+                        .max()
+                        .unwrap()
+                        > 40
+                })
+                .count();
+            assert_eq!(
+                ring, 0,
+                "/Touch {touch} cut at {cut}: {ring} pixels differ from the whole stroke by over 40"
+            );
+        }
+    }
+}
+
+/// Pixels where two renders of one page differ by more than `over` levels in
+/// any channel.
+fn pixels_over(a: &[u8], b: &[u8], over: u8) -> usize {
+    (0..a.len() / 4)
+        .filter(|&i| {
+            (0..3)
+                .map(|c| a[i * 4 + c].abs_diff(b[i * 4 + c]))
+                .max()
+                .unwrap()
+                > over
+        })
+        .count()
+}
+
+/// Issue #1483, first nitpick of #1478: the overlap run's catch is thinned
+/// from the whole run's stops, not from the tail's own first stop. On a curve
+/// the thinned catch's stops set the knuckles' direction, so a tail thinned
+/// from another stop (an odd index of the earlier run, with the step at 2)
+/// drew its knuckles a little differently from the whole stroke's, up to 46
+/// levels on a pixel at the cut. Now the two pieces match the whole stroke
+/// there.
+#[test]
+fn an_overlap_run_keeps_the_whole_runs_catch() {
+    let path = "newpath 10 12 moveto 35 36 60 -8 91 28 curveto";
+    let opts = "/Width 8 /Touch { 0.4 mul 0.3 add } /Seed 3";
+    let whole = data(&board(
+        100,
+        40,
+        6.0,
+        &format!("{path} << {opts} >> dkstroke"),
+    ));
+    for cut in ["0.50", "0.52"] {
+        let halves = data(&board(
+            100,
+            40,
+            6.0,
+            &format!(
+                "{path} << {opts} /To {cut} >> dkstroke {path} << {opts} /From {cut} >> dkstroke"
+            ),
+        ));
+        let off = pixels_over(&whole, &halves, 32);
+        assert_eq!(
+            off, 0,
+            "cut at {cut}: {off} pixels differ from the whole stroke by over 32"
+        );
+    }
+}
+
+/// Issue #1483, second nitpick of #1478: "within one reach" of the cut is
+/// measured in a straight line, not along the path. On a tight curl (a circle
+/// of 2.5 pt radius under an 8 pt stroke) a band change half a turn further on
+/// is inside one reach by the straight line and outside it along the path.
+/// Measured: counting it as outside (the path test) leaves 37 to 44 pixels
+/// over 32 against the whole stroke at 432 dpi where the straight line leaves
+/// 28 to 33, so the straight line stays. This bounds the count between the two
+/// (36), so the straight line passes it and the path test does not.
+#[test]
+fn an_overlap_on_a_tight_curl_does_not_make_the_join_worse() {
+    let path = "newpath 40 25 2.5 0 540 arc";
+    let opts = "/Width 8 /Touch { 0.4 mul 0.3 add } /Seed 3";
+    let whole = data(&board(
+        100,
+        50,
+        6.0,
+        &format!("{path} << {opts} >> dkstroke"),
+    ));
+    for cut in ["0.20", "0.24"] {
+        let halves = data(&board(
+            100,
+            50,
+            6.0,
+            &format!(
+                "{path} << {opts} /To {cut} >> dkstroke {path} << {opts} /From {cut} >> dkstroke"
+            ),
+        ));
+        let off = pixels_over(&whole, &halves, 32);
+        assert!(
+            off <= 36,
+            "cut at {cut}: {off} pixels differ from the whole stroke by over 32"
+        );
+    }
+}
+
+/// Issue #1500: a part cut by /From keeps its whole run's catch lattice. The
+/// part's catch was thinned from the cut, so whenever the cut fell after a
+/// stop the whole run's catch drops (step 2 here), every kept stop of the part
+/// was another one, and on a curve every knuckle of the part turned a little:
+/// a constant-touch cubic in two pieces differed from the whole stroke by 77
+/// levels on 72 to 197 pixels more than 10 pt past the cut (cuts 0.15 to 0.60,
+/// at x = 21 to 60). Now the part keeps the whole run's stops, and only the seam
+/// itself differs (it reaches under 9 pt).
+#[test]
+fn a_from_part_keeps_the_whole_runs_catch() {
+    let path = "newpath 10 12 moveto 35 36 60 -8 90 28 curveto";
+    let opts = "/Width 8 /Touch 0.5 /Seed 3";
+    let (w, scale) = (100u32, 6.0f32);
+    let whole = data(&board(
+        w,
+        40,
+        scale,
+        &format!("{path} << {opts} >> dkstroke"),
+    ));
+    let cols = (w as f32 * scale) as usize;
+    // each cut, and an x about 10 pt past where it lies on the curve
+    for (cut, past) in [
+        ("0.15", 32.0),
+        ("0.25", 40.0),
+        ("0.35", 49.0),
+        ("0.45", 57.0),
+        ("0.60", 70.0),
+    ] {
+        let halves = data(&board(
+            w,
+            40,
+            scale,
+            &format!(
+                "{path} << {opts} /To {cut} >> dkstroke {path} << {opts} /From {cut} >> dkstroke"
+            ),
+        ));
+        let far = (0..whole.len() / 4)
+            .filter(|&i| i % cols >= (past * scale) as usize)
+            .filter(|&i| {
+                (0..3)
+                    .map(|c| whole[i * 4 + c].abs_diff(halves[i * 4 + c]))
+                    .max()
+                    .unwrap()
+                    > 32
+            })
+            .count();
+        assert_eq!(
+            far, 0,
+            "cut at {cut}: {far} pixels past x = {past} differ from the whole stroke by over 32"
+        );
+    }
+}
+
+/// Issue #1482: a part that reaches a stroke's end ends as the whole stroke
+/// does. When the walk pitch divides a subpath (80 pt at /Width 8, pitch 4),
+/// walkpath's guaranteed end stop repeats the last pitch stop; the whole run
+/// inks that stop twice, and a part used to drop the segment of no length,
+/// so the far end of a varying-width stroke differed by up to about 40
+/// levels whatever the cut, even for `/From 1e-9`. Now `/From 1e-9` is the
+/// whole stroke, and halves differ only near their seam (by a level or two
+/// elsewhere, anti-aliasing noise), with lanes that are on at the end stop
+/// too.
+#[test]
+fn a_part_ends_as_the_whole_stroke_does() {
+    let line = "newpath 10 20 moveto 90 20 lineto";
+    for opts in [
+        "/Width 8 /Touch 0.5 /Pressure { 0.3 mul 0.85 add } /Seed 3",
+        "/Width 8 /Seed 2 /Lanes 4 /Dropout 0.3 /Load 0.5 /Pressure { 0.3 mul 0.85 add }",
+    ] {
+        let whole = data(&board(
+            100,
+            40,
+            2.0,
+            &format!("{line} << {opts} >> dkstroke"),
+        ));
+        let tiny = data(&board(
+            100,
+            40,
+            2.0,
+            &format!("{line} << {opts} /From 1e-9 >> dkstroke"),
+        ));
+        assert!(tiny == whole, "`{opts}` /From 1e-9 is not the whole stroke");
+        let halves = data(&board(
+            100,
+            40,
+            2.0,
+            &format!(
+                "{line} << {opts} /To 0.537 >> dkstroke {line} << {opts} /From 0.537 >> dkstroke"
+            ),
+        ));
+        // the seam is at 10 + 80 x 0.537 = 53 pt; a reach is under 8 pt
+        let w = 200;
+        let far = (0..whole.len() / 4)
+            .filter(|&i| !(90..122).contains(&(i % w)))
+            .filter(|&i| (0..3).any(|c| whole[i * 4 + c].abs_diff(halves[i * 4 + c]) > 2))
+            .count();
+        assert_eq!(
+            far, 0,
+            "`{opts}` halves: {far} pixels away from the seam differ"
+        );
     }
 }
 

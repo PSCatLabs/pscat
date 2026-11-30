@@ -867,34 +867,34 @@ fn the_whole_range_is_the_default() {
 /// A growing stroke grows: the part already drawn does not change (only
 /// the pen's last few widths do), and every frame adds ink. Straight
 /// line so the pen's place is known; checked with and without a /Seed, and
-/// with the stick on its side. One thing does move: drykit draws a long
-/// stroke in chunks, and where a growing stroke crosses a chunk boundary
-/// the AA of its edge pixels changes once (up to about 40 levels, nothing
-/// of the texture), so a few transitions may show it but most show nothing.
+/// with the stick on its side. drykit cuts every stroke from the whole one,
+/// a tip stroke (#1419) and each lane of a side stroke (#1420), so its drawn
+/// part is the same pixel for pixel.
 #[test]
 fn a_growing_stroke_keeps_what_it_has_drawn() {
     let bare = data(&on_board(PART_W, PART_H, 2.0, ""));
     let line = "newpath 10 30 moveto 190 30 lineto";
-    for opts in ["/Seed 4", "", "/Tilt 75 /Side 8 /Seed 2", "/Firm 1"] {
+    for opts in [
+        "/Seed 4",
+        "",
+        "/Tilt 75 /Side 8 /Seed 2",
+        "/Tilt 75 /Side 8",
+        "/Firm 1",
+    ] {
         let tos: Vec<f64> = (0..=15).map(|i| 0.25 + 0.05 * f64::from(i)).collect();
         let frames: Vec<Interp> = tos
             .iter()
             .map(|t| part(line, &format!("/From 0 /To {t} {opts}")))
             .collect();
-        let mut moved = 0;
         for k in 0..tos.len() - 1 {
             let (a, b) = (data(&frames[k]), data(&frames[k + 1]));
             // the pen was at 10 + 180 To: all but its last 12 points agree
             let behind = ((10.0 + 180.0 * tos[k] - 12.0) * 2.0) as u32;
             let d = diffs(&a, &b, 0, behind);
             let worst = d.iter().copied().max().unwrap();
-            let loud = d.iter().filter(|&&v| v > 16).count();
-            if loud > 0 {
-                moved += 1;
-            }
             assert!(
-                loud * 2 < inked(&frames[k], &bare) && worst <= 64,
-                "`{opts}`: frame {k} -> {} changed {loud} pixels of its drawn part (by up to {worst})",
+                worst == 0,
+                "`{opts}`: frame {k} -> {} changed its drawn part by up to {worst}",
                 k + 1
             );
             assert!(
@@ -903,22 +903,23 @@ fn a_growing_stroke_keeps_what_it_has_drawn() {
                 k + 1
             );
         }
-        assert!(
-            moved <= 3,
-            "`{opts}`: {moved} of 15 frames redrew their edges"
-        );
     }
 }
 
 /// Two adjacent pieces are the whole stroke, apart from the seam and the
-/// edge pixels where a band of touch changes a pitch earlier or later.
+/// edge pixels where a band of touch changes a pitch earlier or later. A side
+/// stroke's lanes keep the whole lane's dropouts across the joins (#1420:
+/// each piece used to start its lanes' on-off chains afresh, a seam of up to
+/// ~110 levels).
 #[test]
 fn adjacent_pieces_make_the_whole_stroke() {
     let bare = data(&on_board(PART_W, PART_H, 2.0, ""));
     for (opts, ceiling) in [
         ("/Seed 4", 48u8),
         ("", 48),
-        ("/Tilt 75 /Side 8 /Seed 2", 140),
+        ("/Tilt 75 /Side 8 /Seed 2", 64),
+        ("/Tilt 75 /Side 8 /Seed 1", 64),
+        ("/Tilt 75 /Side 8", 64),
     ] {
         let whole = part(LINE, opts);
         let halves = on_board(
@@ -949,10 +950,8 @@ fn adjacent_pieces_make_the_whole_stroke() {
                 worst <= ceiling,
                 "`{opts}` {name}: differ by {worst} from the whole stroke"
             );
-            // (a side stroke's lanes draw their dropouts afresh in each piece)
-            let share = if opts.contains("Tilt") { 20 } else { 50 };
             assert!(
-                loud * share < ink,
+                loud * 50 < ink,
                 "`{opts}` {name}: {loud} of {ink} inked pixels differ clearly"
             );
         }
@@ -1034,12 +1033,17 @@ fn from_and_to_cut_each_stroke_by_its_own_length() {
             "`{opts}` dot, first half"
         );
     }
-    // an empty range, a bare moveto, an empty path
-    assert_eq!(
-        data(&part(LINE, "/From 0.4 /To 0.4")),
-        bare,
-        "an empty range"
-    );
+    // an empty range (also under /Tilt, whose lanes drykit cuts), a bare
+    // moveto, an empty path
+    for range in ["/From 0.4 /To 0.4", "/From 0 /To 0", "/From 1 /To 1"] {
+        for opts in ["", "/Tilt 75 /Side 8 /Seed 2", "/Tilt 75 /Side 8"] {
+            assert_eq!(
+                data(&part(LINE, &format!("{range} {opts}"))),
+                bare,
+                "an empty range: `{range} {opts}`"
+            );
+        }
+    }
     assert_eq!(
         data(&part("newpath 20 20 moveto", "/To 0.5")),
         bare,
@@ -1088,7 +1092,7 @@ fn a_pen_moving_a_little_each_frame_does_not_shimmer() {
         let behind = ((10.0 + 180.0 * 0.5 - 12.0) * 2.0) as u32;
         let worst = diffs(&a, &b, 0, behind).into_iter().max().unwrap();
         assert!(
-            worst <= 8,
+            worst == 0,
             "`{opts}`: a 3% step changed the drawn part by {worst}"
         );
     }
@@ -1118,15 +1122,62 @@ fn a_pen_moving_a_little_each_frame_does_not_shimmer() {
                 .into_iter()
                 .filter(|&v| v > 64)
                 .count();
-            // a side stroke's lanes draw their dropouts afresh in each piece, so
-            // a few pixels differ strongly there; a tip stroke's none do
-            let allowed = if opts.contains("Tilt") { ink / 50 } else { 0 };
+            // a side stroke's lanes overlap, so a few pixels where several
+            // lanes are cut at once differ strongly (#1420: 1 to 4 of ~6700
+            // at 100 pieces; ~50 before, when each piece drew its lanes'
+            // dropouts afresh); a tip stroke's none do
+            let allowed = if opts.contains("Tilt") { ink / 1000 } else { 0 };
             assert!(
                 loud <= allowed,
                 "`{opts}`, {pieces} pieces: {loud} pixels differ strongly from the whole"
             );
         }
     }
+}
+
+/// Issue #1419: a tip stroke drawn as many pieces a fifth of a width long,
+/// each `/From` where the last stopped, keeps the whole stroke's weight. A
+/// piece cut at its start begins flat there instead of painting its round
+/// end back over the piece before it (300 pieces used to come out about a
+/// tenth lighter; 1500 still lose some, so draw `/From 0 /To t` for those).
+#[test]
+fn many_short_pieces_keep_the_strokes_weight() {
+    let bare = data(&on_board(PART_W, PART_H, 2.0, ""));
+    let line = "newpath 10 30 moveto 190 31 lineto";
+    let opts = "/Seed 4 /Width 3";
+    let whole = data(&on_board(
+        PART_W,
+        PART_H,
+        2.0,
+        &format!("{line} << {opts} /Dust 0 >> dcchalk"),
+    ));
+    let mask: Vec<usize> = (0..whole.len() / 4)
+        .filter(|&i| (0..3).any(|c| whole[i * 4 + c].abs_diff(bare[i * 4 + c]) > 2))
+        .collect();
+    let weight = |img: &[u8]| {
+        mask.iter()
+            .map(|&i| {
+                (0..3)
+                    .map(|c| f64::from(img[i * 4 + c].abs_diff(bare[i * 4 + c])))
+                    .sum::<f64>()
+            })
+            .sum::<f64>()
+    };
+    let n = 300;
+    let pieces = data(&on_board(
+        PART_W,
+        PART_H,
+        2.0,
+        &format!(
+            "0 1 {} {{ /i exch def {line} << {opts} /Dust 0 /From i {n} div /To i 1 add {n} div >> dcchalk }} for",
+            n - 1
+        ),
+    ));
+    let ratio = weight(&pieces) / weight(&whole);
+    assert!(
+        (0.95..1.05).contains(&ratio),
+        "{n} pieces drew {ratio:.3} of the whole stroke's weight"
+    );
 }
 
 /// The dust of a stroke is cut by the same range as the stroke: pieces

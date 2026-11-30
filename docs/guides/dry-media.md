@@ -75,16 +75,41 @@ the stick's contact patch meets raised tooth.
   profile of its place in the whole stroke: a crayon's landing stays at its
   start, a charcoal stick's flicked lift comes only with `/To 1`, and
   `/Wear` is the whole stroke's, and `/From 0 /To t` for a growing `t` leaves what is
-  already drawn alone. Measured: behind the pen's last dozen points,
-  frames 5% apart differ by up to about 13 of 255 levels (edge
-  anti-aliasing), except now and then (about one frame in 14, charcoal
-  more than crayon or `dkstroke`) where a few hundred texture pixels
-  along the drawn part change, by up to about 80 levels (cause not isolated; dcchalk
-  shows the same). Two adjacent pieces drawn on one canvas make the
-  whole to within about 75 levels at the seam, on a few pixels. A caller
-  that keeps its canvas can draw `/From prev /To now` each frame, down to
-  pieces a few tenths of a width long (each piece ends in a round cap
-  that overdraws the last); shorter ones should redraw `/From 0 /To t`.
+  already drawn alone: behind the pen's last dozen points, every pixel is
+  the same from frame to frame, through to `/To 1`. (Each run is inked,
+  thinned for its catch and chunked as its whole run is; a stroke long
+  enough for drykit to draw in several chunks, thousands of points, may
+  still change once at `/To 1`.) A piece ends round at `/To` and starts
+  flat at a `/From` cut, so two adjacent pieces drawn on one canvas make
+  the whole to within about 20 levels at the seam (about 30 with a `/Touch`
+  procedure, also where its touch changes band at or near the cut), on a
+  few pixels. On a curve the texture away from the cut is the whole
+  stroke's too; within a stroke width of the cut, up to about 150 pixels
+  can differ by up to about 100 levels at 432 dpi (a light band across the
+  stroke at some cuts). A part that runs to `/To 1` ends exactly as the whole
+  stroke does. A caller that keeps its canvas can draw `/From prev /To
+  now` each frame. How close that comes depends on the touch, because each
+  piece's round end is painted again by the next few pieces, and pscat's
+  clip edges are anti-aliased, so every repaint adds a little coverage to
+  each tooth's rim. (Ghostscript clips hard-edged; there, 50 and 300 pieces at
+  `/Touch 0.5` stay within about 1%.) Measured against the whole stroke's
+  ink, on a 180 pt stroke at 144 dpi, cut into 50, 300 or 1500 pieces:
+  - The default touch (0.8) stays within 2% for 50 to 300 pieces at
+    widths 4 to 12. 1500 pieces (0.12 pt each) come out about 8% light.
+  - `/Touch 0.7` is 3 to 5% heavy (40 or 300 pieces, widths 6 and 8).
+  - `/Touch 0.5` is 9 to 20% heavy at 50 pieces and 26 to 32% at 300 or
+    more. The wider the stroke, the heavier.
+  - A touch procedure in the same range, such as `{ 0.4 mul 0.3 add }`,
+    is 7 to 15% heavy at 50 pieces and 21 to 26% at 300 or more.
+  - `/Touch 0.3` nearly doubles at 300 pieces.
+
+  `dcchalk`, `dycrayon` and `dhstroke` at their defaults stay within 7%
+  for 40 to 300 pieces (300: chalk 4% light, crayon 5 to 7% heavy). Pieces
+  under a device pixel come out lighter, from the anti-aliased edge at
+  every cut: at 1500 pieces (0.12 pt) charcoal is 5% light and chalk at
+  `/Width` 2 or 3 is 13 to 15% light. Redraw `/From 0
+  /To t` each frame where the weight must match (psanim does): it is
+  exact.
   The catch and the ink cost in proportion to the part, though the walk
   and the profile are worked out for the whole stroke (a tenth of a long
   zigzag, start-up included: 0.09 s against 0.24 s for `dkstroke`, 0.08
@@ -95,8 +120,10 @@ the stick's contact patch meets raised tooth.
   `dkstroke-from-must-not-exceed-to` (and `dycrayon-...` the same).
   Fallout particles are all placed as for the whole stroke and drawn only
   where their place is within the range, so none falls ahead of the pen.
-  `dcchalk` has the same two keys, cut a different way (it shapes the
-  polyline first, then cuts it), and a seam within a few tens of levels.
+  `dcchalk` has the same two keys: it shapes the polyline first, then
+  hands drykit the whole stroke with the range, so a tip stroke is cut
+  exactly as here, and so is each lane of a `/Tilt` side stroke (its
+  chance dropouts are the whole lane's).
 - **`/After true`** on a `dkstroke` inside a batch draws that stroke on
   its own after the batch has rendered, in call order, in its own colour.
   It is how an eraser or a smudge can be drawn from inside a batch, over
@@ -156,16 +183,18 @@ newpath 40 60 moveto 300 80 lineto
     shaped it. The part is drawn with the pressure, width, texture and
     dust the whole stroke has there, so `/From 0 /To t` with a growing
     `t` grows a stroke without changing the part already drawn (its
-    texture and dust stay; behind the pen's last dozen widths nothing
-    moves between frames, except that drykit draws a long stroke in
-    chunks and where a growing stroke crosses one, its edge pixels shift
-    once by up to about 40 of 255 levels). `/To 0.5` plus `/From 0.5`
-    make the whole, to within about 40 of 255 levels at the seam (up to about
-    110 with `/Tilt`, on a few percent of the ink). A caller that
-    keeps its canvas can draw `/From prev /To now` each frame instead;
-    that holds for pieces down to a few tenths of a width, and much
-    shorter pieces overdraw their own round ends and lose texture, so
-    redraw `/From 0 /To t` for those. A long stroke's part
+    texture and dust stay; behind the pen's last dozen widths no pixel
+    moves between frames, with `/Tilt` too: each lane keeps the whole
+    lane's dropouts). `/To 0.5` plus `/From 0.5` make the whole: at the seam
+    a handful of pixels differ, by a few dozen levels, also where the
+    stroke's touch changes band at or near the cut.
+    A caller that keeps its canvas can draw `/From prev /To now` each
+    frame instead: each piece starts flat where the last one ended, so
+    40 pieces keep the stroke's weight to within 1%, and 300 pieces
+    (0.6 pt each on a 180 pt stroke, widths 4 to 12) come out about 4%
+    lighter. Pieces under a device pixel are lighter still (1500 pieces of
+    0.12 pt at `/Width` 2 or 3: 13 to 15%); redraw `/From 0 /To t` where it
+    must match exactly. A long stroke's part
     costs in proportion to its length, so a board written over time pays
     for what each frame adds, not the whole stroke. The stroke's landing
     belongs to the piece that holds `/From 0`, its lift to the one that

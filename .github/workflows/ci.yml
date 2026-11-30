@@ -559,6 +559,44 @@ jobs:
       - name: Font catalog and asset manifest
         run: python3 scripts/check_licences.py all
 
+  # Three fast source lints (issue #1526), no Rust build and no gs: they read
+  # the sources as text. Each is a script in scripts/ with its own tests, and
+  # docs/dev/lint-checks.md says what they catch, what they cannot see and how
+  # to update the allocation baseline.
+  #   - check_alloc_sites.py: a program-sized allocation in src/ops/** or
+  #     src/gfx.rs has a memory-cap preflight above it, or an
+  #     `// alloc-checked:` note, or is in scripts/alloc_sites_baseline.txt.
+  #   - check_test_vacuity.py: a test that reads steps_used() sets a limit
+  #     (it is 0 without one); one that reads live_bytes() has an allocator.
+  #   - check_notes_numbers.py: the "N cases" a changed note paragraph quotes
+  #     for a tests/data/*_cases.txt file is that file's row count.
+  # Not in `required_status_checks` (SDLC.md): `test` is still the only one.
+  source-lints:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The notes check diffs notes/ against the base commit.
+          fetch-depth: 0
+      - name: Lint scripts' own tests
+        run: |
+          python3 scripts/test_rustscan.py
+          python3 scripts/test_check_alloc_sites.py
+          python3 scripts/test_check_test_vacuity.py
+          python3 scripts/test_check_notes_numbers.py
+      - name: Allocation sites
+        run: python3 scripts/check_alloc_sites.py
+      - name: Test vacuity
+        run: python3 scripts/check_test_vacuity.py
+      - name: Numbers quoted in notes
+        env:
+          # The PR's base, or the commit before a push to main.
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          base="$BASE_SHA"
+          git rev-parse --verify --quiet "${base}^{commit}" >/dev/null || base=HEAD~1
+          python3 scripts/check_notes_numbers.py --base "$base"
+
   # The release pipeline's own checks (issue #602), no Rust build: the
   # workflow policy (actions pinned to SHAs; OIDC tokens and secrets only in
   # the protected `release` environment, so PR CI cannot obtain publishing

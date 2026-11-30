@@ -68,7 +68,9 @@ keeps the cell undistorted and spreads the spacing instead.
   `--max-memory` (`Gfx::lattice_canvas`, a read-only check: two canvases'
   worth of RGBA beyond what is live; the lattice is built lazily per
   tile, cached, and freed with it), steps under 1 px, and a pattern used in another
-  context than it was made in (#1300's `foreign_placement`).
+  context than it was made in (#1300's `foreign_placement`; laid out since
+  #1373, `notes/1373-type-2-lattice-in-any-context.md`, unless that
+  context is turned or scaled against gs's device).
   A pattern turned off the device axes keeps the adjusted whole-pixel
   matrix in all three outputs, as before (gs's behaviour there was not
   measured).
@@ -105,7 +107,8 @@ Fixed in #1342 (`notes/1342-pattern-lattice-phase.md`).
   last case. The lattice reads its anchor from `geom.shader.tx/ty`, so
   that fix moves Types 1, 2 and 3 together.
 - A PaintProc's `rectfill` inside the capture of a 3.65 pt cell paints a
-  partial edge pixel of 50% coverage (alpha 125), where the same
+  partial edge pixel of 50% coverage (alpha 125; fixed in #1375,
+  `notes/1375-pattern-bbox-clip-edge-coverage.md`), where the same
   `rectfill` on the page paints 65%. It is the same with whole-pixel
   steps, so it predates this change. gs paints the edge pixel solid (its
   pattern cells are aliased).

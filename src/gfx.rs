@@ -83,12 +83,78 @@ struct PenSpace {
     stretch: f64,
 }
 
+/// Pixels on a side of the tiles a region hit test works in (#1264): two
+/// masks and a comparison buffer of 3 MiB at most, however large the shapes.
+const REGION_TILE: u32 = 1024;
+
+/// What the coverage rasteriser keeps besides a tile's masks, as a bound for
+/// [`Gfx::ink_meets_region`] to ask of the heap before it makes them: its band
+/// accumulator (a megabyte of floats and as many flags), the edge list it
+/// holds before it switches to streaming (at most 5 bytes a cell, 5 MiB for a
+/// tile; the rasteriser polls it, as it does for `fill`, and does not ask for
+/// it) and a margin for its runs.
+const RASTER_SCRATCH: usize = 8 << 20;
+
+/// The side of a region test that is tested against the other: the filled
+/// subpaths of the current path, or the outline a stroke of it makes.
+enum RegionInk<'a> {
+    Fill(&'a PsPath, tiny_skia::FillRule),
+    Outline(&'a tiny_skia::Path),
+}
+
+impl RegionInk<'_> {
+    /// The ink with every point moved by `(-dx, -dy)`, as the hit tests
+    /// shift the pixel under test to the origin of a mask.
+    fn shifted(
+        &self,
+        dx: f32,
+        dy: f32,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<Option<tiny_skia::Path>, PsError> {
+        match self {
+            RegionInk::Fill(p, _) => p.to_skia_shifted(dx, dy, probe),
+            RegionInk::Outline(o) => {
+                probe.check_alloc(o.len().saturating_mul(9))?;
+                Ok((*o).clone().transform(Transform::from_translate(-dx, -dy)))
+            }
+        }
+    }
+
+    /// Segments it holds, for charging a copy.
+    fn segment_count(&self) -> u64 {
+        match self {
+            RegionInk::Fill(p, _) => p.segs.len() as u64,
+            RegionInk::Outline(o) => o.len() as u64,
+        }
+    }
+}
+
+/// `b` out to whole pixels: the pixels a box touches.
+fn pixel_box(b: [f32; 4]) -> [f32; 4] {
+    [b[0].floor(), b[1].floor(), b[2].ceil(), b[3].ceil()]
+}
+
+/// [`Gfx::stroke_cost`]'s estimate of what a stroker call will do.
+struct StrokeCost {
+    units: u64,
+    bytes: usize,
+    /// The part of `units` that is the path's segments, not its dashes: what
+    /// [`PsPath::groups`] counts, to know whether one stroker call is a group.
+    seg_units: u64,
+}
+
 /// What `Gfx::stroke` paints: a device path for tiny-skia's stroker, a
 /// pen-space outline to fill mapped by L, or a sub-pixel pen's segments
 /// grouped by device width.
 enum StrokeDraw {
-    Device(tiny_skia::Path),
-    PenOutline(tiny_skia::Path, Transform),
+    /// A pen of a pixel or less in device space: the dashed path (the dasher
+    /// has run, so the `Stroke` it is drawn with has no dash), for tiny-skia's
+    /// hairline scan. `None`: the dasher made nothing.
+    Device(Option<tiny_skia::Path>),
+    /// The finished outline in device space, to fill nonzero: made by the
+    /// stroker a group of subpaths at a time and charged what it came to
+    /// before it was kept. `None`: the stroker made nothing.
+    Outline(Option<tiny_skia::Path>),
     Hairlines(Vec<(Stroke, tiny_skia::Path)>),
 }
 
@@ -109,11 +175,9 @@ impl StrokeDraw {
         };
         let reach = |s: &Stroke| s.width * 0.5 * s.miter_limit.max(1.5) + 2.0;
         match self {
-            StrokeDraw::Device(path) => grow(path.bounds(), reach(stroke)),
-            StrokeDraw::PenOutline(outline, l) => match outline.clone().transform(*l) {
-                Some(device) => grow(device.bounds(), 2.0),
-                None => [0, 0, 0, 0],
-            },
+            StrokeDraw::Device(Some(path)) => grow(path.bounds(), reach(stroke)),
+            StrokeDraw::Outline(Some(outline)) => grow(outline.bounds(), 2.0),
+            StrokeDraw::Device(None) | StrokeDraw::Outline(None) => [0, 0, 0, 0],
             StrokeDraw::Hairlines(groups) => groups.iter().fold(
                 [i64::MAX, i64::MAX, i64::MIN, i64::MIN],
                 |b, (thin, path)| {
@@ -167,6 +231,50 @@ fn shfill_work(w: usize, h: usize, stops: usize) -> u64 {
     (w as u64)
         .saturating_mul(h as u64)
         .saturating_mul(16 + (stops as u64) / 4)
+}
+
+/// Bytes the SVG's second gradient (the smaller root of a radial whose
+/// circles are not nested, #1370) takes a stop: its `<stop>` tag and the
+/// string it is formatted in, which is why it is held before anything is
+/// painted.
+const SVG_STOP_BYTES: usize = 256;
+/// Work units a pixel of a PNG the SVG embeds costs to encode (#1368), as
+/// `shfill_work` counts: a step per 1024.
+const PNG_ENCODE_UNITS: u64 = 32;
+
+/// The heap `encode_png` takes beyond its layer for a `px`-pixel image, at
+/// most (#1368, #1477): [`PNG_ENCODER_FIXED_BYTES`] and 20 bytes a pixel.
+///
+/// The per-pixel part: tiny-skia clones the pixmap to demultiply it (4 bytes a
+/// pixel); the png crate then deflates the whole image into one vector
+/// (`zlib_encoded`) and only afterwards copies it in chunks into the output
+/// vector, so at the peak both are alive and the output is growing by doubling
+/// (the old and the new buffer together): the clone, a vector of up to twice
+/// the compressed size `z`, and a growing one of up to three times: 4 + 5 z
+/// bytes a pixel. A layer's colours are opaque inside the shading, so `z` is
+/// its entropy, 3 bytes a pixel at the most (an image of independent random
+/// colours: 3.4 measured, alpha and the filter bytes included; the BBox
+/// mask's edges compress). Measured at eleven sizes from 300 to 2000 pixels a
+/// side, the peak ran from 9.1 to 16.2 bytes a pixel with where the doubling
+/// fell; the bound is 4 + 5 x 3.1 = 19.5, and 20 holds it. Re-measured with the
+/// fixed part below (1 x 1 to 300 x 300, flat and random colours) the peak
+/// stayed under `20 px` plus it.
+fn png_encode_bytes(px: usize) -> usize {
+    px.saturating_mul(20)
+        .saturating_add(PNG_ENCODER_FIXED_BYTES)
+}
+
+/// The heap the png crate's default (miniz) compressor takes whatever the image
+/// is (#1477): measured with the tracking allocator, a 1 x 1 image's
+/// `encode_png` peaks 319,562 bytes past it (the buffers are the compressor's,
+/// the same at 2 x 2 and 8 x 8, 320,702 at 16 x 16), the fixed part of every
+/// peak at the sizes where it matters. 384 KiB holds it with room.
+const PNG_ENCODER_FIXED_BYTES: usize = 384 * 1024;
+
+/// Units of work writing that second gradient for `stops` stops is: a tag a
+/// stop, about as much as painting 500 pixels.
+fn svg_second_gradient_work(stops: usize) -> u64 {
+    (stops as u64).saturating_mul(512)
 }
 
 /// Rows of the page one `shfill` strip paints between looks at the limits:
@@ -256,11 +364,39 @@ pub struct PsPath {
     segs: Vec<Seg>,
     current: Option<DevPoint>,
     subpath_start: Option<DevPoint>,
+    /// What `setbbox` set (#1264): the device box every point added to the
+    /// path must lie in, `[x0, y0, x1, y1]`. A path property as in gs, so
+    /// `newpath` forgets it and `grestore` brings the old one back.
+    bbox: Option<[f32; 4]>,
+}
+
+/// How much `setbbox` widens its box on every side, in 1/256ths of a device
+/// pixel: 3, which gs does (`0 0 10 10 setbbox pathbbox` is `-0.0117 -0.0117
+/// 10.0117 10.0117`), after rounding the box outward onto its grid
+/// (`0.001 0.001 10.001 10.001` is `-3 -3 2564 2564` in 256ths). The box is
+/// looked at in 1/256 steps, gs's own grid.
+const BBOX_RIM: f64 = 3.0;
+
+/// A path as it was, for taking back what an operator that failed part-way
+/// had added ([`PsPath::mark`]). The newest segment is kept because a
+/// `moveto` after a `moveto` overwrites it in place.
+pub(crate) struct PathMark {
+    len: usize,
+    last: Option<Seg>,
+    current: Option<DevPoint>,
+    subpath_start: Option<DevPoint>,
+    bbox: Option<[f32; 4]>,
 }
 
 impl PsPath {
     pub fn is_empty(&self) -> bool {
         self.segs.is_empty()
+    }
+
+    /// The bytes a copy of the path takes (a `gsave` copies it): what an
+    /// operator that saves the state asks the memory limit about first.
+    pub(crate) fn copy_bytes(&self) -> usize {
+        self.segs.len().saturating_mul(std::mem::size_of::<Seg>())
     }
 
     /// True when the path has a line, curve or `closepath`, not just
@@ -367,18 +503,288 @@ impl PsPath {
     /// point, curve control points included (the PLRM allows it, and gs
     /// does it). `None` for an empty path.
     fn device_bbox(&self) -> Option<[f32; 4]> {
-        let mut pts = self.points().into_iter();
-        let first = pts.next()?;
-        let mut b = [first.x, first.y, first.x, first.y];
-        for p in pts {
-            b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
+        let mut b: Option<[f32; 4]> = None;
+        let mut grow = |p: DevPoint| {
+            b = Some(match b {
+                None => [p.x, p.y, p.x, p.y],
+                Some(b) => [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)],
+            });
+        };
+        for seg in &self.segs {
+            match *seg {
+                Seg::Move(p) | Seg::Line(p) => grow(p),
+                Seg::Curve(c1, c2, p) => {
+                    grow(c1);
+                    grow(c2);
+                    grow(p);
+                }
+                Seg::Close => {}
+            }
         }
-        Some(b)
+        b
     }
 
     pub(crate) fn curve_to(&mut self, c1: DevPoint, c2: DevPoint, p: DevPoint) {
         self.segs.push(Seg::Curve(c1, c2, p));
         self.current = Some(p);
+    }
+
+    /// Whether a `lineto` or `curveto` can continue the path: there is a
+    /// current point and a subpath it belongs to. After a user path took
+    /// away a pending moveto there is the first and not the second.
+    pub(crate) fn can_extend(&self) -> bool {
+        self.current.is_some() && self.subpath_start.is_some()
+    }
+
+    /// Add `other`'s segments after this path's, the current point being
+    /// where `other` ends.
+    fn append(&mut self, other: PsPath) {
+        if other.segs.is_empty() {
+            return;
+        }
+        self.segs.extend(other.segs);
+        self.current = other.current;
+        self.subpath_start = other.subpath_start;
+    }
+
+    /// How many segments the path has.
+    pub(crate) fn seg_count(&self) -> usize {
+        self.segs.len()
+    }
+
+    /// Segment `i` as `pathforall` lists it, in device space.
+    pub(crate) fn element_at(&self, i: usize) -> Option<PathElement> {
+        self.segs.get(i).map(|s| match *s {
+            Seg::Move(p) => PathElement::Move(p),
+            Seg::Line(p) => PathElement::Line(p),
+            Seg::Curve(a, b, p) => PathElement::Curve(a, b, p),
+            Seg::Close => PathElement::Close,
+        })
+    }
+
+    /// Where the path stands now, for [`rollback`](Self::rollback).
+    fn mark(&self) -> PathMark {
+        PathMark {
+            len: self.segs.len(),
+            last: self.segs.last().cloned(),
+            current: self.current,
+            subpath_start: self.subpath_start,
+            bbox: self.bbox,
+        }
+    }
+
+    /// Take back everything added since `mark`, including a `moveto` that
+    /// overwrote the newest segment: the path is as it was.
+    fn rollback(&mut self, mark: PathMark) {
+        self.segs.truncate(mark.len);
+        if let Some(last) = mark.last {
+            // The newest segment as it was: overwritten in place by a
+            // `moveto`, or taken away whole by a user path.
+            if self.segs.len() == mark.len {
+                if let Some(slot) = self.segs.last_mut() {
+                    *slot = last;
+                }
+            } else {
+                self.segs.push(last);
+            }
+        }
+        self.current = mark.current;
+        self.subpath_start = mark.subpath_start;
+        self.bbox = mark.bbox;
+    }
+
+    /// Whether `p` lies in the `setbbox` box, if there is one. gs compares
+    /// in 1/256 steps (it keeps every path point on that grid), so a
+    /// coordinate a hair past the rim still rounds onto it.
+    fn bbox_allows(&self, p: DevPoint) -> bool {
+        let Some(b) = self.bbox else { return true };
+        let q = |v: f32| (f64::from(v) * 256.0).round();
+        q(p.x) >= q(b[0]) && q(p.x) <= q(b[2]) && q(p.y) >= q(b[1]) && q(p.y) <= q(b[3])
+    }
+
+    /// The points of the segments from `from` on, in a form the `setbbox`
+    /// check can walk (control points included).
+    fn bbox_allows_from(&self, from: usize) -> bool {
+        self.bbox_allows_segs(&self.segs[from.min(self.segs.len())..])
+    }
+
+    /// Whether every point of `segs` (control points included) lies in the
+    /// `setbbox` box, if there is one.
+    fn bbox_allows_segs(&self, segs: &[Seg]) -> bool {
+        segs.iter().all(|s| match *s {
+            Seg::Move(p) | Seg::Line(p) => self.bbox_allows(p),
+            Seg::Curve(a, b, p) => [a, b, p].into_iter().all(|q| self.bbox_allows(q)),
+            Seg::Close => true,
+        })
+    }
+
+    /// The subpaths of this path whose box (control points included) meets
+    /// `rect`, `[x0, y0, x1, y1]` in device space, each beginning with its
+    /// own `moveto` (#1264). For a fill this is exact, since a subpath is
+    /// closed by a fill and a point outside its box has winding zero for
+    /// it; for a stroke `rect` is the pixel grown by how far a stroke can
+    /// reach. A path of a million subpaths and a pixel that touches three
+    /// of them is then three subpaths' work for everything after this.
+    ///
+    /// One pass, the probe looked at every [`FLATTEN_POLL`] segments with
+    /// the copy's heap growth in view, and the whole count held against the
+    /// step limit at the end (a step per 1024 segments scanned, which the
+    /// operator charges too).
+    pub(crate) fn near(
+        &self,
+        rect: [f32; 4],
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<PsPath, PsError> {
+        const EMPTY: [f32; 4] = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        let mut out = PsPath::default();
+        // The subpath being scanned: its segments `lo..i`, its box, and the
+        // point it starts at, which a subpath begun by a lineto after a
+        // closepath takes from the one before it.
+        let (mut lo, mut closed) = (0usize, false);
+        let (mut bb, mut origin, mut implicit) = (EMPTY, None::<DevPoint>, None::<DevPoint>);
+        let mut keep = |segs: &[Seg],
+                        bb: [f32; 4],
+                        implicit: Option<DevPoint>|
+         -> Result<(), PsError> {
+            let meets = !(bb[0] > rect[2] || bb[2] < rect[0] || bb[1] > rect[3] || bb[3] < rect[1]);
+            if meets && !segs.is_empty() {
+                // The heap is asked before the copy is made (Codex, PR #1460).
+                probe.check_alloc((segs.len() + 1).saturating_mul(std::mem::size_of::<Seg>()))?;
+                out.segs.extend(implicit.map(Seg::Move));
+                out.segs.extend_from_slice(segs);
+            }
+            Ok(())
+        };
+        let grow = |bb: &mut [f32; 4], p: DevPoint| {
+            bb[0] = bb[0].min(p.x);
+            bb[1] = bb[1].min(p.y);
+            bb[2] = bb[2].max(p.x);
+            bb[3] = bb[3].max(p.y);
+        };
+        for (i, seg) in self.segs.iter().enumerate() {
+            let begins = i > 0
+                && match seg {
+                    Seg::Move(_) => true,
+                    Seg::Line(_) | Seg::Curve(..) => closed,
+                    Seg::Close => false,
+                };
+            if begins {
+                keep(&self.segs[lo..i], bb, implicit)?;
+                (lo, closed, bb, implicit) = (i, false, EMPTY, None);
+            }
+            if i == lo {
+                // A subpath's first segment: a moveto names its start, any
+                // other segment starts where the subpath before left off.
+                match seg {
+                    Seg::Move(p) => origin = Some(*p),
+                    _ => {
+                        implicit = origin;
+                        if let Some(p) = origin {
+                            grow(&mut bb, p);
+                        }
+                    }
+                }
+            }
+            match *seg {
+                Seg::Move(p) | Seg::Line(p) => grow(&mut bb, p),
+                Seg::Curve(a, b, p) => [a, b, p].into_iter().for_each(|q| grow(&mut bb, q)),
+                Seg::Close => closed = true,
+            }
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((i / 1024) as u64)?;
+            }
+        }
+        keep(&self.segs[lo..], bb, implicit)?;
+        probe.check((self.segs.len() / 1024) as u64)?;
+        out.current = self.current;
+        out.subpath_start = self.subpath_start;
+        Ok(out)
+    }
+
+    /// This path cut into pieces of about `max_units` of stroking work (a
+    /// line or close 8, a curve 64: [`Gfx::stroke_cost`]'s units), each a
+    /// whole number of subpaths. A single subpath dearer than that is a
+    /// piece of its own. Needs every subpath to begin with a `moveto`, as
+    /// [`near`](Self::near) leaves them.
+    fn groups<'a>(
+        &'a self,
+        max_units: u64,
+        probe: &'a crate::limits::LimitProbe,
+    ) -> impl Iterator<Item = Result<PsPath, PsError>> + 'a {
+        let mut at = 0;
+        std::iter::from_fn(move || {
+            if at >= self.segs.len() {
+                return None;
+            }
+            let (mut end, mut units) = (at, 0u64);
+            while end < self.segs.len() {
+                if end > at && units >= max_units && matches!(self.segs[end], Seg::Move(_)) {
+                    break;
+                }
+                units += match self.segs[end] {
+                    Seg::Move(_) => 0,
+                    Seg::Line(_) | Seg::Close => 8,
+                    Seg::Curve(..) => 64,
+                };
+                end += 1;
+            }
+            // The piece is a copy: the heap is asked first.
+            let bytes = (end - at).saturating_mul(std::mem::size_of::<Seg>());
+            if let Err(e) = probe.check_alloc(bytes) {
+                at = self.segs.len();
+                return Some(Err(e));
+            }
+            let piece = PsPath {
+                segs: self.segs[at..end].to_vec(),
+                ..PsPath::default()
+            };
+            at = end;
+            Some(Ok(piece))
+        })
+    }
+
+    /// [`to_skia`](Self::to_skia) with every point moved by `(-dx, -dy)`:
+    /// the hit tests rasterise the one pixel at `(dx, dy)` as the pixel at
+    /// the origin of a 1 x 1 mask. Subtracting a whole number keeps what
+    /// is near the pixel exact.
+    fn to_skia_shifted(
+        &self,
+        dx: f32,
+        dy: f32,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<Option<tiny_skia::Path>, PsError> {
+        // The builder is made at its final size, after the heap is asked
+        // for it (a point is 8 bytes, a verb 1).
+        let points: usize = self
+            .segs
+            .iter()
+            .map(|s| match s {
+                Seg::Move(_) | Seg::Line(_) => 1,
+                Seg::Curve(..) => 3,
+                Seg::Close => 0,
+            })
+            .sum();
+        probe.check_alloc(points.saturating_mul(8).saturating_add(self.segs.len()))?;
+        let mut pb = PathBuilder::with_capacity(self.segs.len(), points);
+        for (i, seg) in self.segs.iter().enumerate() {
+            match *seg {
+                Seg::Move(p) => pb.move_to(p.x - dx, p.y - dy),
+                Seg::Line(p) => pb.line_to(p.x - dx, p.y - dy),
+                Seg::Curve(a, b, p) => {
+                    pb.cubic_to(a.x - dx, a.y - dy, b.x - dx, b.y - dy, p.x - dx, p.y - dy)
+                }
+                Seg::Close => pb.close(),
+            }
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((i / 1024) as u64)?;
+            }
+        }
+        Ok(pb.finish())
     }
 
     /// Snapshot for `pathforall` enumeration.
@@ -399,14 +805,8 @@ impl PsPath {
     /// don't model `setflat`, and found files that call flattenpath
     /// want the shape, not a particular chord count (documented
     /// deviation; gs honors flatness).
-    pub(crate) fn flattened(&self) -> PsPath {
-        // With no limit to exceed it cannot fail.
-        self.flattened_limited(&crate::limits::LimitProbe::NONE)
-            .map(|(p, _)| p)
-            .unwrap_or_default()
-    }
-
-    /// [`flattened`](Self::flattened) under the limits (#1188): a curve can
+    ///
+    /// Under the limits (#1188): a curve can
     /// come to 65,536 chords (depth 16), so a path of a few thousand huge
     /// curves was gigabytes in one `flattenpath`. The probe is looked at
     /// every [`FLATTEN_POLL`] segments it writes, its heap cap included
@@ -494,6 +894,133 @@ impl PsPath {
         Ok((f.out, f.count))
     }
 
+    /// `reversepath` (#1266): the same points walked the other way. Each
+    /// subpath keeps its open or closed state; a curve's control points
+    /// swap; the subpaths come out last first. A lineto or curveto right
+    /// after a `closepath` starts a subpath at the closed one's start, as
+    /// `pathforall` shows it, so it is its own subpath here. A trailing
+    /// lone `moveto` is dropped when any other subpath exists and kept when
+    /// it is the whole path, which is what Ghostscript does. The current
+    /// point is the end of the last subpath written (the start of a closed
+    /// one), as the builders leave it.
+    ///
+    /// Under the limits (#1188's shape): the copy is held against the heap
+    /// cap before it is made, the probe is looked at every
+    /// [`FLATTEN_POLL`] segments in both passes, and a step is charged per
+    /// 1024 segments written (the count is given back for the operator to
+    /// charge). Gives a new path, so a limit that stops it leaves the
+    /// current path as it was.
+    pub(crate) fn reversed_limited(
+        &self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(PsPath, usize), PsError> {
+        /// One subpath: its drawing segments are `segs[lo..hi]`, the last of
+        /// them a `Close` if it is closed; `start` is where it begins.
+        struct Sub {
+            lo: usize,
+            hi: usize,
+            start: DevPoint,
+        }
+        let n = self.segs.len();
+        // A subpath begins at a moveto, or at the first line or curve after
+        // a close (it starts at the subpath that was closed).
+        let begins = |i: usize| match self.segs[i] {
+            Seg::Move(_) => true,
+            Seg::Line(_) | Seg::Curve(..) => i > 0 && matches!(self.segs[i - 1], Seg::Close),
+            Seg::Close => false,
+        };
+        let mut count = 0usize;
+        for i in 0..n {
+            if begins(i) {
+                count += 1;
+            }
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((i / 1024) as u64)?;
+            }
+        }
+        // The copy has the original's segments, and a moveto more for each
+        // subpath that began without one. Both vectors are held against the
+        // heap cap before either is made.
+        let cap = n.saturating_add(count);
+        probe.check_alloc(
+            count
+                .saturating_mul(std::mem::size_of::<Sub>())
+                .saturating_add(cap.saturating_mul(std::mem::size_of::<Seg>())),
+        )?;
+        let mut subs: Vec<Sub> = Vec::with_capacity(count);
+        let mut start = DevPoint { x: 0.0, y: 0.0 };
+        for (i, seg) in self.segs.iter().enumerate() {
+            if begins(i) {
+                if let Some(last) = subs.last_mut() {
+                    last.hi = i;
+                }
+                let lo = match *seg {
+                    Seg::Move(p) => {
+                        start = p;
+                        i + 1
+                    }
+                    _ => i,
+                };
+                subs.push(Sub { lo, hi: n, start });
+            }
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((i / 1024) as u64)?;
+            }
+        }
+        let end_of = |seg: &Seg| match *seg {
+            Seg::Move(p) | Seg::Line(p) | Seg::Curve(_, _, p) => Some(p),
+            Seg::Close => None,
+        };
+        let mut out = PsPath {
+            segs: Vec::with_capacity(cap),
+            ..PsPath::default()
+        };
+        let mut written = 0usize;
+        for sub in subs.iter().rev() {
+            let body = &self.segs[sub.lo..sub.hi];
+            let closed = matches!(body.last(), Some(Seg::Close));
+            let items = if closed {
+                &body[..body.len() - 1]
+            } else {
+                body
+            };
+            if items.is_empty() && !closed && subs.len() > 1 {
+                continue;
+            }
+            // Every segment written counts toward the look at the limits,
+            // the movetos and closes of a path of empty subpaths as much as
+            // its lines (#1266, Codex round 1).
+            let mut wrote = |probe: &crate::limits::LimitProbe| -> Result<(), PsError> {
+                written += 1;
+                if written.is_multiple_of(FLATTEN_POLL) {
+                    probe.check((written / 1024) as u64)?;
+                }
+                Ok(())
+            };
+            out.move_to(items.last().and_then(end_of).unwrap_or(sub.start));
+            wrote(probe)?;
+            for (j, seg) in items.iter().enumerate().rev() {
+                // The point this segment started from.
+                let from = match j.checked_sub(1) {
+                    Some(k) => end_of(&items[k]).unwrap_or(sub.start),
+                    None => sub.start,
+                };
+                match *seg {
+                    Seg::Curve(c1, c2, _) => out.curve_to(c2, c1, from),
+                    _ => out.line_to(from),
+                }
+                wrote(probe)?;
+            }
+            if closed {
+                out.close();
+                wrote(probe)?;
+            }
+        }
+        probe.check((out.segs.len() / 1024) as u64)?;
+        let total = out.segs.len();
+        Ok((out, total))
+    }
+
     /// Build a path from a tiny-skia one (the stroker's output). Goes
     /// through the builders so `current` and `subpath_start` stay right;
     /// quads become the equivalent cubics.
@@ -560,6 +1087,7 @@ impl PsPath {
             segs,
             current: self.current.and_then(map),
             subpath_start: self.subpath_start.and_then(map),
+            bbox: None,
         })
     }
 
@@ -570,11 +1098,14 @@ impl PsPath {
     /// A subpath ends at the next `moveto`, and also at a `closepath`
     /// that a drawing segment follows: that segment begins a new subpath
     /// at the point the close returned to, as `pathforall` reports it.
-    /// `same` says whether two points are one.
+    /// `same` says whether two points are one. Every segment looked at is
+    /// counted on `meter`, which looks at the limits as it goes (an error
+    /// from it ends the walk).
     fn subpaths<'a>(
         &'a self,
         same: impl Fn(DevPoint, DevPoint) -> bool + 'a,
-    ) -> impl Iterator<Item = (&'a [Seg], Option<DevPoint>, bool)> + 'a {
+        meter: &'a Meter<'a>,
+    ) -> impl Iterator<Item = Result<(&'a [Seg], Option<DevPoint>, bool), PsError>> + 'a {
         let mut i = 0;
         let mut current: Option<DevPoint> = None;
         std::iter::from_fn(move || {
@@ -584,6 +1115,10 @@ impl PsPath {
             let mut end = i + 1;
             let mut closed = false;
             while let Some(seg) = self.segs.get(end) {
+                if let Err(e) = meter.tick(1) {
+                    i = self.segs.len();
+                    return Some(Err(e));
+                }
                 match seg {
                     Seg::Move(_) => break,
                     Seg::Close => closed = true,
@@ -599,23 +1134,82 @@ impl PsPath {
                 _ => current,
             };
             current = start;
-            let moves = sub.iter().any(|s| match *s {
-                Seg::Move(_) | Seg::Close => false,
-                Seg::Line(p) => !start.is_some_and(|st| same(st, p)),
-                Seg::Curve(a, b, p) => [a, b, p]
-                    .iter()
-                    .any(|q| !start.is_some_and(|st| same(st, *q))),
-            });
-            Some((sub, start, start.is_some() && !moves))
+            let mut moves = false;
+            for s in sub {
+                if let Err(e) = meter.tick(1) {
+                    i = self.segs.len();
+                    return Some(Err(e));
+                }
+                moves = match *s {
+                    Seg::Move(_) | Seg::Close => false,
+                    Seg::Line(p) => !start.is_some_and(|st| same(st, p)),
+                    Seg::Curve(a, b, p) => [a, b, p]
+                        .iter()
+                        .any(|q| !start.is_some_and(|st| same(st, *q))),
+                };
+                if moves {
+                    break;
+                }
+            }
+            Some(Ok((sub, start, start.is_some() && !moves)))
         })
     }
 
-    /// This path without its subpaths that never leave their first point,
-    /// or `None` when it has none (so a caller clones nothing then). With
-    /// `device_units`, points within gs's device grid (1/256 px, which it
-    /// rounds every point to) count as one; without, only identical ones
+    /// This path as a stroke should see it, or `None` when it needs no
+    /// change (so a caller clones nothing then):
+    ///
+    /// * with `drop_points`, without its subpaths that never leave their
+    ///   first point (a zero-length subpath draws nothing under gs's square
+    ///   caps);
+    /// * without the zero-length segments of the other subpaths, at the
+    ///   start, the end and the middle alike (#1224). gs ignores them: the
+    ///   caps and joins follow the first and last real segments. tiny-skia
+    ///   skips only a zero-length `lineto` whose point is bit-identical, and
+    ///   gives the start of a subpath a cap (square, or round at the wrong
+    ///   offset) along the default direction, or a join along a direction
+    ///   made of rounding noise;
+    /// * with a curve's first control point set to the curve's start when
+    ///   it is on the same grid point, and its second to its end likewise.
+    ///   gs rounds every point to the grid, so such a control point has no
+    ///   direction and the cap or join follows the next one; tiny-skia only
+    ///   does that for a control point that is the start to the bit, and
+    ///   otherwise takes the hair's width for the tangent. A segment
+    ///   dropped before the curve moves the start by under a grid step, so
+    ///   the control point is made the start the curve now has.
+    ///
+    /// With `device_units`, points within gs's device grid (1/256 px, which
+    /// it rounds every point to) count as one; without, only identical ones
     /// (for a path in pen space, whose grid is not that).
-    fn without_point_subpaths(&self, device_units: bool) -> Option<PsPath> {
+    ///
+    /// Under the limits (#1224, Codex round 1 on PR #1454; #1266's shape):
+    /// the path is walked to count what changes before a copy is made, the
+    /// copy is held against the heap cap before it is made, and every walk
+    /// looks at the probe every [`FLATTEN_POLL`] segments (a step per 1024
+    /// counted). The segments looked at, over all the walks, are added to
+    /// `work` for the operator to charge. A stop leaves the caller's path as
+    /// it was (the result is a new one).
+    fn without_degenerate_segments(
+        &self,
+        device_units: bool,
+        drop_points: bool,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<PsPath>, PsError> {
+        let meter = Meter {
+            ticks: std::cell::Cell::new(0),
+            probe,
+        };
+        let out = self.degenerate_trimmed(device_units, drop_points, &meter);
+        *work = work.saturating_add(meter.ticks.get());
+        out
+    }
+
+    fn degenerate_trimmed(
+        &self,
+        device_units: bool,
+        drop_points: bool,
+        meter: &Meter,
+    ) -> Result<Option<PsPath>, PsError> {
         // gs rounds half-grid ties toward +inf (not away from zero).
         let key = |v: f32| (f64::from(v) * 256.0 + 0.5).floor();
         let same = move |a: DevPoint, b: DevPoint| {
@@ -625,13 +1219,62 @@ impl PsPath {
                 a == b
             }
         };
-        if !self.subpaths(same).any(|(_, _, point)| point) {
-            return None;
-        }
-        let mut out = PsPath::default();
-        let mut dropped = false;
-        for (sub, start, point) in self.subpaths(same) {
+        // A segment that ends where it began (a curve: with both control
+        // points there too) has no length and no direction.
+        let empty = move |cur: DevPoint, seg: &Seg| match *seg {
+            Seg::Line(p) => same(cur, p),
+            Seg::Curve(a, b, p) => same(cur, a) && same(cur, b) && same(cur, p),
+            Seg::Move(_) | Seg::Close => false,
+        };
+        // A curve with a control point on its anchor's grid point but not
+        // exactly on it.
+        let snaps = move |cur: DevPoint, seg: &Seg| match *seg {
+            Seg::Curve(a, b, p) => (same(cur, a) && a != cur) || (same(p, b) && b != p),
+            _ => false,
+        };
+        let changes = move |sub: &[Seg], start: Option<DevPoint>| -> Result<bool, PsError> {
+            let mut cur = start;
+            let mut found = false;
+            for seg in sub {
+                meter.tick(1)?;
+                found |= cur.is_some_and(|c| empty(c, seg) || snaps(c, seg));
+                match *seg {
+                    Seg::Move(p) | Seg::Line(p) | Seg::Curve(_, _, p) => cur = Some(p),
+                    Seg::Close => cur = start,
+                }
+            }
+            Ok(found)
+        };
+        // The walk that finds out whether anything changes, and how many
+        // subpaths there are (each may need a moveto back).
+        let mut change = false;
+        let mut subs = 0usize;
+        for item in self.subpaths(same, meter) {
+            let (sub, start, point) = item?;
+            subs += 1;
             if point {
+                change |= drop_points;
+            } else if !change {
+                change = changes(sub, start)?;
+            }
+        }
+        if !change {
+            return Ok(None);
+        }
+        // The copy is at most the path and a moveto for each subpath, held
+        // against the heap cap before it is made.
+        let cap = self.segs.len().saturating_add(subs);
+        meter
+            .probe
+            .check_alloc(cap.saturating_mul(std::mem::size_of::<Seg>()))?;
+        let mut out = PsPath {
+            segs: Vec::with_capacity(cap),
+            ..PsPath::default()
+        };
+        let mut dropped = false;
+        for item in self.subpaths(same, meter) {
+            let (sub, start, point) = item?;
+            if point && drop_points {
                 dropped = true;
                 continue;
             }
@@ -641,20 +1284,59 @@ impl PsPath {
                 out.segs.extend(start.map(Seg::Move));
             }
             dropped = false;
-            out.segs.extend_from_slice(sub);
+            // `cur` is where the segment began in the path, `at` where it
+            // begins in the copy (the same point, or one a grid step off
+            // when a segment between them was dropped).
+            let (mut cur, mut at) = (start, start);
+            for seg in sub {
+                meter.tick(1)?;
+                let skip = !point && cur.is_some_and(|c| empty(c, seg));
+                let mut seg = seg.clone();
+                if let (false, false, Some(c), Seg::Curve(a, b, p)) = (skip, point, cur, &mut seg) {
+                    if same(c, *a) {
+                        *a = at.unwrap_or(c);
+                    }
+                    if same(*p, *b) {
+                        *b = *p;
+                    }
+                }
+                match seg {
+                    Seg::Move(p) | Seg::Line(p) | Seg::Curve(_, _, p) => {
+                        cur = Some(p);
+                        if !skip {
+                            at = Some(p);
+                        }
+                    }
+                    Seg::Close => (cur, at) = (start, start),
+                }
+                if !skip {
+                    out.segs.push(seg);
+                }
+            }
         }
         out.current = self.current;
         out.subpath_start = self.subpath_start;
-        Some(out)
+        Ok(Some(out))
     }
 
     /// The length of the path's control polygon in device space, an upper
     /// bound on its arc length (subpath closes included).
     fn device_length(&self) -> f32 {
+        // With no limit to exceed it cannot fail.
+        self.device_length_limited(&crate::limits::LimitProbe::NONE)
+            .unwrap_or(0.0)
+    }
+
+    /// [`device_length`](Self::device_length) looking at the limits every
+    /// [`FLATTEN_POLL`] segments (a step per 1024).
+    fn device_length_limited(&self, probe: &crate::limits::LimitProbe) -> Result<f32, PsError> {
         let mut total = 0.0;
         let (mut cur, mut start) = (None::<DevPoint>, None::<DevPoint>);
         let dist = |a: DevPoint, b: DevPoint| fmath::hypotf(b.x - a.x, b.y - a.y);
-        for seg in &self.segs {
+        for (i, seg) in self.segs.iter().enumerate() {
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((i / 1024) as u64)?;
+            }
             match *seg {
                 Seg::Move(p) => {
                     cur = Some(p);
@@ -676,7 +1358,7 @@ impl PsPath {
                 }
             }
         }
-        total
+        Ok(total)
     }
 
     /// Append another path's segments (charpath splicing glyph outlines
@@ -752,7 +1434,9 @@ impl PsPath {
     /// (never stroked): a zero-length `l` to the current point then
     /// contributes no area, so it is omitted (#254). `pkspray` specks
     /// are `m x y l x y` + four `c`, and the `l` is pure overhead there.
-    /// A stroke keeps it: a zero-length segment decides caps and joins.
+    /// A stroke is written from the path `stroke_dropped` leaves, which has
+    /// no zero-length segments of a subpath with length (#1224), so one
+    /// that survives to here is a dot's, and decides its cap.
     ///
     /// Rounding can itself collapse a short real `l` onto the current
     /// point. Such a segment is dropped in strokes too (it would be a
@@ -1207,6 +1891,24 @@ impl BlendMode {
     }
 }
 
+/// Pixels of a host raster handled between two looks at the limits (#1407).
+const POLL_PIXELS: usize = 1 << 20;
+
+/// Where a host raster lands on the canvas (`Gfx::plan_raster`, #1407).
+pub(crate) struct RasterPlan {
+    /// The raster's pixels to device space.
+    t: Transform,
+    /// The raster's footprint in device space: cut to a guard rectangle
+    /// around the canvas, and to the band's rows under `--bands`, so the
+    /// fill does the work that [`area`](Self::area) charges.
+    poly: Vec<(f64, f64)>,
+    /// The canvas rows `[top, bottom)` the footprint's box reaches.
+    rows: (u32, u32),
+    /// Device pixels of the canvas (and the band's rows) the footprint's
+    /// box reaches: the work of painting it.
+    pub(crate) area: u64,
+}
+
 /// The alpha/blend pair a recorded paint carries into `--svg`/`--pdf`
 /// (issue #47) — bundled rather than threaded through the exporters'
 /// already-long per-element signatures as two more positional
@@ -1247,6 +1949,17 @@ pub struct GraphicsState {
     /// `tests/strokepath.rs` already assumes for gs with it off.
     /// `initgraphics` leaves it alone, as in gs.
     pub stroke_adjust: bool,
+    /// `setoverprint` flag (#1270). Stored and read back only: pscat paints
+    /// no separations, so nothing overprints. Part of the state `gsave`,
+    /// `grestore` and gstates carry; `initgraphics` leaves it alone, as gs
+    /// does (only `grestore` or `grestoreall` back to the initial state
+    /// clears it).
+    pub overprint: bool,
+    /// `setsmoothness` value (#1270), 0.0..=1.0 (the operand is clamped),
+    /// initially 0.02 as in gs 10.07.1. Stored and read back only: the
+    /// rasteriser does not shade by it. `initgraphics` (so `showpage` and
+    /// `setpagedevice` too) resets it.
+    pub smoothness: f32,
     /// Fill/stroke alpha, 0.0..1.0 — `setalpha`/`currentalpha`, the
     /// public contract issue #47 landed on top of issue #46's
     /// watercolor spike (`docs/dev/design/WATERCOLOR.md`). A pscat extension, not
@@ -1313,6 +2026,23 @@ pub struct GraphicsState {
 }
 
 impl GraphicsState {
+    /// The bytes a `gsave` takes to copy this state: the state itself, its
+    /// path, its `clipsave` stack and its dash vector (the clip masks, the
+    /// font and the page device are shared, not copied). What an operator that
+    /// saves the state asks the memory limit about first.
+    pub(crate) fn copy_bytes(&self) -> usize {
+        std::mem::size_of::<GraphicsState>()
+            .saturating_add(self.path.copy_bytes())
+            .saturating_add(
+                self.clip_stack
+                    .len()
+                    .saturating_mul(std::mem::size_of::<Option<ClipState>>()),
+            )
+            .saturating_add(self.dash.as_ref().map_or(0, |(v, _)| {
+                v.len().saturating_mul(std::mem::size_of::<f64>())
+            }))
+    }
+
     /// The pattern colour, taken out (to free a chain of patterns
     /// iteratively: `LazyPattern`'s `Drop`).
     pub(crate) fn take_pattern(&mut self) -> Option<PatternColor> {
@@ -1472,6 +2202,11 @@ pub struct Gfx {
     next_capture: usize,
     /// Transparency groups open now (#1406), innermost last.
     groups: Vec<Group>,
+    /// Groups ever opened (#1494): the serial of the latest. Kept outside
+    /// everything `save`, `restore` and the page's boundaries touch, so
+    /// no serial repeats. At `u64::MAX` no serial is left: `begingroup` is
+    /// `limitcheck` from then on (#1502), never a wrap.
+    groups_opened: u64,
     /// The time and memory limits for a group that ends with no operator
     /// to charge it (a page boundary, a `restore`, the end of a program):
     /// its composite looks at them as it goes. Set by the interpreter.
@@ -1506,6 +2241,10 @@ struct Group {
     captures: usize,
     /// The SVG and PDF recorders were told about it.
     recorded: bool,
+    /// Which group this is (#1494): the number of groups opened before it,
+    /// counting from 1. Never reused, so a host that saw it can tell the
+    /// same group from a later one at the same depth.
+    serial: u64,
 }
 
 /// Composite one row of a group's layer (`src`) onto the same row of the
@@ -1555,6 +2294,73 @@ const ARC_POLL: usize = 4096;
 
 /// Segments `flattenpath` writes between looks at the limits (#1188).
 const FLATTEN_POLL: usize = 4096;
+
+/// Units of stroking work ([`Gfx::stroke_cost`]) one stroker call is given
+/// when `instroke` strokes a path's subpaths a group at a time (#1264): about
+/// 4096 lines or 512 curves.
+const STROKE_GROUP_UNITS: u64 = 32768;
+
+/// Heap a verb of a tiny-skia path may take with its points (one verb byte,
+/// up to three points of 8 bytes), for asking the heap before a copy.
+const STROKE_PATH_BYTES: usize = 25;
+
+/// How a stroke is cut into stroker calls: the segments of the path stroked
+/// in [`stroke_cost`](Gfx::stroke_cost)'s units, and the units a call is given.
+struct Grouping {
+    seg_units: u64,
+    group_units: u64,
+}
+
+/// Tiny-skia paths joined in order, as one `PathBuilder` is not made for
+/// the common case of a single piece.
+#[derive(Default)]
+struct Joined {
+    one: Option<tiny_skia::Path>,
+    many: Option<PathBuilder>,
+}
+
+impl Joined {
+    fn push(&mut self, piece: tiny_skia::Path) {
+        if let Some(b) = &mut self.many {
+            b.push_path(&piece);
+        } else if let Some(first) = self.one.take() {
+            let mut b = PathBuilder::new();
+            b.push_path(&first);
+            b.push_path(&piece);
+            self.many = Some(b);
+        } else {
+            self.one = Some(piece);
+        }
+    }
+
+    fn finish(self) -> Option<tiny_skia::Path> {
+        match self.many {
+            Some(b) => b.finish(),
+            None => self.one,
+        }
+    }
+}
+
+/// Counts the segments a walk over a path looks at (#1224), looks at the
+/// limits every [`FLATTEN_POLL`] of them (a step per 1024 counted), and
+/// keeps the count for the operator to charge.
+struct Meter<'a> {
+    ticks: std::cell::Cell<u64>,
+    probe: &'a crate::limits::LimitProbe,
+}
+
+impl Meter<'_> {
+    fn tick(&self, n: usize) -> Result<(), PsError> {
+        let poll = FLATTEN_POLL as u64;
+        let before = self.ticks.get();
+        let after = before.saturating_add(n as u64);
+        self.ticks.set(after);
+        if before / poll != after / poll {
+            self.probe.check(after / 1024)?;
+        }
+        Ok(())
+    }
+}
 
 /// `while a2 < a1 { a2 += TAU }` (`up`), or `while a2 > a1 { a2 -= TAU }`,
 /// the bits of the result exactly as that loop leaves them, without its trip
@@ -1700,6 +2506,7 @@ impl Gfx {
             captures: Vec::new(),
             next_capture: 0,
             groups: Vec::new(),
+            groups_opened: 0,
             group_probe: crate::limits::LimitProbe::NONE,
             group_work: 0,
         })
@@ -1748,9 +2555,24 @@ impl Gfx {
         &mut self,
         probe: &crate::limits::LimitProbe,
     ) -> Result<usize, PsError> {
-        let (flat, chords) = self.state.path.flattened_limited(probe)?;
+        let (mut flat, chords) = self.state.path.flattened_limited(probe)?;
+        // gs keeps the `setbbox` box through `flattenpath`, on a path that is
+        // only the box too (#1264).
+        flat.bbox = self.state.path.bbox;
         self.state.path = flat;
         Ok(chords)
+    }
+
+    /// `reversepath`: the current path walked the other way. The path is
+    /// replaced only once the whole of it is written: a limit that stops it
+    /// leaves the current path as it was. Gives the segment count.
+    pub(crate) fn reverse_path(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<usize, PsError> {
+        let (rev, segments) = self.state.path.reversed_limited(probe)?;
+        self.state.path = rev;
+        Ok(segments)
     }
 
     // --- coordinate plumbing -------------------------------------------
@@ -2018,19 +2840,76 @@ impl Gfx {
         self.state.path.move_to(p);
     }
 
+    /// The path as it stands, to be given to [`path_finish`](Self::path_finish).
+    pub(crate) fn path_mark(&self) -> PathMark {
+        self.state.path.mark()
+    }
+
+    /// Forget the current point, so a user path that begins with a `lineto`
+    /// finds none, as in gs: it is not an extension of the path's last
+    /// subpath. The path itself is untouched.
+    pub(crate) fn path_detach(&mut self) {
+        let path = &mut self.state.path;
+        // A moveto no segment follows is gs's pending moveto: a user path
+        // takes it away, even a user path of a box alone.
+        if matches!(path.segs.last(), Some(Seg::Move(_))) {
+            path.segs.pop();
+        }
+        path.current = None;
+        path.subpath_start = None;
+    }
+
+    /// End an operator that added to the path in several steps: on failure
+    /// everything since `mark` is taken back; on success the path keeps what
+    /// it added and goes back to the `setbbox` box it had.
+    pub(crate) fn path_finish(&mut self, mark: PathMark, ok: bool) {
+        if ok {
+            let path = &mut self.state.path;
+            path.bbox = mark.bbox;
+            // A user path that made no point leaves the current point as
+            // it was ([`path_detach`](Self::path_detach)).
+            if path.current.is_none() {
+                path.current = mark.current;
+                // Where a pending moveto was taken away the current point
+                // is kept and no subpath is open: a lineto from it is
+                // `nocurrentpoint`, as in gs ([`PsPath::can_extend`]).
+                path.subpath_start = if matches!(mark.last, Some(Seg::Move(_))) {
+                    None
+                } else {
+                    mark.subpath_start
+                };
+            }
+        } else {
+            self.state.path.rollback(mark);
+        }
+    }
+
+    /// `moveto` as the operator does it: a point outside the box `setbbox`
+    /// set is a `rangecheck` (#1264), and the path is as it was.
+    pub fn moveto_checked(&mut self, x: f64, y: f64) -> Result<(), PsError> {
+        let p = self.user_to_device(x, y);
+        if !self.state.path.bbox_allows(p) {
+            return Err(PsError::Rangecheck);
+        }
+        self.state.path.move_to(p);
+        Ok(())
+    }
+
     pub fn lineto(&mut self, x: f64, y: f64) -> Result<(), PsError> {
-        if self.state.path.current().is_none() {
+        if !self.state.path.can_extend() {
             return Err(PsError::NoCurrentPoint);
         }
         let p = self.user_to_device(x, y);
+        if !self.state.path.bbox_allows(p) {
+            return Err(PsError::Rangecheck);
+        }
         self.state.path.line_to(p);
         Ok(())
     }
 
     pub fn rmoveto(&mut self, dx: f64, dy: f64) -> Result<(), PsError> {
         let (x, y) = self.current_user_point()?;
-        self.moveto(x + dx, y + dy);
-        Ok(())
+        self.moveto_checked(x + dx, y + dy)
     }
 
     pub fn rlineto(&mut self, dx: f64, dy: f64) -> Result<(), PsError> {
@@ -2048,12 +2927,18 @@ impl Gfx {
         x3: f64,
         y3: f64,
     ) -> Result<(), PsError> {
-        if self.state.path.current().is_none() {
+        if !self.state.path.can_extend() {
             return Err(PsError::NoCurrentPoint);
         }
         let c1 = self.user_to_device(x1, y1);
         let c2 = self.user_to_device(x2, y2);
         let p = self.user_to_device(x3, y3);
+        if ![c1, c2, p]
+            .into_iter()
+            .all(|q| self.state.path.bbox_allows(q))
+        {
+            return Err(PsError::Rangecheck);
+        }
         self.state.path.curve_to(c1, c2, p);
         Ok(())
     }
@@ -2128,11 +3013,13 @@ impl Gfx {
 
         let point_at = |a: f64| (cx + r * fmath::cos(a), cy + r * fmath::sin(a));
         let start = point_at(a1);
+        // What a `setbbox` box refuses is taken back whole at the end.
+        let mark = self.state.path.mark();
         // Arc connects to an existing path with a line, else starts one.
-        if self.state.path.current().is_some() {
+        if self.state.path.can_extend() {
             self.lineto(start.0, start.1)?;
         } else {
-            self.moveto(start.0, start.1);
+            self.moveto_checked(start.0, start.1)?;
         }
 
         let sweep = a2 - a1;
@@ -2156,6 +3043,12 @@ impl Gfx {
             let p = self.user_to_device(x3, y3);
             self.state.path.curve_to(c1, c2, p);
             a = b;
+        }
+        if self.state.path.bbox.is_some()
+            && !self.state.path.bbox_allows_from(mark.len.saturating_sub(1))
+        {
+            self.state.path.rollback(mark);
+            return Err(PsError::Rangecheck);
         }
         Ok(n)
     }
@@ -2190,16 +3083,25 @@ impl Gfx {
     /// `[x0, y0, x1, y1]`, cut to the canvas), which must hold every pixel
     /// the mark paints; the second value is that work, which a limited
     /// caller charges.
+    ///
+    /// `pen` is a pen-space stroke's map to device (`None` for a fill and
+    /// the rest): the recorder keys the shading's `<pattern>` by it, so the
+    /// image's write is looked at for the same key it will be recorded under.
     pub(crate) fn pattern_source(
         &self,
         region: [i64; 4],
+        pen: Option<Transform>,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(Option<PatternSource>, u64), PsError> {
         // From `ink`, so the raster and the recorders never disagree.
         match self.ink() {
             Some(crate::pattern::Ink::Pattern(tile, rgb, place)) => {
                 let canvas = (self.pixmap.width(), self.pixmap.height());
-                Ok((Some(tile.raster(rgb, place.as_ref(), canvas)), 0))
+                // An uncoloured tile's period in this colour, made under the
+                // limits before the raster reads it (#1505).
+                let work = tile.prepare_recolor(rgb, canvas, self.here_to_gs(), probe)?;
+                let src = tile.raster(rgb, place.as_ref(), canvas, self.here_to_gs());
+                Ok((Some(src), work))
             }
             Some(crate::pattern::Ink::Shading(sp, place)) => {
                 let matrix = match place {
@@ -2221,21 +3123,135 @@ impl Gfx {
                     (y1 - y0).max(1) as u32,
                 );
                 let (layer, work) = shading_layer(&sp.shading, sp.background, matrix, rect, probe)?;
+                // The SVG image of a use in another context is made now,
+                // under the same limits and before anything is recorded.
+                let use_work = self.svg_use_image(&sp, place.map(|p| p.hop), pen, probe, work)?;
                 Ok((
                     Some((
                         std::rc::Rc::new(layer),
                         Transform::from_translate(x0 as f32, y0 as f32),
                         tiny_skia::FilterQuality::Nearest,
                     )),
-                    work,
+                    work.saturating_add(use_work),
                 ))
             }
             Some(crate::pattern::Ink::Rgb(_)) | None => Ok((None, 0)),
         }
     }
 
+    /// The SVG image a Type 1 or mesh shading pattern needs for a mark here
+    /// when it was made in another context or on a canvas of another size
+    /// (#1368), made once per use (`ShadingPattern::svg_uses`) so the
+    /// recorder only reads it. `makepattern` cut its image to the canvas it
+    /// ran on; the PNG paints the shading under the mark whatever that
+    /// canvas was, so the SVG's image covers this canvas where the shading
+    /// reaches it, in this context's device space.
+    ///
+    /// `spent` is the work the mark's own layer has cost: the image is held
+    /// to what the step limit has left after it, so the two together never
+    /// pass it. Returns the image's work (its layer, its encoding and its
+    /// serialization, a step per 1024 units) for the operator to charge.
+    /// Everything is looked at before the entry is made and before the mark
+    /// paints or records: the layer, the encoder's copy of it and an upper
+    /// bound of its output, the recorder's def (base64 and the growth of its
+    /// string) and the cache's own growth, with the clock polled after the
+    /// encoding. A limit leaves no entry, the page and the SVG as they were.
+    fn svg_use_image(
+        &self,
+        sp: &crate::pattern::ShadingPattern,
+        hop: Option<Transform>,
+        pen: Option<Transform>,
+        probe: &crate::limits::LimitProbe,
+        spent: u64,
+    ) -> Result<u64, PsError> {
+        let canvas = (self.pixmap.width(), self.pixmap.height());
+        let Some(svg) = &self.svg else {
+            return Ok(0);
+        };
+        // What the mark's layer left of the step limit.
+        let mut left = *probe;
+        left.steps_left = left.steps_left.map(|l| l.saturating_sub(spent / 1024));
+        let probe = &left;
+        let Some(key) = sp.svg.as_ref().and_then(|_| sp.svg_use_key(hop, canvas)) else {
+            // The image `makepattern` made serves this mark: the recorder
+            // writes it inline into a `<pattern>` before anything else is
+            // recorded (one for each pen it strokes under). The write is held
+            // against the cap, charged and looked at on the clock first, for
+            // the key it will be recorded under (#1477).
+            if let Some(img) = sp.svg.as_ref().and_then(|v| v.image.as_ref()) {
+                let write = svg.made_image_cost(sp, hop, pen, img.0.len());
+                if write > 0 {
+                    probe.check_alloc(write)?;
+                    probe.check(write as u64 / 1024)?;
+                }
+                return Ok(write as u64);
+            }
+            return Ok(0);
+        };
+        let cached = sp.svg_uses.borrow().get(&key).cloned();
+        if let Some(entry) = cached {
+            // Made for an earlier mark: only this recorder's def is new, if
+            // it has not written it (another page, another tile).
+            if let Some(img) = entry {
+                probe.check_alloc(svg.image_cost(&img))?;
+            }
+            return Ok(0);
+        }
+        let Some(shape) = sp.svg.as_ref().and_then(|svg| svg.shape) else {
+            return Ok(0);
+        };
+        // The cache's own growth, `None` entries included.
+        {
+            let uses = sp.svg_uses.borrow();
+            if uses.len() == uses.capacity() {
+                probe.check_alloc(uses.capacity().max(4).saturating_mul(2 * 64))?;
+            }
+        }
+        // The shading's box in this context: the box of its corners.
+        let hop = hop.unwrap_or_default();
+        let [a, b, c, d, e, f] = [hop.sx, hop.ky, hop.kx, hop.sy, hop.tx, hop.ty].map(f64::from);
+        let map = |x: f64, y: f64| (a * x + c * y + e, b * x + d * y + f);
+        let here = corners_box([
+            map(shape[0], shape[1]),
+            map(shape[2], shape[1]),
+            map(shape[2], shape[3]),
+            map(shape[0], shape[3]),
+        ]);
+        let Some(rect) = canvas_rect(here, canvas) else {
+            sp.svg_uses.borrow_mut().insert(key, None);
+            return Ok(0);
+        };
+        let (layer, work) =
+            shading_layer(&sp.shading, None, hop.pre_concat(sp.matrix), rect, probe)?;
+        // The encoder copies the pixels and writes its output, which
+        // deflate bounds by about the input: both held against the cap while
+        // the layer is still live, and the encoding's work against the step
+        // limit, before it runs.
+        let px = (rect.2 as usize).saturating_mul(rect.3 as usize);
+        let encode_work = (px as u64).saturating_mul(PNG_ENCODE_UNITS);
+        probe.check(work.saturating_add(encode_work) / 1024)?;
+        probe.check_alloc(png_encode_bytes(px))?;
+        // An image embedded in an SVG, not a file pscat writes: no
+        // resolution to record (as in `image.rs`).
+        #[allow(clippy::disallowed_methods)]
+        let png = layer.encode_png().map_err(|_| PsError::Limitcheck)?;
+        drop(layer);
+        let img = std::rc::Rc::new((png, rect.2, rect.3, rect.0, rect.1));
+        // What this recorder will write for it, and a look at the clock
+        // after the encoding, before anything is kept.
+        let write = svg.image_cost(&img);
+        probe.check_alloc(write)?;
+        let total = work
+            .saturating_add(encode_work)
+            .saturating_add(write as u64);
+        probe.check(total / 1024)?;
+        sp.svg_uses.borrow_mut().insert(key, Some(img));
+        Ok(total)
+    }
+
     /// Lay out the cells of a fractional TilingType 2 pattern over the
-    /// canvas before it paints (#1332), adding the layout's work to `work`.
+    /// canvas before it paints (#1332), here or in another context than it
+    /// was made in (#1373), adding the layout's work to `work`.
     /// Does nothing for any other colour. A layout that would not fit the
     /// limits' headroom is not made and the pattern paints from its
     /// period; a limit reached while laying out is the error.
@@ -2244,11 +3260,20 @@ impl Gfx {
         probe: &crate::limits::LimitProbe,
         work: &mut u64,
     ) -> Result<(), PsError> {
-        if let Some(crate::pattern::Ink::Pattern(tile, rgb, None)) = self.ink() {
+        if let Some(crate::pattern::Ink::Pattern(tile, rgb, _)) = self.ink() {
             let canvas = (self.pixmap.width(), self.pixmap.height());
-            tile.lay(rgb, canvas, probe, work)?;
+            tile.lay(rgb, canvas, self.here_to_gs(), probe, work)?;
         }
         Ok(())
+    }
+
+    /// This context's coordinates to gs's device coordinates for it
+    /// (#1300): identity on the page, a capture's `to_gs` inside a
+    /// `PaintProc`.
+    fn here_to_gs(&self) -> Transform {
+        self.captures
+            .last()
+            .map_or(Transform::identity(), |c| c.to_gs)
     }
 
     /// Paint the current pattern through a stencil (`imagemask`, #1299):
@@ -2260,6 +3285,11 @@ impl Gfx {
     /// raster source over `rect` (`pattern_source`, made before the image
     /// recorded or painted anything, under its limits). Does nothing for a
     /// solid colour. Returns whether `cover` marked any pixel.
+    ///
+    /// The mask is made here when the canvas has none, which the caller has
+    /// asked the cap for ([`coverage_room`](Self::coverage_room)) before it
+    /// recorded anything: a refusal here would leave the SVG and PDF with a
+    /// mark the page does not have.
     pub(crate) fn fill_pattern_stencil(
         &mut self,
         rect: [u32; 4],
@@ -2338,10 +3368,7 @@ impl Gfx {
             return Some(crate::pattern::Ink::Rgb(rgb));
         }
         let p = self.state.pattern.as_ref()?;
-        let here = self
-            .captures
-            .last()
-            .map_or(Transform::identity(), |c| c.to_gs);
+        let here = self.here_to_gs();
         match &p.pattern {
             crate::pattern::PatternRef::Tile(lazy) => {
                 // A pattern whose `PaintProc` has not run paints nothing:
@@ -2438,6 +3465,26 @@ impl Gfx {
         }
     }
 
+    /// The coverage mask a fill or a stencil is about to make for this canvas
+    /// (a byte a pixel, `w` x `h`), asked of the memory cap before it is made
+    /// (#1505). Nothing to ask when the mask a fill made before is still the
+    /// canvas's size (a tile's cell has its own, made when the capture began),
+    /// and a mask of another size is dropped first, as the fill drops it.
+    /// Callers ask before they change anything, so a refusal leaves the page,
+    /// the recorders and the path as they were.
+    pub(crate) fn coverage_room(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(), PsError> {
+        let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        match &self.coverage {
+            Some(m) if m.width() == w && m.height() == h => return Ok(()),
+            Some(_) => self.coverage = None,
+            None => {}
+        }
+        probe.check_alloc((w as usize).saturating_mul(h as usize))
+    }
+
     /// Paint `path` (device space) with the current paint and clip,
     /// coverage computed analytically by [`crate::coverage`] rather than
     /// by tiny-skia's 4x4 supersampler, so a shape thinner than a pixel
@@ -2458,6 +3505,11 @@ impl Gfx {
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        // The mask is a byte a pixel and made at the first fill on a canvas
+        // (a cell's is made with it): asked of the cap before it is, and
+        // before anything else is done, so a refusal leaves the page, the
+        // recorders and the path as they were (#1505).
+        self.coverage_room(probe)?;
         let mut cov = match self.coverage.take() {
             Some(m) if m.width() == w && m.height() == h => m,
             _ => match tiny_skia::Mask::new(w, h) {
@@ -2500,7 +3552,7 @@ impl Gfx {
                     b[3].max(i64::from(r.y1)),
                 ]
             });
-        let (pattern, layer_work) = match self.pattern_source(region, probe) {
+        let (pattern, layer_work) = match self.pattern_source(region, None, probe) {
             Ok(p) => p,
             Err(e) => {
                 self.coverage = Some(cov);
@@ -2508,6 +3560,15 @@ impl Gfx {
             }
         };
         let work = work.saturating_add(layer_work);
+        // The mark's work all together, before anything is painted: the
+        // layer's or the recoloured period's work comes on top of the
+        // rasteriser's, which was held to the step limit alone (#1505).
+        if layer_work > 0
+            && let Err(e) = probe.check(work / 1024)
+        {
+            self.coverage = Some(cov);
+            return Err(e);
+        }
         let deep = !runs.is_empty()
             && pattern.is_none()
             && self.captures.is_empty()
@@ -2696,7 +3757,15 @@ impl Gfx {
         // (three walks with a two-root layer: two gradients and its paint).
         let (pw, ph) = (self.pixmap.width() as usize, self.pixmap.height() as usize);
         let passes = if smaller_root.is_some() { 3 } else { 1 };
-        let work = shfill_work(pw, ph, nstops).saturating_mul(passes);
+        let mut work = shfill_work(pw, ph, nstops).saturating_mul(passes);
+        if smaller_root.is_some() {
+            // The SVG then holds a second gradient of every stop (#1370). The
+            // SVG decides on `shading.extend`, the raster on the extend it
+            // paints with; they agree because `shfill_ends_reached` takes a
+            // cone to reach both ends, so a cone is never relaxed.
+            work = work.saturating_add(svg_second_gradient_work(shading.stops.len()));
+            probe.check_alloc(shading.stops.len().saturating_mul(SVG_STOP_BYTES))?;
+        }
         probe.check(work / 1024)?;
         let layer = match smaller_root {
             Some(smaller) => Some(two_root_layer(
@@ -3337,67 +4406,110 @@ impl Gfx {
         &mut self,
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
+        self.stroke_limited_in(probe, STROKE_GROUP_UNITS)
+    }
+
+    /// [`stroke_limited`](Self::stroke_limited) with the units of stroking
+    /// work one stroker call is given (a test makes it small to see a path cut
+    /// into many groups paint what one call paints).
+    ///
+    /// tiny-skia's stroker and dasher cannot be stopped once they run, so the
+    /// work is priced first ([`stroke_cost`](Self::stroke_cost): the path's
+    /// segments and the dashes its length makes), before any copy of the path
+    /// is made, and held against the step limit and the heap cap. What the
+    /// stroker and dasher then make is charged too, before it is kept (the
+    /// price of a curve is fixed, its outline is not), a group of subpaths at
+    /// a time, and the total looked at once more before anything is painted.
+    /// A refusal leaves the path, the graphics state and the page as they
+    /// were. What stays open is one stroker call on one group: priced, but not
+    /// interruptible.
+    pub(crate) fn stroke_limited_in(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+        group_units: u64,
+    ) -> Result<u64, PsError> {
         let Some(ink) = self.ink().filter(|_| !self.painting_off()) else {
             self.newpath();
             return Ok(0);
         };
-        let mut work = 0;
-        let dropped = self.stroke_dropped();
-        let pen = self.stroke_space(dropped.as_ref().unwrap_or(&self.state.path));
-        let (stroke, scaled_dash) = self.stroke_params(pen.as_ref());
+        let cost = self.stroke_cost(&self.state.path, probe)?;
+        let mut work = (self.state.path.segs.len() as u64).saturating_add(cost.units);
+        probe.check_alloc(cost.bytes)?;
+        probe.check(work / 1024)?;
+        // The walks that drop zero-length segments come first and give a
+        // new path, so a limit stops here with the path and the graphics
+        // state as they were. They are charged a step per 1024 segments
+        // looked at: once for the path, and once more for pen space.
+        let dropped = self.stroke_dropped(probe, &mut work)?;
+        let pen = self.stroke_space(
+            dropped.as_ref().unwrap_or(&self.state.path),
+            &|| self.state.path.device_length(),
+            probe,
+            &mut work,
+        )?;
+        let (mut stroke, scaled_dash) = self.stroke_params(pen.as_ref());
         // In pen space (#1196) the outline is made here and filled, mapped
         // by L, which is what tiny-skia's `stroke_path` does for any pen it
         // does not treat as a hairline. A pen under a pixel every way it
         // would draw as one device hairline of averaged coverage, losing
         // the anisotropy: `pen_hairlines` draws each segment at its own
         // device width instead.
-        let drawable = match &pen {
-            Some(pen) if pen.is_sub_pixel(stroke.width) => {
-                self.pen_hairlines(pen, &stroke).map(StrokeDraw::Hairlines)
+        let drawable = self.stroke_drawable(
+            dropped.as_ref().unwrap_or(&self.state.path),
+            pen.as_ref(),
+            &stroke,
+            (cost.seg_units, group_units),
+            probe,
+            &mut work,
+        )?;
+        // The dasher has run (or there was no dash), and the hairline scan
+        // must not run it again.
+        stroke.dash = None;
+        // The layout of a fractional TilingType 2 pattern (#1332) comes
+        // before the raster source reads it; its work is charged too.
+        let prepared = match drawable {
+            Some(draw) => {
+                let mut lay_work = 0;
+                self.lay_pattern(probe, &mut lay_work)?;
+                let (src, layer_work) = self.pattern_source(
+                    draw.device_bounds(&stroke),
+                    pen.as_ref().map(|p| p.to_device),
+                    probe,
+                )?;
+                work = work.saturating_add(layer_work).saturating_add(lay_work);
+                Some((draw, src))
             }
-            Some(pen) => self
-                .pen_outline(pen, &stroke)
-                .map(|o| StrokeDraw::PenOutline(o, pen.to_device)),
-            None => dropped
-                .as_ref()
-                .unwrap_or(&self.state.path)
-                .to_skia_for_stroke(stroke.width)
-                .map(StrokeDraw::Device),
+            None => None,
         };
-        if let Some(draw) = drawable {
-            // The layout of a fractional TilingType 2 pattern (#1332) comes
-            // before the raster source reads it; its work is charged too.
-            let mut lay_work = 0;
-            self.lay_pattern(probe, &mut lay_work)?;
-            let (src, layer_work) = self.pattern_source(draw.device_bounds(&stroke), probe)?;
-            work = layer_work.saturating_add(lay_work);
+        // The whole, before anything is painted or recorded, and before
+        // either return: a call over its budget is refused with the page as
+        // it was.
+        probe.check(work / 1024)?;
+        if let Some((draw, src)) = prepared {
             self.prepare_paint();
             let paint = self.paint_from(&src);
             let mask = self.clip_mask();
             match &draw {
-                StrokeDraw::Device(path) => self.pixmap.stroke_path(
+                StrokeDraw::Device(Some(path)) => self.pixmap.stroke_path(
                     path,
                     &paint,
                     &stroke,
                     Transform::identity(),
                     mask.as_deref(),
                 ),
-                // Mapped to device space here rather than by `fill_path`'s
+                // Already mapped to device space (a pen in pen space was
+                // mapped by L group by group), rather than by `fill_path`'s
                 // transform, which would also move a pattern shader off the
-                // device-space placement `makepattern` gave it. tiny-skia
-                // maps the path the same way itself, so a colour stroke is
-                // unchanged.
-                StrokeDraw::PenOutline(outline, l) => {
-                    if let Some(device) = outline.clone().transform(*l) {
-                        self.pixmap.fill_path(
-                            &device,
-                            &paint,
-                            FillRule::Winding,
-                            Transform::identity(),
-                            mask.as_deref(),
-                        )
-                    }
-                }
+                // device-space placement `makepattern` gave it. This is what
+                // tiny-skia's `stroke_path` does for a pen over a pixel.
+                StrokeDraw::Outline(Some(outline)) => self.pixmap.fill_path(
+                    outline,
+                    &paint,
+                    FillRule::Winding,
+                    Transform::identity(),
+                    mask.as_deref(),
+                ),
+                StrokeDraw::Device(None) | StrokeDraw::Outline(None) => {}
                 StrokeDraw::Hairlines(groups) => {
                     for (thin, path) in groups {
                         self.pixmap.stroke_path(
@@ -3516,6 +4628,183 @@ impl Gfx {
         (stroke, scaled_dash)
     }
 
+    /// What `stroke` paints for `path` (the current path less what
+    /// [`stroke_dropped`](Self::stroke_dropped) drops), by the route the pen
+    /// takes, every stroker and dasher call a group of subpaths at a time
+    /// and charged what it made. `None` for a path tiny-skia cannot be given
+    /// (nothing to draw and nothing to record).
+    fn stroke_drawable(
+        &self,
+        path: &PsPath,
+        pen: Option<&PenSpace>,
+        stroke: &Stroke,
+        (seg_units, group_units): (u64, u64),
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<StrokeDraw>, PsError> {
+        let grouping = Grouping {
+            seg_units,
+            group_units,
+        };
+        match pen {
+            Some(pen) => {
+                let res_scale = tiny_skia::PathStroker::compute_resolution_scale(&pen.to_device);
+                if pen.is_sub_pixel(stroke.width) {
+                    let Some(Some(dashed)) = self
+                        .dashed_in_groups(&pen.path, stroke, res_scale, &grouping, probe, work)?
+                    else {
+                        return Ok(None);
+                    };
+                    Ok(self
+                        .pen_hairlines(pen, dashed, stroke, probe, work)?
+                        .map(StrokeDraw::Hairlines))
+                } else {
+                    self.outlined_in_groups(
+                        &pen.path,
+                        stroke,
+                        res_scale,
+                        Some(pen.to_device),
+                        &grouping,
+                        probe,
+                        work,
+                    )
+                }
+            }
+            // A pen over a pixel wide is stroked to an outline, as tiny-skia's
+            // `stroke_path` does after the dasher, and the outline filled.
+            None if stroke.width > 1.0 => {
+                self.outlined_in_groups(path, stroke, 1.0, None, &grouping, probe, work)
+            }
+            // Under it tiny-skia scans hairlines: only the dasher is run here.
+            None => Ok(self
+                .dashed_in_groups(path, stroke, 1.0, &grouping, probe, work)?
+                .map(StrokeDraw::Device)),
+        }
+    }
+
+    /// Runs `f` on `path` whole when one stroker call is a group (its
+    /// segments come to `grouping.group_units` or less), else on each group
+    /// of its subpaths ([`PsPath::near`] and [`PsPath::groups`], which ask the
+    /// heap before each copy). The stroke of a path is the strokes of its
+    /// subpaths, joined in order.
+    fn for_each_group(
+        path: &PsPath,
+        grouping: &Grouping,
+        probe: &crate::limits::LimitProbe,
+        mut f: impl FnMut(&PsPath) -> Result<(), PsError>,
+    ) -> Result<(), PsError> {
+        if grouping.seg_units <= grouping.group_units {
+            return f(path);
+        }
+        let all = path.near([-f32::MAX, -f32::MAX, f32::MAX, f32::MAX], probe)?;
+        for group in all.groups(grouping.group_units, probe) {
+            f(&group?)?;
+        }
+        Ok(())
+    }
+
+    /// Charges a path the stroker or dasher just made of `elements`, in steps
+    /// and against the heap, before the copies of it that follow are made
+    /// (`copies` of them): what a call made, not what it was priced at, is
+    /// what bounds the sum over the groups (Codex, PR #1460).
+    fn charge_made(
+        elements: usize,
+        copies: usize,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<(), PsError> {
+        *work = work.saturating_add(elements as u64);
+        probe.check(*work / 1024)?;
+        probe.check_alloc(
+            elements
+                .saturating_mul(STROKE_PATH_BYTES)
+                .saturating_mul(copies),
+        )
+    }
+
+    /// `path` (in the space the pen is round in) cut into groups, each given
+    /// to tiny-skia and dashed, the dashed pieces joined: `Some(None)` when the
+    /// dasher made nothing, `None` when there is no path to give it. Without
+    /// a dash, the path itself.
+    fn dashed_in_groups(
+        &self,
+        path: &PsPath,
+        stroke: &Stroke,
+        res_scale: f32,
+        grouping: &Grouping,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<Option<tiny_skia::Path>>, PsError> {
+        let Some(dash) = &stroke.dash else {
+            return Ok(path.to_skia_for_stroke(stroke.width).map(Some));
+        };
+        let (mut given, mut joined) = (false, Joined::default());
+        Self::for_each_group(path, grouping, probe, |group| {
+            let Some(skia) = group.to_skia_for_stroke(stroke.width) else {
+                return Ok(());
+            };
+            given = true;
+            if let Some(dashed) = skia.dash(dash, res_scale) {
+                Self::charge_made(dashed.len(), 2, probe, work)?;
+                joined.push(dashed);
+            }
+            Ok(())
+        })?;
+        Ok(given.then(|| joined.finish()))
+    }
+
+    /// The outline `stroke` paints for `path`, dashed and stroked a group at a
+    /// time and mapped by `to_device` when the pen is in pen space (#1196),
+    /// the pieces joined in order: one nonzero fill of them is what
+    /// tiny-skia's `stroke_path` paints. `None` for a path there is nothing
+    /// to give the stroker.
+    #[allow(clippy::too_many_arguments)]
+    fn outlined_in_groups(
+        &self,
+        path: &PsPath,
+        stroke: &Stroke,
+        res_scale: f32,
+        to_device: Option<Transform>,
+        grouping: &Grouping,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<StrokeDraw>, PsError> {
+        let (mut given, mut joined) = (false, Joined::default());
+        Self::for_each_group(path, grouping, probe, |group| {
+            let Some(skia) = group.to_skia_for_stroke(stroke.width) else {
+                return Ok(());
+            };
+            given = true;
+            let dashed = match &stroke.dash {
+                Some(d) => match skia.dash(d, res_scale) {
+                    Some(p) => {
+                        Self::charge_made(p.len(), 2, probe, work)?;
+                        p
+                    }
+                    None => return Ok(()),
+                },
+                None => skia,
+            };
+            let Some(outline) = dashed.stroke(stroke, res_scale) else {
+                return Ok(());
+            };
+            drop(dashed);
+            // The mapped copy and the joined path are asked of the heap
+            // before they are made.
+            Self::charge_made(outline.len(), 2, probe, work)?;
+            let outline = match to_device {
+                Some(l) => match outline.transform(l) {
+                    Some(p) => p,
+                    None => return Ok(()),
+                },
+                None => outline,
+            };
+            joined.push(outline);
+            Ok(())
+        })?;
+        Ok(given.then(|| StrokeDraw::Outline(joined.finish())))
+    }
+
     /// The stroke outline in pen space, before the map by L: dashed and
     /// stroked at L's resolution scale, as tiny-skia's `stroke_path` would.
     fn pen_outline(&self, pen: &PenSpace, stroke: &Stroke) -> Option<tiny_skia::Path> {
@@ -3548,15 +4837,22 @@ impl Gfx {
     fn pen_hairlines(
         &self,
         pen: &PenSpace,
+        dashed: tiny_skia::Path,
         stroke: &Stroke,
-    ) -> Option<Vec<(Stroke, tiny_skia::Path)>> {
-        let path = pen.path.to_skia_for_stroke(stroke.width)?;
-        let res_scale = tiny_skia::PathStroker::compute_resolution_scale(&pen.to_device);
-        let dashed = match &stroke.dash {
-            Some(d) => path.dash(d, res_scale)?,
-            None => path,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<Vec<(Stroke, tiny_skia::Path)>>, PsError> {
+        // The copies (mapped to device space, as a `PsPath`, flattened) are
+        // asked of the heap before each is made, and the flattening and the
+        // walk below look at the limits.
+        probe.check_alloc(dashed.len().saturating_mul(STROKE_PATH_BYTES))?;
+        let Some(mapped) = dashed.transform(pen.to_device) else {
+            return Ok(None);
         };
-        let device = PsPath::from_skia(&dashed.transform(pen.to_device)?).flattened();
+        probe.check_alloc(mapped.len().saturating_mul(std::mem::size_of::<Seg>() * 2))?;
+        let (device, chords) = PsPath::from_skia(&mapped).flattened_limited(probe)?;
+        *work = work.saturating_add(chords as u64);
+        probe.check(*work / 1024)?;
         let l = pen.to_device;
         let across = |a: DevPoint, b: DevPoint| {
             let (ux, uy) = (b.x - a.x, b.y - a.y);
@@ -3630,7 +4926,10 @@ impl Gfx {
         // moveto (or the start point a closepath leaves) draws nothing.
         let mut pts: Vec<DevPoint> = Vec::new();
         let mut drawn = false;
-        for seg in &device.segs {
+        for (i, seg) in device.segs.iter().enumerate() {
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((*work).saturating_add((i / 1024) as u64) / 1024)?;
+            }
             match *seg {
                 Seg::Move(p) => {
                     if drawn {
@@ -3670,7 +4969,7 @@ impl Gfx {
                 Some((thin, pb.finish()?))
             })
             .collect();
-        (!out.is_empty()).then_some(out)
+        Ok((!out.is_empty()).then_some(out))
     }
 
     /// `strokepath`: replace the current path with the outline `stroke`
@@ -3683,45 +4982,590 @@ impl Gfx {
     /// a lone moveto, a zero-length subpath under butt caps) leaves an
     /// empty path, as in gs.
     pub fn stroke_path(&mut self) {
-        let dropped = self.stroke_dropped();
-        let pen = self.stroke_space(dropped.as_ref().unwrap_or(&self.state.path));
+        // No limit to exceed, so it cannot fail.
+        let _ = self.stroke_path_limited(&crate::limits::LimitProbe::NONE);
+    }
+
+    /// [`stroke_path`](Self::stroke_path) under the limits (#1264). tiny-skia's
+    /// stroker and dasher cannot be stopped once they run, so what they will
+    /// make is estimated first ([`PsPath::stroke_cost`]) and held against
+    /// the step limit and the heap cap before the call. The path is replaced
+    /// only by a finished outline, so a limit leaves it as it was. Gives the
+    /// work, for the operator to charge a step per 1024 units.
+    ///
+    /// What stays unbounded is the time of one stroker call on one subpath
+    /// of very many segments, which the estimate prices but cannot
+    /// interrupt: the path goes to the stroker a group of subpaths (about
+    /// [`STROKE_GROUP_UNITS`]) at a time, the limits looked at between.
+    pub(crate) fn stroke_path_limited(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<u64, PsError> {
+        let full = &self.state.path;
+        // Every subpath with its own moveto, so they can be stroked in
+        // groups: the stroke of a path is the strokes of its subpaths
+        // (dashes start again in each), joined in order.
+        let all = full.near([-f32::MAX, -f32::MAX, f32::MAX, f32::MAX], probe)?;
+        let length = std::cell::OnceCell::new();
+        let full_len = || *length.get_or_init(|| full.device_length());
+        let mut work = full.segs.len() as u64;
+        let mut out = PsPath::default();
+        for group in all.groups(STROKE_GROUP_UNITS, probe) {
+            let group = group?;
+            let cost = self.stroke_cost(&group, probe)?;
+            work = work.saturating_add(cost.units);
+            probe.check_alloc(cost.bytes)?;
+            probe.check(work / 1024)?;
+            if let Some(outline) = self.stroke_outline_of(&group, &full_len, probe, &mut work)? {
+                // What the stroker made, not what it was priced at, is what
+                // is charged, in steps and against the heap, before it is
+                // made into a path and kept: a price that undercuts one
+                // curve cannot undercut the sum (Codex, PR #1460).
+                work = work.saturating_add(outline.len() as u64);
+                probe.check(work / 1024)?;
+                probe.check_alloc(outline.len().saturating_mul(std::mem::size_of::<Seg>()))?;
+                out.append(PsPath::from_skia(&outline));
+            }
+        }
+        probe.check(work / 1024)?;
+        self.state.path = out;
+        Ok(work)
+    }
+
+    /// The corner of the device pixel the device point `d` is in (`None`
+    /// for a point that is not on the device at all).
+    fn hit_pixel(d: DevPoint) -> Option<(f32, f32)> {
+        let (px, py) = (d.x.floor(), d.y.floor());
+        (px.is_finite() && py.is_finite()).then_some((px, py))
+    }
+
+    /// Whether `shifted` (a path made so the pixel under test is the one at
+    /// the origin) puts ink on that pixel: the area-coverage rasteriser fill
+    /// uses, on a 1 x 1 mask, so the answer is whether pscat's own `fill`
+    /// would paint it. Gives the rasteriser's work too.
+    fn pixel_inked(
+        shifted: &tiny_skia::Path,
+        rule: FillRule,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let Some(mut mask) = tiny_skia::Mask::new(1, 1) else {
+            return Ok((false, 0));
+        };
+        let (runs, work) =
+            crate::coverage::rasterize_limited(shifted, rule.into(), &mut mask, None, probe)?;
+        // A pixel the path covers wholly is a solid run, which is not
+        // written into the mask.
+        let inked = mask.data().first().is_some_and(|c| *c > 0) || runs.iter().any(|r| r.solid);
+        Ok((inked, work))
+    }
+
+    /// `infill` / `ineofill` (#1264): whether `fill` (`rule`) of the current
+    /// path would paint the device pixel the device point `at` is in,
+    /// whatever the clip, the page and the paint say. Nothing is painted
+    /// and the path is not touched.
+    ///
+    /// Only the subpaths that meet the pixel are rasterised ([`PsPath::near`]),
+    /// all of it under the limits: the scan is polled and held against the
+    /// heap cap, and the rasteriser looks at the probe as it goes. Gives
+    /// the work (segments scanned plus the rasteriser's), a step per 1024.
+    pub(crate) fn hit_fill(
+        &self,
+        rule: FillRule,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_fill_work(rule, at, probe)?;
+        // The whole, before any answer, as the region forms do: an early
+        // return and a hit found at once are looked at as the long way round.
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_fill_work(
+        &self,
+        rule: FillRule,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let Some((px, py)) = Self::hit_pixel(at) else {
+            return Ok((false, 0));
+        };
+        let scanned = self.state.path.segs.len() as u64;
+        let near = self.state.path.near([px, py, px + 1.0, py + 1.0], probe)?;
+        let Some(shifted) = near.to_skia_shifted(px, py, probe)? else {
+            return Ok((false, scanned));
+        };
+        let (inked, work) = Self::pixel_inked(&shifted, rule, probe)?;
+        Ok((inked, scanned.saturating_add(work)))
+    }
+
+    /// `instroke` (#1264): whether `stroke` of the current path would paint
+    /// the pixel the device point `at` is in. The subpaths a stroke can
+    /// reach the pixel from are found first (the pixel grown by half the
+    /// widest the pen is, times the miter limit or a square cap's corner),
+    /// and they are stroked a group at a time, each group priced and held
+    /// against the limits before tiny-skia's stroker runs, the first group
+    /// that inks the pixel ending it. A subpath's dashes and joins do not
+    /// depend on any other subpath, so the strokes of the groups together
+    /// are the stroke of the whole.
+    pub(crate) fn hit_stroke(
+        &self,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_stroke_work(at, probe)?;
+        // The whole, before any answer (see `hit_fill`).
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_stroke_work(
+        &self,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        // A pen with no area draws nothing, as gs finds.
+        let m = &self.state.ctm;
+        let det = f64::from(m.sx) * f64::from(m.sy) - f64::from(m.kx) * f64::from(m.ky);
+        if !(det.is_finite() && det != 0.0) {
+            return Ok((false, 0));
+        }
+        let Some((px, py)) = Self::hit_pixel(at) else {
+            return Ok((false, 0));
+        };
+        let reach = self.stroke_reach();
+        let rect = [px - reach, py - reach, px + 1.0 + reach, py + 1.0 + reach];
+        let full = &self.state.path;
+        let mut work = full.segs.len() as u64;
+        let near = full.near(rect, probe)?;
+        // The length of the whole path decides the pen for a dashed
+        // anisotropic stroke; found once, on the first group that asks.
+        let length = std::cell::OnceCell::new();
+        let full_len = || *length.get_or_init(|| full.device_length());
+        for group in near.groups(STROKE_GROUP_UNITS, probe) {
+            let group = group?;
+            let cost = self.stroke_cost(&group, probe)?;
+            work = work.saturating_add(cost.units);
+            probe.check_alloc(cost.bytes)?;
+            probe.check(work / 1024)?;
+            let Some(outline) = self.stroke_outline_of(&group, &full_len, probe, &mut work)? else {
+                continue;
+            };
+            // The outline is charged for what it came to, and the shifted
+            // copy of it asked of the heap, before it is made.
+            work = work.saturating_add(outline.len() as u64);
+            probe.check(work / 1024)?;
+            probe.check_alloc(outline.len().saturating_mul(9))?;
+            let Some(shifted) = outline.transform(Transform::from_translate(-px, -py)) else {
+                continue;
+            };
+            let (inked, w) = Self::pixel_inked(&shifted, FillRule::Winding, probe)?;
+            work = work.saturating_add(w);
+            if inked {
+                return Ok((true, work));
+            }
+        }
+        Ok((false, work))
+    }
+
+    /// `userpath infill` / `userpath ineofill` (#1264): whether any pixel
+    /// that `fill` (`rule`) of the current path would paint is a pixel
+    /// `fill` of `region` (the user path's own path, device space) would
+    /// paint too. The aperture is filled nonzero, whatever `rule` is, as gs
+    /// does. Nothing is painted and the path is not touched.
+    ///
+    /// Only the subpaths of each side that meet the other's box are kept
+    /// ([`PsPath::near`], to whole pixels), and what is left is rasterised
+    /// by [`ink_meets_region`](Self::ink_meets_region) in bounded tiles.
+    /// Gives the work, a step per 1024.
+    pub(crate) fn hit_fill_region(
+        &self,
+        rule: FillRule,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_fill_region_work(rule, region, probe)?;
+        // The whole, before any answer: an early return and a hit found in
+        // the first tile are looked at as the long way round is (Codex, PR
+        // #1514), so a call over its budget is refused inside the operator.
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_fill_region_work(
+        &self,
+        rule: FillRule,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let Some(rb) = region.device_bbox() else {
+            return Ok((false, 0));
+        };
+        let mut work = (self.state.path.segs.len() + region.segs.len()) as u64;
+        let near = self.state.path.near(pixel_box(rb), probe)?;
+        let Some(nb) = near.device_bbox() else {
+            return Ok((false, work));
+        };
+        let region_near = region.near(pixel_box(nb), probe)?;
+        let hit = Self::ink_meets_region(
+            &RegionInk::Fill(&near, rule),
+            &region_near,
+            probe,
+            &mut work,
+        )?;
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    /// `userpath instroke` (#1264): the same for the stroke of the current
+    /// path. The subpaths a stroke of them can reach the aperture from are
+    /// found first, and they are stroked a group at a time as `instroke`
+    /// does, each group priced and held against the limits before the
+    /// stroker runs; the first group whose outline meets the aperture ends
+    /// it.
+    pub(crate) fn hit_stroke_region(
+        &self,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        let (hit, work) = self.hit_stroke_region_work(region, probe)?;
+        probe.check(work / 1024)?;
+        Ok((hit, work))
+    }
+
+    fn hit_stroke_region_work(
+        &self,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
+        // A pen with no area draws nothing, as gs finds.
+        let m = &self.state.ctm;
+        let det = f64::from(m.sx) * f64::from(m.sy) - f64::from(m.kx) * f64::from(m.ky);
+        if !(det.is_finite() && det != 0.0) {
+            return Ok((false, 0));
+        }
+        let Some(rb) = region.device_bbox() else {
+            return Ok((false, 0));
+        };
+        let reach = self.stroke_reach();
+        let grown =
+            |b: [f32; 4]| pixel_box([b[0] - reach, b[1] - reach, b[2] + reach, b[3] + reach]);
+        let full = &self.state.path;
+        let mut work = (full.segs.len() + region.segs.len()) as u64;
+        let near = full.near(grown(rb), probe)?;
+        let Some(nb) = near.device_bbox() else {
+            return Ok((false, work));
+        };
+        let region_near = region.near(grown(nb), probe)?;
+        let length = std::cell::OnceCell::new();
+        let full_len = || *length.get_or_init(|| full.device_length());
+        for group in near.groups(STROKE_GROUP_UNITS, probe) {
+            let group = group?;
+            let cost = self.stroke_cost(&group, probe)?;
+            work = work.saturating_add(cost.units);
+            probe.check_alloc(cost.bytes)?;
+            probe.check(work / 1024)?;
+            let Some(outline) = self.stroke_outline_of(&group, &full_len, probe, &mut work)? else {
+                continue;
+            };
+            // What the stroker made is charged and asked of the heap
+            // before anything is done with it, as `instroke` does.
+            work = work.saturating_add(outline.len() as u64);
+            probe.check(work / 1024)?;
+            if Self::ink_meets_region(
+                &RegionInk::Outline(&outline),
+                &region_near,
+                probe,
+                &mut work,
+            )? {
+                return Ok((true, work));
+            }
+        }
+        Ok((false, work))
+    }
+
+    /// Whether some device pixel is painted by both `ink` and `region`
+    /// (filled nonzero): the area-coverage rasteriser of `fill`, on both,
+    /// over the pixels their boxes share, in tiles of at most
+    /// [`REGION_TILE`] on a side, so the masks never grow with the page or
+    /// the shapes. A pixel counts for each when the rasteriser gives it
+    /// coverage, as for the point tests. The first tile with a shared pixel
+    /// ends it.
+    ///
+    /// Held against the limits as it goes (`work` is the running total, in
+    /// units of 1024 to a step, the same total [`PsPath::near`] and the
+    /// rasteriser add to): the masks are asked of the heap before they are
+    /// made, and every tile charges its copies of the two paths, their
+    /// rasterising and the scan that compares the masks, and looks at the
+    /// clock, the heap and the step count before it starts.
+    fn ink_meets_region(
+        ink: &RegionInk,
+        region: &PsPath,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<bool, PsError> {
+        use crate::coverage::rasterize_limited;
+        let (ink_box, rule) = match ink {
+            RegionInk::Fill(p, rule) => (p.device_bbox(), *rule),
+            RegionInk::Outline(o) => {
+                let b = o.bounds();
+                (
+                    Some([b.left(), b.top(), b.right(), b.bottom()]),
+                    FillRule::Winding,
+                )
+            }
+        };
+        let (Some(a), Some(b)) = (ink_box, region.device_bbox()) else {
+            return Ok(false);
+        };
+        // The pixels both can paint lie in the overlap of the two boxes,
+        // out to whole pixels.
+        let x0 = f64::from(a[0].max(b[0])).floor();
+        let y0 = f64::from(a[1].max(b[1])).floor();
+        let x1 = f64::from(a[2].min(b[2])).ceil();
+        let y1 = f64::from(a[3].min(b[3])).ceil();
+        if !(x0.is_finite()
+            && y0.is_finite()
+            && x1.is_finite()
+            && y1.is_finite()
+            && x0 < x1
+            && y0 < y1)
+        {
+            return Ok(false);
+        }
+        let tw = (x1 - x0).min(f64::from(REGION_TILE)) as u32;
+        let th = (y1 - y0).min(f64::from(REGION_TILE)) as u32;
+        let tile_px = tw as usize * th as usize;
+        // Two masks and the comparison buffer, and what the rasteriser
+        // keeps for a band: asked of the heap before any is made.
+        probe.check_alloc(tile_px.saturating_mul(3).saturating_add(RASTER_SCRATCH))?;
+        let (Some(mut mask_a), Some(mut mask_b)) =
+            (tiny_skia::Mask::new(tw, th), tiny_skia::Mask::new(tw, th))
+        else {
+            return Ok(false);
+        };
+        let mut seen = vec![0u8; tile_px];
+        let (nx, ny) = (
+            ((x1 - x0) / f64::from(tw)).ceil(),
+            ((y1 - y0) / f64::from(th)).ceil(),
+        );
+        let mut row = 0.0;
+        while row < ny {
+            let mut col = 0.0;
+            while col < nx {
+                let (ox, oy) = (
+                    (x0 + col * f64::from(tw)) as f32,
+                    (y0 + row * f64::from(th)) as f32,
+                );
+                col += 1.0;
+                // A tile costs at least the mask scan, so a box of billions
+                // of empty tiles still runs into a limit.
+                *work = work.saturating_add(tile_px as u64 / 16 + 1);
+                probe.check(*work / 1024)?;
+                let (pa, pb) = (
+                    ink.shifted(ox, oy, probe)?,
+                    region.to_skia_shifted(ox, oy, probe)?,
+                );
+                *work = work.saturating_add(ink.segment_count() + region.segs.len() as u64);
+                let (Some(pa), Some(pb)) = (pa, pb) else {
+                    continue;
+                };
+                let (runs_a, wa) = rasterize_limited(&pa, rule.into(), &mut mask_a, None, probe)?;
+                *work = work.saturating_add(wa);
+                if runs_a.is_empty() {
+                    continue;
+                }
+                let (runs_b, wb) = rasterize_limited(
+                    &pb,
+                    crate::coverage::Rule::NonZero,
+                    &mut mask_b,
+                    None,
+                    probe,
+                )?;
+                *work = work.saturating_add(wb);
+                if runs_b.is_empty() {
+                    continue;
+                }
+                // The comparison: what `ink` paints, as ones, and then a
+                // look for one of them under what `region` paints.
+                let stride = tw as usize;
+                seen.fill(0);
+                for r in &runs_a {
+                    for y in r.rect.y0 as usize..r.rect.y1 as usize {
+                        let (lo, hi) = (
+                            y * stride + r.rect.x0 as usize,
+                            y * stride + r.rect.x1 as usize,
+                        );
+                        if r.solid {
+                            seen[lo..hi].fill(1);
+                        } else {
+                            for (s, m) in seen[lo..hi].iter_mut().zip(&mask_a.data()[lo..hi]) {
+                                *s = u8::from(*m > 0);
+                            }
+                        }
+                    }
+                }
+                for r in &runs_b {
+                    for y in r.rect.y0 as usize..r.rect.y1 as usize {
+                        let (lo, hi) = (
+                            y * stride + r.rect.x0 as usize,
+                            y * stride + r.rect.x1 as usize,
+                        );
+                        let shared = if r.solid {
+                            seen[lo..hi].iter().any(|s| *s != 0)
+                        } else {
+                            seen[lo..hi]
+                                .iter()
+                                .zip(&mask_b.data()[lo..hi])
+                                .any(|(s, m)| *s != 0 && *m > 0)
+                        };
+                        if shared {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+            row += 1.0;
+        }
+        Ok(false)
+    }
+
+    /// How far, in device pixels, a stroke of the current path can lie from
+    /// the path: half the pen's widest extent (the width times the CTM's
+    /// Frobenius norm, which is never under its larger singular value)
+    /// times the miter limit or a square cap's corner, whichever is larger,
+    /// and two pixels over.
+    fn stroke_reach(&self) -> f32 {
+        let m = &self.state.ctm;
+        let norm = f64::from(m.sx * m.sx + m.kx * m.kx + m.ky * m.ky + m.sy * m.sy).sqrt();
+        let width = if self.state.line_width <= 0.0 {
+            1.0
+        } else {
+            (self.state.line_width * norm).max(0.1)
+        };
+        let miter = f64::from(self.state.miter_limit).max(std::f64::consts::SQRT_2);
+        let reach = width * 0.5 * miter + 2.0;
+        if reach.is_finite() {
+            reach as f32
+        } else {
+            f32::MAX
+        }
+    }
+
+    /// The outline `stroke` would paint for `path` under the current line
+    /// settings and CTM, as a device-space path (`None` for no ink): the
+    /// zero-length subpaths a square cap does not draw left out, then the
+    /// pen either round in device space or, under an anisotropic CTM,
+    /// stroked in pen space and mapped back (#1196). `full_len` is the
+    /// length of the whole path the `path` is a part of, which decides
+    /// whether a dash is long enough to need that pen space.
+    fn stroke_outline_of(
+        &self,
+        path: &PsPath,
+        full_len: &dyn Fn() -> f32,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<tiny_skia::Path>, PsError> {
+        let dropped = self.stroke_dropped_of(path, probe, work)?;
+        let path = dropped.as_ref().unwrap_or(path);
+        let pen = self.stroke_space(path, full_len, probe, work)?;
         let (stroke, _) = self.stroke_params(pen.as_ref());
-        let outline = match &pen {
+        Ok(match &pen {
             Some(pen) => self
                 .pen_outline(pen, &stroke)
                 .and_then(|o| o.transform(pen.to_device)),
-            None => dropped
-                .as_ref()
-                .unwrap_or(&self.state.path)
-                .to_skia_for_stroke(stroke.width)
-                .and_then(|path| {
-                    let dashed = match &stroke.dash {
-                        Some(d) => path.dash(d, 1.0)?,
-                        None => path,
-                    };
-                    dashed.stroke(&stroke, 1.0)
-                }),
-        };
-        self.state.path = outline
-            .as_ref()
-            .map_or_else(PsPath::default, PsPath::from_skia);
+            None => path.to_skia_for_stroke(stroke.width).and_then(|path| {
+                let dashed = match &stroke.dash {
+                    Some(d) => path.dash(d, 1.0)?,
+                    None => path,
+                };
+                dashed.stroke(&stroke, 1.0)
+            }),
+        })
     }
 
-    /// The current path without its zero-length subpaths, when they must
-    /// not be stroked, and `None` when the path is stroked as it is. gs
-    /// paints nothing for a zero-length subpath under square caps
-    /// (`moveto closepath`, or a `lineto` back to the point, at any
-    /// width, hairline included), and reads none back from a PDF either.
-    /// tiny-skia and SVG would draw the square, so every output stroke
-    /// takes the path through here (#1215), before dashing. A round cap
-    /// still makes a dot. Zero-length dashes of a real subpath are not
-    /// subpaths and stay.
-    fn stroke_dropped(&self) -> Option<PsPath> {
-        if self.state.line_cap == LineCap::Square {
-            self.state.path.without_point_subpaths(true)
-        } else {
-            None
+    /// What stroking `path` costs, estimated before the stroker runs
+    /// (#1264): units of work (a line 8, a curve 64, a dash 2) and the
+    /// heap the outline may take (a line 256 bytes, a curve 1 KiB, a dash
+    /// 128). Measured on 2,000 segments of width 1 and 2: the finished path
+    /// is 64 bytes a line, 210 a small curve and 511 a page-sized one, and
+    /// the stroker's own copy before it about as much again, so the
+    /// estimate is 2 to 4 times the peak. A dash pattern is priced by how many dashes the path's
+    /// length makes, since a short pattern on a long path is millions of
+    /// pieces. Generous on purpose: it decides only what a limit refuses.
+    fn stroke_cost(
+        &self,
+        path: &PsPath,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<StrokeCost, PsError> {
+        let (mut lines, mut curves) = (0u64, 0u64);
+        for (i, seg) in path.segs.iter().enumerate() {
+            match seg {
+                Seg::Line(_) | Seg::Close => lines += 1,
+                Seg::Curve(..) => curves += 1,
+                Seg::Move(_) => {}
+            }
+            if i % FLATTEN_POLL == FLATTEN_POLL - 1 {
+                probe.check((i / 1024) as u64)?;
+            }
         }
+        let dashes = match &self.state.dash {
+            Some((pattern, _)) => {
+                let period = pattern.iter().map(|d| d.abs()).sum::<f64>() * self.ctm_scale();
+                if period > 0.0 {
+                    let pieces = f64::from(path.device_length_limited(probe)?) / period + 1.0;
+                    (pieces * pattern.len().max(1) as f64).min(1e15) as u64
+                } else {
+                    0
+                }
+            }
+            None => 0,
+        };
+        let seg_units = lines
+            .saturating_mul(8)
+            .saturating_add(curves.saturating_mul(64));
+        Ok(StrokeCost {
+            units: seg_units.saturating_add(dashes.saturating_mul(2)),
+            bytes: usize::try_from(
+                lines
+                    .saturating_mul(256)
+                    .saturating_add(curves.saturating_mul(1024))
+                    .saturating_add(dashes.saturating_mul(128)),
+            )
+            .unwrap_or(usize::MAX),
+            seg_units,
+        })
+    }
+
+    /// The current path as it is stroked, when that differs from it, and
+    /// `None` when the path is stroked as it is. gs paints nothing for a
+    /// zero-length subpath under square caps (`moveto closepath`, or a
+    /// `lineto` back to the point, at any width, hairline included), and
+    /// reads none back from a PDF either. tiny-skia and SVG would draw the
+    /// square, so every output stroke takes the path through here (#1215),
+    /// before dashing. A round cap still makes a dot. Zero-length dashes of
+    /// a real subpath are not subpaths and stay.
+    ///
+    /// Under any cap, a zero-length segment of a subpath that has length is
+    /// dropped as well (#1224): gs ignores it, so the caps and joins follow
+    /// the real segments around it, and tiny-skia would aim them wrongly.
+    fn stroke_dropped(
+        &self,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<PsPath>, PsError> {
+        self.stroke_dropped_of(&self.state.path, probe, work)
+    }
+
+    /// [`stroke_dropped`](Self::stroke_dropped) for any path (a part of the
+    /// current path, for `instroke`'s groups of subpaths).
+    fn stroke_dropped_of(
+        &self,
+        path: &PsPath,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<PsPath>, PsError> {
+        path.without_degenerate_segments(true, self.state.line_cap == LineCap::Square, probe, work)
     }
 
     /// Where `stroke` strokes `path` (the current path, less what
@@ -3750,15 +5594,21 @@ impl Gfx {
     /// (`σ²` past 10⁶) or a path so far out that pen space leaves f32
     /// range: those keep the device-space approximation rather than risk
     /// a stroke tiny-skia would silently drop.
-    fn stroke_space(&self, path: &PsPath) -> Option<PenSpace> {
+    fn stroke_space(
+        &self,
+        path: &PsPath,
+        full_len: &dyn Fn() -> f32,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<Option<PenSpace>, PsError> {
         const MAX_ERROR_PX: f64 = 1.0 / 16.0;
         const MAX_NORM_SQ: f64 = 1e6;
         if self.state.line_width <= 0.0 {
-            return None;
+            return Ok(None);
         }
         let s = self.ctm_scale();
         if !(s.is_finite() && s > 0.0) {
-            return None;
+            return Ok(None);
         }
         let m = &self.state.ctm;
         let l = [m.sx, m.ky, m.kx, m.sy].map(|v| f64::from(v) / s);
@@ -3766,7 +5616,7 @@ impl Gfx {
         // product is |det L| = 1: exactly 2 for a similarity.
         let norm_sq: f64 = l.iter().map(|v| v * v).sum();
         if !(norm_sq > 2.0 && norm_sq <= MAX_NORM_SQ) {
-            return None;
+            return Ok(None);
         }
         let stretch = fmath::sqrt((norm_sq + fmath::sqrt(norm_sq * norm_sq - 4.0)) / 2.0);
         let excess = stretch - 1.0;
@@ -3783,29 +5633,34 @@ impl Gfx {
             1.0
         });
         let pen_error = excess * self.state.line_width * s / 2.0 * reach;
-        let dash_error = || excess * f64::from(self.state.path.device_length());
+        let dash_error = || excess * f64::from(full_len());
         if pen_error <= MAX_ERROR_PX && (self.state.dash.is_none() || dash_error() <= MAX_ERROR_PX)
         {
-            return None;
+            return Ok(None);
         }
         let det = l[0] * l[3] - l[1] * l[2];
         let inverse = [l[3] / det, -l[1] / det, -l[2] / det, l[0] / det];
-        let mut path = path.linear_mapped(inverse)?;
-        if self.state.line_cap == LineCap::Square {
-            // Distinct device points can land on one pen-space point once
-            // mapped (f32 rounding); gs, which drops by the mapped point,
-            // draws nothing for those either.
-            if let Some(kept) = path.without_point_subpaths(false) {
-                path = kept;
-            }
+        let Some(mut path) = path.linear_mapped(inverse) else {
+            return Ok(None);
+        };
+        // Distinct device points can land on one pen-space point once
+        // mapped (f32 rounding); gs, which drops by the mapped point,
+        // draws nothing for those either.
+        if let Some(kept) = path.without_degenerate_segments(
+            false,
+            self.state.line_cap == LineCap::Square,
+            probe,
+            work,
+        )? {
+            path = kept;
         }
         let to_device =
             Transform::from_row(l[0] as f32, l[1] as f32, l[2] as f32, l[3] as f32, 0.0, 0.0);
-        Some(PenSpace {
+        Ok(Some(PenSpace {
             path,
             to_device,
             stretch,
-        })
+        }))
     }
 
     /// √|det CTM| — the user-to-device scale factor for widths and dash
@@ -3874,7 +5729,8 @@ impl Gfx {
     /// With a transparency group open it is the page below the group's
     /// layer that is exchanged (#1406), so the group still composites
     /// onto the canvas the host handed over. Handed back as the error
-    /// inside a pattern's `PaintProc`, where there is no page to exchange.
+    /// inside a pattern's `PaintProc` with no page group open, where there
+    /// is no page to exchange.
     pub(crate) fn swap_pixmap(&mut self, pixmap: Pixmap) -> Result<Pixmap, Pixmap> {
         let Some((page, deep)) = self.page_slot_mut() else {
             return Err(pixmap);
@@ -3888,6 +5744,22 @@ impl Gfx {
         self.painted_since_page = true;
         self.dirty = true;
         Ok(old)
+    }
+
+    /// Drop the 16-bit shadow of the canvas, the one `swap_pixmap`
+    /// exchanges ([`page_slot_mut`](Self::page_slot_mut)), and nothing else
+    /// (#1506): no pixel changes, and unlike `swap_pixmap` an armed
+    /// `showpage` erase stays armed and the page is not marked painted or
+    /// dirty. `false` where there is no page to reach (inside a pattern's
+    /// `PaintProc` with no page group opened before it): nothing is dropped.
+    pub(crate) fn drop_fill_shadow(&mut self) -> bool {
+        match self.page_slot_mut() {
+            Some((_, deep)) => {
+                deep.clear();
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn erase(&mut self) {
@@ -4171,6 +6043,294 @@ impl Gfx {
         }
     }
 
+    /// Where a host raster of `w` x `h` pixels lands under the current
+    /// transformation (#1407): its first row along the unit square's top
+    /// edge, as `w h 8 [w 0 0 -h 0 h] image` has it. `None` when it paints
+    /// nothing: `nulldevice` or a metrics-only run, a transformation that is
+    /// singular or not finite, or a footprint wholly off the canvas (or the
+    /// band's rows). In an uncoloured pattern's `PaintProc` it paints as
+    /// `image` does: the tile keeps the raster's coverage and the pattern's
+    /// colour replaces its own.
+    ///
+    /// The footprint is a polygon in device space, cut to a guard rectangle
+    /// around the canvas because tiny-skia's anti-aliased fill panics on
+    /// corners around 1e9 pixels away, and to the band's rows. A footprint
+    /// that covers the canvas whole is the canvas's own rectangle: the
+    /// corners of a placement scaled by 1e20 are too far apart for cutting
+    /// their edges to be exact, but whether it covers is decided in the
+    /// raster's own unit coordinates, where it is.
+    pub(crate) fn plan_raster(&self, w: u32, h: u32) -> Option<RasterPlan> {
+        if self.painting_off() {
+            return None;
+        }
+        let ctm = self.state.ctm;
+        let [a, b, c, d, e, f] = [ctm.sx, ctm.ky, ctm.kx, ctm.sy, ctm.tx, ctm.ty].map(f64::from);
+        let det = a * d - b * c;
+        if ![a, b, c, d, e, f, det].iter().all(|v| v.is_finite()) || det == 0.0 {
+            return None;
+        }
+        // Raster pixels to the unit square, then to the device.
+        let to_unit = Transform::from_row(1.0 / w as f32, 0.0, 0.0, -1.0 / h as f32, 0.0, 1.0);
+        let t = ctm.pre_concat(to_unit);
+        let (cw, ch) = (
+            f64::from(self.pixmap.width()),
+            f64::from(self.pixmap.height()),
+        );
+        let (mut top, mut bottom) = (0.0_f64, ch);
+        if let Some((band_top, band_bottom)) = self.band_rows() {
+            top = top.max(f64::from(band_top));
+            bottom = bottom.min(f64::from(band_bottom));
+        }
+        if bottom <= top {
+            return None;
+        }
+        // Whether the unit square covers the rectangle `r`: each corner's
+        // unit coordinates, which stay accurate where its device ones do not.
+        let unit_of = |x: f64, y: f64| {
+            let (dx, dy) = (x - e, y - f);
+            ((d * dx - c * dy) / det, (a * dy - b * dx) / det)
+        };
+        let inside = |(u, v): (f64, f64)| (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v);
+        let canvas = (-1.0, top - 1.0, cw + 1.0, bottom + 1.0);
+        let corners = [
+            (canvas.0, canvas.1),
+            (canvas.2, canvas.1),
+            (canvas.2, canvas.3),
+            (canvas.0, canvas.3),
+        ];
+        let poly = if corners.iter().all(|&(x, y)| inside(unit_of(x, y))) {
+            corners.to_vec()
+        } else {
+            let quad = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+                .map(|(u, v)| (a * u + c * v + e, b * u + d * v + f));
+            if quad.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+                return None;
+            }
+            let guard = (-cw, top - ch, 2.0 * cw, bottom + ch);
+            let cut = clip_polygon(&quad, guard);
+            // Under `--bands` only the band's rows: the fill then does the
+            // work charged, and a pixel row's coverage is the same cut at its
+            // edge as whole.
+            let cut = if top > 0.0 || bottom < ch {
+                clip_polygon(&cut, (guard.0, top, guard.2, bottom))
+            } else {
+                cut
+            };
+            cut.into_iter()
+                .map(|(x, y)| (x.clamp(guard.0, guard.2), y.clamp(top - 1.0, bottom + 1.0)))
+                .collect()
+        };
+        if poly.len() < 3 {
+            return None;
+        }
+        let (mut bx0, mut by0, mut bx1, mut by1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in &poly {
+            bx0 = bx0.min(x);
+            by0 = by0.min(y);
+            bx1 = bx1.max(x);
+            by1 = by1.max(y);
+        }
+        let (x0, x1) = (bx0.max(0.0).floor(), bx1.min(cw).ceil());
+        let (y0, y1) = (by0.max(top).floor(), by1.min(bottom).ceil());
+        if x1 <= x0 || y1 <= y0 {
+            return None;
+        }
+        Some(RasterPlan {
+            t,
+            poly,
+            rows: (y0 as u32, y1 as u32),
+            area: ((x1 - x0) * (y1 - y0)) as u64,
+        })
+    }
+
+    /// Paint a host raster where [`plan_raster`](Self::plan_raster) put it,
+    /// with the current clip, alpha and blend mode, and record it for SVG
+    /// and PDF output as an image (#1407). The caller has charged the work.
+    ///
+    /// `poll`, when there are limits or an interrupt flag to honour, is
+    /// called between the heavy steps: after the copies the recorders need
+    /// are made (and every [`POLL_PIXELS`] of them), and between strips of
+    /// the fill. A refusal leaves the canvas and the recorders as they were:
+    /// the recorders are written only after every copy is made.
+    ///
+    /// In an uncoloured pattern's `PaintProc` the canvas keeps the raster's
+    /// coverage in the pattern's colour, so the recorders get a stencil of
+    /// it: an SVG `<mask>` of its alpha, and in PDF an image mask (one bit
+    /// a pixel, set where the alpha is at least half).
+    pub(crate) fn place_raster(
+        &mut self,
+        src: &Pixmap,
+        plan: &RasterPlan,
+        smooth: bool,
+        mut poll: Option<&mut dyn FnMut() -> Result<(), PsError>>,
+    ) -> Result<(), PsError> {
+        let look = |poll: &mut Option<&mut dyn FnMut() -> Result<(), PsError>>| match poll {
+            Some(p) => p(),
+            None => Ok(()),
+        };
+        let (w, h) = (src.width() as usize, src.height() as usize);
+        let uncolored = self.capturing_uncolored();
+        let t = [
+            plan.t.sx, plan.t.ky, plan.t.kx, plan.t.sy, plan.t.tx, plan.t.ty,
+        ];
+        let rows_per_poll = (POLL_PIXELS / w).max(1);
+        // The recorders' copies, made first and polled as they go.
+        look(&mut poll)?;
+        let mut svg_png = None;
+        if self.svg_wanted() {
+            let png = if uncolored {
+                // White where the raster has coverage, alpha as the coverage.
+                let mut cover = Pixmap::new(w as u32, h as u32).ok_or(PsError::Limitcheck)?;
+                for (y, (row, from)) in cover
+                    .pixels_mut()
+                    .chunks_mut(w)
+                    .zip(src.pixels().chunks(w))
+                    .enumerate()
+                {
+                    if y % rows_per_poll == 0 {
+                        look(&mut poll)?;
+                    }
+                    for (px, s) in row.iter_mut().zip(from) {
+                        let a = s.alpha();
+                        *px = tiny_skia::PremultipliedColorU8::from_rgba(a, a, a, a).unwrap_or(*px);
+                    }
+                }
+                look(&mut poll)?;
+                // An image embedded in an SVG, not a file pscat writes: no resolution to record.
+                #[allow(clippy::disallowed_methods)]
+                cover.encode_png()
+            } else {
+                // An image embedded in an SVG, not a file pscat writes: no resolution to record.
+                #[allow(clippy::disallowed_methods)]
+                src.encode_png()
+            };
+            look(&mut poll)?;
+            svg_png = png.ok();
+        }
+        let mut pdf_data = None;
+        if self.pdf_wanted() {
+            if uncolored {
+                // An image mask, a bit a pixel, rows padded to bytes.
+                let row_bytes = w.div_ceil(8);
+                let mut bits = vec![0u8; row_bytes * h];
+                for (y, from) in src.pixels().chunks(w).enumerate() {
+                    if y % rows_per_poll == 0 {
+                        look(&mut poll)?;
+                    }
+                    for (x, s) in from.iter().enumerate() {
+                        if s.alpha() >= 128 {
+                            bits[y * row_bytes + x / 8] |= 0x80 >> (x % 8);
+                        }
+                    }
+                }
+                pdf_data = Some(crate::pdf::ImageData::Mask {
+                    bits,
+                    paint_ones: true,
+                });
+            } else {
+                let mut rgb = Vec::with_capacity(w * h * 3);
+                let mut alpha = Vec::with_capacity(w * h);
+                for (y, from) in src.pixels().chunks(w).enumerate() {
+                    if y % rows_per_poll == 0 {
+                        look(&mut poll)?;
+                    }
+                    for px in from {
+                        let c = px.demultiply();
+                        rgb.extend_from_slice(&[c.red(), c.green(), c.blue()]);
+                        alpha.push(c.alpha());
+                    }
+                }
+                // An opaque raster needs no soft mask.
+                pdf_data = Some(if alpha.iter().all(|&a| a == 255) {
+                    crate::pdf::ImageData::Rgb(rgb)
+                } else {
+                    crate::pdf::ImageData::RgbA { rgb, alpha }
+                });
+            }
+            look(&mut poll)?;
+        }
+        // Nothing has changed yet: from here the raster is committed.
+        self.prepare_paint();
+        if let Some(png) = svg_png {
+            if uncolored {
+                self.svg_stencil(&png, w, h, t);
+            } else {
+                self.svg_image(&png, w, h, t, smooth);
+            }
+        }
+        if let Some(data) = pdf_data {
+            self.pdf_image(w, h, data, t, smooth && !uncolored);
+        }
+        let comp = self.composite();
+        let opacity = if comp.alpha.is_nan() { 0.0 } else { comp.alpha };
+        let quality = if smooth {
+            tiny_skia::FilterQuality::Bilinear
+        } else {
+            tiny_skia::FilterQuality::Nearest
+        };
+        let paint = Paint {
+            shader: tiny_skia::Pattern::new(
+                src.as_ref(),
+                SpreadMode::Pad,
+                quality,
+                opacity,
+                plan.t,
+            ),
+            blend_mode: comp.blend.to_skia(),
+            anti_alias: true,
+            // As `paint()`: the f32 pipeline, so a stack of faint layers
+            // rounds as a fill's does (#731).
+            force_hq_pipeline: true,
+            ..Default::default()
+        };
+        let mask = self.clip_mask_data();
+        // With limits to honour the fill goes strip by strip, a strip being a
+        // whole number of pixel rows: a row's coverage is the same cut at its
+        // edge as whole, so the pixels come out as one fill's.
+        let (first, last) = plan.rows;
+        let strip = if poll.is_some() {
+            (POLL_PIXELS / self.pixmap.width().max(1) as usize).max(1) as u32
+        } else {
+            last - first
+        };
+        let mut y = first;
+        while y < last {
+            let end = y.saturating_add(strip).min(last);
+            let part = if (y, end) == (first, last) {
+                plan.poly.clone()
+            } else {
+                let guard = (-1e12, f64::from(y), 1e12, f64::from(end));
+                clip_polygon(&plan.poly, guard)
+            };
+            if part.len() >= 3 {
+                let mut pb = PathBuilder::new();
+                for (i, &(px, py)) in part.iter().enumerate() {
+                    if i == 0 {
+                        pb.move_to(px as f32, py as f32);
+                    } else {
+                        pb.line_to(px as f32, py as f32);
+                    }
+                }
+                pb.close();
+                if let Some(path) = pb.finish() {
+                    self.pixmap.fill_path(
+                        &path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        mask.as_deref(),
+                    );
+                    self.dirty = true;
+                }
+            }
+            y = end;
+            if y < last {
+                look(&mut poll)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Reset everything `initgraphics` resets, per the PLRM: CTM,
     /// path, clip, color (black, DeviceGray), line parameters. Not the
     /// font — gs keeps it, and so do we — nor the `clipsave` stack (gs
@@ -4180,6 +6340,7 @@ impl Gfx {
         let font = self.state.font.take();
         let clip_stack = std::mem::take(&mut self.state.clip_stack);
         let stroke_adjust = self.state.stroke_adjust;
+        let overprint = self.state.overprint;
         // The device is not part of what initgraphics resets (#739): under
         // `nulldevice` the default matrix is identity and stays so.
         let null_device = self.state.null_device;
@@ -4187,6 +6348,7 @@ impl Gfx {
             font,
             clip_stack,
             stroke_adjust,
+            overprint,
             null_device,
             ..Self::initial_state(self.base_ctm(), self.device.clone())
         };
@@ -4213,6 +6375,8 @@ impl Gfx {
             cmyk: None,
             spot: 0.0,
             stroke_adjust: true,
+            overprint: false,
+            smoothness: 0.02,
             alpha: 1.0,
             blend: BlendMode::Normal,
             colorspace: ColorSpace::Gray,
@@ -4475,6 +6639,81 @@ impl Gfx {
         self.state.path.move_to(p);
     }
 
+    /// [`move_to_device`](Self::move_to_device) for `charpath`, which builds
+    /// the path: a pen that leaves the `setbbox` box is a `rangecheck`, as in
+    /// gs (#1264), where the glyph outlines themselves are not looked at.
+    pub(crate) fn move_to_device_checked(&mut self, p: DevPoint) -> Result<(), PsError> {
+        if !self.state.path.bbox_allows(p) {
+            return Err(PsError::Rangecheck);
+        }
+        self.state.path.move_to(p);
+        Ok(())
+    }
+
+    /// Whether `rectfill` or `rectstroke` of `rects` takes a path the way gs
+    /// does (#1264): gs appends the rectangles to the current path itself,
+    /// without a path of its own, when that path is empty and the call cannot
+    /// be a plain rectangle fill (`rectstroke` always, `rectfill` under a CTM
+    /// that is not rectilinear). The `setbbox` box then applies to every
+    /// corner, a corner outside it is a `rangecheck`, and the box is gone
+    /// after, whatever came of the call. With a current path, or with no box,
+    /// or for a plain rectangle fill, nothing of the sort happens. Gives
+    /// `true` when the box is in play, for the operator to
+    /// [`forget_bbox`](Self::forget_bbox) when it has succeeded; an error
+    /// forgets it here. The corners are looked at under the limits, a step per
+    /// 256 rectangles.
+    pub(crate) fn rects_in_box(
+        &mut self,
+        rects: &[[f64; 4]],
+        always: bool,
+        probe: &crate::limits::LimitProbe,
+        scanned: &mut u64,
+    ) -> Result<bool, PsError> {
+        let m = self.state.ctm;
+        // gs tests for exact zeros. A quarter turn leaves two off-diagonal
+        // entries of rounding noise here (`90 rotate` a cosine of 4e-8, 360 of
+        // 2e-7: `fmath::rotation` is single precision), where gs has exact
+        // zeros, so a pair counts as zero when both are exactly zero or both
+        // are noise, not when one is: a shear of 5e-7, 1e-6 or 1e-9 is not
+        // rectilinear, in gs or here.
+        let scale = m.sx.abs().max(m.sy.abs()).max(m.kx.abs()).max(m.ky.abs());
+        let zero = |a: f32, b: f32| {
+            (a == 0.0 && b == 0.0) || (a != 0.0 && b != 0.0 && a.abs().max(b.abs()) <= 3e-7 * scale)
+        };
+        let rectilinear = zero(m.kx, m.ky) || zero(m.sx, m.sy);
+        if !self.state.path.segs.is_empty()
+            || self.state.path.bbox.is_none()
+            || (!always && rectilinear)
+        {
+            return Ok(false);
+        }
+        for (i, &[x, y, w, h]) in rects.iter().enumerate() {
+            // The rectangles looked at so far, for the operator to charge
+            // whether or not the call goes on (a caught `rangecheck` in a
+            // loop is charged as well, Codex round 1 on PR #1520).
+            *scanned = (i + 1) as u64;
+            if i % 256 == 255 {
+                probe.check((i / 256) as u64)?;
+            }
+            for (cx, cy) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)] {
+                if !self.state.path.bbox_allows(self.user_to_device(cx, cy)) {
+                    // A call over its budget is refused as that, not as the
+                    // `rangecheck`, and leaves the box.
+                    probe.check(*scanned / 256)?;
+                    self.state.path.bbox = None;
+                    return Err(PsError::Rangecheck);
+                }
+            }
+        }
+        probe.check((rects.len() / 256) as u64)?;
+        Ok(true)
+    }
+
+    /// Forget the `setbbox` box (what `newpath` does).
+    pub(crate) fn forget_bbox(&mut self) {
+        self.state.path.bbox = None;
+    }
+
     /// Fill a free-standing path (a glyph outline) with the current
     /// paint and clip, leaving the current path alone. TrueType outlines
     /// are wound for nonzero filling.
@@ -4515,6 +6754,34 @@ impl Gfx {
             self.dirty = true;
         }
         Ok(())
+    }
+
+    /// [`fill_path_direct`](Self::fill_path_direct) in a colour of its own,
+    /// not the current one: a colour emoji's layer (#1425). `alpha`
+    /// multiplies the current alpha; the blend mode and clip are the
+    /// state's. The current colour (and colour space, pattern and CMYK
+    /// record) is put back before the result is returned, error or not.
+    pub(crate) fn fill_path_rgb(
+        &mut self,
+        path: &PsPath,
+        rgb: (f32, f32, f32),
+        alpha: f32,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<(), PsError> {
+        let rgb0 = std::mem::replace(&mut self.state.rgb, rgb);
+        let cs0 = std::mem::replace(&mut self.state.colorspace, ColorSpace::Rgb);
+        let pattern0 = self.state.pattern.take();
+        let cmyk0 = self.state.cmyk.take();
+        let alpha0 = self.state.alpha;
+        self.state.alpha = alpha0 * alpha.clamp(0.0, 1.0);
+        let r = self.fill_path_direct(path, probe, work);
+        self.state.rgb = rgb0;
+        self.state.colorspace = cs0;
+        self.state.pattern = pattern0;
+        self.state.cmyk = cmyk0;
+        self.state.alpha = alpha0;
+        r
     }
 
     /// [`fill_path_direct`](Self::fill_path_direct) for a glyph that a
@@ -4599,9 +6866,28 @@ impl Gfx {
         Ok(())
     }
 
-    /// Splice a glyph outline into the current path (`charpath`).
-    pub(crate) fn append_path(&mut self, path: &PsPath) {
+    /// Splice a glyph outline into the current path (`charpath`), under the limits
+    /// (#1425, Codex round 1): the current path's growth is held against the
+    /// memory cap before it is made (a `charpath` of a million glyphs grew
+    /// it far past `--max-memory`), and the bytes appended are added to
+    /// `work`, charged as a step per KiB.
+    pub(crate) fn append_path_limited(
+        &mut self,
+        path: &PsPath,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<(), PsError> {
+        // The heap's growth so far (the path's capacity included, however
+        // it grew) plus this glyph's segments, against the cap, every time:
+        // `advance`'s moveto often grows the Vec first, so a check only at
+        // a reallocation here would rarely run.
+        let bytes = path.segs.len().saturating_mul(std::mem::size_of::<Seg>());
+        probe.check_alloc(bytes)?;
+        *work = work.saturating_add(bytes as u64);
+        // The outline is not held to a `setbbox` box, nor is it in gs: only
+        // the pen's move to the next glyph is (`move_to_device_checked`).
         self.state.path.extend_from(path);
+        Ok(())
     }
 
     /// Remember where the gsave stack is and what the state was, so a Type 3
@@ -4701,7 +6987,6 @@ impl Gfx {
         let geom = crate::pattern::geometry(&spec)?;
         crate::pattern::check_fold(&geom)?;
         let (cw, ch) = geom.content;
-        let (pw, ph) = geom.period;
         if self.captures.len() >= crate::pattern::MAX_CAPTURE_DEPTH {
             return Err(PsError::ExecStackOverflow);
         }
@@ -4713,7 +6998,7 @@ impl Gfx {
         if open + crate::pattern::tile_pixels(&geom) > crate::pattern::MAX_NESTED_PIXELS {
             return Err(PsError::Limitcheck);
         }
-        self.budget_allows((cw as usize * ch as usize + pw as usize * ph as usize) * 4)?;
+        self.budget_allows(crate::pattern::cell_bytes(&geom, true))?;
         let content = Pixmap::new(cw, ch).ok_or(PsError::Limitcheck)?;
         let to_gs = crate::pattern::capture_to_gs(&spec, &geom, origin.to_gs);
         let id = lazy.id;
@@ -4750,6 +7035,13 @@ impl Gfx {
             to_gs,
             origin,
         });
+        // The coverage mask the first fill in the cell makes, made now
+        // (#1505): `cell_bytes` held its room against the cap above, and made
+        // here it is in the heap every check inside the `PaintProc` reads, so
+        // the `PaintProc` cannot take the room before the fill needs it. A
+        // zeroed mask, as the fill would have made; it costs no work, the
+        // allocator hands out zeroed pages.
+        self.coverage = tiny_skia::Mask::new(cw, ch);
         // The state `makepattern` had, not this use's (gs). The device and
         // the `clipsave` stack belong to the page being painted: a state
         // of another device would resize the canvas under the capture at
@@ -4786,7 +7078,76 @@ impl Gfx {
             self.abort_pattern();
             return Err(e);
         }
+        self.snap_clip_to_pixels();
         Ok(())
+    }
+
+    /// Make the `/BBox` clip's mask whole pixels (#1375). The capture
+    /// canvas is the `/BBox`'s pixel footprint, so its edge pixels are the
+    /// tile's own: a shape that ends where the `/BBox` ends must paint
+    /// them once. With the clip anti-aliased as well, an edge 0.65 into a
+    /// pixel counted twice (the clip's 0.75 samples x the shape's 0.65 =
+    /// 0.49, where the page paints 0.65), and a shape running past the
+    /// `/BBox` was cut at a fraction of its edge pixel. gs's cells are
+    /// aliased and paint the edge pixel solid; this keeps the shape's own
+    /// anti-aliasing. Only the clip's mask changes: its path, which `clippath`
+    /// and the exporters read, stays the `/BBox`. The work is the rectangle's
+    /// perimeter (at most 2 x 16384 pixels a side), on the mask `clip`
+    /// just made: bounded and allocation-free, whatever the `/BBox`.
+    fn snap_clip_to_pixels(&mut self) {
+        let [x0, y0, x1, y1] = match self.captures.last() {
+            Some(c) => c.spec.bbox,
+            None => return,
+        };
+        let m = self.state.ctm;
+        let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| {
+            let (x, y) = (x as f32, y as f32);
+            (m.sx * x + m.kx * y + m.tx, m.ky * x + m.sy * y + m.ty)
+        });
+        let lo = |f: fn(&(f32, f32)) -> f32| corners.iter().map(f).fold(f32::INFINITY, f32::min);
+        let hi =
+            |f: fn(&(f32, f32)) -> f32| corners.iter().map(f).fold(f32::NEG_INFINITY, f32::max);
+        // An edge within rounding noise of a pixel boundary is on it.
+        const NOISE: f32 = 1e-3;
+        let (w, h) = (
+            i64::from(self.pixmap.width()),
+            i64::from(self.pixmap.height()),
+        );
+        // Outward to whole pixels, inside the canvas. A footprint narrower
+        // than the noise guard would collapse to nothing; it is still
+        // non-empty (`hi > lo`), so it keeps the pixels it touches rather
+        // than being left to the anti-aliased mask (#1470).
+        let span = |lo: f32, hi: f32, limit: i64| -> (i64, i64) {
+            let (a, b) = ((lo + NOISE).floor(), (hi - NOISE).ceil());
+            let (a, b) = if a < b || hi <= lo {
+                (a, b)
+            } else {
+                (lo.floor(), hi.ceil())
+            };
+            ((a as i64).clamp(0, limit), (b as i64).clamp(0, limit))
+        };
+        let (ix0, ix1) = span(lo(|c| c.0), hi(|c| c.0), w);
+        let (iy0, iy1) = span(lo(|c| c.1), hi(|c| c.1), h);
+        if ix0 >= ix1 || iy0 >= iy1 {
+            return;
+        }
+        let Some(mask) = self
+            .state
+            .clip
+            .as_mut()
+            .and_then(|c| std::rc::Rc::get_mut(&mut c.mask))
+        else {
+            return;
+        };
+        let stride = w as usize;
+        let data = mask.data_mut();
+        for y in [iy0, iy1 - 1] {
+            data[y as usize * stride + ix0 as usize..y as usize * stride + ix1 as usize].fill(255);
+        }
+        for y in iy0..iy1 {
+            data[y as usize * stride + ix0 as usize] = 255;
+            data[y as usize * stride + ix1 as usize - 1] = 255;
+        }
     }
 
     /// Put back what the innermost capture swapped out; its canvas, SVG
@@ -4826,11 +7187,46 @@ impl Gfx {
     }
 
     /// The `PaintProc` returned: make the tile from what it painted.
+    ///
+    /// The period (and a lattice's oriented cell) are made now, after the
+    /// `PaintProc` has grown the heap since `begin_pattern` looked at it
+    /// (#1477): the heap is looked at again before they are, while the
+    /// capture is still open, and a refusal unwinds it as an error in the
+    /// `PaintProc` does, so the page, the SVG and the PDF are as they were
+    /// and the pattern runs again at its next use.
     pub(crate) fn end_pattern(
         &mut self,
     ) -> Result<std::rc::Rc<crate::pattern::PatternTile>, PsError> {
+        let bytes = self
+            .captures
+            .last()
+            .map(|cap| crate::pattern::cell_bytes(&cap.geom, false));
+        if let Some(bytes) = bytes
+            && let Err(e) = self.budget_allows(bytes)
+        {
+            self.abort_pattern();
+            return Err(e);
+        }
         let (mut cap, content, svg) = self.leave_capture();
         let svg = svg.map(|rec| rec.into_tile());
+        // The period and the cell come before the PDF capture ends: a refusal
+        // of either must find the capture still open, to abort it as an error
+        // in the `PaintProc` does, not half ended (#1505). (A tile's sides are
+        // 1 to 16384 and its area at most 2^26, so neither can fail for a
+        // geometry `geometry` accepted; this keeps it that way if it could.)
+        let made = crate::pattern::fold(&content, &cap.geom).and_then(|period| {
+            let cell = match &cap.geom.lattice {
+                Some(lat) => Some(crate::pattern::orient_cell(&content, lat)?),
+                None => None,
+            };
+            Some((period, cell))
+        });
+        let Some((period, cell)) = made else {
+            if let (Some(saved), Some(rec)) = (cap.pdf.take(), &mut self.pdf) {
+                rec.abort_capture(saved);
+            }
+            return Err(PsError::Limitcheck);
+        };
         // PDF's pattern matrix maps to the default space of the stream that
         // paints with it, here the one `makepattern` ran in.
         let to_default = cap.origin.to_default;
@@ -4843,13 +7239,6 @@ impl Gfx {
                 cap.geom.capture.invert().unwrap_or_default(),
             )),
             _ => None,
-        };
-        let period = crate::pattern::fold(&content, &cap.geom).ok_or(PsError::Limitcheck)?;
-        let cell = match &cap.geom.lattice {
-            Some(lat) => {
-                Some(crate::pattern::orient_cell(&content, lat).ok_or(PsError::Limitcheck)?)
-            }
-            None => None,
         };
         Ok(std::rc::Rc::new(crate::pattern::PatternTile::new(
             cap.id,
@@ -4937,35 +7326,51 @@ impl Gfx {
                 }
                 _ => None,
             };
-            let image = match shape {
-                Some(mut b) => {
-                    if let Some(q) = bbox.map(|q| bbox_quad(matrix, q)) {
-                        let qb = corners_box(q);
-                        b = [
-                            b[0].max(qb[0]),
-                            b[1].max(qb[1]),
-                            b[2].min(qb[2]),
-                            b[3].min(qb[3]),
-                        ];
-                    }
-                    let (pw, ph) = (
-                        f64::from(self.pixmap.width()),
-                        f64::from(self.pixmap.height()),
-                    );
-                    let (x0, y0) = (b[0].floor().max(0.0), b[1].floor().max(0.0));
-                    let (x1, y1) = (b[2].ceil().min(pw), b[3].ceil().min(ph));
-                    if x1 > x0 && y1 > y0 {
-                        let rect = (x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32);
-                        let (layer, w) = shading_layer(&shading, None, matrix, rect, probe)?;
-                        work += w;
-                        // An image embedded in an SVG, not a file pscat
-                        // writes: no resolution to record (as in `image.rs`).
-                        #[allow(clippy::disallowed_methods)]
-                        let png = layer.encode_png().map_err(|_| PsError::Limitcheck)?;
-                        Some((png, rect.2, rect.3, rect.0, rect.1))
-                    } else {
-                        None
-                    }
+            // The box a Type 1 or mesh shading paints, cut to the BBox's.
+            let shape = shape.map(|mut b| {
+                if let Some(q) = bbox.map(|q| bbox_quad(matrix, q)) {
+                    let qb = corners_box(q);
+                    b = [
+                        b[0].max(qb[0]),
+                        b[1].max(qb[1]),
+                        b[2].min(qb[2]),
+                        b[3].min(qb[3]),
+                    ];
+                }
+                b
+            });
+            let canvas = (self.pixmap.width(), self.pixmap.height());
+            let image = match shape.and_then(|b| canvas_rect(b, canvas)) {
+                Some(rect) => {
+                    let (layer, w) = shading_layer(&shading, None, matrix, rect, probe)?;
+                    work += w;
+                    // The encoder copies the pixels and writes its output,
+                    // which deflate bounds by about the input: both held
+                    // against the cap while the layer is still live, and the
+                    // encoding's work against the step limit, before it runs
+                    // (#1477, as `svg_use_image` does).
+                    let px = (rect.2 as usize).saturating_mul(rect.3 as usize);
+                    let encode_work = (px as u64).saturating_mul(PNG_ENCODE_UNITS);
+                    probe.check(work.saturating_add(encode_work) / 1024)?;
+                    probe.check_alloc(png_encode_bytes(px))?;
+                    // An image embedded in an SVG, not a file pscat writes: no
+                    // resolution to record (as in `image.rs`).
+                    #[allow(clippy::disallowed_methods)]
+                    let png = layer.encode_png().map_err(|_| PsError::Limitcheck)?;
+                    drop(layer);
+                    // What the first mark that paints with it will write, and
+                    // a look at the clock after the encoding, before the
+                    // pattern is made.
+                    let write = self
+                        .svg
+                        .as_ref()
+                        .map_or(0, |svg| svg.made_write_bytes(png.len()));
+                    probe.check_alloc(write)?;
+                    work = work
+                        .saturating_add(encode_work)
+                        .saturating_add(write as u64);
+                    probe.check(work / 1024)?;
+                    Some((png, rect.2, rect.3, rect.0, rect.1))
                 }
                 None => None,
             };
@@ -4974,6 +7379,8 @@ impl Gfx {
                     .as_ref()
                     .map(|(kind, ctm, stops, extend, _)| (*kind, *ctm, stops.clone(), *extend)),
                 image,
+                canvas,
+                shape,
                 bbox: bbox.map(|q| bbox_quad(matrix, q).map(|(x, y)| (x as f32, y as f32))),
                 background,
             })
@@ -5009,6 +7416,7 @@ impl Gfx {
                 .last()
                 .map_or(Transform::identity(), |c| c.to_gs),
             svg,
+            svg_uses: std::cell::RefCell::default(),
             pdf,
             pdf_ctm,
             pdf_matrix,
@@ -5069,6 +7477,14 @@ impl Gfx {
         if self.groups.len() >= MAX_GROUP_DEPTH {
             return Err(PsError::Limitcheck);
         }
+        // Taken before anything changes, so a refusal leaves no trace; the
+        // counter itself moves only when the group is pushed. `u64::MAX`
+        // groups are out of reach in practice, and a serial is never reused, so
+        // the last one is the end of the line.
+        let serial = self
+            .groups_opened
+            .checked_add(1)
+            .ok_or(PsError::Limitcheck)?;
         // A NaN alpha paints nothing, as `setalpha` with NaN does; so it is
         // 0 for every output.
         let a = self.state.alpha * alpha.unwrap_or(1.0);
@@ -5111,6 +7527,7 @@ impl Gfx {
         self.gsave();
         self.state.alpha = 1.0;
         self.state.blend = BlendMode::Normal;
+        self.groups_opened = serial;
         self.groups.push(Group {
             below,
             comp,
@@ -5118,8 +7535,29 @@ impl Gfx {
             state: Box::new(self.state.clone()),
             captures: self.captures.len(),
             recorded,
+            serial,
         });
         Ok(pixels)
+    }
+
+    /// How many transparency groups are open at the page's level (#1494),
+    /// as `begingroup` and `endgroup` count them. The groups of a pattern's
+    /// `PaintProc` (`captures` above 0) are not the page's and are not
+    /// counted, and `endgroup` inside the `PaintProc` cannot close one of
+    /// these. A pure read.
+    pub(crate) fn page_group_count(&self) -> usize {
+        // Groups are pushed in order, so the page's come first.
+        self.groups.iter().take_while(|g| g.captures == 0).count()
+    }
+
+    /// The serial of the innermost group open at the page's level
+    /// (#1494), or `None` with none open.
+    pub(crate) fn innermost_page_group_serial(&self) -> Option<u64> {
+        self.groups
+            .iter()
+            .take_while(|g| g.captures == 0)
+            .last()
+            .map(|g| g.serial)
     }
 
     /// `endgroup`: composite the innermost group opened at this level (the
@@ -5142,11 +7580,19 @@ impl Gfx {
     /// goes to [`take_group_work`](Self::take_group_work), and the
     /// composite looks at the time and memory limits as it goes. A limit
     /// met here stops the composite (the group still closes); the
-    /// interpreter's next look at its limits raises it.
+    /// interpreter's next look at its limits raises it (a memory refusal
+    /// is latched for that look).
     fn finish_group_uncharged(&mut self, restore: bool) {
         let probe = self.group_probe;
-        let (work, _) = self.finish_group(restore, &probe);
+        let (work, outcome) = self.finish_group(restore, &probe);
         self.group_work = self.group_work.saturating_add(work);
+        // A time limit stays past on the interpreter's next look, but a
+        // memory refusal does not: the layer is dropped, or the list of
+        // painted rows was only asked for (#1421). Latch it, as for the PDF
+        // recorder's, so the run stops as `endgroup` stops it.
+        if outcome == Err(PsError::MemoryExceeded) {
+            self.mem_refused = true;
+        }
     }
 
     /// The limits for a group closed with no operator to charge it: time and
@@ -5290,21 +7736,54 @@ impl Gfx {
         let (y0, y1) = self.band_rows().unwrap_or((0, h));
         let (y0, y1) = (y0 as usize, (y1 as usize).min(h as usize));
         let stride = w as usize * 4;
-        // A row the group painted: some pixel not transparent, at 8 bits or
-        // (faint marks) in its shadow.
-        let painted: Vec<usize> = (y0..y1)
-            .filter(|&y| {
-                layer.data()[y * stride..(y + 1) * stride]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .any(|p| p[3] != 0)
-                    || layer_deep
-                        .row(layer, y)
-                        .is_some_and(|r| r.as_chunks::<4>().0.iter().any(|p| p[3] != 0))
-            })
-            .collect();
-        let mut work = ((y1.saturating_sub(y0)) * w as usize) as u64;
+        // The list of rows is asked of the cap before it is made (#1421).
+        let rows = y1.saturating_sub(y0);
+        if let Err(e) =
+            probe.check_alloc(rows.saturating_mul(std::mem::size_of::<(usize, usize, usize)>()))
+        {
+            return (0, Err(e));
+        }
+        // A row the group painted, with the span of it that is painted: the
+        // first to the last pixel not transparent, at 8 bits or (faint marks)
+        // in its shadow. Only that span is composited (#1495): a pixel
+        // outside it is transparent in both, which the composite skips
+        // without writing. The scan reads every pixel of a blank layer, so it
+        // looks at the limits as the composite below does (#1421), with the
+        // pixels read so far as the work: a run stopped on a limit drops its
+        // blank layers at once.
+        let mut painted: Vec<(usize, usize, usize)> = Vec::with_capacity(rows);
+        for (i, y) in (y0..y1).enumerate() {
+            let read = (i * w as usize) as u64;
+            if i % GROUP_POLL_ROWS == 0
+                && let Err(e) = probe.check(read / 1024)
+            {
+                return (read, Err(e));
+            }
+            let row = layer.data()[y * stride..(y + 1) * stride]
+                .as_chunks::<4>()
+                .0;
+            let row16 = layer_deep.row(layer, y).map(|r| r.as_chunks::<4>().0);
+            let first = [
+                row.iter().position(|p| p[3] != 0),
+                row16.and_then(|r| r.iter().position(|p| p[3] != 0)),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
+            let Some(x0) = first else {
+                continue;
+            };
+            let last = [
+                row.iter().rposition(|p| p[3] != 0),
+                row16.and_then(|r| r.iter().rposition(|p| p[3] != 0)),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            // A row with a first painted pixel has a last one.
+            painted.push((y, x0, last.unwrap_or(x0) + 1));
+        }
+        let mut work = (rows * w as usize) as u64;
         let max_memory = self.mem_budget.map(|(_, max)| max);
         let deep = self.captures.is_empty()
             && crate::deep::Deep::allowed(w, h, max_memory)
@@ -5313,11 +7792,11 @@ impl Gfx {
                     w,
                     h,
                     false,
-                    painted.iter().map(|&y| (y as u32, y as u32 + 1)),
+                    painted.iter().map(|&(y, _, _)| (y as u32, y as u32 + 1)),
                 ))
                 .is_ok();
         let multiply = comp.blend == BlendMode::Multiply;
-        for (i, &y) in painted.iter().enumerate() {
+        for (i, &(y, x0, x1)) in painted.iter().enumerate() {
             if i % GROUP_POLL_ROWS == 0
                 && let Err(e) = probe.check(work / 1024)
             {
@@ -5332,15 +7811,18 @@ impl Gfx {
                     layer_deep.row(layer, y),
                     g,
                     multiply,
+                    (x0, x1),
                 );
             } else {
                 composite_row8(
-                    &mut self.pixmap.data_mut()[y * stride..(y + 1) * stride],
-                    src,
+                    &mut self.pixmap.data_mut()[y * stride + x0 * 4..y * stride + x1 * 4],
+                    &src[x0 * 4..x1 * 4],
                     g,
                     comp.blend,
                 );
             }
+            // Charged a whole row, as before the span (#1495), so a run
+            // under `--max-steps` stops where it did.
             work = work.saturating_add(w as u64);
         }
         (work, Ok(()))
@@ -6023,16 +8505,83 @@ impl Gfx {
         Some(out)
     }
 
+    /// Whether the user-space point lies in the `setbbox` box (true with
+    /// none): an encoded user path checks an absolute coordinate against it
+    /// before it asks for a current point, as gs does (Codex, PR #1514).
+    pub(crate) fn user_point_in_bbox(&self, x: f64, y: f64) -> bool {
+        self.state.path.bbox_allows(self.user_to_device(x, y))
+    }
+
+    /// `setbbox` (PLRM 3rd ed., #1264): the box, in user space, that every
+    /// point later added to the current path must lie in (a `rangecheck`
+    /// otherwise). As in gs it is kept in device space, widened by
+    /// [`BBOX_RIM`], and with `join_path` (the operator) joins whatever the
+    /// path already has: the box a `setbbox` before it set, or else the
+    /// path's own points. A user path's own `setbbox` does not join them:
+    /// its box is exactly what it says. `pathbbox`
+    /// answers it. A path property: `newpath` drops it, `grestore` gives
+    /// back the one `gsave` kept. A box with `llx > urx` or `lly > ury` is
+    /// a `rangecheck`.
+    pub fn set_bbox(
+        &mut self,
+        llx: f64,
+        lly: f64,
+        urx: f64,
+        ury: f64,
+        join_path: bool,
+    ) -> Result<(), PsError> {
+        if !(llx <= urx && lly <= ury) {
+            return Err(PsError::Rangecheck);
+        }
+        let corners = [(llx, lly), (urx, lly), (urx, ury), (llx, ury)]
+            .map(|(x, y)| self.user_to_device(x, y));
+        let mut b = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for p in corners {
+            b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
+        }
+        // Onto gs's 1/256 grid, outward, then the rim (3/256) beyond that.
+        let lo = |v: f32| (((f64::from(v) * 256.0).floor() - BBOX_RIM) / 256.0) as f32;
+        let hi = |v: f32| (((f64::from(v) * 256.0).ceil() + BBOX_RIM) / 256.0) as f32;
+        b = [lo(b[0]), lo(b[1]), hi(b[2]), hi(b[3])];
+        // Only the operator joins the path's own box; a user path's does not
+        // look at the path, which can be a million segments (Codex, PR #1514).
+        let held = if join_path {
+            self.state
+                .path
+                .bbox
+                .or_else(|| self.state.path.device_bbox())
+        } else {
+            None
+        };
+        if let (true, Some(o)) = (join_path, held) {
+            b = [
+                b[0].min(o[0]),
+                b[1].min(o[1]),
+                b[2].max(o[2]),
+                b[3].max(o[3]),
+            ];
+        }
+        self.state.path.bbox = Some(b);
+        Ok(())
+    }
+
     /// `pathbbox`: the user-space box of the path's device-space bounding
     /// box, as Ghostscript computes it (issue #288). The device box is
     /// taken first (control points included), then its four corners are mapped back through the inverse CTM and
     /// min/maxed. Under a rotation or skew that is larger than the tight
     /// user-space box of the path; with an axis-aligned CTM the two agree.
     pub fn path_bbox(&self) -> Result<(f64, f64, f64, f64), PsError> {
+        // The box `setbbox` set is what gs answers, rim and all (#1264).
         let [dlx, dly, dux, duy] = self
             .state
             .path
-            .device_bbox()
+            .bbox
+            .or_else(|| self.state.path.device_bbox())
             .ok_or(PsError::NoCurrentPoint)?;
         let (mut lx, mut ly, mut ux, mut uy) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for (x, y) in [(dlx, dly), (dux, dly), (dux, duy), (dlx, duy)] {
@@ -6339,6 +8888,18 @@ fn extend_ramp(stops: &[(f32, f32, f32, f32)], extend: [bool; 2]) -> Vec<(f32, C
 }
 
 /// The bounding box `[llx, lly, urx, ury]` of four points.
+/// The whole-pixel rectangle `(x, y, w, h)` of the box `[x0, y0, x1, y1]`
+/// (device space) on a `canvas`, or `None` when none of it is there (or a
+/// bound is not a number).
+fn canvas_rect(b: [f64; 4], (pw, ph): (u32, u32)) -> Option<(i32, i32, u32, u32)> {
+    let (x0, y0) = (b[0].floor().max(0.0), b[1].floor().max(0.0));
+    let (x1, y1) = (
+        b[2].ceil().min(f64::from(pw)),
+        b[3].ceil().min(f64::from(ph)),
+    );
+    (x1 > x0 && y1 > y0).then_some((x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32))
+}
+
 fn corners_box(c: [(f64, f64); 4]) -> [f64; 4] {
     c.iter().fold(
         [
@@ -6575,9 +9136,16 @@ pub(crate) fn shading_layer(
                 return Ok((layer, base));
             };
             let passes = if smaller.is_some() { 3 } else { 1 };
-            let work = shfill_work(wu, hu, nstops)
+            let mut work = shfill_work(wu, hu, nstops)
                 .saturating_mul(passes)
                 .saturating_add(base);
+            if smaller.is_some() {
+                // The SVG then holds a second gradient of every stop (#1370),
+                // charged on every mark though a page writes it once: on
+                // purpose conservative.
+                work = work.saturating_add(svg_second_gradient_work(g.stops.len()));
+                probe.check_alloc(g.stops.len().saturating_mul(SVG_STOP_BYTES))?;
+            }
             probe.check(work / 1024)?;
             match smaller {
                 Some(smaller) => {
@@ -6875,6 +9443,687 @@ fn sh_kind(kind: crate::shading::ShadingKind, k: f32) -> crate::svg::ShKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pt(x: f32, y: f32) -> DevPoint {
+        DevPoint { x, y }
+    }
+
+    /// One subpath of `n` lines, every point distinct.
+    fn long_path(n: usize) -> PsPath {
+        let mut p = PsPath::default();
+        p.move_to(pt(0.0, 0.0));
+        for i in 1..=n {
+            p.line_to(pt(i as f32, 0.0));
+        }
+        p
+    }
+
+    #[test]
+    fn reversed_limited_with_no_limit_gives_the_count_and_the_other_end() {
+        let p = long_path(10_000);
+        let (r, count) = p
+            .reversed_limited(&crate::limits::LimitProbe::NONE)
+            .expect("no limit");
+        assert_eq!(count, 10_001);
+        assert_eq!(r.current(), Some(pt(0.0, 0.0)));
+        assert!(matches!(r.segs[0], Seg::Move(q) if q == pt(10_000.0, 0.0)));
+    }
+
+    /// #1266: a stop leaves the caller its path (the result is a new one),
+    /// and comes from inside the copy, not after it.
+    #[test]
+    fn reversed_limited_stops_on_the_step_limit_inside_the_copy() {
+        let p = long_path(20_000);
+        let probe = crate::limits::LimitProbe {
+            steps_left: Some(5),
+            ..crate::limits::LimitProbe::NONE
+        };
+        assert_eq!(
+            p.reversed_limited(&probe).err(),
+            Some(PsError::StepsExceeded)
+        );
+        assert_eq!(p.segs.len(), 20_001);
+        // 20,001 segments are 19 steps: a budget of 19 passes, 18 does not.
+        let at = |steps_left| crate::limits::LimitProbe {
+            steps_left: Some(steps_left),
+            ..crate::limits::LimitProbe::NONE
+        };
+        assert!(p.reversed_limited(&at(19)).is_ok());
+        assert_eq!(
+            p.reversed_limited(&at(18)).err(),
+            Some(PsError::StepsExceeded)
+        );
+    }
+
+    #[test]
+    fn reversed_limited_stops_on_the_time_limit() {
+        let p = long_path(10_000);
+        let probe = crate::limits::LimitProbe {
+            deadline_ns: Some(0),
+            ..crate::limits::LimitProbe::NONE
+        };
+        assert_eq!(
+            p.reversed_limited(&probe).err(),
+            Some(PsError::TimeExceeded)
+        );
+    }
+
+    /// The copy is refused before it is made when it cannot fit.
+    #[test]
+    fn reversed_limited_refuses_a_copy_the_heap_cap_cannot_hold() {
+        let p = long_path(10_000);
+        let probe = crate::limits::LimitProbe::memory_only(Some((0, 1000)));
+        assert_eq!(
+            p.reversed_limited(&probe).err(),
+            Some(PsError::MemoryExceeded)
+        );
+        let roomy = crate::limits::LimitProbe::memory_only(Some((0, 64 << 20)));
+        assert!(p.reversed_limited(&roomy).is_ok());
+    }
+
+    /// Looks at the limits `reversed_limited` makes on `path`.
+    fn polls_of(path: &PsPath) -> u64 {
+        let before = crate::limits::CHECKS.with(std::cell::Cell::get);
+        path.reversed_limited(&crate::limits::LimitProbe::NONE)
+            .expect("no limit");
+        crate::limits::CHECKS.with(std::cell::Cell::get) - before
+    }
+
+    /// #1266 round 1: a copy of move/close-only subpaths writes segments
+    /// that no line or curve loop counts, and has to be polled and charged
+    /// all the same. `newpath 1000000 { 0 0 moveto closepath } repeat` is
+    /// this shape: 2,000,000 segments out, none of them a line.
+    #[test]
+    fn reversed_limited_polls_while_it_writes_moves_and_closes() {
+        let mut empties = PsPath::default();
+        for i in 0..10_000 {
+            empties.move_to(pt(i as f32, 0.0));
+            empties.close();
+        }
+        // 20,000 segments in, 20,000 out. Two passes over the input poll
+        // every 4096 (4 each), the copy polls every 4096 written (4), and
+        // one last look at the end.
+        assert_eq!(polls_of(&empties), 4 + 4 + 4 + 1);
+        // The same count of segments as lines polls the same.
+        assert_eq!(polls_of(&long_path(19_999)), 4 + 4 + 4 + 1);
+    }
+
+    /// The step charge for that shape: the whole copy, a step per 1024.
+    #[test]
+    fn reversed_limited_charges_move_and_close_segments() {
+        let mut empties = PsPath::default();
+        for i in 0..10_000 {
+            empties.move_to(pt(i as f32, 0.0));
+            empties.close();
+        }
+        let at = |steps_left| crate::limits::LimitProbe {
+            steps_left: Some(steps_left),
+            ..crate::limits::LimitProbe::NONE
+        };
+        // 20,000 segments are 19 steps.
+        assert!(empties.reversed_limited(&at(19)).is_ok());
+        assert_eq!(
+            empties.reversed_limited(&at(18)).err(),
+            Some(PsError::StepsExceeded)
+        );
+    }
+
+    /// Many one-segment subpaths: the subpath table is charged too.
+    #[test]
+    fn reversed_limited_handles_many_closed_subpaths() {
+        let mut p = PsPath::default();
+        for i in 0..5000 {
+            p.move_to(pt(i as f32, 0.0));
+            p.line_to(pt(i as f32, 1.0));
+            p.close();
+        }
+        let (r, count) = p
+            .reversed_limited(&crate::limits::LimitProbe::NONE)
+            .expect("no limit");
+        assert_eq!(count, 15_000);
+        let (back, _) = r
+            .reversed_limited(&crate::limits::LimitProbe::NONE)
+            .expect("no limit");
+        assert_eq!(back.to_svg_data(), p.to_svg_data());
+    }
+
+    fn at(steps_left: u64) -> crate::limits::LimitProbe {
+        crate::limits::LimitProbe {
+            steps_left: Some(steps_left),
+            ..crate::limits::LimitProbe::NONE
+        }
+    }
+
+    /// One subpath of `n` unit lines that starts with a zero-length one.
+    fn leading_zero_path(n: usize) -> PsPath {
+        let mut p = PsPath::default();
+        p.move_to(pt(0.0, 0.0));
+        p.line_to(pt(0.0, 0.0));
+        for i in 1..=n {
+            p.line_to(pt(i as f32, 0.0));
+        }
+        p
+    }
+
+    /// #1224, Codex round 1 on PR #1454: every walk over the path is polled
+    /// every 4096 segments it looks at, and the segments looked at come back
+    /// as the work to charge.
+    #[test]
+    fn the_degenerate_segment_walks_are_polled_every_4096_segments() {
+        let p = leading_zero_path(100_000);
+        let before = crate::limits::CHECKS.with(std::cell::Cell::get);
+        let mut work = 0;
+        let out = p
+            .without_degenerate_segments(true, false, &crate::limits::LimitProbe::NONE, &mut work)
+            .expect("no limit")
+            .expect("a zero-length segment goes");
+        let polls = crate::limits::CHECKS.with(std::cell::Cell::get) - before;
+        assert_eq!(out.segs.len(), 100_001, "the leading line is gone");
+        // The subpath is found, scanned and copied: at least a look at each
+        // segment per walk, and a poll for each 4096 of them.
+        assert!(work >= 3 * 100_000, "work {work}");
+        assert_eq!(polls, work / 4096, "work {work}");
+    }
+
+    #[test]
+    fn the_degenerate_segment_walks_are_charged_a_step_per_1024_segments() {
+        let p = leading_zero_path(100_000);
+        let mut work = 0;
+        // A path with nothing to change is walked once, and a path with
+        // something is walked three times: the count is the work.
+        let clean = long_path(100_000);
+        let mut once = 0;
+        assert!(
+            clean
+                .without_degenerate_segments(
+                    true,
+                    false,
+                    &crate::limits::LimitProbe::NONE,
+                    &mut once
+                )
+                .expect("no limit")
+                .is_none()
+        );
+        assert!(
+            (2 * 100_000..3 * 100_000).contains(&once),
+            "a clean path is walked to find that out: {once}"
+        );
+        p.without_degenerate_segments(true, false, &crate::limits::LimitProbe::NONE, &mut work)
+            .expect("no limit");
+        assert!(work > once, "{work} {once}");
+        // A budget under the walk stops it; one over passes.
+        assert_eq!(
+            p.without_degenerate_segments(true, false, &at(10), &mut 0)
+                .err(),
+            Some(PsError::StepsExceeded)
+        );
+        assert!(
+            p.without_degenerate_segments(true, false, &at(work / 1024 + 1), &mut 0)
+                .is_ok()
+        );
+        // The walk over a path with nothing to change is polled too.
+        assert_eq!(
+            clean
+                .without_degenerate_segments(true, false, &at(10), &mut 0)
+                .err(),
+            Some(PsError::StepsExceeded)
+        );
+    }
+
+    /// The copy is held against the heap cap before it is made; a path with
+    /// nothing to change makes none.
+    #[test]
+    fn the_degenerate_segment_copy_is_refused_before_it_is_made() {
+        let p = leading_zero_path(10_000);
+        let tight = crate::limits::LimitProbe::memory_only(Some((0, 1000)));
+        assert_eq!(
+            p.without_degenerate_segments(true, false, &tight, &mut 0)
+                .err(),
+            Some(PsError::MemoryExceeded)
+        );
+        let roomy = crate::limits::LimitProbe::memory_only(Some((0, 64 << 20)));
+        assert!(
+            p.without_degenerate_segments(true, false, &roomy, &mut 0)
+                .is_ok()
+        );
+        assert!(
+            long_path(10_000)
+                .without_degenerate_segments(true, false, &tight, &mut 0)
+                .expect("nothing is copied")
+                .is_none()
+        );
+    }
+
+    /// A path of which one segment is real, and one of two million
+    /// one-point subpaths: both are walked in a time linear in the path and
+    /// charged for it.
+    #[test]
+    fn degenerate_segment_walks_handle_the_extremes() {
+        let mut p = PsPath::default();
+        p.move_to(pt(0.0, 0.0));
+        for _ in 0..300_000 {
+            p.line_to(pt(0.0, 0.0));
+        }
+        p.line_to(pt(1.0, 0.0));
+        let mut work = 0;
+        let out = p
+            .without_degenerate_segments(true, false, &crate::limits::LimitProbe::NONE, &mut work)
+            .expect("no limit")
+            .expect("changed");
+        assert_eq!(out.segs.len(), 2, "the moveto and the one real line");
+        assert!(work >= 3 * 300_000);
+
+        let mut points = PsPath::default();
+        for _ in 0..2_000_000 {
+            points.move_to(pt(1.0, 1.0));
+            points.close();
+        }
+        let none = crate::limits::LimitProbe::NONE;
+        let mut work = 0;
+        let out = points
+            .without_degenerate_segments(true, true, &none, &mut work)
+            .expect("no limit")
+            .expect("changed");
+        assert!(out.segs.is_empty(), "every point subpath is dropped");
+        // Four million segments, walked at least twice, a step per 1024.
+        assert!(work >= 8_000_000, "{work}");
+        assert_eq!(
+            points
+                .without_degenerate_segments(true, true, &at(100), &mut 0)
+                .err(),
+            Some(PsError::StepsExceeded)
+        );
+        // Under round caps they are kept, and the walk finds nothing to do.
+        assert!(
+            points
+                .without_degenerate_segments(true, false, &none, &mut 0)
+                .expect("no limit")
+                .is_none()
+        );
+    }
+
+    /// Codex round 1 on PR #1454: a first control point a hair off the
+    /// curve's start is the start (gs rounds both to one grid point), also
+    /// once the segment before it is dropped.
+    #[test]
+    fn a_control_point_on_its_anchors_grid_point_becomes_the_anchor() {
+        let mut p = PsPath::default();
+        p.move_to(pt(25.0, 25.0));
+        p.line_to(pt(25.001, 25.001));
+        p.curve_to(pt(25.001, 25.0), pt(60.0, 60.0), pt(90.0, 40.0));
+        let out = p
+            .without_degenerate_segments(true, false, &crate::limits::LimitProbe::NONE, &mut 0)
+            .expect("no limit")
+            .expect("changed");
+        assert_eq!(out.segs.len(), 2);
+        assert!(matches!(out.segs[0], Seg::Move(q) if q == pt(25.0, 25.0)));
+        assert!(
+            matches!(out.segs[1], Seg::Curve(a, b, e)
+                if a == pt(25.0, 25.0) && b == pt(60.0, 60.0) && e == pt(90.0, 40.0)),
+            "the first control point is the curve's start"
+        );
+        // The second control point likewise, with no segment dropped.
+        let mut q = PsPath::default();
+        q.move_to(pt(0.0, 0.0));
+        q.curve_to(pt(30.0, 10.0), pt(90.001, 40.0), pt(90.0, 40.0));
+        let out = q
+            .without_degenerate_segments(true, false, &crate::limits::LimitProbe::NONE, &mut 0)
+            .expect("no limit")
+            .expect("changed");
+        assert!(
+            matches!(out.segs[1], Seg::Curve(_, b, e) if b == e),
+            "the second control point is the end"
+        );
+        // A real control point is left alone (the same path, nothing to do).
+        let mut r = PsPath::default();
+        r.move_to(pt(0.0, 0.0));
+        r.curve_to(pt(0.5, 0.0), pt(60.0, 60.0), pt(90.0, 40.0));
+        assert!(
+            r.without_degenerate_segments(true, false, &crate::limits::LimitProbe::NONE, &mut 0)
+                .expect("no limit")
+                .is_none()
+        );
+    }
+
+    // --- hit tests and `setbbox` (#1264) -------------------------------
+
+    /// A path of `n` subpaths that are each a moveto and a closepath: two
+    /// segments each, none of them a line or a curve.
+    fn empties(n: usize) -> PsPath {
+        let mut p = PsPath::default();
+        for i in 0..n {
+            p.move_to(pt(i as f32, 0.0));
+            p.close();
+        }
+        p
+    }
+
+    /// Looks at the limits `near` makes on `path`.
+    fn near_polls(path: &PsPath, rect: [f32; 4]) -> u64 {
+        let before = crate::limits::CHECKS.with(std::cell::Cell::get);
+        path.near(rect, &crate::limits::LimitProbe::NONE)
+            .expect("no limit");
+        crate::limits::CHECKS.with(std::cell::Cell::get) - before
+    }
+
+    #[test]
+    fn near_polls_over_move_and_close_only_subpaths() {
+        // 20,000 segments none of which is a line: looked at every 4096 and
+        // once more at the end, as `reversed_limited` is.
+        assert_eq!(near_polls(&empties(10_000), [0.0, 0.0, 1.0, 1.0]), 4 + 1);
+        // A million segments of lines, in one subpath, are polled the same
+        // way though nothing starts a subpath inside it.
+        assert_eq!(near_polls(&long_path(19_999), [0.0, 0.0, 1.0, 1.0]), 4 + 1);
+    }
+
+    #[test]
+    fn near_charges_every_segment_it_scans() {
+        let p = empties(10_000);
+        let at = |steps_left| crate::limits::LimitProbe {
+            steps_left: Some(steps_left),
+            ..crate::limits::LimitProbe::NONE
+        };
+        // 20,000 segments scanned are 19 steps, kept or not.
+        assert!(p.near([1e6, 1e6, 1e6, 1e6], &at(19)).is_ok());
+        assert_eq!(
+            p.near([1e6, 1e6, 1e6, 1e6], &at(18)).err(),
+            Some(PsError::StepsExceeded)
+        );
+    }
+
+    #[test]
+    fn near_keeps_the_subpaths_that_meet_the_rect_and_gives_each_a_moveto() {
+        let mut p = PsPath::default();
+        // A square at 0..10, closed, then a lineto after the close (a subpath
+        // that starts where the square did), then a far triangle, then a
+        // curve whose control point reaches the rect.
+        for (x, y) in [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)] {
+            if x == 0.0 {
+                p.move_to(pt(x, y));
+            } else {
+                p.line_to(pt(x, y));
+            }
+        }
+        p.close();
+        p.line_to(pt(5.0, -20.0));
+        p.move_to(pt(500.0, 500.0));
+        p.line_to(pt(510.0, 500.0));
+        p.move_to(pt(100.0, 100.0));
+        p.curve_to(pt(0.0, 200.0), pt(120.0, 100.0), pt(100.0, 100.0));
+        let kept = |rect: [f32; 4]| {
+            let n = p
+                .near(rect, &crate::limits::LimitProbe::NONE)
+                .expect("near");
+            n.segs
+                .iter()
+                .map(|s| match s {
+                    Seg::Move(_) => 'm',
+                    Seg::Line(_) => 'l',
+                    Seg::Curve(..) => 'c',
+                    Seg::Close => 'z',
+                })
+                .collect::<String>()
+        };
+        // The square, closed; the lineto after it is a subpath of its own,
+        // from the corner at 0, 0 down to y = -20, which this rect misses.
+        assert_eq!(kept([4.0, 4.0, 5.0, 5.0]), "mllz");
+        // The corner's own pixel meets both, and the lineto comes with the
+        // moveto it starts at put back.
+        assert_eq!(kept([-1.0, -1.0, 1.0, 1.0]), "mllzml");
+        // Only the one after the close.
+        assert_eq!(kept([4.0, -15.0, 5.0, -14.0]), "ml");
+        // Only the far line.
+        assert_eq!(kept([505.0, 499.0, 506.0, 501.0]), "ml");
+        // The curve's box includes its control points.
+        assert_eq!(kept([0.0, 150.0, 1.0, 160.0]), "mc");
+        assert_eq!(kept([-50.0, -50.0, -40.0, -40.0]), "");
+    }
+
+    #[test]
+    fn groups_cut_between_subpaths_and_keep_every_segment() {
+        let mut p = PsPath::default();
+        for i in 0..10 {
+            p.move_to(pt(i as f32, 0.0));
+            p.line_to(pt(i as f32, 1.0));
+            p.line_to(pt(i as f32 + 1.0, 1.0));
+            p.close();
+        }
+        // A subpath is 24 units (two lines and a close, 8 each, the moveto
+        // free); the third, at 72, is past 50.
+        let pieces: Vec<PsPath> = p
+            .groups(50, &crate::limits::LimitProbe::NONE)
+            .map(|g| g.expect("no limit"))
+            .collect();
+        assert_eq!(
+            pieces.iter().map(|g| g.segs.len()).collect::<Vec<_>>(),
+            [12, 12, 12, 4]
+        );
+        assert!(
+            pieces
+                .iter()
+                .all(|g| matches!(g.segs.first(), Some(Seg::Move(_))))
+        );
+        // One subpath longer than a piece is a piece of its own.
+        let long = long_path(50);
+        let pieces: Vec<PsPath> = long
+            .groups(10, &crate::limits::LimitProbe::NONE)
+            .map(|g| g.expect("no limit"))
+            .collect();
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].segs.len(), 51);
+        assert_eq!(
+            PsPath::default()
+                .groups(10, &crate::limits::LimitProbe::NONE)
+                .count(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_rolled_back_path_is_as_it_was_even_after_a_moveto_overwrote_its_end() {
+        let mut p = PsPath::default();
+        p.move_to(pt(1.0, 1.0));
+        p.line_to(pt(2.0, 2.0));
+        p.move_to(pt(3.0, 3.0));
+        let before = p.to_svg_data();
+        let mark = p.mark();
+        // The moveto overwrites the trailing moveto in place.
+        p.move_to(pt(9.0, 9.0));
+        p.line_to(pt(8.0, 8.0));
+        p.close();
+        p.rollback(mark);
+        assert_eq!(p.to_svg_data(), before);
+        assert_eq!(p.current(), Some(pt(3.0, 3.0)));
+        assert_eq!(p.subpath_start, Some(pt(3.0, 3.0)));
+    }
+
+    #[test]
+    fn a_hit_test_looks_at_the_limits_and_refuses_before_it_works() {
+        let mut gfx = Gfx::new(100, 100).expect("pixmap");
+        gfx.moveto(0.0, 0.0);
+        for i in 0..40_000 {
+            gfx.lineto(f64::from(i % 90), f64::from(i % 70))
+                .expect("lineto");
+        }
+        let at = |steps_left| crate::limits::LimitProbe {
+            steps_left: Some(steps_left),
+            ..crate::limits::LimitProbe::NONE
+        };
+        let here = DevPoint { x: 50.5, y: 50.5 };
+        // 40,001 segments scanned are 39 steps before the rasteriser's own.
+        assert_eq!(
+            gfx.hit_fill(FillRule::Winding, here, &at(5)).err(),
+            Some(PsError::StepsExceeded)
+        );
+        assert_eq!(
+            gfx.hit_stroke(here, &at(5)).err(),
+            Some(PsError::StepsExceeded)
+        );
+        assert!(
+            gfx.hit_fill(FillRule::Winding, here, &at(1_000_000))
+                .is_ok()
+        );
+        assert!(gfx.hit_stroke(here, &at(1_000_000)).is_ok());
+        // The path was not touched.
+        assert_eq!(gfx.state.path.seg_count(), 40_001);
+    }
+
+    #[test]
+    fn a_stroke_is_priced_before_the_stroker_runs() {
+        let mut gfx = Gfx::new(100, 100).expect("pixmap");
+        gfx.moveto(0.0, 0.0);
+        for i in 0..5000 {
+            gfx.lineto(f64::from(i % 90), f64::from(i % 70))
+                .expect("lineto");
+        }
+        let before = gfx.state.path.to_svg_data();
+        // 5000 lines are 40,000 units, 39 steps; a heap cap under the
+        // outline's estimate refuses it before the stroker is called.
+        let tight = crate::limits::LimitProbe::memory_only(Some((0, 1000)));
+        assert_eq!(
+            gfx.stroke_path_limited(&tight).err(),
+            Some(PsError::MemoryExceeded)
+        );
+        let few = crate::limits::LimitProbe {
+            steps_left: Some(10),
+            ..crate::limits::LimitProbe::NONE
+        };
+        assert_eq!(
+            gfx.stroke_path_limited(&few).err(),
+            Some(PsError::StepsExceeded)
+        );
+        assert_eq!(
+            gfx.state.path.to_svg_data(),
+            before,
+            "refused, so unchanged"
+        );
+        assert!(
+            gfx.stroke_path_limited(&crate::limits::LimitProbe::NONE)
+                .is_ok()
+        );
+        assert_ne!(gfx.state.path.to_svg_data(), before);
+    }
+
+    #[test]
+    fn a_dashed_stroke_is_priced_by_its_dashes() {
+        // One line 100 px long dashed in 0.001 px pieces is a hundred
+        // thousand dashes: more than any line count says.
+        let mut gfx = Gfx::new(200, 200).expect("pixmap");
+        gfx.moveto(0.0, 0.0);
+        gfx.lineto(100.0, 0.0).expect("lineto");
+        gfx.state.dash = Some((vec![0.001, 0.001], 0.0));
+        let few = crate::limits::LimitProbe {
+            steps_left: Some(100),
+            ..crate::limits::LimitProbe::NONE
+        };
+        assert_eq!(
+            gfx.stroke_path_limited(&few).err(),
+            Some(PsError::StepsExceeded)
+        );
+        assert_eq!(
+            gfx.hit_stroke(gfx.user_to_device(50.5, 0.25), &few).err(),
+            Some(PsError::StepsExceeded)
+        );
+    }
+
+    // --- Codex round 1 on #1264: the copies and the measured outline ----
+
+    /// A path of `n` unit lines, all meeting the pixel at (5, 5) of a
+    /// 100 x 100 page.
+    fn page_of_lines(n: usize) -> Gfx {
+        let mut gfx = Gfx::new(100, 100).expect("pixmap");
+        gfx.moveto(1.0, 1.0);
+        for i in 0..n {
+            gfx.lineto(
+                1.0 + f64::from((i % 2) as u32) * 8.0,
+                2.0 + f64::from((i % 7) as u32),
+            )
+            .expect("lineto");
+        }
+        gfx
+    }
+
+    #[test]
+    fn near_asks_the_heap_before_it_copies() {
+        let p = long_path(10_000);
+        let tight = crate::limits::LimitProbe::memory_only(Some((0, 100_000)));
+        // The kept subpath is 280 KB: refused before it is copied.
+        assert_eq!(
+            p.near([0.0, -1.0, 1e9, 1.0], &tight).err(),
+            Some(PsError::MemoryExceeded)
+        );
+        // A rect it does not meet keeps nothing, so asks for nothing.
+        assert!(p.near([0.0, 50.0, 1e9, 60.0], &tight).is_ok());
+        let roomy = crate::limits::LimitProbe::memory_only(Some((0, 64 << 20)));
+        assert!(p.near([0.0, -1.0, 1e9, 1.0], &roomy).is_ok());
+    }
+
+    #[test]
+    fn the_hit_tests_ask_the_heap_before_they_copy() {
+        let gfx = page_of_lines(10_000);
+        let here = gfx.user_to_device(5.0, 4.0);
+        let tight = crate::limits::LimitProbe::memory_only(Some((0, 100_000)));
+        assert_eq!(
+            gfx.hit_fill(FillRule::Winding, here, &tight).err(),
+            Some(PsError::MemoryExceeded)
+        );
+        assert_eq!(
+            gfx.hit_stroke(here, &tight).err(),
+            Some(PsError::MemoryExceeded)
+        );
+        assert_eq!(gfx.state.path.seg_count(), 10_001);
+    }
+
+    /// `1 setlinewidth [1e9 1e9] 0 setdash 0 0 moveto 0 1e6 1e6 -1e6 1e6 0
+    /// curveto`: priced at about 68 units, an outline of 5,119 elements.
+    fn long_dashed_curve() -> Gfx {
+        let mut gfx = Gfx::new(100, 100).expect("pixmap");
+        gfx.state.line_width = 1.0;
+        gfx.state.dash = Some((vec![1e9, 1e9], 0.0));
+        gfx.moveto(0.0, 0.0);
+        gfx.curveto(0.0, 1e6, 1e6, -1e6, 1e6, 0.0).expect("curveto");
+        gfx
+    }
+
+    /// `1e6 setlinewidth 0 0 moveto 0 1e8 1e8 -1e8 1e8 0 curveto`: priced at
+    /// 64 units and a KiB, an outline of millions of elements.
+    fn wide_pen_curve() -> Gfx {
+        let mut gfx = Gfx::new(100, 100).expect("pixmap");
+        gfx.state.line_width = 1e6;
+        gfx.moveto(0.0, 0.0);
+        gfx.curveto(0.0, 1e8, 1e8, -1e8, 1e8, 0.0).expect("curveto");
+        gfx
+    }
+
+    #[test]
+    fn a_stroke_is_charged_for_what_it_made_before_it_is_kept() {
+        for (what, mut gfx, steps) in [
+            ("dashed", long_dashed_curve(), 3),
+            ("wide pen", wide_pen_curve(), 100),
+        ] {
+            let before = gfx.state.path.to_svg_data();
+            let at = crate::limits::LimitProbe {
+                steps_left: Some(steps),
+                ..crate::limits::LimitProbe::NONE
+            };
+            assert_eq!(
+                gfx.stroke_path_limited(&at).err(),
+                Some(PsError::StepsExceeded),
+                "{what}: the elements it made are steps"
+            );
+            assert_eq!(gfx.state.path.to_svg_data(), before, "{what}");
+        }
+        // The heap: the outline of the wide pen is millions of segments,
+        // refused before they are made into a path.
+        let mut gfx = wide_pen_curve();
+        let before = gfx.state.path.to_svg_data();
+        let tight = crate::limits::LimitProbe::memory_only(Some((0, 20 << 20)));
+        assert_eq!(
+            gfx.stroke_path_limited(&tight).err(),
+            Some(PsError::MemoryExceeded)
+        );
+        assert_eq!(gfx.state.path.to_svg_data(), before);
+    }
 
     /// The loop `turn_past` replaces (#1176), the reference it must match
     /// bit for bit.
@@ -7328,5 +10577,449 @@ mod tests {
             assert!(worst <= 48, "edge pixels within a shade: {worst}");
             assert!(sum < 96 * 96 * 2, "and on average much closer: {sum}");
         }
+    }
+
+    /// A tall, thin canvas: many rows to scan for a few bytes of heap.
+    const TALL: (u32, u32) = (4, 100_000);
+
+    /// A probe whose time limit has already fired, as the interpreter gives
+    /// the groups of a run it stopped.
+    fn expired() -> crate::limits::LimitProbe {
+        crate::limits::LimitProbe {
+            deadline_ns: Some(0),
+            ..crate::limits::LimitProbe::NONE
+        }
+    }
+
+    fn checks() -> u64 {
+        crate::limits::CHECKS.with(std::cell::Cell::get)
+    }
+
+    fn fill_rect(gfx: &mut Gfx, rgb: (f64, f64, f64), x1: f64, y1: f64) {
+        gfx.set_rgb(rgb.0, rgb.1, rgb.2);
+        gfx.moveto(0.0, 0.0);
+        gfx.lineto(x1, 0.0).expect("lineto");
+        gfx.lineto(x1, y1).expect("lineto");
+        gfx.lineto(0.0, y1).expect("lineto");
+        gfx.closepath();
+        gfx.fill(FillRule::Winding);
+    }
+
+    /// #1421: a run stopped on a limit with groups open drops their layers
+    /// at once. A blank layer has no painted row, so the composite loop's
+    /// first look never came and the scan for painted rows ran to its end:
+    /// four nested blank 8000 x 8000 layers were a gigabyte read after the
+    /// stop. The scan looks at the limits itself, so each group costs one
+    /// look and no work.
+    #[test]
+    fn the_abort_cleanup_does_not_scan_the_blank_layers_of_open_groups() {
+        let mut gfx = Gfx::new(TALL.0, TALL.1).expect("canvas");
+        for _ in 0..4 {
+            gfx.begin_group(None, None, &crate::limits::LimitProbe::NONE)
+                .expect("group");
+        }
+        let _ = gfx.take_group_work();
+        let live = gfx.expire_group_probe();
+        let before = checks();
+        gfx.end_open_groups();
+        assert_eq!(checks() - before, 4, "one look at the limits per group");
+        assert_eq!(gfx.take_group_work(), 0, "no layer was scanned");
+        assert!(gfx.groups.is_empty());
+        assert!(!gfx.page_is_displaced());
+        assert_eq!((gfx.pixmap.width(), gfx.pixmap.height()), TALL);
+        gfx.set_group_probe(live);
+    }
+
+    /// The scan for painted rows is polled every `GROUP_POLL_ROWS` rows and
+    /// the pixels it reads are the work.
+    #[test]
+    fn the_painted_row_scan_is_polled_every_64_rows() {
+        let mut gfx = Gfx::new(TALL.0, TALL.1).expect("canvas");
+        gfx.begin_group(None, None, &crate::limits::LimitProbe::NONE)
+            .expect("group");
+        let before = checks();
+        let (work, r) = gfx.end_group(&crate::limits::LimitProbe::NONE);
+        assert!(r.is_ok());
+        assert_eq!(checks() - before, u64::from(TALL.1).div_ceil(64));
+        assert_eq!(work, u64::from(TALL.0) * u64::from(TALL.1));
+    }
+
+    /// A stop in the scan returns the work done so far, not the layer's
+    /// whole size, and closes the group.
+    #[test]
+    fn a_limit_met_in_the_painted_row_scan_stops_it_at_once() {
+        let mut gfx = Gfx::new(TALL.0, TALL.1).expect("canvas");
+        gfx.begin_group(None, None, &crate::limits::LimitProbe::NONE)
+            .expect("group");
+        let (work, r) = gfx.end_group(&expired());
+        assert_eq!(r, Err(PsError::TimeExceeded));
+        assert_eq!(work, 0, "stopped at its first look");
+        assert!(gfx.groups.is_empty() && !gfx.page_is_displaced());
+
+        // Steps: a step per 1024 pixels read, charged as the scan goes.
+        gfx.begin_group(None, None, &crate::limits::LimitProbe::NONE)
+            .expect("group");
+        let few = crate::limits::LimitProbe {
+            steps_left: Some(10),
+            ..crate::limits::LimitProbe::NONE
+        };
+        let (work, r) = gfx.end_group(&few);
+        assert_eq!(r, Err(PsError::StepsExceeded));
+        assert!(
+            work > 0 && work < 20 * 1024 + 64 * u64::from(TALL.0),
+            "work {work}"
+        );
+    }
+
+    /// The list of painted rows is asked of `--max-memory` before it is
+    /// made, and the group still closes.
+    #[test]
+    fn the_painted_row_list_is_refused_before_it_is_made_when_the_cap_cannot_hold_it() {
+        let mut gfx = Gfx::new(TALL.0, TALL.1).expect("canvas");
+        gfx.begin_group(None, None, &crate::limits::LimitProbe::NONE)
+            .expect("group");
+        let before = checks();
+        let tight = crate::limits::LimitProbe::memory_only(Some((0, 1000)));
+        let (work, r) = gfx.end_group(&tight);
+        assert_eq!(r, Err(PsError::MemoryExceeded));
+        assert_eq!(work, 0);
+        assert_eq!(checks() - before, 0, "refused before any row is read");
+        assert!(gfx.groups.is_empty() && !gfx.page_is_displaced());
+    }
+
+    /// A guard on the cleanup, not on the scan (it passes with the scan
+    /// unpolled too: the composite loop's first look stops it): a stop
+    /// leaves the page as it was before the group, with nothing of the
+    /// group on it, and the graphics state (colour, line width, saved
+    /// stack) restored to the one `begingroup` found.
+    #[test]
+    fn a_group_stopped_on_a_limit_leaves_the_page_and_the_state_as_they_were() {
+        let mut gfx = Gfx::new(20, 20).expect("canvas");
+        fill_rect(&mut gfx, (1.0, 0.0, 0.0), 10.0, 20.0);
+        gfx.set_rgb(0.0, 1.0, 0.0);
+        gfx.state.line_width = 3.0;
+        let page = gfx.pixmap.data().to_vec();
+        let saved = gfx.saved.len();
+        gfx.begin_group(None, None, &crate::limits::LimitProbe::NONE)
+            .expect("group");
+        gfx.state.line_width = 7.0;
+        fill_rect(&mut gfx, (0.0, 0.0, 1.0), 20.0, 10.0);
+        let (_, r) = gfx.end_group(&expired());
+        assert_eq!(r, Err(PsError::TimeExceeded));
+        assert_eq!(gfx.pixmap.data(), &page[..], "no mark of the group");
+        assert_eq!(gfx.saved.len(), saved);
+        assert!(gfx.groups.is_empty());
+        assert_eq!(
+            gfx.state.rgb,
+            (0.0, 1.0, 0.0),
+            "the colour before the group"
+        );
+        assert_eq!(gfx.state.line_width, 3.0, "the line width before the group");
+    }
+
+    /// #1502: the group serial is checked. Serials count from 1, so
+    /// `u64::MAX` groups can have one; the next `begingroup` is
+    /// `limitcheck`, as at the depth cap, and stays so for the rest of the
+    /// interpreter's life, so a serial is never reused and nothing wraps.
+    /// A refused call changes nothing: the count, serial, `gsave` depth and
+    /// the layer the program is painting on are as they were, and the page
+    /// that comes out is the one a run with no refused call makes.
+    #[test]
+    fn an_exhausted_group_serial_refuses_begingroup_and_changes_nothing() {
+        use std::{cell::RefCell, rc::Rc};
+        const BODY: &str = "1 0 0 setrgbcolor 0 0 20 20 rectfill
+             << /Alpha 0.5 >> begingroup probe
+             << /Alpha 0.5 >> begingroup 0 1 0 setrgbcolor 5 5 10 10 rectfill probe
+             ATTEMPT probe
+             endgroup probe endgroup probe
+             ATTEMPT probe";
+        type Reading = (usize, Option<u64>, usize, Vec<u8>);
+        let run = |first: u64, attempt: &str| -> (Vec<Reading>, Vec<u8>, Vec<bool>) {
+            let mut it = crate::Interp::with_page(20, 20).expect("page");
+            it.gfx.groups_opened = first;
+            let seen: Rc<RefCell<Vec<Reading>>> = Rc::default();
+            let log = seen.clone();
+            it.register_operator("probe", move |i| {
+                log.borrow_mut().push((
+                    i.open_group_count(),
+                    i.innermost_group_serial(),
+                    i.gsave_depth(),
+                    i.canvas_premultiplied_rgba8().to_vec(),
+                ));
+                Ok(())
+            })
+            .expect("registers");
+            it.run_str(&BODY.replace("ATTEMPT", attempt))
+                .expect("a refused begingroup is a caught limitcheck");
+            // `stopped` leaves true for a refusal; the refused call's dict
+            // stays on the stack too.
+            let flags = it
+                .operand_stack()
+                .iter()
+                .filter_map(|o| match o.value {
+                    crate::object::Value::Boolean(b) => Some(b),
+                    _ => None,
+                })
+                .collect();
+            let page = it.canvas_premultiplied_rgba8().to_vec();
+            let r = seen.borrow().clone();
+            (r, page, flags)
+        };
+        // Two serials left: the groups are `u64::MAX - 1` and `u64::MAX`.
+        let (r, page, refused) = run(u64::MAX - 2, "{ << >> begingroup } stopped");
+        assert_eq!(
+            refused,
+            [true, true],
+            "both attempts past the end are refused"
+        );
+        let serials: Vec<Option<u64>> = r.iter().map(|x| x.1).collect();
+        assert_eq!(
+            serials,
+            [
+                Some(u64::MAX - 1),
+                Some(u64::MAX),
+                Some(u64::MAX), // refused: the innermost is still the last group
+                Some(u64::MAX - 1),
+                None,
+                None, // refused with the page clear: still no group
+            ]
+        );
+        let counts: Vec<usize> = r.iter().map(|x| x.0).collect();
+        assert_eq!(counts, [1, 2, 2, 1, 0, 0]);
+        // The refusal pushed no `gsave` level, and the layer is the same one
+        // with the paint on it (not a fresh blank one).
+        assert_eq!(r[2].2, r[1].2, "no gsave level from the refused call");
+        assert!(r[1].3.iter().any(|&b| b != 0), "something is painted on it");
+        assert_eq!(
+            r[2].3, r[1].3,
+            "the layer the program paints on is the same"
+        );
+        assert_eq!(r[5].3, r[4].3);
+        // The page is what a run with no refused call makes (a fresh counter,
+        // so there both groups open and the attempts are left out).
+        let (_, want, none) = run(0, "");
+        assert!(none.is_empty());
+        assert_eq!(page, want, "a refused begingroup left the page as it was");
+    }
+
+    // --- stroke in groups (#1264) ----------------------------------------
+
+    /// The page after a stroke of a scene of many subpaths (lines, curves,
+    /// a closed one, a dot) under `setup`, with `group_units` of stroker work
+    /// a call.
+    fn stroked(setup: impl Fn(&mut Gfx), group_units: u64) -> Vec<u8> {
+        let mut gfx = Gfx::new(120, 120).expect("pixmap");
+        gfx.set_rgb(0.0, 0.0, 0.0);
+        gfx.state_mut().alpha = 0.6;
+        setup(&mut gfx);
+        gfx.newpath();
+        for i in 0..14 {
+            let o = f64::from(i) * 7.0;
+            gfx.moveto(5.0 + o, 8.0);
+            gfx.lineto(30.0 + o, 40.0 + o).expect("lineto");
+            gfx.curveto(60.0, 20.0 + o, 20.0 + o, 90.0, 100.0 - o, 100.0)
+                .expect("curveto");
+            if i % 3 == 0 {
+                gfx.closepath();
+            }
+        }
+        gfx.moveto(50.0, 50.0);
+        gfx.closepath();
+        gfx.stroke_limited_in(&crate::limits::LimitProbe::NONE, group_units)
+            .expect("no limit");
+        gfx.pixmap.data().to_vec()
+    }
+
+    #[test]
+    fn a_stroke_cut_into_groups_paints_what_one_call_paints() {
+        // Translucent ink shows a stroke painted twice where two groups meet:
+        // every pen, cap, join, dash and CTM has to paint the same pixels cut
+        // into groups of a few segments as in one, and one group is what the
+        // old call did.
+        type Setup = fn(&mut Gfx);
+        let cases: [(&str, Setup); 9] = [
+            ("round pen", |g| g.state_mut().line_width = 6.0),
+            ("miter pen", |g| {
+                g.state_mut().line_width = 5.0;
+                g.state_mut().line_join = LineJoin::Miter;
+                g.state_mut().line_cap = LineCap::Square;
+            }),
+            ("dashed", |g| {
+                g.state_mut().line_width = 4.0;
+                g.set_dash(vec![5.0, 3.0, 1.0], 2.0).expect("dash");
+            }),
+            ("round dashed", |g| {
+                g.state_mut().line_width = 4.0;
+                g.state_mut().line_cap = LineCap::Round;
+                g.set_dash(vec![0.5, 6.0], 0.0).expect("dash");
+            }),
+            ("hairline", |g| g.state_mut().line_width = 0.5),
+            ("zero width", |g| g.state_mut().line_width = 0.0),
+            ("hairline dashed", |g| {
+                g.state_mut().line_width = 0.7;
+                g.set_dash(vec![4.0, 2.0], 1.0).expect("dash");
+            }),
+            ("anisotropic pen", |g| {
+                g.state_mut().line_width = 4.0;
+                g.concat_ctm(Transform::from_scale(1.0, 0.3));
+            }),
+            ("sub-pixel pen, dashed", |g| {
+                g.state_mut().line_width = 0.9;
+                g.set_dash(vec![5.0, 2.0], 0.0).expect("dash");
+                g.concat_ctm(Transform::from_scale(1.0, 0.3));
+            }),
+        ];
+        for (what, setup) in cases {
+            let whole = stroked(setup, u64::MAX);
+            assert!(
+                whole.iter().any(|b| *b != 255),
+                "{what}: something is drawn"
+            );
+            for units in [1, 100, 400, 1500] {
+                assert!(
+                    stroked(setup, units) == whole,
+                    "{what}: groups of {units} units differ from one call"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_stroke_in_one_group_is_what_tiny_skia_paints() {
+        // The route a pen over a pixel takes (the dasher, the stroker, one
+        // nonzero fill) is what `stroke_path` does inside: same pixels.
+        for (width, dash) in [(3.0, None), (7.0, Some(vec![6.0, 2.0])), (1.5, None)] {
+            let mut gfx = Gfx::new(120, 120).expect("pixmap");
+            gfx.set_rgb(0.0, 0.0, 0.0);
+            gfx.state_mut().line_width = width;
+            gfx.state_mut().line_cap = LineCap::Round;
+            if let Some(d) = &dash {
+                gfx.set_dash(d.clone(), 0.0).expect("dash");
+            }
+            gfx.moveto(5.0, 5.0);
+            gfx.curveto(90.0, 5.0, 5.0, 90.0, 100.0, 100.0).expect("c");
+            gfx.lineto(10.0, 100.0).expect("l");
+            let path = gfx.state.path.clone();
+            let mut reference = tiny_skia::Pixmap::new(120, 120).expect("pixmap");
+            reference.fill(tiny_skia::Color::WHITE);
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color_rgba8(0, 0, 0, 255);
+            paint.anti_alias = true;
+            let stroke = Stroke {
+                width: width as f32,
+                line_cap: LineCap::Round,
+                dash: dash.and_then(|d| {
+                    tiny_skia::StrokeDash::new(d.iter().map(|v| *v as f32).collect(), 0.0)
+                }),
+                ..Stroke::default()
+            };
+            reference.stroke_path(
+                &path.to_skia_for_stroke(width as f32).expect("path"),
+                &paint,
+                &stroke,
+                Transform::identity(),
+                None,
+            );
+            gfx.stroke();
+            assert!(
+                gfx.pixmap.data() == reference.data(),
+                "width {width}: differs from tiny-skia's own stroke"
+            );
+        }
+    }
+
+    #[test]
+    fn the_scans_that_price_a_stroke_look_at_the_limits_as_they_go() {
+        // `stroke_cost` and the walk that measures a dash's length each look
+        // at the limits every FLATTEN_POLL segments: 10 polls' worth of a path
+        // is 10 looks from each.
+        let gfx = Gfx::new(10, 10).expect("pixmap");
+        let mut p = PsPath::default();
+        p.move_to(pt(0.0, 0.0));
+        for i in 0..FLATTEN_POLL * 10 - 1 {
+            p.line_to(pt((i % 7) as f32, (i % 5) as f32));
+        }
+        let looks = |f: &dyn Fn()| {
+            crate::limits::CHECKS.with(|c| c.set(0));
+            f();
+            crate::limits::CHECKS.with(|c| c.get())
+        };
+        let probe = crate::limits::LimitProbe::NONE;
+        assert_eq!(looks(&|| drop(gfx.stroke_cost(&p, &probe))), 10);
+        assert_eq!(looks(&|| drop(p.device_length_limited(&probe))), 10);
+    }
+
+    #[test]
+    fn the_corners_of_rectangles_are_looked_at_as_they_are_checked() {
+        let mut gfx = Gfx::new(10, 10).expect("pixmap");
+        gfx.moveto(1.0, 1.0);
+        gfx.state.path.segs.clear();
+        gfx.state.path.bbox = Some([-1e6, -1e6, 1e6, 1e6]);
+        gfx.concat_ctm(crate::fmath::rotation(45.0));
+        let rects = vec![[1.0, 1.0, 1.0, 1.0]; 256 * 10];
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let boxed = gfx
+            .rects_in_box(&rects, false, &crate::limits::LimitProbe::NONE, &mut 0)
+            .expect("inside the box");
+        assert!(boxed);
+        // Ten inside the loop, one for the whole.
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 11);
+    }
+
+    #[test]
+    fn the_price_is_looked_at_before_anything_is_made() {
+        // 5000 lines under a pen of 3 are a price of 40 steps; a limit of 20
+        // refuses at the price's look: the scan's one poll and that look, two,
+        // and none of the walks', the stroker's or the outline's after it.
+        let mut gfx = Gfx::new(100, 100).expect("pixmap");
+        gfx.state_mut().line_width = 3.0;
+        gfx.moveto(1.0, 1.0);
+        for i in 0..5000 {
+            gfx.lineto(f64::from(i % 90), f64::from(i % 70))
+                .expect("lineto");
+        }
+        let probe = crate::limits::LimitProbe {
+            steps_left: Some(20),
+            deadline_ns: None,
+            memory: None,
+        };
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let r = gfx.stroke_limited(&probe);
+        assert_eq!(r, Err(PsError::StepsExceeded));
+        assert_eq!(crate::limits::CHECKS.with(|c| c.get()), 2);
+        assert!(!gfx.state.path.is_empty(), "the path is as it was");
+    }
+
+    #[test]
+    fn the_walk_over_a_sub_pixel_pens_segments_looks_at_the_limits() {
+        // 10 polls' worth of dashed segments: the flattening looks 10 times
+        // and the walk that groups them by width 10 more.
+        let gfx = Gfx::new(10, 10).expect("pixmap");
+        let pen = PenSpace {
+            path: PsPath::default(),
+            to_device: Transform::from_scale(2.0, 0.5),
+            stretch: 2.0,
+        };
+        let mut pb = PathBuilder::new();
+        pb.move_to(0.0, 0.0);
+        for i in 0..FLATTEN_POLL * 10 - 1 {
+            pb.line_to((i % 7) as f32, (i % 5) as f32 + 1.0);
+        }
+        let dashed = pb.finish().expect("path");
+        let stroke = Stroke {
+            width: 0.5,
+            ..Stroke::default()
+        };
+        crate::limits::CHECKS.with(|c| c.set(0));
+        let r = gfx.pen_hairlines(
+            &pen,
+            dashed,
+            &stroke,
+            &crate::limits::LimitProbe::NONE,
+            &mut 0,
+        );
+        assert!(r.expect("no limit").is_some());
+        let looks = crate::limits::CHECKS.with(|c| c.get());
+        assert!(looks >= 20, "{looks} looks");
     }
 }

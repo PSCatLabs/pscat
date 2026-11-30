@@ -74,6 +74,11 @@ the original vision and staged milestones are history, kept in
   the ones that matter and puts polish on the parked parent epic
   (`docs/dev/DISPATCH.md`). Never file anything that assigns physical work
   to the owner.
+- **Issue-filing rule:** a follow-up becomes an issue only for a crash or
+  panic, wrong output on realistic input, or a repeatable slowdown above 2x.
+  Everything else goes into the feature's `DEVIATIONS` table or its notes
+  file, not into the backlog; a `codex-nitpick` is filed only when it meets
+  the same bar (`docs/dev/DISPATCH.md`, "The issue-filing rule").
 
 ## Software development lifecycle
 
@@ -110,7 +115,11 @@ predates it.
   and a shared name gets clobbered by the other run. The helper returns a new
   directory unique per call and per process; put a file under it with
   `.join(name)`. `tests/scratch_paths.rs` fails on any other route
-  (`notes/487-unique-test-scratch-paths.md`).
+  (`notes/487-unique-test-scratch-paths.md`). On unix a test process removes
+  its directories when it ends and sweeps stale `pscat-test-<pid>` ones of
+  dead processes; `PSCAT_KEEP_TEST_TMP=1` keeps them for debugging, and a test
+  that writes tens of MiB deletes its own directory when done
+  (`notes/1481-test-scratch-cleanup.md`).
 - **A test that runs `pscat` or `pscat-mcp` never waits on it without a
   deadline** (`notes/841-test-child-deadline.md`). A child that does not exit
   (a limit that regressed, a test written before its feature) would block the
@@ -173,6 +182,12 @@ predates it.
   `PSCAT_TEST_BUDGET_SCALE=0.001 cargo test --profile ci --test <file>
   <name>` scales every budget in the run and must make it fail (apply
   `scale_budget` to a hand-rolled bound).
+- **An operator's work on a large operand is charged against the limits**
+  (`--max-steps`, `--max-memory`), after its other refusals and before the
+  work. `tests/operator_cost_conformance.rs` checks every operator in
+  `systemdict` and fails on a new operator with no row in
+  `tests/data/operator_cost_classes.txt`, or on a charge that was lost;
+  `docs/dev/OPERATOR_COSTS.md` says how to classify one.
 - A change to `lib/*.ps` that adds or tightens a *validation guard*
   belongs in a `%%SelfTest` block in that file, next to the guard —
   `./scripts/selftest.sh` runs them and `docs/dev/SELFTEST.md` has the

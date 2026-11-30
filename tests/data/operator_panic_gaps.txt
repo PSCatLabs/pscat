@@ -1,0 +1,12 @@
+# Known panics on extreme operands (tests/operator_extreme_values.rs, #1524).
+# A panic listed here keeps the sweep green and in sight; one that no longer
+# happens fails the test until its row is removed.
+#
+# Columns, tab-separated:
+#   kind    `call`: an operator call from the sweep, written as the sweep
+#           reports it (operands bottom first, then the operator);
+#           `program`: a whole program, run under the sweep's limits.
+#   what    the call or the program
+#   issue   the issue that tracks it, or `untracked`
+#   note    what goes wrong
+program	1e10 setlinewidth 10 10 moveto 50 50 lineto 50 10 lineto stroke	#1522	stroke of a 1e10-wide line panics in the stroker

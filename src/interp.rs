@@ -35,7 +35,7 @@ use crate::ops;
 /// Generous enough for any sane program (procedure calls in tail position
 /// don't consume frames at all), small enough that runaway recursion is an
 /// error rather than unbounded memory growth.
-const EXEC_STACK_LIMIT: usize = 10_000;
+pub(crate) const EXEC_STACK_LIMIT: usize = 10_000;
 
 /// Nesting cap for `{ { { ... } } }` at scan time; the scanner recurses per
 /// nesting level, so this bounds Rust stack use on malicious input.
@@ -88,6 +88,9 @@ fn ledger_value(bits: u64, tag: u8) -> Object {
 /// How many innermost `run` frames an error report's `Run chain` names
 /// before eliding to the outermost one (issue #1043).
 const ERROR_CHAIN_LIMIT: usize = 8;
+
+/// The most characters an interpreter reports as having no glyph (#1425).
+const MISSING_GLYPH_NOTES: usize = 32;
 
 /// What a procedure literal (an executable array met in a body) runs as,
 /// so the step loop dispatches it like any operator (#864).
@@ -163,6 +166,66 @@ fn runs_operator(o: &Object, dstack: &[Rc<RefCell<Dict>>], op: &str, name_id: u3
 /// never go below them, and `countdictstack` is 3 at the start, as in gs.
 pub(crate) const PERMANENT_DICTS: usize = 3;
 
+/// The dictionaries behind four PLRM names (#1469): `statusdict`,
+/// `serverdict`, `GlobalFontDirectory` (also named `SharedFontDirectory`)
+/// and the one `1183615869 internaldict` returns. Each is empty at start, so
+/// an `Interp` pays four small allocations and no table memory until a
+/// program writes into one. None is on the dictionary stack.
+///
+/// A program can make any of them hold itself, and only `systemdict` points
+/// at three of them, so `Drop for Interp` empties them like the permanent
+/// dictionaries.
+pub(crate) struct PlrmDicts {
+    statusdict: Rc<RefCell<Dict>>,
+    serverdict: Rc<RefCell<Dict>>,
+    /// Global VM in gs (`gcheck` true), and `eq` to `SharedFontDirectory`.
+    pub(crate) global_fonts: Rc<RefCell<Dict>>,
+    /// Not reachable by any name: only `internaldict` hands it out.
+    pub(crate) internal: Rc<RefCell<Dict>>,
+}
+
+impl PlrmDicts {
+    fn new() -> Self {
+        let new = || Rc::new(RefCell::new(Dict::new()));
+        PlrmDicts {
+            statusdict: new(),
+            serverdict: new(),
+            global_fonts: new(),
+            internal: new(),
+        }
+    }
+
+    /// Bind the names in `systemdict`.
+    fn install(&self, system: &mut Dict) {
+        for (name, dict) in [
+            ("statusdict", &self.statusdict),
+            ("serverdict", &self.serverdict),
+            ("GlobalFontDirectory", &self.global_fonts),
+            ("SharedFontDirectory", &self.global_fonts),
+        ] {
+            system.put(name.into(), Object::lit(Value::Dict(dict.clone())));
+        }
+        // The one thing gs keeps in `serverdict` that pscat defines (#1270).
+        self.serverdict.borrow_mut().put(
+            "exitserver".into(),
+            Object::exec(Value::Operator(crate::object::Operator {
+                name: "exitserver",
+                func: crate::ops::params::exitserver,
+            })),
+        );
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Rc<RefCell<Dict>>> {
+        [
+            &self.statusdict,
+            &self.serverdict,
+            &self.global_fonts,
+            &self.internal,
+        ]
+        .into_iter()
+    }
+}
+
 /// The most bytes of a procedure's name a backtrace frame keeps
 /// ([`crate::host::TraceFrame::procedure`]).
 const TRACE_NAME_BYTES: usize = 256;
@@ -199,6 +262,16 @@ struct TailCall {
     /// The procedure underneath's `pc`, or the scanner underneath's token
     /// offset; `usize::MAX` under anything else.
     parent_pc: usize,
+}
+
+/// Whose `def` is running, for the lint's library-name trace (#1456).
+enum DefOrigin {
+    /// Written in the program's own text, on this line.
+    Program(u32),
+    /// Written in a `run` file.
+    Library,
+    /// Not told at constant cost.
+    Unknown,
 }
 
 enum Frame {
@@ -246,6 +319,10 @@ enum Frame {
     /// put back (`Gfx::abort_pattern`), leaving the pattern to run again at
     /// its next use.
     Pattern(Box<PatternRun>),
+    /// An `execform` PaintProc running (#1271). Reached, the form's work is
+    /// done (the operand clean-up, the `grestore`); unwound, the operands
+    /// the form had come back and so does the graphics state.
+    Form(Box<FormRun>),
     /// `--profile` (issue #737): planted under the body of a procedure
     /// called through a name. Reached, or unwound, it closes that call in
     /// the profiler. Only exists while profiling.
@@ -305,9 +382,55 @@ pub(crate) struct PatternRun {
     saved: Vec<Object>,
 }
 
-/// How many operands under the dictionary a `PaintProc` leaves alone: the
-/// most any marking operator takes (`awidthshow`, `imagemask`).
-const PATTERN_KEEP: usize = 8;
+/// An `execform` PaintProc running (#1271).
+pub(crate) struct FormRun {
+    /// The operands as `execform` found them, the form on top, or the top
+    /// [`FORM_KEEP`] of them.
+    saved: Vec<Object>,
+    /// The operand stack's depth under `saved`.
+    keep: usize,
+}
+
+/// How many operands `execform` keeps a copy of, to put back when its form
+/// fails: the top 256 of the stack. A PaintProc is given the whole stack, as
+/// in gs. When a failure comes the first `keep` operands are taken to be
+/// what they were: a PaintProc that pops below the copy and pushes the stack
+/// back above it, or one that changes the operands under the copy and leaves
+/// the stack as deep, is not undone (the stack is cut to `keep` and the copy
+/// put on top of it). One that leaves the stack *shallower* than `keep` is
+/// left as it left it.
+const FORM_KEEP: usize = 256;
+
+/// Forms nested this deep are never refused for the pixels of their clip
+/// masks ([`Interp::form_preflight`]); deeper ones are held to
+/// [`crate::pattern::MAX_NESTED_PIXELS`] together. A page is at most 8000
+/// pixels a side (64 million), so four masks are at most 256 MB: a form
+/// inside a form (inside a form ...) works on any page pscat makes, and a
+/// form that paints itself is stopped there, where gs's own depth would be
+/// gigabytes.
+const FORM_NESTING_FLOOR: usize = 4;
+
+/// Most forms open at once: a form whose PaintProc paints itself stops here
+/// with `execstackoverflow`, as gs does at its own depth (308 there), and
+/// as a pattern that names itself does at [`crate::pattern::MAX_CAPTURE_DEPTH`].
+/// Each open form holds a `gsave` level and a page-sized clip.
+const MAX_FORM_DEPTH: usize = 64;
+
+/// What the memory limit is asked for each table slot of a form dictionary's
+/// snapshot: the entry, its key and a control byte, doubled for the load
+/// factor.
+const FORM_DICT_SLOT_BYTES: usize = 2 * (std::mem::size_of::<Object>() + 8 + 1);
+
+/// How many operands `execform`'s clean-up looks at between two looks at the
+/// limits, and the steps it charges for them.
+const FORM_SCAN_CHUNK: usize = 1024;
+
+/// How many operands a pattern's `PaintProc` start keeps a copy of, to put
+/// back when the tile is made or the program is stopped by a limit (#1505): the
+/// top 256 of the stack, as `execform`'s [`FORM_KEEP`]. A `PaintProc` is given
+/// the whole stack, as in gs; one that takes operands below the copy loses
+/// them (the stack is cut to what is under the copy and the copy put on top).
+const PATTERN_KEEP: usize = 256;
 
 /// One `pathforall` element, coordinates already in user space.
 pub(crate) enum PathForallEl {
@@ -324,8 +447,9 @@ pub(crate) enum ForallSrc {
     /// Bytes pushed as integers.
     Str(PsString, usize),
     /// Dict pairs are snapshotted when `forall` starts; the PLRM leaves
-    /// order and mid-loop mutation behavior unspecified.
-    Pairs(Vec<(Object, Object)>, usize),
+    /// order and mid-loop mutation behavior unspecified. The dictionary is
+    /// kept for `execstack` to show (#1468).
+    Pairs(Rc<RefCell<Dict>>, Vec<(Object, Object)>, usize),
 }
 
 pub(crate) struct ForControl {
@@ -362,11 +486,26 @@ impl ForControl {
     }
 
     fn value(&self) -> Object {
+        self.number(self.current)
+    }
+
+    fn number(&self, v: f64) -> Object {
         if self.integral {
-            Object::int(self.current as i64)
+            Object::int(v as i64)
         } else {
-            Object::real(self.current)
+            Object::real(v)
         }
+    }
+
+    /// The next control value, the increment and the limit, as `execstack`
+    /// shows them (gs 10.07.1: `1 2 9 { ... } for` shows `3 2 9` in the
+    /// first pass).
+    fn parts(&self) -> [Object; 3] {
+        [
+            self.number(self.current),
+            self.number(self.increment),
+            self.number(self.limit),
+        ]
     }
 }
 
@@ -407,6 +546,9 @@ struct SaveRecord {
     gfx_state: Box<GraphicsState>,
     /// `setobjectformat` is VM state: `restore` brings the old value back.
     object_format: u8,
+    /// The user parameters (#1270) are local VM in gs: `restore` brings the
+    /// saved set back. Shared with the live set until the first write.
+    user_params: Rc<Vec<crate::ops::params::PVal>>,
 }
 
 /// A PostScript interpreter with its own page, stacks and virtual memory.
@@ -463,9 +605,14 @@ pub struct Interp {
     save_stack: Vec<SaveRecord>,
     /// `setglobal`'s allocation mode and the modes `save` recorded (#1146).
     pub(crate) vm_mode: crate::ops::vm::VmMode,
+    /// User and system parameters (#1270).
+    pub(crate) params: crate::ops::params::ParamState,
     /// `globaldict` (#1159): the dictionary that stands in for global VM.
     /// Always on the dictionary stack, under userdict; `restore` never rolls it back.
     pub(crate) globaldict: Rc<RefCell<Dict>>,
+    /// The dictionaries pscat defines for PLRM names (#1469), kept here so
+    /// `Drop` can empty them and `gcheck` can recognise the global one.
+    pub(crate) plrm_dicts: PlrmDicts,
     pub(crate) quit_requested: bool,
     /// The most recently executed name (interned id — resolving to
     /// text only happens at error time), for `OffendingCommand`.
@@ -523,6 +670,18 @@ pub struct Interp {
     /// [`Interp::trace_operator_shadows`] turned tracing on (issue #1109);
     /// `None` otherwise, which costs `def` one branch.
     shadow_trace: Option<Box<crate::lint::ShadowTrace>>,
+    /// The strings of UTF-8 text a show gave a byte-mode font, when
+    /// [`Interp::trace_utf8_text`] turned tracing on (issue #1412); `None`
+    /// otherwise, which costs `begin_show` one branch.
+    utf8_text_trace: Option<Box<crate::lint::Utf8TextTrace>>,
+    /// Where the procedure bodies scanned from the main program and `run`
+    /// files were written (#1405): what a backtrace frame's line and file
+    /// are read from, and the lint's def sites. Behind a pointer to keep
+    /// the interpreter's hot fields where they were. See `srcpos.rs`.
+    source_lines: Box<RefCell<crate::srcpos::BodyLines>>,
+    /// `source_lines`' generation, shared so the traced step loop reads it
+    /// without borrowing the table (#1366).
+    src_gen: Rc<std::cell::Cell<u32>>,
     /// The file the CLI gave as the main program (issue #1056), for
     /// `currentfilename`. Kept apart from `Lexer::run_name` so that a
     /// main-program line stays a bare number in error reports. Set only
@@ -534,6 +693,10 @@ pub struct Interp {
     /// `[stack-leak]` can name the line that left the oldest item. `None`
     /// otherwise, which costs `sync_scan_line` one branch.
     stack_trace: Option<Box<crate::lint::StackTrace>>,
+    /// Whether `step_n` runs a slice in the instrumented copy of the step
+    /// loop, `step_n_timed`: `--profile-ops` times operators, or `--lint`
+    /// traces stack leaks (#1366). One flag, so the plain path tests one byte.
+    instrumented: bool,
     /// Operator names a program tried to overwrite in the read-only
     /// systemdict (issue #1337), with the type of value it tried to store:
     /// the `[shadowed-operator]` lint reports them, since the store itself
@@ -551,6 +714,9 @@ pub struct Interp {
     /// (issue #728), so a `save`/`restore` loop warns once per name per
     /// interpreter, not once per call.
     pub(crate) font_notes_shown: std::collections::HashSet<String>,
+    /// The missing-glyph notes (#1425) given so far, one per character, up
+    /// to [`MISSING_GLYPH_NOTES`]; then one note that the rest go unsaid.
+    missing_glyph_notes: usize,
     /// The notes `findfont` raised for substituted pack faces this run,
     /// one per name, newline-joined. The wasm build has no stderr, so
     /// the npm package reads them here (`Renderer.warnings`, issue #750).
@@ -600,9 +766,17 @@ pub struct Interp {
         usize,
         (std::rc::Weak<RefCell<Dict>>, crate::pattern::PatternRef),
     >,
+    /// How many `execform` PaintProcs are running (#1271): the open
+    /// [`Frame::Form`]s. Counted up when one is pushed and down when it
+    /// leaves, by completion, a stop or an abort alike.
+    form_depth: usize,
     /// Set by the CLI's single-run path: dropping this `Interp` leaves the
     /// dictionary graph alone (see `Drop for Interp`).
     keep_dicts_on_drop: bool,
+    /// Set by the CLI: `Drop` leaves a timed run's buffered stdout to the
+    /// process's own flushes (#1457). See
+    /// [`leave_stdout_to_process`](Interp::leave_stdout_to_process).
+    leave_stdout: bool,
     /// When set, `=`, `==`, `stack`, `pstack` and `print` append here
     /// instead of writing to the process's stdout (issue #252). The
     /// browser build turns it on, since a wasm32 module has no stdout,
@@ -612,6 +786,11 @@ pub struct Interp {
     /// Set once the capture buffer has dropped output and carries the
     /// truncation note; later writes are discarded.
     stdout_truncated: bool,
+    /// What fd 1 and fd 2 are, for the timed path (#1457): looked at on
+    /// the first write of a run, not before (a host may move the
+    /// descriptors between runs), and forgotten when the next run starts.
+    #[cfg(unix)]
+    fd_kinds: Cell<[Option<crate::timed_write::FdKind>; 2]>,
     /// When set, what the program writes to stderr (`(%stderr)` files,
     /// `handleerror`, `findfont`'s stand-in notes) is dropped; the notes
     /// still collect in `font_warnings`. `pscat --bands` sets it on every
@@ -663,6 +842,9 @@ pub struct Interp {
     /// Directories the program may read files from (issue #763); `None`
     /// (the default) reads wherever the search order finds a file.
     read_roots: Option<crate::read_roots::ReadRoots>,
+    /// Named in-memory files served to `run` and `file` (#1407); empty
+    /// unless a host called `add_virtual_file`.
+    pub(crate) virtual_files: crate::virtual_files::VirtualFiles,
     /// Disk files the program has open for writing (issue #762), weakly:
     /// a file nothing refers to any more drops, closing its descriptor and
     /// flushing itself. Counted against [`MAX_OPEN_OUTPUT_FILES`] and
@@ -854,6 +1036,16 @@ impl Interp {
             "globaldict".into(),
             Object::lit(Value::Dict(globaldict.clone())),
         );
+        // `shareddict` is the same dictionary under its PLRM name (#1270):
+        // gs defines it as `globaldict`, `eq` and all.
+        system.borrow_mut().put(
+            "shareddict".into(),
+            Object::lit(Value::Dict(globaldict.clone())),
+        );
+        let plrm_dicts = PlrmDicts::new();
+        plrm_dicts.install(&mut system.borrow_mut());
+        let source_lines: Box<RefCell<crate::srcpos::BodyLines>> = Box::default();
+        let src_gen = source_lines.borrow().generation_handle();
         Some(Interp {
             ostack: Vec::new(),
             host_ops: Vec::new(),
@@ -868,7 +1060,9 @@ impl Interp {
             journal: Vec::new(),
             save_stack: Vec::new(),
             vm_mode: Default::default(),
+            params: Default::default(),
             globaldict,
+            plrm_dicts,
             quit_requested: false,
             last_name: None,
             if_id: crate::name::intern("if").id(),
@@ -883,11 +1077,16 @@ impl Interp {
             last_line: None,
             last_file: None,
             shadow_trace: None,
+            utf8_text_trace: None,
+            source_lines,
+            src_gen,
             main_file_name: None,
             stack_trace: None,
+            instrumented: false,
             refused_system_stores: Default::default(),
             error_chain: Vec::new(),
             font_notes_shown: std::collections::HashSet::new(),
+            missing_glyph_notes: 0,
             font_warnings: String::new(),
             rand_state: 1,
             seed_override: None,
@@ -899,9 +1098,13 @@ impl Interp {
             clock: crate::clock::Clock::start(),
             resources: Default::default(),
             patterns: Default::default(),
+            form_depth: 0,
             keep_dicts_on_drop: false,
+            leave_stdout: false,
             stdout_capture: None,
             stdout_truncated: false,
+            #[cfg(unix)]
+            fd_kinds: Cell::new([None; 2]),
             quiet_stderr: false,
             limits: Limits::none(),
             max_page_pixels: None,
@@ -919,6 +1122,7 @@ impl Interp {
             decode_budget: Rc::default(),
             write_roots: Default::default(),
             read_roots: None,
+            virtual_files: Default::default(),
             open_outputs: Vec::new(),
             lost_write: Rc::new(Cell::new(false)),
             bytes_written: Arc::new(AtomicU64::new(0)),
@@ -1011,6 +1215,8 @@ impl Interp {
         self.poll_in = POLL_PERIOD;
         self.slice_budget = self.slice_left;
         self.run_clock = crate::clock::Clock::start();
+        #[cfg(unix)]
+        self.fd_kinds.set([None; 2]);
         self.decode_budget.reset(self.limit_probe());
         crate::mesh::reset_pending();
         self.refresh_frame_probes();
@@ -1330,6 +1536,12 @@ impl Interp {
         self.decode_budget.set_probe(self.limit_probe());
     }
 
+    /// Whether any directory was allowed for writing (`set_write_roots`):
+    /// `(path) (w) file` can succeed only then.
+    pub(crate) fn can_write_files(&self) -> bool {
+        !self.write_roots.is_empty()
+    }
+
     /// The permanent systemdict.
     pub(crate) fn systemdict(&self) -> Rc<RefCell<Dict>> {
         self.dstack[0].clone()
@@ -1360,13 +1572,21 @@ impl Interp {
         self.last_name = None;
         self.last_line = None;
         self.last_file = None;
-        // The new program's lines start again from 1 (#1338).
-        if let Some(t) = &self.shadow_trace {
-            t.bodies.borrow_mut().clear();
+        // The new program's lines start again from 1: forget what the last
+        // unnamed one wrote (#1405); the lint matches positions in one text,
+        // so it forgets everything (#1338).
+        self.source_lines
+            .borrow_mut()
+            .begin_program(self.shadow_trace.is_some());
+        // What is on the stack now was left by an earlier program (#1366).
+        if let Some(trace) = self.stack_trace.as_mut() {
+            trace.begin_program(self.ostack.len());
         }
         self.error_chain.clear();
         self.error_trace.clear();
         self.host_steps_pending.set(0);
+        #[cfg(unix)]
+        self.fd_kinds.set([None; 2]);
         if !self.limits.is_none() {
             self.steps_used = 0;
             self.poll_in = POLL_PERIOD;
@@ -1381,6 +1601,11 @@ impl Interp {
         self.refused_system_stores.clear();
         if let Some(trace) = self.shadow_trace.as_mut() {
             trace.forget_system();
+            trace.names.begin_program();
+        }
+        // The text the last program showed is that program's (#1412).
+        if let Some(trace) = self.utf8_text_trace.as_mut() {
+            trace.clear();
         }
         self.estack.push(Frame::Scanner(
             Lexer::main_program(src.to_vec()).with_limits(self.decode_budget.clone()),
@@ -1402,8 +1627,10 @@ impl Interp {
             match self.limit_budget(budget) {
                 Ok(n) => n,
                 Err(e) => {
+                    #[cfg(unix)]
+                    self.stdout_at_end(false, false);
                     self.snapshot_error_chain(&e);
-                    self.unwind_all();
+                    self.unwind_all(e.is_uncatchable());
                     return Err(e);
                 }
             }
@@ -1412,8 +1639,13 @@ impl Interp {
         };
         // `--profile-ops` times every operator, in its own copy of the loop
         // (checked once per slice, so the plain loop carries no per-step test).
-        let mut result = if self.profile.as_deref().is_some_and(|p| p.ops_on()) {
-            self.step_n_timed(budget)
+        // `--lint` samples the operand stack after every step in the same copy
+        // (#1366).
+        let mut result = if self.instrumented {
+            let result = self.step_n_timed(budget);
+            // The last step of the slice ran after the last sample.
+            self.note_stack_step(false);
+            result
         } else {
             self.step_n_inner(budget)
         };
@@ -1426,6 +1658,13 @@ impl Interp {
         if limited {
             result = self.after_slice(result);
         }
+        // The run is over: under a time limit, its buffered stdout is held
+        // to the limit wherever it is sent later, never by a flush that
+        // could block (#1457).
+        #[cfg(unix)]
+        if result.is_err() || matches!(result, Ok(false)) || self.quit_requested {
+            self.stdout_at_end(result.is_ok(), false);
+        }
         if result.is_err() || self.quit_requested {
             // Every uncaught error, limits included, passes here with the
             // execution stack still whole: the one place to record the
@@ -1436,7 +1675,7 @@ impl Interp {
             if matches!(result, Err(PsError::Interrupted)) {
                 self.unwind_interrupted();
             } else {
-                self.unwind_all();
+                self.unwind_all(result.as_ref().err().is_some_and(PsError::is_uncatchable));
             }
         }
         result
@@ -1682,6 +1921,56 @@ impl Interp {
         self.check_time_and_memory()
     }
 
+    /// A copy of `bytes` bytes of a string is about to be made: ask the memory
+    /// cap for it first, then count it as work, a step per KiB as a file read
+    /// is (#1428, #1499). Call it after every other refusal, so a refused call
+    /// costs nothing, and before the copy.
+    pub(crate) fn charge_copy(&mut self, bytes: usize) -> Result<(), PsError> {
+        self.check_alloc(bytes)?;
+        self.poll_limits((bytes / 1024) as u64)
+    }
+
+    /// Count a pass over `bytes` bytes of a string that makes no copy as work
+    /// (a step per KiB), for an operator that reads it in place (#1499).
+    pub(crate) fn charge_scan(&mut self, bytes: usize) -> Result<(), PsError> {
+        self.poll_limits((bytes / 1024) as u64)
+    }
+
+    /// A copy of `slots` array elements or dictionary entries is about to be
+    /// made (`copy`, `putinterval`, #1524): the memory cap is asked for the
+    /// copy first, then it counts as work, a step per 64 slots as the
+    /// `UserObjects` copies are (`ops/level2.rs`). Free under 64 slots, so an
+    /// ordinary copy reads no clock.
+    pub(crate) fn charge_slots(&mut self, slots: usize) -> Result<(), PsError> {
+        if slots < 64 {
+            return Ok(());
+        }
+        self.check_alloc(slots.saturating_mul(std::mem::size_of::<Object>()))?;
+        self.poll_limits((slots / 64) as u64)
+    }
+
+    /// [`charge_slots`](Self::charge_slots) for a copy of `slots` elements
+    /// written into `dst`, with the journal's copy of `dst`'s whole backing
+    /// store that the first write inside a `save` makes (however short the
+    /// view): both asked of the memory cap and counted, before either is made
+    /// (#1524, as `ops::control::preflight_write` does for `execstack`).
+    pub(crate) fn charge_slots_into(&mut self, dst: &PsArray, slots: usize) -> Result<(), PsError> {
+        let journal = self.array_snapshot_slots(dst);
+        self.charge_slots(slots.saturating_add(journal))
+    }
+
+    /// The look an operator takes after it made a large result and before
+    /// it publishes it (pushes it, or writes it into an operand), #1524. The
+    /// clock or the heap can pass a limit while the result is made, after
+    /// the operator's last look; refused here, the operand ledger still puts
+    /// the operands back and nothing was changed. Free under 1024 items.
+    pub(crate) fn look_before_publish(&mut self, items: usize) -> Result<(), PsError> {
+        if items < 1024 {
+            return Ok(());
+        }
+        self.poll_limits(0)
+    }
+
     /// Refuse an allocation of `bytes` that would pass the memory cap,
     /// before making it. For the operators that can ask for megabytes in
     /// one step (`array`, `string`); everything else is caught by the
@@ -1708,19 +1997,34 @@ impl Interp {
     /// than the abort case, since execution *continues* afterward with
     /// a phantom systemdict on top of the dict stack, so a subsequent
     /// `def` lands in the wrong dictionary).
-    fn cleanup_unwound_frame(&mut self, frame: Frame) {
+    fn cleanup_unwound_frame(&mut self, frame: Frame, limit: bool) {
         match frame {
             // Type 3 glyph contexts' graphics-state snapshot and paint
             // suppression must not leak past the show that created them.
             Frame::Show(mut ctx) => {
+                // A character reported on the step that failed.
+                let missing = ctx.take_missing();
+                self.note_missing_glyphs(missing);
                 ctx.cleanup(&mut self.gfx);
                 self.after_device_change();
             }
             // A profiled call unwound by `stop`, an error, `exit` or `quit`
             // ends here.
             Frame::ProfReturn => self.prof_exit(),
-            // A PaintProc unwound: the page comes back (#1038).
-            Frame::Pattern(_) => self.gfx.abort_pattern(),
+            // A PaintProc unwound: the page comes back (#1038). A limit that
+            // stopped the program in it puts the marking operator's operands
+            // back, as one that refuses the tile at its end does (#1505); an
+            // error leaves the stack as it found it, as gs does, and so does
+            // a `stop`.
+            Frame::Pattern(run) => {
+                self.gfx.abort_pattern();
+                if limit {
+                    self.put_back_pattern_operands(run.keep, run.saved);
+                }
+            }
+            // An `execform` unwound: the form's operands and graphics state
+            // come back (#1271).
+            Frame::Form(run) => self.abort_form(*run),
             // `begin_eexec` pushes systemdict for the encrypted stream's
             // duration, popped on normal completion via
             // `Action::PopScannerAndDict`; a scanner dropped mid-flight
@@ -1753,15 +2057,19 @@ impl Interp {
     /// the stop is prompt.
     fn unwind_interrupted(&mut self) {
         let probe = self.gfx.expire_group_probe();
-        self.unwind_all();
+        self.unwind_all(true);
         self.gfx.set_group_probe(probe);
     }
 
     /// Abort the program: drop every frame (see `cleanup_unwound_frame`
     /// for what each kind needs).
-    fn unwind_all(&mut self) {
+    ///
+    /// `limit`: a limit or an interrupt stopped it, which no `stopped` could
+    /// catch (`PsError::is_uncatchable`), so the frames that keep operands
+    /// for an error hand them back.
+    fn unwind_all(&mut self, limit: bool) {
         while let Some(frame) = self.estack.pop() {
-            self.cleanup_unwound_frame(frame);
+            self.cleanup_unwound_frame(frame, limit);
         }
         // With the pattern captures unwound, the groups the program left
         // open end, so the canvas is the page again (#1406).
@@ -1788,11 +2096,16 @@ impl Interp {
         // `slice_budget` then counts the steps run (#1213).
         self.slice_left = 0;
         self.slice_budget = 0;
+        let timing = self.profile.as_deref().is_some_and(|p| p.ops_on());
+        let tracing = self.stack_trace.is_some();
         for _ in 0..budget {
             self.slice_budget += 1;
             if self.quit_requested {
                 self.slice_budget -= 1;
                 return Ok(false);
+            }
+            if tracing {
+                self.note_stack_step(true);
             }
             let mut step = self.proc_step::<true>();
             if let ProcStep::Other = step {
@@ -1804,8 +2117,10 @@ impl Interp {
                     Ok(Some(Item::Proc)) => step = self.proc_step::<true>(),
                     Ok(Some(Item::Obj(obj))) => {
                         let done = match (&obj.value, obj.executable) {
-                            (Value::Name(n), true) => self.execute_name_timed(n.id()),
-                            (Value::Operator(op), true) => self.timed_op(op.name, op.func),
+                            (Value::Name(n), true) if timing => self.execute_name_timed(n.id()),
+                            (Value::Operator(op), true) if timing => {
+                                self.timed_op(op.name, op.func)
+                            }
                             _ => self.execute_element(obj),
                         };
                         if let Err(e) = done {
@@ -1825,8 +2140,10 @@ impl Interp {
                 // (and never fused here, `slice_left` being zero).
                 ProcStep::Lit => self.proc_literal(),
                 ProcStep::Src => self.proc_source(),
-                ProcStep::Op(func) => self.timed_op(self.op_name, func),
-                ProcStep::Name(id) => self.execute_name_timed(id),
+                ProcStep::Op(func) if timing => self.timed_op(self.op_name, func),
+                ProcStep::Op(func) => self.run_op(func, ""),
+                ProcStep::Name(id) if timing => self.execute_name_timed(id),
+                ProcStep::Name(id) => self.execute_name(id),
                 ProcStep::Pushed | ProcStep::Other => continue,
             };
             if let Err(e) = done {
@@ -1861,7 +2178,8 @@ impl Interp {
         self.execute_resolved(resolved, id)
     }
 
-    // `step_n_timed` is a copy of this loop (`--profile-ops`): change both.
+    // `step_n_timed` is a copy of this loop (`--profile-ops`, and `--lint`'s stack
+    // trace): change both.
     fn step_n_inner(&mut self, budget: usize) -> Result<bool, PsError> {
         // An explicit count of the steps left, so a fused run of several
         // elements (#864) can charge each of them.
@@ -2225,7 +2543,7 @@ impl Interp {
             return None;
         }
         let name = errorname?;
-        let text = command.as_ref().map(Object::cvs_text);
+        let text = command.as_ref().map(Object::text);
         let rebuilt = PsError::from_name(&name, text.clone())?;
         // Rebuilt from `$error` for everything `$error` can express,
         // which is everything but `syntaxerror`'s detail — matching the
@@ -2249,7 +2567,7 @@ impl Interp {
     /// run on is the offending command, for `$error /command` and for
     /// the report of an error nothing catches.
     pub(crate) fn set_error_command(&mut self, obj: Object) {
-        self.last_name = Some(crate::name::intern(&obj.cvs_text()).id());
+        self.last_name = Some(crate::name::intern(&obj.text()).id());
         self.error_command = Some(obj);
     }
 
@@ -2363,11 +2681,23 @@ impl Interp {
     /// not by the program: at most `MAX_TRACE_FRAMES` frames of bounded
     /// excerpts, and one pass over at most `NAME_SCAN` name entries of the
     /// dictionary stack for all the frames' names together, copying none.
+    /// The empty slots a dictionary keeps after `undef` count against a
+    /// budget of their own (`SLOTS_PER_ENTRY` to an entry of `NAME_SCAN`), so
+    /// what the program once put in a dictionary and removed does not make
+    /// the scan dearer, and a dictionary that only grew costs nothing extra.
     fn snapshot_error_trace(&mut self, err: &PsError) {
         use crate::host::{MAX_TRACE_FRAMES, TraceFrame};
         // Dictionary entries looked at for the frames' names, all frames
         // together. A procedure defined past them is reported unnamed.
         const NAME_SCAN: usize = 1 << 16;
+        // Retained empty table slots (beyond what a table that only grew
+        // has) that cost as much as looking at one entry. An iteration
+        // passes over the slots a dictionary kept after `undef` too, so a
+        // dictionary that was once huge is charged for them (#1422), from a
+        // budget of its own: the entry budget above is as it always was. A
+        // slot is a byte or two of control data, an entry a compare, so
+        // this overcharges.
+        const SLOTS_PER_ENTRY: usize = 4;
         // Elements shown before and after the one that was running.
         const BEFORE: usize = 5;
         const AFTER: usize = 3;
@@ -2413,6 +2743,9 @@ impl Interp {
         });
         let mut trace = Vec::new();
         let mut bodies: Vec<&PsArray> = Vec::new();
+        // For a `--lint` run (#1456): the names the excerpts show, by frame.
+        let lint_names = self.shadow_trace.is_some();
+        let mut read: Vec<(usize, u32)> = Vec::new();
         for (body, at) in tail
             .map(|t| (&t.body, t.body.len().saturating_sub(1)))
             .into_iter()
@@ -2422,6 +2755,21 @@ impl Interp {
                 break;
             }
             let (from, to) = (at.saturating_sub(BEFORE), (at + AFTER + 1).min(body.len()));
+            if lint_names {
+                // The elements up to and including the running one had run
+                // (a procedure's body runs in order); the ones after had not.
+                for k in from..to.min(at + 1) {
+                    let id = body
+                        .peek(k, |o| match &o.value {
+                            Value::Name(n) if o.executable => Some(n.id()),
+                            _ => None,
+                        })
+                        .flatten();
+                    if let Some(id) = id {
+                        read.push((trace.len(), id));
+                    }
+                }
+            }
             let mut excerpt = String::new();
             if from > 0 {
                 excerpt.push_str("... ");
@@ -2448,6 +2796,8 @@ impl Interp {
                 procedure: None,
                 element: at,
                 excerpt,
+                line: None,
+                file: None,
             });
             bodies.push(body);
         }
@@ -2458,8 +2808,17 @@ impl Interp {
         // key is left unnamed.
         let mut unnamed = trace.len();
         let mut budget = NAME_SCAN;
+        let mut slot_budget = NAME_SCAN * SLOTS_PER_ENTRY;
         'dicts: for d in self.dstack.iter().skip(1).rev() {
             let Ok(d) = d.try_borrow() else { continue };
+            // Past the slot budget the rest is unnamed, as for any other
+            // dictionary too large to scan: not skipped, since an outer
+            // definition would then win over the innermost one.
+            let overhead = d.name_overhead();
+            if overhead > slot_budget {
+                break 'dicts;
+            }
+            slot_budget -= overhead;
             for (id, v) in d.name_entries() {
                 if unnamed == 0 || budget == 0 {
                     break 'dicts;
@@ -2476,6 +2835,35 @@ impl Interp {
                     }
                 }
             }
+        }
+        // Where each element was written: one binary search per frame, in a
+        // table the scanner kept (#1405).
+        let lines = self.source_lines.borrow();
+        // Which frames were written in a `run` file: `file` is also set for
+        // the main program when the host names it, as the CLI does.
+        let mut library = vec![false; if lint_names { trace.len() } else { 0 }];
+        for (i, (frame, body)) in trace.iter_mut().zip(&bodies).enumerate() {
+            if let Some(p) = lines.position(body, frame.element) {
+                frame.line = Some(p.line as usize);
+                frame.file = p.file.as_deref().map(report_name);
+            }
+            if lint_names {
+                library[i] = lines
+                    .line_of(body, frame.element)
+                    .is_some_and(|(_, file)| file.is_some());
+            }
+        }
+        drop(lines);
+        // The names the library procedures on the stack read by name (#1456):
+        // those of a frame written in a `run` file, once each.
+        if let Some(lint) = self.shadow_trace.as_mut() {
+            let mut names: Vec<u32> = Vec::new();
+            for (frame, id) in read {
+                if library[frame] && !names.contains(&id) {
+                    names.push(id);
+                }
+            }
+            lint.names.set_read(names);
         }
         self.error_trace = trace;
     }
@@ -2600,6 +2988,8 @@ impl Interp {
             ProfExit,
             /// A pattern's `PaintProc` returned (#1038).
             PatternDone,
+            /// An `execform` PaintProc returned (#1271).
+            FormDone,
             /// A marking glyph step found a current pattern whose
             /// `PaintProc` has not run (#1341): run it, then step again.
             RunPattern(Rc<crate::pattern::LazyPattern>, Object),
@@ -2636,6 +3026,8 @@ impl Interp {
                     ostack,
                     object_format,
                     shadow_trace,
+                    source_lines,
+                    main_file_name,
                     ..
                 } = self;
                 let Some(frame) = estack.last_mut() else {
@@ -2656,8 +3048,17 @@ impl Interp {
                             return Err(PsError::Syntax("'}' with no matching '{'".to_string()));
                         }
                         Some(Token::LBrace) => {
-                            let lines = shadow_trace.as_deref().map(|t| &t.bodies);
-                            Action::Yield(Item::Obj(scan_procedure(lexer, 0, dstack, lines)?))
+                            let positions = Positions {
+                                table: source_lines,
+                                main_name: main_file_name,
+                                lint: shadow_trace.is_some(),
+                            };
+                            Action::Yield(Item::Obj(scan_procedure(
+                                lexer,
+                                0,
+                                dstack,
+                                Some(&positions),
+                            )?))
                         }
                         Some(Token::ImmediateName(n)) => {
                             Action::Yield(Item::Obj(resolve_immediate(&n, dstack)?))
@@ -2728,7 +3129,7 @@ impl Interp {
                                 Action::IterateWith(Object::int(i64::from(b)), body.clone())
                             }
                         },
-                        ForallSrc::Pairs(pairs, i) => match pairs.get(*i) {
+                        ForallSrc::Pairs(_, pairs, i) => match pairs.get(*i) {
                             None => Action::Pop,
                             Some((k, v)) => {
                                 let (k, v) = (k.clone(), v.clone());
@@ -2742,6 +3143,7 @@ impl Interp {
                     Frame::StopMark => Action::PopThenPush(Object::bool(false)),
                     Frame::ProfReturn => Action::ProfExit,
                     Frame::Pattern(_) => Action::PatternDone,
+                    Frame::Form(_) => Action::FormDone,
                     Frame::Show(ctx) => {
                         // A glyph to paint in a pattern whose `PaintProc`
                         // has not run: run it, and this step again after.
@@ -2834,6 +3236,10 @@ impl Interp {
                 self.charge_probed_steps(layer_work / 1024);
             }
             if stepped_show {
+                if let Some(Frame::Show(ctx)) = self.estack.last_mut() {
+                    let missing = ctx.take_missing();
+                    self.note_missing_glyphs(missing);
+                }
                 self.after_device_change();
                 self.device_restore_result()?;
             }
@@ -2915,7 +3321,7 @@ impl Interp {
                 }
                 Action::PopScannerAndDict => {
                     if let Some(frame) = self.estack.pop() {
-                        self.cleanup_unwound_frame(frame);
+                        self.cleanup_unwound_frame(frame, false);
                     }
                 }
                 Action::RunSequence(bytes) => {
@@ -2938,6 +3344,11 @@ impl Interp {
                 Action::PatternDone => {
                     if let Some(Frame::Pattern(run)) = self.estack.pop() {
                         self.finish_pattern(*run)?;
+                    }
+                }
+                Action::FormDone => {
+                    if let Some(Frame::Form(run)) = self.estack.pop() {
+                        self.finish_form(*run)?;
                     }
                 }
                 Action::RunPattern(lazy, dict) => {
@@ -3042,6 +3453,7 @@ impl Interp {
     pub fn enable_profile_ops(&mut self) {
         if let Some(p) = self.profile.as_mut() {
             p.set_ops();
+            self.instrumented = true;
         }
     }
 
@@ -3146,19 +3558,50 @@ impl Interp {
     /// `execstackoverflow` if running `obj` would need a frame and the
     /// execution stack is full: `if`, `ifelse` and `exec` ask before they
     /// take their operands, so the error leaves them on the stack, as in
-    /// Ghostscript (#1047).
+    /// Ghostscript (#1047). An executable name counts for what it resolves
+    /// to (#1242): `/r cvx exec` on a full stack leaves `r`.
     #[inline]
     pub(crate) fn exec_room(&self, obj: &Object) -> Result<(), PsError> {
-        let needs_frame = obj.executable
-            && match &obj.value {
-                Value::Array(a) => !a.is_empty(),
-                Value::String(_) | Value::File(_) => true,
-                _ => false,
-            };
-        if needs_frame && self.estack.len() >= EXEC_STACK_LIMIT {
+        if self.estack.len() < EXEC_STACK_LIMIT {
+            return Ok(());
+        }
+        if self.would_push_frame(obj) {
             return Err(PsError::ExecStackOverflow);
         }
         Ok(())
+    }
+
+    /// Whether `execute_resolved` would push a frame to run `obj`. Only
+    /// asked on a full execution stack, so it is out of line. It follows an
+    /// executable name chain as `execute_resolved` does (same 100-hop
+    /// budget, no write to `last_name`) and stops at anything that fails or
+    /// runs without a frame (an undefined name, an operator, a `noaccess`
+    /// string or file): execution raises those errors itself.
+    #[cold]
+    #[inline(never)]
+    fn would_push_frame(&self, obj: &Object) -> bool {
+        let mut cur = obj.clone();
+        let mut hops = 0;
+        loop {
+            if !cur.executable {
+                return false;
+            }
+            match &cur.value {
+                Value::Array(a) => return !a.is_empty(),
+                Value::String(_) | Value::File(_) => return !cur.noaccess,
+                Value::Name(n) => {
+                    hops += 1;
+                    if hops > 100 {
+                        return false;
+                    }
+                    match self.load_id(n.id()) {
+                        Some(next) => cur = next,
+                        None => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
     }
 
     #[inline(always)]
@@ -3200,6 +3643,12 @@ impl Interp {
         let body = body.clone();
         let len = self.ostack.len();
         let take = len.min(PATTERN_KEEP);
+        // The copy of the operands, asked of the heap and charged (a step per
+        // 64 of them) before it is made and before anything changes, so a
+        // refusal leaves the marking operator's operands where they are
+        // (#1505, as `execform`'s copy is).
+        self.check_alloc(take.saturating_mul(std::mem::size_of::<Object>()))?;
+        self.poll_limits((take / 64 + 1) as u64)?;
         let saved = self.ostack[len - take..].to_vec();
         self.gfx.begin_pattern(&lazy)?;
         let frames = [
@@ -3227,11 +3676,177 @@ impl Interp {
     /// The `PaintProc` returned: make the tile, remember it with the
     /// pattern, and put the operator's operands back as they were.
     fn finish_pattern(&mut self, run: PatternRun) -> Result<(), PsError> {
-        let tile = self.gfx.end_pattern()?;
-        run.lazy.set_tile(tile);
-        self.ostack.truncate(run.keep);
-        self.ostack.extend(run.saved);
+        let made = self.gfx.end_pattern();
+        // The operands go back whether or not the tile was made (#1477): a
+        // limit that refuses it leaves the marking operator's operands as
+        // they were, as one met inside the `PaintProc` does (#1505).
+        self.put_back_pattern_operands(run.keep, run.saved);
+        run.lazy.set_tile(made?);
         Ok(())
+    }
+
+    /// The operands a marking operator found when its pattern's `PaintProc`
+    /// started, put back over whatever the `PaintProc` left: the stack cut
+    /// to `keep` and `saved` on top of it, as `finish_pattern` and a limit's
+    /// unwind both do.
+    fn put_back_pattern_operands(&mut self, keep: usize, saved: Vec<Object>) {
+        self.ostack.truncate(keep);
+        self.ostack.extend(saved);
+    }
+
+    // --- execform (#1271) ---------------------------------------------
+
+    /// `execstackoverflow` when another open form would pass
+    /// [`MAX_FORM_DEPTH`] or the execution stack could not hold its two
+    /// frames. Asked before anything is changed: `execform` leaves its
+    /// operands where they were, as gs does.
+    pub(crate) fn form_room(&self) -> Result<(), PsError> {
+        if self.form_depth >= MAX_FORM_DEPTH || self.estack.len() + 2 > EXEC_STACK_LIMIT {
+            return Err(PsError::ExecStackOverflow);
+        }
+        Ok(())
+    }
+
+    /// Everything `execform` is about to allocate, asked of the limits once,
+    /// before the first of it is made and before anything is changed (a
+    /// refused `execform` leaves the form alone too). Asking one by one would
+    /// let each see headroom the one before it was about to take (Codex round
+    /// 1). The allocations, in the order they are made:
+    ///
+    /// 1. the `gsave`'s copy of the whole graphics state
+    ///    ([`GraphicsState::copy_bytes`]: the path, the `clipsave` stack, the
+    ///    dash vector);
+    /// 2. the page-sized clip mask of the `/BBox` (its few path segments are
+    ///    a constant);
+    /// 3. the copy of the top [`FORM_KEEP`] operands, for an error;
+    /// 4. the journal's copy of the form dictionary, `snapshot_slots` of
+    ///    them, when the form is given its `/Implementation` inside a `save`;
+    /// 5. the frame and the second copy of the form on the operand stack,
+    ///    which are constants.
+    ///
+    /// With more than [`FORM_NESTING_FLOOR`] forms open the pixels of all the
+    /// open masks are also held to [`crate::pattern::MAX_NESTED_PIXELS`]
+    /// (`limitcheck`): a form that paints itself would otherwise reach
+    /// gigabytes at a high resolution before [`MAX_FORM_DEPTH`] stopped it.
+    /// The first forms are never refused for their size: each holds what any
+    /// `rectclip` holds. The steps charged are a step per 16 KiB of state
+    /// copied and per 64 operands or journal slots.
+    pub(crate) fn form_preflight(&mut self, snapshot_slots: usize) -> Result<(), PsError> {
+        self.form_room()?;
+        let pixels = u64::from(self.gfx.pixmap.width()) * u64::from(self.gfx.pixmap.height());
+        if Self::nested_forms_too_big(self.form_depth + 1, pixels) {
+            return Err(PsError::Limitcheck);
+        }
+        let state = self.gfx.state().copy_bytes();
+        let take = self.ostack.len().min(FORM_KEEP);
+        let bytes = state
+            .saturating_add(usize::try_from(pixels).unwrap_or(usize::MAX))
+            .saturating_add(take.saturating_mul(std::mem::size_of::<Object>()))
+            .saturating_add(snapshot_slots.saturating_mul(FORM_DICT_SLOT_BYTES));
+        self.check_alloc(bytes)?;
+        self.poll_limits((state / 16384 + take / 64 + snapshot_slots / 64 + 1) as u64)
+    }
+
+    /// Whether `open` forms, each holding a clip mask of `pixels`, are more
+    /// than a form is let hold: more than [`FORM_NESTING_FLOOR`] of them and
+    /// over [`crate::pattern::MAX_NESTED_PIXELS`] between them.
+    pub(crate) fn nested_forms_too_big(open: usize, pixels: u64) -> bool {
+        open > FORM_NESTING_FLOOR
+            && (open as u64).saturating_mul(pixels) > crate::pattern::MAX_NESTED_PIXELS
+    }
+
+    /// Run `paintproc` for `form`, which is on top of the operand stack
+    /// with its `gsave`, `concat` and `rectclip` already done (`execform`).
+    /// The PaintProc is given the form twice, as gs gives it, and the form
+    /// frame below it does the rest when it returns ([`Interp::finish_form`])
+    /// or is unwound ([`Interp::abort_form`]).
+    ///
+    /// A refusal before the frame is on the execution stack undoes the
+    /// `gsave` itself; a failure after it is the frame's to clean up.
+    pub(crate) fn begin_form(&mut self, form: Object, paintproc: Object) -> Result<(), PsError> {
+        let len = self.ostack.len();
+        let take = len.min(FORM_KEEP);
+        // Room and the operand copy were asked for before anything changed
+        // (`execform`); an executable string or file with `noaccess` is
+        // refused as `exec` refuses it.
+        if paintproc.executable && paintproc.noaccess {
+            self.grestore_form();
+            return Err(PsError::InvalidAccess);
+        }
+        let saved = self.ostack[len - take..].to_vec();
+        self.estack.push(Frame::Form(Box::new(FormRun {
+            saved,
+            keep: len - take,
+        })));
+        self.form_depth += 1;
+        self.push(form);
+        self.exec_object(paintproc)
+    }
+
+    /// The form's own `grestore`: the operator, with its save boundary.
+    fn grestore_form(&mut self) {
+        self.do_grestore();
+    }
+
+    /// Put the operands the form had back, when the PaintProc has left the
+    /// stack as deep as the operands under the ones saved.
+    fn restore_form_operands(&mut self, run: FormRun) {
+        if self.ostack.len() >= run.keep {
+            self.ostack.truncate(run.keep);
+            self.ostack.extend(run.saved);
+        }
+    }
+
+    /// The PaintProc returned. gs's clean-up of what it left: scan down from
+    /// the top for the first dictionary with an `/Implementation` (the form,
+    /// which `execform` gave one), and remove it and everything above it;
+    /// with none, remove the top operand. A PaintProc that took the form it
+    /// was given leaves the second copy, and that is removed. Then the
+    /// `grestore`. A stop in the scan (the limits look at it every
+    /// [`FORM_SCAN_CHUNK`] operands, before the chunk is read) or an empty
+    /// stack puts the form's operands back first.
+    fn finish_form(&mut self, run: FormRun) -> Result<(), PsError> {
+        self.form_depth -= 1;
+        let cleaned = self.clean_form_stack();
+        if cleaned.is_err() {
+            self.restore_form_operands(run);
+            // The operator that ran last is the PaintProc's, not the one
+            // that failed.
+            if self.error_command.is_none() {
+                self.error_command =
+                    Some(Object::exec(Value::Name(crate::name::intern("execform"))));
+            }
+        }
+        self.grestore_form();
+        cleaned.and(self.device_restore_result())
+    }
+
+    fn clean_form_stack(&mut self) -> Result<(), PsError> {
+        self.poll_limits(1)?;
+        let mut at = self.ostack.len();
+        let mut since = 0;
+        while at > 0 {
+            if since == FORM_SCAN_CHUNK {
+                self.poll_limits((FORM_SCAN_CHUNK / 64) as u64)?;
+                since = 0;
+            }
+            at -= 1;
+            since += 1;
+            if let Value::Dict(d) = &self.ostack[at].value
+                && d.borrow().get("Implementation").is_some()
+            {
+                self.ostack.truncate(at);
+                return Ok(());
+            }
+        }
+        self.ostack.pop().map(drop).ok_or(PsError::StackUnderflow)
+    }
+
+    /// A form's frame was unwound (an error, `stop`, `quit` or a limit).
+    fn abort_form(&mut self, run: FormRun) {
+        self.form_depth -= 1;
+        self.restore_form_operands(run);
+        self.grestore_form();
     }
 
     /// The pattern `makepattern` made for `d`, if it made one.
@@ -3399,18 +4014,22 @@ impl Interp {
         // For a Type 1 glyph's decryption (#1188), checked with no steps:
         // the deadline and the heap cap do not move while the show runs.
         ctx.set_limit_probe(self.limit_probe());
+        if self.utf8_text_trace.is_some() {
+            self.note_utf8_text(&ctx);
+        }
         self.push_frame(Frame::Show(Box::new(ctx)))
     }
 
     /// Queue an image (image/imagemask/colorimage) frame. `op` is the
     /// operator that began it, for an error the frame raises later: the last
-    /// name run is not it when the operator was bound (#1047).
+    /// name run is not it when the operator was bound (#1047), and a name
+    /// looked up again may by then be something else (#1242).
     pub(crate) fn begin_image(
         &mut self,
         mut ctx: ImageCtx,
-        op: &'static str,
+        op: crate::object::Operator,
     ) -> Result<(), PsError> {
-        ctx.op_name = Some(crate::name::intern(op).id());
+        ctx.op = Some(op);
         // For the SVG and PDF recorders (#1188), checked with no steps.
         ctx.probe = self.limit_probe();
         // The SVG and PDF recorders decode the whole image into a buffer of
@@ -3510,7 +4129,7 @@ impl Interp {
             {
                 left_run_file = true;
             }
-            self.cleanup_unwound_frame(frame);
+            self.cleanup_unwound_frame(frame, false);
         }
         false
     }
@@ -3528,7 +4147,7 @@ impl Interp {
                 // a boundary: the loop around it ends (#1321).
                 Some(Frame::Scanner(lexer)) if lexer.exit_through => {
                     if let Some(frame) = self.estack.pop() {
-                        self.cleanup_unwound_frame(frame);
+                        self.cleanup_unwound_frame(frame, false);
                     }
                 }
                 None
@@ -3538,7 +4157,8 @@ impl Interp {
                     | Frame::Show(_)
                     | Frame::Image(_)
                     | Frame::PostOp(_)
-                    | Frame::Pattern(_),
+                    | Frame::Pattern(_)
+                    | Frame::Form(_),
                 ) => {
                     return Err(PsError::InvalidExit);
                 }
@@ -3646,11 +4266,12 @@ impl Interp {
     /// `Rc<str>` and re-intern it (a SipHash probe and a free) on every
     /// `def`, which profiled at ~15% of a bound drykit run (#323).
     pub(crate) fn define_name(&mut self, name: &crate::name::PsName, obj: Object) {
-        if self.shadow_trace.is_some()
-            && let Some(top) = self.dstack.last()
-            && let Some(scope) = self.shadow_scope_of(top)
-        {
-            self.note_shadow(name, &obj, scope);
+        if self.shadow_trace.is_some() {
+            let scope = self.dstack.last().and_then(|top| self.shadow_scope_of(top));
+            if let Some(scope) = scope {
+                self.note_shadow(name, &obj, scope);
+            }
+            self.note_library_name(name, &obj, scope == Some(crate::lint::ShadowScope::User));
         }
         // With no save open there is nothing to journal, so the top dict
         // is borrowed where it is, without an `Rc` clone (#863).
@@ -3666,6 +4287,12 @@ impl Interp {
         }
     }
 
+    /// `body` was written into (`copy`, `astore`, `putinterval`): the lines
+    /// kept for it (#1405) no longer say where its elements were written.
+    pub(crate) fn forget_positions(&self, body: &PsArray) {
+        self.source_lines.borrow_mut().forget(body);
+    }
+
     /// Have `def` and `store` note every binding of an operator's name to a
     /// plain value, with the line the scanner was on, for the
     /// `[shadowed-operator]` lint (issue #1109): it reports that line, and
@@ -3676,12 +4303,69 @@ impl Interp {
         self.shadow_trace.get_or_insert_with(Default::default);
     }
 
+    /// Have every show note a string of UTF-8 text it gives a byte-mode
+    /// font, for the `[utf8-in-byte-font]` lint (issue #1412). Off by
+    /// default (a show then costs one extra branch); `--lint` turns it on.
+    /// A host uses [`set_utf8_text_check`](Self::set_utf8_text_check).
+    #[doc(hidden)]
+    pub fn trace_utf8_text(&mut self) {
+        self.utf8_text_trace.get_or_insert_with(Default::default);
+    }
+
+    /// Switch the byte-mode-font text check on or off (see
+    /// [`set_utf8_text_check`](Self::set_utf8_text_check)); off drops what
+    /// was noted.
+    pub(crate) fn set_utf8_text_trace(&mut self, on: bool) {
+        if on {
+            self.trace_utf8_text();
+        } else {
+            self.utf8_text_trace = None;
+        }
+    }
+
+    pub(crate) fn utf8_text_trace(&self) -> Option<&crate::lint::Utf8TextTrace> {
+        self.utf8_text_trace.as_deref()
+    }
+
+    /// Note the string `ctx` is about to show when the current font reads
+    /// bytes and the string is well-formed UTF-8 (see
+    /// [`crate::font::utf8_in_byte_font`]), with the line the scanner had
+    /// reached, which is the line that ran the show when a procedure did.
+    #[inline(never)]
+    fn note_utf8_text(&mut self, ctx: &ShowCtx) {
+        // A kshow proc may switch fonts between characters, so the font at
+        // the start does not say how the string is read.
+        if ctx.has_kshow_proc() {
+            return;
+        }
+        let Some(fs) = self.gfx.state().font.as_ref() else {
+            return;
+        };
+        let Some((font, text)) = crate::font::utf8_in_byte_font(fs, ctx.text()) else {
+            return;
+        };
+        let (line, last_file, main_file) = (self.last_line, &self.last_file, &self.main_file_name);
+        if let Some(trace) = self.utf8_text_trace.as_mut() {
+            trace.note(&font, text, || crate::lint::Utf8Site {
+                line,
+                run_file: line.and(last_file.as_deref()).map(report_name),
+                // A line with no `run` file is the main program's.
+                main_file: line
+                    .filter(|_| last_file.is_none())
+                    .and(main_file.as_deref())
+                    .map(report_name),
+            });
+        }
+    }
+
     /// Have every scanned source token note the operand-stack depth, for
     /// the line `[stack-leak]` reports (issue #1081). Off by default;
     /// `--lint` turns it on.
     #[doc(hidden)]
     pub fn trace_stack_leaks(&mut self) {
-        self.stack_trace.get_or_insert_with(Default::default);
+        self.stack_trace
+            .get_or_insert_with(|| Box::new(crate::lint::StackTrace::new()));
+        self.instrumented = true;
     }
 
     pub(crate) fn stack_trace(&self) -> Option<&crate::lint::StackTrace> {
@@ -3690,19 +4374,126 @@ impl Interp {
 
     /// The line (and `run` file) of the last source token scanned: what ran
     /// most recently, so the end-of-program stack is attributed to it.
-    pub(crate) fn last_scan_location(&self) -> (Option<usize>, Option<&Rc<str>>) {
-        (self.last_line, self.last_file.as_ref())
+    pub(crate) fn last_scan_at(&self) -> crate::lint::ScanAt<'_> {
+        crate::lint::ScanAt {
+            line: self.last_line,
+            run: self.last_file.as_ref(),
+            main: self.main_file_name.as_ref(),
+        }
     }
 
-    /// Record the depth the previous token left, at the next token's
-    /// boundary: `last_line` is still the previous token's, and the
-    /// scanner has not been advanced past this token yet. The stack here
-    /// is the result of everything before it, loops and calls included,
-    /// since their frames sit above the scanner and are gone by now.
+    /// The table of where procedure bodies were written (#1405), which the
+    /// `[stack-leak]` finding reads to name an element's own line.
+    pub(crate) fn body_lines(&self) -> std::cell::Ref<'_, crate::srcpos::BodyLines> {
+        self.source_lines.borrow()
+    }
+
+    /// Record what the previous token left, at the next token's boundary:
+    /// `last_line` is still the previous token's, and the scanner has not
+    /// been advanced past this token yet. The stack here is the result of
+    /// everything before it, loops and calls included, since their frames sit
+    /// above the scanner and are gone by now.
     #[inline(never)]
     fn note_stack_depth(&mut self) {
-        if let Some(trace) = self.stack_trace.as_mut() {
-            trace.note(&self.ostack, self.last_line, self.last_file.as_ref());
+        let Interp {
+            stack_trace,
+            ostack,
+            source_lines,
+            last_line,
+            last_file,
+            main_file_name,
+            ..
+        } = self;
+        if let Some(trace) = stack_trace.as_mut() {
+            let at = crate::lint::ScanAt {
+                line: *last_line,
+                run: last_file.as_ref(),
+                main: main_file_name.as_ref(),
+            };
+            // The scanner holds the table only while it registers a body,
+            // which is not now; a busy table names no element's line.
+            match source_lines.try_borrow() {
+                Ok(lines) => trace.note(ostack, at, &lines),
+                Err(_) => trace.note(ostack, at, &crate::srcpos::BodyLines::default()),
+            }
+        }
+    }
+
+    /// After a step of a run that traces stack leaks (#1366): note how low
+    /// the operand stack has been since the last token boundary, and which
+    /// procedure element pushed the item just above that point, so
+    /// [`note_stack_depth`](Self::note_stack_depth) can credit what a token
+    /// left to the element that left it, not only to the token. With `next`,
+    /// the top frame's element is the one about to run: a procedure's at its
+    /// `pc`, or, for a loop frame, the first element of its body (a guess the
+    /// next sample checks, since the step that starts an iteration runs that
+    /// element in the same step).
+    ///
+    /// Constant work per step, nothing looked up or allocated.
+    #[inline(always)]
+    fn note_stack_step(&mut self, next: bool) {
+        use crate::lint::{Site, TopFrame};
+        let Interp {
+            stack_trace,
+            ostack,
+            estack,
+            src_gen,
+            ..
+        } = self;
+        let Some(trace) = stack_trace.as_deref_mut() else {
+            return;
+        };
+        trace.step(ostack, |t| {
+            let generation = src_gen.get();
+            let site = |body: &PsArray, i: usize| {
+                let (key, slot) = body.storage_site(i);
+                Site {
+                    key,
+                    slot,
+                    generation,
+                }
+            };
+            let top = match estack.last() {
+                Some(Frame::Proc { body, pc }) => TopFrame::Proc {
+                    key: body.storage_site(0).0,
+                    pc: *pc,
+                    before: pc.checked_sub(1).map_or(Site::default(), |p| site(body, p)),
+                },
+                Some(
+                    Frame::Repeat { body, .. }
+                    | Frame::Loop { body }
+                    | Frame::For { body, .. }
+                    | Frame::Forall { body, .. },
+                ) => TopFrame::Loop {
+                    key: body.storage_site(0).0,
+                },
+                _ => TopFrame::None,
+            };
+            t.ran(top, estack.len())
+        });
+        // Nothing reads the element if an item is already found at the low
+        // point (the next sample only moves the low point, which needs none).
+        if trace.wants_pending() {
+            let generation = src_gen.get();
+            let site = |body: &PsArray, i: usize| {
+                let (key, slot) = body.storage_site(i);
+                Site {
+                    key,
+                    slot,
+                    generation,
+                }
+            };
+            let (site, tentative) = match estack.last() {
+                Some(Frame::Proc { body, pc }) if next => (site(body, *pc), false),
+                Some(
+                    Frame::Repeat { body, .. }
+                    | Frame::Loop { body }
+                    | Frame::For { body, .. }
+                    | Frame::Forall { body, .. },
+                ) if next && !body.is_empty() => (site(body, 0), true),
+                _ => (Site::default(), false),
+            };
+            trace.set_pending(site, tentative, estack.len());
         }
     }
 
@@ -3720,6 +4511,12 @@ impl Interp {
             .collect();
         found.sort();
         found
+    }
+
+    /// The permanent `userdict`: where the Level 2 user-object operators
+    /// keep `/UserObjects`, whatever dictionary is open on top of it.
+    pub(crate) fn userdict(&self) -> Rc<RefCell<Dict>> {
+        self.dstack[2].clone()
     }
 
     /// Is `dict` the permanent systemdict? A program's writes to it are
@@ -3786,9 +4583,109 @@ impl Interp {
     ) {
         if self.shadow_trace.is_some()
             && let Value::Name(name) = &key.value
-            && let Some(scope) = self.shadow_scope_of(dict)
         {
-            self.note_shadow(name, value, scope);
+            let scope = self.shadow_scope_of(dict);
+            if let Some(scope) = scope {
+                self.note_shadow(name, value, scope);
+            }
+            self.note_library_name(name, value, scope == Some(crate::lint::ShadowScope::User));
+        }
+    }
+
+    /// `def` and `store`'s half of the library-name trace (#1456): `name` is
+    /// being bound to `value`; `in_user` is whether in `userdict`.
+    ///
+    /// - A library's definition: the innermost source is a `run` file
+    ///   (`last_file`) and the name goes into `userdict`; its kind is kept.
+    ///   The program's own `def` run while a library loads (a callback) is not
+    ///   one.
+    /// - While the program runs, a name a library defines: a `def` found to be
+    ///   written in the program's own text sets the line; one found to be in a
+    ///   library's procedure sets the kind the library has now; any other (a
+    ///   callback in tail position, a call through a name) leaves the line
+    ///   unknown. Whether the program's binding is in force is not decided
+    ///   here but when the finding is made.
+    ///
+    /// Cold and out of line: only a traced (`--lint`) run gets here, and a name
+    /// no library defines costs one probe of the table.
+    #[inline(never)]
+    fn note_library_name(&mut self, name: &crate::name::PsName, value: &Object, in_user: bool) {
+        let id = name.id();
+        let Some(mut trace) = self.shadow_trace.take() else {
+            return;
+        };
+        if let Some(file) = &self.last_file {
+            match self.def_origin(id) {
+                DefOrigin::Program(line) => {
+                    if trace.names.contains(id) {
+                        trace.names.set_line(id, line);
+                    }
+                }
+                _ => {
+                    if in_user {
+                        trace
+                            .names
+                            .library_def(id, file, crate::lint::Kind::of(value));
+                    }
+                }
+            }
+        } else if trace.names.contains(id) {
+            match self.def_origin(id) {
+                DefOrigin::Program(line) => trace.names.set_line(id, line),
+                DefOrigin::Library => {
+                    trace
+                        .names
+                        .set_library_kind(id, crate::lint::Kind::of(value));
+                }
+                DefOrigin::Unknown => trace.names.set_line(id, 0),
+            }
+        }
+        self.shadow_trace = Some(trace);
+    }
+
+    /// Whose `def` or `store` of `name_id` is running now, from the frame on top
+    /// of the execution stack, at constant cost: the program's text read
+    /// directly (the token is the `def`), or the procedure frame on top whose
+    /// previous element is a `def` spelling `/name`, found in the table of lines
+    /// to be written in the program's text or in a `run` file. A `def` in tail
+    /// position, whose frame is gone, a callback and the like are `Unknown`.
+    fn def_origin(&self, name_id: u32) -> DefOrigin {
+        let Some(frame) = self
+            .estack
+            .iter()
+            .rev()
+            .find(|f| !matches!(f, Frame::StopMark | Frame::ProfReturn))
+        else {
+            return DefOrigin::Unknown;
+        };
+        match frame {
+            Frame::Scanner(lexer) if lexer.token_is_binding() => {
+                if lexer.is_main() {
+                    lexer
+                        .line()
+                        .and_then(|l| u32::try_from(l).ok())
+                        .map_or(DefOrigin::Unknown, DefOrigin::Program)
+                } else {
+                    DefOrigin::Library
+                }
+            }
+            Frame::Proc { body, pc } if *pc > 0 => {
+                let at = *pc - 1;
+                if body
+                    .get(at)
+                    .is_some_and(|el| crate::lint::is_binding_op(&el))
+                    && crate::lint::writes_name(body, at, name_id)
+                {
+                    match self.source_lines.borrow().line_of(body, at) {
+                        Some((line, None)) => DefOrigin::Program(line),
+                        Some((_, Some(_))) => DefOrigin::Library,
+                        None => DefOrigin::Unknown,
+                    }
+                } else {
+                    DefOrigin::Unknown
+                }
+            }
+            _ => DefOrigin::Unknown,
         }
     }
 
@@ -3816,9 +4713,8 @@ impl Interp {
         let Some(mut trace) = self.shadow_trace.take() else {
             return;
         };
-        let bodies = Rc::clone(&trace.bodies);
         trace.note(name, &builtin, value, scope, || {
-            self.shadow_location(name.id(), &bodies.borrow())
+            self.shadow_location(name.id(), &self.source_lines.borrow())
         });
         self.shadow_trace = Some(trace);
     }
@@ -3828,7 +4724,7 @@ impl Interp {
     /// ([`running_def_site`](Self::running_def_site)), otherwise the line the
     /// scanner had reached, which is the line that ran it when a procedure
     /// did (#1109, #1338). The words stay true either way.
-    fn shadow_location(&self, name_id: u32, bodies: &crate::lint::BodyLines) -> Option<String> {
+    fn shadow_location(&self, name_id: u32, bodies: &crate::srcpos::BodyLines) -> Option<String> {
         let (line, file) = match self.running_def_site(name_id, bodies) {
             Some((line, file)) => (usize::try_from(line).ok()?, file),
             None => (self.last_line?, self.last_file.clone()),
@@ -3862,7 +4758,7 @@ impl Interp {
     fn running_def_site(
         &self,
         name_id: u32,
-        bodies: &crate::lint::BodyLines,
+        bodies: &crate::srcpos::BodyLines,
     ) -> Option<(u32, Option<Rc<str>>)> {
         let frame = self
             .estack
@@ -4089,6 +4985,37 @@ impl Interp {
         }
     }
 
+    /// Slots the next [`journal_array`](Self::journal_array) of `a` would
+    /// copy: the whole backing store, whatever view `a` is, or 0 with no
+    /// live save or when the store is already journalled at this level. For
+    /// an operator to refuse the copy against the limits before it makes it.
+    pub(crate) fn array_snapshot_slots(&self, a: &PsArray) -> usize {
+        let Some(rec) = self.save_stack.last() else {
+            return 0;
+        };
+        if rec.seen.contains(&(Rc::as_ptr(a.data_rc()) as usize)) {
+            return 0;
+        }
+        a.storage_len()
+    }
+
+    /// The dict counterpart of [`array_snapshot_slots`](Self::array_snapshot_slots):
+    /// the table slots the next [`journal_dict`](Self::journal_dict) would
+    /// copy (entries plus the empty slots the table keeps).
+    pub(crate) fn dict_snapshot_slots(&self, d: &Rc<RefCell<Dict>>) -> usize {
+        if Rc::ptr_eq(d, &self.globaldict) {
+            return 0;
+        }
+        let Some(rec) = self.save_stack.last() else {
+            return 0;
+        };
+        if rec.seen.contains(&(Rc::as_ptr(d) as usize)) {
+            return 0;
+        }
+        let d = d.borrow();
+        d.len().saturating_add(d.slot_overhead())
+    }
+
     /// The `gstate` counterpart of [`journal_array`]: `currentgstate`
     /// and `copy` overwrite a gstate object's contents, which `restore`
     /// rolls back, as gs does.
@@ -4119,6 +5046,7 @@ impl Interp {
             gfx_depth,
             gfx_state,
             object_format: self.object_format,
+            user_params: self.params.user.clone(),
         });
         Object::lit(Value::Save(handle))
     }
@@ -4156,6 +5084,7 @@ impl Interp {
             }
         }
         self.object_format = rec.object_format;
+        self.params.user = rec.user_params;
         // grestoreall to the save point, then drop the saved state —
         // pinned against gs (`save gsave gsave 5 setlinewidth restore`).
         self.gfx
@@ -4341,6 +5270,19 @@ impl Interp {
     #[doc(hidden)]
     pub fn leave_dicts_to_process_exit(&mut self) {
         self.keep_dicts_on_drop = true;
+    }
+
+    /// The process sends program stdout a timed run left buffered itself,
+    /// with [`hand_over_stdout`](crate::hand_over_stdout) at its own flush
+    /// points (#1457): dropping this `Interp` then leaves those bytes in the
+    /// shared line buffer, as std's stdout buffer outlives an interpreter,
+    /// instead of sending them. For the `pscat` CLI, whose sweep frames and
+    /// band workers are interpreters that come and go between its flushes.
+    /// Without it (a library user), `Drop` sends them, held to the run's
+    /// deadline.
+    #[doc(hidden)]
+    pub fn leave_stdout_to_process(&mut self) {
+        self.leave_stdout = true;
     }
 
     #[doc(hidden)]
@@ -4684,15 +5626,133 @@ impl Interp {
     }
 
     /// Program output to stderr, unless [`quiet_stderr`](Self::quiet_stderr)
-    /// is on.
-    pub(crate) fn write_stderr(&self, bytes: &[u8], flush: bool) -> std::io::Result<()> {
+    /// is on. Under a time limit, a write to a pipe or socket that would
+    /// block past it stops with the limit's error (#1457); any other failure
+    /// is `ioerror`.
+    pub(crate) fn write_stderr(&self, bytes: &[u8], flush: bool) -> Result<(), PsError> {
         use std::io::Write;
         if self.quiet_stderr {
             return Ok(());
         }
+        #[cfg(unix)]
+        if self.timed_output() {
+            let kind = self.fd_kind(2);
+            if kind != crate::timed_write::FdKind::Blocking {
+                // std's stderr is unbuffered, so a direct write is what it
+                // does too, serialised between threads by a lock taken
+                // within the deadline.
+                return crate::timed_write::stderr_write(kind, bytes, &mut || self.write_look())
+                    .map_err(|stop| match stop {
+                        crate::timed_write::WriteStop::Limit(e) => e,
+                        crate::timed_write::WriteStop::Io(_) => PsError::Io,
+                    });
+            }
+        }
         let mut err = std::io::stderr();
-        err.write_all(bytes)?;
-        if flush { err.flush() } else { Ok(()) }
+        err.write_all(bytes)
+            .and_then(|()| if flush { err.flush() } else { Ok(()) })
+            .map_err(|_| PsError::Io)
+    }
+
+    /// Whether program output takes the timed path (#1457): a time limit
+    /// or a host interrupt flag is set. With neither, a write blocks as it
+    /// always did.
+    #[cfg(unix)]
+    fn timed_output(&self) -> bool {
+        self.limits.max_time.is_some() || self.interrupt.is_some()
+    }
+
+    /// A run that ends (or an interpreter dropped) with program stdout
+    /// still in the line buffer (#1457): under a time limit, record the
+    /// deadline its later send is held to. Nothing is sent here, so the
+    /// bytes leave where they would without a limit (after an error report,
+    /// a `--profile` table, and so on). The deadline is the run's, but at
+    /// least `END_GRACE` (50 ms) away, so a run stopped at its limit still
+    /// sends its last line to a reader that takes it; past it the bytes are
+    /// dropped, and for a `finished` run that is noted for the CLI to report
+    /// (see [`end_of_run`](crate::timed_write::end_of_run)). `keep` leaves
+    /// a deadline already recorded. Only under a time limit: with an
+    /// interrupt flag alone there is no deadline to hold the send to.
+    #[cfg(unix)]
+    fn stdout_at_end(&self, finished: bool, keep: bool) {
+        let Some(max) = self.limits.max_time else {
+            return;
+        };
+        if !crate::timed_write::owned_by(self.host_id) {
+            return;
+        }
+        let used = std::time::Duration::from_millis(self.run_clock.elapsed_ms().max(0) as u64);
+        let deadline = std::time::Instant::now() + max.saturating_sub(used);
+        crate::timed_write::end_of_run(self.host_id, finished, deadline, keep);
+    }
+
+    /// What fd 1 or fd 2 is this run, looked at once per run.
+    #[cfg(unix)]
+    fn fd_kind(&self, fd: usize) -> crate::timed_write::FdKind {
+        let mut kinds = self.fd_kinds.get();
+        let slot = &mut kinds[fd - 1];
+        if let Some(kind) = *slot {
+            return kind;
+        }
+        let kind = crate::timed_write::classify(fd as libc::c_int);
+        *slot = Some(kind);
+        self.fd_kinds.set(kinds);
+        kind
+    }
+
+    /// The look a timed write takes while it waits on its reader: the host's
+    /// interrupt flag and the time limit, read as a slice's end reads it.
+    /// Not gated on a running program: the end-of-run room check runs after
+    /// the program has finished, and is held to the run's deadline too.
+    #[cfg(unix)]
+    fn write_look(&self) -> Result<(), PsError> {
+        if self.interrupted() {
+            return Err(PsError::Interrupted);
+        }
+        if let Some(max) = self.limits.max_time
+            && self.run_clock.elapsed_ms() as u128 >= max.as_millis()
+        {
+            return Err(PsError::TimeExceeded);
+        }
+        Ok(())
+    }
+
+    /// Program stdout on the timed path: through
+    /// [`crate::timed_write::line_write`], std's line buffering on a write
+    /// that waits no longer than the limit; straight through while another
+    /// interpreter owns that buffer.
+    ///
+    /// std's own stdout buffer is not flushed first: nothing in pscat leaves
+    /// bytes there across a run (the CLI writes whole lines or flushes, and
+    /// the timed buffer is sent, not moved into std's), and its flush could
+    /// not be held to the deadline. An embedder's unflushed `print!` before
+    /// a run comes after the program's output.
+    #[cfg(unix)]
+    fn write_stdout_timed(
+        &mut self,
+        kind: crate::timed_write::FdKind,
+        bytes: &[u8],
+        flush: bool,
+    ) -> Result<(), PsError> {
+        let id = self.host_id;
+        let mut look = || self.write_look();
+        let written = match crate::timed_write::line_write(id, kind, bytes, flush, &mut look) {
+            Ok(crate::timed_write::LineWrite::Done) => Ok(()),
+            Ok(crate::timed_write::LineWrite::NotOwner) => {
+                crate::timed_write::direct_write(kind, bytes, &mut look)
+            }
+            Err(e) => Err(e),
+        };
+        match written {
+            Ok(()) => Ok(()),
+            Err(crate::timed_write::WriteStop::Limit(e)) => Err(e),
+            Err(crate::timed_write::WriteStop::Io(e)) => {
+                if e.kind() == std::io::ErrorKind::BrokenPipe {
+                    self.stdout_epipe_error = true;
+                }
+                Err(PsError::Io)
+            }
+        }
     }
 
     /// What has been printed since [`Interp::capture_stdout`]; empty when
@@ -4701,19 +5761,70 @@ impl Interp {
         self.stdout_capture.as_deref().unwrap_or(&[])
     }
 
+    /// Warn once per character about the characters a Unicode-mode show
+    /// found in no face (#1425), on stderr and in
+    /// [`font_warnings`](Self::font_warnings) like `findfont`'s notes. At most
+    /// [`MISSING_GLYPH_NOTES`] of them, so a string of thousands of
+    /// distinct missing characters cannot grow the warnings without bound.
+    fn note_missing_glyphs(&mut self, missing: Vec<(u32, String)>) {
+        for (cp, font) in missing {
+            if self.missing_glyph_notes > MISSING_GLYPH_NOTES
+                || !self.font_notes_shown.insert(format!("\0glyph U+{cp:04X}"))
+            {
+                continue;
+            }
+            self.missing_glyph_notes += 1;
+            let note = if self.missing_glyph_notes > MISSING_GLYPH_NOTES {
+                "pscat: warning: more characters had no glyph; they are not reported".to_string()
+            } else {
+                crate::font::missing_glyph_note(cp, &font)
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = self.write_stderr(format!("{note}\n").as_bytes(), false);
+            if !self.font_warnings.is_empty() {
+                self.font_warnings.push('\n');
+            }
+            self.font_warnings.push_str(&note);
+        }
+    }
+
     /// The one-line notes `findfont` raised for pack faces it replaced
-    /// with a built-in one, newline-joined, once per name (the lines the
-    /// native binary prints on stderr); empty when nothing was replaced.
+    /// with a built-in one, once per name, and the notes for characters a
+    /// Unicode-mode `show` found in no face, once per character (#1425),
+    /// newline-joined (the lines the native binary prints on stderr);
+    /// empty when there were none.
     pub fn font_warnings(&self) -> &str {
         &self.font_warnings
     }
 
     /// Program output: to the capture buffer when one is on, else stdout
     /// (flushed when `flush` is set, as `print` does: a prompt with no
-    /// newline must still appear).
-    pub(crate) fn write_stdout(&mut self, bytes: &[u8], flush: bool) -> std::io::Result<()> {
+    /// newline must still appear). Under a time limit, a write to a pipe or
+    /// socket that would block past it stops with the limit's error
+    /// (#1457); any other failure is `ioerror`, with a reader that went
+    /// away noted for the CLI ([`stdout_epipe_error`](Self::stdout_epipe_error)).
+    pub(crate) fn write_stdout(&mut self, bytes: &[u8], flush: bool) -> Result<(), PsError> {
         use std::io::Write;
         let Some(buf) = self.stdout_capture.as_mut() else {
+            #[cfg(unix)]
+            if self.timed_output() {
+                let kind = self.fd_kind(1);
+                if kind != crate::timed_write::FdKind::Blocking {
+                    return self.write_stdout_timed(kind, bytes, flush);
+                }
+            }
+            // Bytes this interpreter's timed run left in the line buffer go
+            // first, as they would from std's buffer, and a failure to send
+            // them is this write's (one relaxed load when it owns none).
+            #[cfg(unix)]
+            if crate::timed_write::owned_by(self.host_id)
+                && let Err(e) = crate::timed_write::send_line(Some(self.host_id))
+            {
+                if e.kind() == std::io::ErrorKind::BrokenPipe {
+                    self.stdout_epipe_error = true;
+                }
+                return Err(PsError::Io);
+            }
             let mut out = std::io::stdout();
             let written = out
                 .write_all(bytes)
@@ -4723,7 +5834,7 @@ impl Interp {
             {
                 self.stdout_epipe_error = true;
             }
-            return written;
+            return written.map_err(|_| PsError::Io);
         };
         if self.stdout_truncated || bytes.is_empty() {
             return Ok(());
@@ -4864,6 +5975,21 @@ impl Drop for Interp {
         // Before the early return below: a file kept alive by the leaked
         // dictionary graph would otherwise never be flushed.
         let _ = self.flush_files();
+        // Program stdout this interpreter's timed run left in the line
+        // buffer (#1457). A run that ended recorded the deadline its send is
+        // held to; one dropped mid-run under a time limit records it here.
+        // The CLI sends it at its own flush points, as std's buffer would be
+        // flushed there, so the bytes are only given up; a library user's is
+        // sent now. Another interpreter's bytes are not touched. A failure
+        // keeps them for the CLI's last flush to report.
+        #[cfg(unix)]
+        {
+            self.stdout_at_end(false, true);
+            if !self.leave_stdout {
+                let _ = crate::timed_write::send_line(Some(self.host_id));
+            }
+            crate::timed_write::release(self.host_id);
+        }
         if self.keep_dicts_on_drop {
             return;
         }
@@ -4876,7 +6002,12 @@ impl Drop for Interp {
         // a `borrow()` of it must not turn a drop into a panic (a second
         // panic while unwinding aborts the process). That dictionary is
         // simply left alone, as it was before #625.
-        for dict in self.dstack.iter().take(PERMANENT_DICTS) {
+        for dict in self
+            .dstack
+            .iter()
+            .take(PERMANENT_DICTS)
+            .chain(self.plrm_dicts.all())
+        {
             let contents = dict.try_borrow_mut().map(|mut d| std::mem::take(&mut *d));
             drop(contents);
         }
@@ -4932,17 +6063,28 @@ fn decode_sequence(
     crate::binobj::decode(bytes, budget, &mut |n| resolve_immediate(n, dicts))
 }
 
+/// What `scan_procedure` needs to record where the bodies it scans were
+/// written (#1405).
+struct Positions<'a> {
+    table: &'a RefCell<crate::srcpos::BodyLines>,
+    /// The name the host gave the main program, if any
+    /// ([`Interp::set_main_file_name`]).
+    main_name: &'a Option<Rc<str>>,
+    /// The lint traces the run: keep what it needs besides the lines.
+    lint: bool,
+}
+
 /// Collect tokens up to the matching `}` into a procedure object. Called
 /// with the opening `{` already consumed.
 ///
-/// `lines` is the lint's table of source lines (#1338), given only when
-/// `--lint` traces the run: each body scanned from the main program or a
-/// `run` file then has the line of every element recorded in it.
+/// `positions` is the table of source lines (#1405): each body scanned from
+/// the main program or a `run` file has the line of every element recorded
+/// in it. `None` for a body the `token` operator scans, which has none.
 fn scan_procedure(
     lexer: &mut Lexer,
     depth: usize,
     dicts: &[Rc<RefCell<Dict>>],
-    lines: Option<&Rc<RefCell<crate::lint::BodyLines>>>,
+    positions: Option<&Positions>,
 ) -> Result<Object, PsError> {
     if depth >= PROC_NESTING_LIMIT {
         return Err(PsError::Limitcheck);
@@ -4951,7 +6093,9 @@ fn scan_procedure(
     // Where the `{` that opened this body starts, for the lint's table.
     let opened_at = lexer.token_start();
     // One line per element, only for a source whose lines are known.
-    let mut at: Option<Vec<u32>> = lines.and(lexer.line()).map(|_| Vec::new());
+    let mut at: Option<crate::srcpos::Lines> = positions
+        .and(lexer.line())
+        .map(|_| crate::srcpos::Lines::default());
     let line = |lexer: &Lexer| {
         lexer
             .line()
@@ -4968,7 +6112,7 @@ fn scan_procedure(
             Some(Token::LBrace) => {
                 // The line the nested body opens on, read before it is scanned.
                 let opened = line(lexer);
-                items.push(scan_procedure(lexer, depth + 1, dicts, lines)?);
+                items.push(scan_procedure(lexer, depth + 1, dicts, positions)?);
                 if let Some(at) = at.as_mut() {
                     at.push(opened);
                 }
@@ -4989,10 +6133,19 @@ fn scan_procedure(
         }
     }
     let body = Object::procedure(items);
-    if let (Some(table), Some(at), Value::Array(arr)) = (lines, at, &body.value) {
-        table
-            .borrow_mut()
-            .register(arr, at, lexer.run_name().cloned(), (opened_at, lexer.pos()));
+    if let (Some(p), Some(at), Value::Array(arr)) = (positions, at, &body.value) {
+        let run = lexer.run_name();
+        let name = run.or(p.main_name.as_ref());
+        let span = p.lint.then(|| (opened_at, lexer.pos()));
+        p.table.borrow_mut().register(
+            arr,
+            at,
+            name,
+            run.is_some(),
+            span,
+            &|bytes| lexer.check_alloc(bytes),
+            &|bytes| lexer.charge_work(bytes),
+        )?;
     }
     Ok(body)
 }
@@ -5052,15 +6205,196 @@ impl Interp {
     fn blame_image(&mut self) {
         if self.error_command.is_none()
             && let Some(Frame::Image(ctx)) = self.estack.last()
-            && let Some(id) = ctx.op_name
+            && let Some(op) = ctx.op
         {
-            self.last_name = Some(id);
-            if let Some(o) = self.load_id(id)
-                && matches!(o.value, Value::Operator(_))
-            {
-                self.error_command = Some(o);
+            self.last_name = Some(crate::name::intern(op.name).id());
+            self.error_command = Some(Object::exec(Value::Operator(op)));
+        }
+    }
+}
+
+/// The heap a copied string takes beyond its bytes: the shared cell
+/// (`Rc` counts, `RefCell` flag, `Vec` header) `PsString::from_bytes` makes.
+const STRING_COPY_OVERHEAD: usize =
+    2 * std::mem::size_of::<usize>() + std::mem::size_of::<RefCell<Vec<u8>>>();
+
+/// The operators `execstack` shows for the loop and `stopped` frames, in
+/// [`LoopOps`] order. gs shows internal continuations there
+/// (`--%repeat_continue--`, `--%stopped_push--`) that have no PostScript
+/// name; the operator that made the frame stands in for each (#1468).
+const LOOP_OPS: [&str; 6] = ["repeat", "loop", "for", "forall", "pathforall", "stopped"];
+type LoopOps = [Object; 6];
+
+/// How many entries `execstack` shows for `frame`, and how many bytes its
+/// copy of an executable string's unread text takes (#1468). The one
+/// definition of a frame's shape: [`frame_entries`] checks that it wrote
+/// exactly this many.
+///
+/// The frames with no PostScript form show nothing: a show (its glyph
+/// procedures and `kshow` procedure run as frames above it, and show), an
+/// image (likewise its data procedures), a tint-transform continuation, a
+/// pattern's `PaintProc` boundary, the profiler's return marker (it exists
+/// only under `--profile`, which must not change what a program sees) and
+/// a procedure that has issued its last element, and an executable string
+/// with no text left: gs has already removed a string whose last token
+/// (with at most the one delimiter that ends it) has been read, so
+/// `(countexecstack) cvx exec` counts as the top level, while a string with
+/// more after its last token (two spaces, a comment) still shows.
+fn frame_shape(frame: &Frame) -> (usize, usize) {
+    match frame {
+        Frame::Scanner(lx) => match lx.with_unread(<[u8]>::len) {
+            None => (1, 0),
+            Some(0) => (0, 0),
+            Some(n) => (1, n.saturating_add(STRING_COPY_OVERHEAD)),
+        },
+        Frame::Proc { body, pc } => (usize::from(*pc < body.len()), 0),
+        Frame::Repeat { .. } | Frame::Forall { .. } => (3, 0),
+        Frame::Loop { .. } => (2, 0),
+        Frame::For { .. } | Frame::PathForall { .. } => (5, 0),
+        Frame::StopMark => (1, 0),
+        Frame::Show(_)
+        | Frame::Image(_)
+        | Frame::PostOp(_)
+        | Frame::Pattern(_)
+        | Frame::Form(_)
+        | Frame::ProfReturn => (0, 0),
+    }
+}
+
+/// Hand `put` what `execstack` shows for `frame`, bottom first, in gs
+/// 10.07.1's order: a file as itself; an executable string as a new string
+/// of its unread text; a procedure as the view of its unexecuted rest; a
+/// loop as its control values, its body and the loop operator; `stopped`
+/// as the operator. A frame does not keep its procedure's access
+/// attributes, so the procedure and array views are read-only (gs gives
+/// them the procedure's own, often writable): `execstack` must not hand
+/// out write access to a read-only procedure.
+fn frame_entries(
+    frame: &Frame,
+    ops: &LoopOps,
+    put: &mut impl FnMut(Object) -> Result<(), PsError>,
+) -> Result<(), PsError> {
+    let proc = |b: &PsArray| Object::exec(Value::Array(b.clone())).into_readonly();
+    // A view of what is left of a sequence a frame walks.
+    let rest = |len: usize, at: usize| (at.min(len), len - at.min(len));
+    match frame {
+        Frame::Scanner(lx) => match lx.file() {
+            Some(f) => put(Object::exec(Value::File(f.clone()))),
+            None => {
+                let text = lx.with_unread(<[u8]>::to_vec).unwrap_or_default();
+                if text.is_empty() {
+                    return Ok(());
+                }
+                put(Object::exec(Value::String(PsString::from_bytes(text))))
+            }
+        },
+        Frame::Proc { body, pc } => {
+            if *pc >= body.len() {
+                return Ok(());
+            }
+            let (at, len) = rest(body.len(), *pc);
+            put(Object::exec(Value::Array(body.interval(at, len)?)).into_readonly())
+        }
+        Frame::Repeat { body, remaining } => {
+            put(Object::int(*remaining))?;
+            put(proc(body))?;
+            put(ops[0].clone())
+        }
+        Frame::Loop { body } => {
+            put(proc(body))?;
+            put(ops[1].clone())
+        }
+        Frame::For { body, control } => {
+            for part in control.parts() {
+                put(part)?;
+            }
+            put(proc(body))?;
+            put(ops[2].clone())
+        }
+        Frame::Forall { body, src } => {
+            let source = match src {
+                ForallSrc::Array(a, i) => {
+                    let (at, len) = rest(a.len(), *i);
+                    Object::lit(Value::Array(a.interval(at, len)?)).into_readonly()
+                }
+                ForallSrc::Str(s, i) => {
+                    let (at, len) = rest(s.len(), *i);
+                    Object::lit(Value::String(s.interval(at, len)?))
+                }
+                // gs adds its internal slot index after the body.
+                ForallSrc::Pairs(d, _, _) => Object::lit(Value::Dict(d.clone())),
+            };
+            put(source)?;
+            put(proc(body))?;
+            put(ops[3].clone())
+        }
+        // gs shows the four procedures, then its path enumerator, which has
+        // no PostScript form.
+        Frame::PathForall { procs, .. } => {
+            for p in procs.iter() {
+                put(p.clone())?;
+            }
+            put(ops[4].clone())
+        }
+        // gs: `false 1 --%stopped_push--`, an internal error mask and the
+        // continuation.
+        Frame::StopMark => put(ops[5].clone()),
+        Frame::Show(_)
+        | Frame::Image(_)
+        | Frame::PostOp(_)
+        | Frame::Pattern(_)
+        | Frame::Form(_)
+        | Frame::ProfReturn => Ok(()),
+    }
+}
+
+/// `countexecstack`, `execstack` and `dictstack` (#1468).
+impl Interp {
+    /// The number of entries `execstack` would write, and the bytes its
+    /// copies of executable strings take. A step per frame, with the limits
+    /// looked at every 1024 frames: a full stack is 10,000 frames.
+    pub(crate) fn exec_stack_shape(&mut self) -> Result<(usize, usize), PsError> {
+        const POLL_EVERY: usize = 1024;
+        let (mut entries, mut bytes) = (0usize, 0usize);
+        let frames = self.estack.len();
+        for i in 0..frames {
+            let (n, b) = frame_shape(&self.estack[i]);
+            entries += n;
+            bytes = bytes.saturating_add(b);
+            if i % POLL_EVERY == POLL_EVERY - 1 {
+                self.poll_limits(POLL_EVERY as u64)?;
             }
         }
+        self.poll_limits((frames % POLL_EVERY) as u64)?;
+        Ok((entries, bytes))
+    }
+
+    /// Write the execution stack, bottom first, into the first `entries`
+    /// slots of `a` (`entries` from [`exec_stack_shape`](Self::exec_stack_shape),
+    /// which `a` has room for). Cannot fail once those checks have passed.
+    pub(crate) fn write_exec_stack(&self, a: &PsArray, entries: usize) -> Result<(), PsError> {
+        let ops: LoopOps = {
+            let system = self.dstack[0].borrow();
+            LOOP_OPS.map(|name| system.get(name).unwrap_or_else(|| Object::lit(Value::Null)))
+        };
+        let mut i = 0;
+        for frame in &self.estack {
+            let start = i;
+            frame_entries(frame, &ops, &mut |o| {
+                a.put(i, o)?;
+                i += 1;
+                Ok(())
+            })?;
+            debug_assert_eq!(i - start, frame_shape(frame).0, "a frame's shape drifted");
+        }
+        debug_assert_eq!(i, entries);
+        Ok(())
+    }
+
+    /// The dictionary stack, bottom first: systemdict, globaldict,
+    /// userdict, then what `begin` pushed.
+    pub(crate) fn dict_stack(&self) -> &[Rc<RefCell<Dict>>] {
+        &self.dstack
     }
 }
 
@@ -5093,7 +6427,12 @@ mod tests {
              userdict /nested get /a get
              FontDirectory
              errordict
-             $error",
+             $error
+             statusdict dup /me exch put
+             serverdict dup /me exch put
+             GlobalFontDirectory dup /me exch put
+             1183615869 internaldict dup /me exch put
+             statusdict serverdict GlobalFontDirectory 1183615869 internaldict",
         )
         .expect("probe program runs");
         let mut weaks = vec![
@@ -5101,7 +6440,17 @@ mod tests {
             ("globaldict", std::rc::Rc::downgrade(&it.dstack[1])),
             ("userdict", std::rc::Rc::downgrade(&it.dstack[2])),
         ];
-        for name in ["$error", "errordict", "FontDirectory", "nested /a", "held"] {
+        for name in [
+            "internaldict",
+            "GlobalFontDirectory",
+            "serverdict",
+            "statusdict",
+            "$error",
+            "errordict",
+            "FontDirectory",
+            "nested /a",
+            "held",
+        ] {
             match it.pop().expect("dict on the operand stack").value {
                 Value::Dict(d) => weaks.push((name, std::rc::Rc::downgrade(&d))),
                 _ => panic!("{name}: expected a dict on the operand stack"),
@@ -5344,6 +6693,29 @@ mod tests {
         let err = it.run_str("1 1 add pop\n1 0 div\n").unwrap_err();
         let report = it.error_report(&err);
         assert!(report.contains("Line: 2"), "report: {report}");
+    }
+
+    /// A named program run again and again leaves dead bodies behind: their
+    /// entries are swept, so the position table stays as big as what is live
+    /// (#1405), and an unnamed program's are forgotten with it.
+    #[test]
+    fn the_position_table_sweeps_dead_bodies_and_forgets_unnamed_programs() {
+        let mut it = Interp::new();
+        it.set_main_file_name(Some("lib.ps"));
+        let src = "/a { 1 pop } def\n/b {\n 2 pop } def\n".repeat(10);
+        for _ in 0..4000 {
+            it.run_str(&src).expect("runs");
+        }
+        // 80,000 bodies were scanned; a handful are alive.
+        let held = it.source_lines.borrow().len();
+        assert!(held <= (1 << 14) + 40, "{held} entries held");
+        assert_eq!(it.source_lines.borrow().source_count(), 1);
+        // An unnamed program's bodies end with it.
+        it.set_main_file_name(None);
+        it.run_str("/c { 1 pop } def").expect("runs");
+        let with_c = it.source_lines.borrow().len();
+        it.run_str("1 pop").expect("runs");
+        assert_eq!(it.source_lines.borrow().len(), with_c - 1);
     }
 
     #[test]
@@ -5591,5 +6963,25 @@ mod tests {
         assert_eq!(err, PsError::Undefined("nosuchname".to_string()));
         let report = it.error_report(&err);
         assert!(report.contains("OffendingCommand: nosuchname"), "{report}");
+    }
+    /// The clip masks of open forms (#1271): a page is at most 8000 pixels a
+    /// side, so the first four forms are never refused for them, and the
+    /// pixel bound is for a form that goes on nesting.
+    #[test]
+    fn nested_forms_are_held_to_the_pixel_bound_only_past_the_floor() {
+        let biggest = 8_000 * 8_000;
+        for open in 1..=FORM_NESTING_FLOOR {
+            assert!(!Interp::nested_forms_too_big(open, biggest), "{open}");
+        }
+        assert!(Interp::nested_forms_too_big(
+            FORM_NESTING_FLOOR + 1,
+            biggest
+        ));
+        // 600 dpi letter, 33.7 MP: four levels are under the 134 MP bound
+        // and a fifth is over it.
+        assert!(!Interp::nested_forms_too_big(4, 5_100 * 6_600));
+        assert!(Interp::nested_forms_too_big(5, 5_100 * 6_600));
+        // 72 dpi: every depth up to the cap fits.
+        assert!(!Interp::nested_forms_too_big(MAX_FORM_DEPTH, 612 * 792));
     }
 }
