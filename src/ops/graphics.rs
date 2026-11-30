@@ -55,6 +55,10 @@ pub fn install(dict: &mut Dict) {
     op(dict, "currentlinejoin", currentlinejoin);
     op(dict, "currentmiterlimit", currentmiterlimit);
     op(dict, "setstrokeadjust", setstrokeadjust);
+    op(dict, "setoverprint", setoverprint);
+    op(dict, "currentoverprint", currentoverprint);
+    op(dict, "setsmoothness", setsmoothness);
+    op(dict, "currentsmoothness", currentsmoothness);
     op(dict, "currentstrokeadjust", currentstrokeadjust);
     op(dict, "setdash", setdash);
     op(dict, "currentdash", currentdash);
@@ -81,6 +85,8 @@ pub fn install(dict: &mut Dict) {
     op(dict, "rectfill", rectfill);
     op(dict, "rectstroke", rectstroke);
     op(dict, "rectclip", rectclip);
+    // Forms (#1271)
+    op(dict, "execform", execform);
     // Clipping
     op(dict, "clip", clip);
     op(dict, "eoclip", eoclip);
@@ -92,13 +98,14 @@ pub fn install(dict: &mut Dict) {
     op(dict, "pathbbox", pathbbox);
     op(dict, "pathforall", pathforall);
     op(dict, "flattenpath", flattenpath);
+    op(dict, "reversepath", reversepath);
     // Coordinate system (the matrix-operand forms live in ops::matrix)
     op(dict, "translate", translate);
     op(dict, "scale", scale);
     op(dict, "rotate", rotate);
 }
 
-fn pop_xy(it: &mut Interp) -> Result<(f64, f64), PsError> {
+pub(super) fn pop_xy(it: &mut Interp) -> Result<(f64, f64), PsError> {
     let y = it.pop_f64()?;
     let x = it.pop_f64()?;
     Ok((x, y))
@@ -111,8 +118,8 @@ fn newpath(it: &mut Interp) -> Result<(), PsError> {
 
 fn moveto(it: &mut Interp) -> Result<(), PsError> {
     let (x, y) = pop_xy(it)?;
-    it.gfx.moveto(x, y);
-    Ok(())
+    // A point past the box `setbbox` set is a `rangecheck` (#1264).
+    it.gfx.moveto_checked(x, y)
 }
 
 fn lineto(it: &mut Interp) -> Result<(), PsError> {
@@ -153,15 +160,39 @@ fn arc_common(it: &mut Interp, ccw: bool) -> Result<(), PsError> {
     let ang1 = it.pop_f64()?;
     let r = it.pop_f64()?;
     let (x, y) = pop_xy(it)?;
+    arc_apply(it, x, y, r, ang1, ang2, ccw)
+}
+
+/// `arc` / `arcn` on the operands already popped, under the limits (also a
+/// user path's, #1264).
+pub(super) fn arc_apply(
+    it: &mut Interp,
+    x: f64,
+    y: f64,
+    r: f64,
+    ang1: f64,
+    ang2: f64,
+    ccw: bool,
+) -> Result<(), PsError> {
     let probe = it.limit_probe();
-    let segments = it.gfx.arc_limited(x, y, r, ang1, ang2, ccw, &probe)?;
-    // A step per 1024 segments, as a file read is charged per KiB (#1176),
-    // so a step cap bounds a run of huge arcs too. An ordinary arc (four
-    // segments a turn) is not charged and costs no clock read.
-    if segments >= 1024 {
-        it.poll_limits((segments / 1024) as u64)?;
-    }
-    Ok(())
+    // An arc a limit stops is taken back whole (#1264): the path is as it
+    // was, as for every operator that is refused.
+    let mark = it.gfx.path_mark();
+    let done = it
+        .gfx
+        .arc_limited(x, y, r, ang1, ang2, ccw, &probe)
+        .and_then(|segments| {
+            // A step per 1024 segments, as a file read is charged per KiB
+            // (#1176), so a step cap bounds a run of huge arcs too. An
+            // ordinary arc (four segments a turn) is not charged and costs
+            // no clock read.
+            if segments >= 1024 {
+                it.poll_limits((segments / 1024) as u64)?;
+            }
+            Ok(())
+        });
+    it.gfx.path_finish(mark, done.is_ok());
+    done
 }
 
 fn arc(it: &mut Interp) -> Result<(), PsError> {
@@ -268,6 +299,20 @@ fn arcto_common(it: &mut Interp) -> Result<[f64; 4], PsError> {
     let r = it.pop_f64()?;
     let (x2, y2) = pop_xy(it)?;
     let (x1, y1) = pop_xy(it)?;
+    arcto_apply(it, x1, y1, x2, y2, r)
+}
+
+/// `arcto` on the operands already popped (also `arct` in a user path,
+/// #1264). Under a `setbbox` box the line and the curve are taken back
+/// together if either leaves it.
+pub(super) fn arcto_apply(
+    it: &mut Interp,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    r: f64,
+) -> Result<[f64; 4], PsError> {
     let q0 = it
         .gfx
         .current_device_point()
@@ -296,8 +341,13 @@ fn arcto_common(it: &mut Interp) -> Result<[f64; 4], PsError> {
             Ok([x1, y1, x1, y1])
         }
         ArcTo::Arc { t1, c1, c2, t2 } => {
-            it.gfx.lineto(t1.0, t1.1)?;
-            it.gfx.curveto(c1.0, c1.1, c2.0, c2.1, t2.0, t2.1)?;
+            let mark = it.gfx.path_mark();
+            let done = it
+                .gfx
+                .lineto(t1.0, t1.1)
+                .and_then(|()| it.gfx.curveto(c1.0, c1.1, c2.0, c2.1, t2.0, t2.1));
+            it.gfx.path_finish(mark, done.is_ok());
+            done?;
             Ok([t1.0, t1.1, t2.0, t2.1])
         }
     }
@@ -404,10 +454,20 @@ fn flattenpath(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
+/// `reversepath` (#1266), under the limits as `flattenpath` is: the copy is
+/// held against the heap cap first, the probe is looked at as it is written,
+/// and a step is charged per 1024 segments.
+fn reversepath(it: &mut Interp) -> Result<(), PsError> {
+    let probe = it.limit_probe();
+    let segments = it.gfx.reverse_path(&probe)?;
+    it.charge_probed_steps((segments / 1024) as u64);
+    Ok(())
+}
+
 /// A marking operator that has to wait for the current pattern's
 /// `PaintProc` (#1341): starts it and returns `true`, and the operator
 /// runs again after, with its operands untouched.
-fn wait_for_pattern(
+pub(super) fn wait_for_pattern(
     it: &mut Interp,
     name: &'static str,
     func: crate::object::OpFn,
@@ -434,7 +494,7 @@ fn eofill(it: &mut Interp) -> Result<(), PsError> {
 /// charges its segments. An ordinary fill is not charged. The rasteriser
 /// holds the whole work against the step limit before anything is painted,
 /// so this only counts it.
-fn fill_common(it: &mut Interp, rule: FillRule) -> Result<(), PsError> {
+pub(super) fn fill_common(it: &mut Interp, rule: FillRule) -> Result<(), PsError> {
     let probe = it.limit_probe();
     let work = it.gfx.fill_limited(rule, &probe)?;
     it.charge_probed_steps(work / 1024);
@@ -456,7 +516,12 @@ fn stroke(it: &mut Interp) -> Result<(), PsError> {
 /// `strokepath` -- replace the current path with the outline `stroke`
 /// would paint. No error on an empty path (gs-pinned).
 fn strokepath(it: &mut Interp) -> Result<(), PsError> {
-    it.gfx.stroke_path();
+    // Under the limits (#1224, #1264): the walks that drop zero-length
+    // segments are charged a step per 1024 segments, the stroker's work is
+    // priced before it runs, and a stop leaves the path.
+    let probe = it.limit_probe();
+    let work = it.gfx.stroke_path_limited(&probe)?;
+    it.charge_probed_steps(work / 1024);
     Ok(())
 }
 
@@ -776,6 +841,40 @@ fn currentstrokeadjust(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
+/// `bool setoverprint -` (#1270). Stored, read back and carried by `gsave`,
+/// `grestore` and gstates; pscat paints no separations, so nothing overprints.
+/// A non-boolean is `typecheck` with the operand left, as in gs.
+fn setoverprint(it: &mut Interp) -> Result<(), PsError> {
+    let obj = it.pop()?;
+    let Value::Boolean(b) = obj.value else {
+        return Err(PsError::Typecheck);
+    };
+    it.gfx.state_mut().overprint = b;
+    Ok(())
+}
+
+fn currentoverprint(it: &mut Interp) -> Result<(), PsError> {
+    let b = it.gfx.state().overprint;
+    it.push(Object::bool(b));
+    Ok(())
+}
+
+/// `number setsmoothness -` (#1270). The value is clamped to 0..1 as gs
+/// clamps it (`2 setsmoothness currentsmoothness` is `1.0`, `-1` is `0.0`),
+/// held as `f32` and read back as that `f32`'s shortest decimal, as the
+/// miter limit is. Stored only: the rasteriser does not use it.
+fn setsmoothness(it: &mut Interp) -> Result<(), PsError> {
+    let s = it.pop_f64()?;
+    it.gfx.state_mut().smoothness = s.clamp(0.0, 1.0) as f32;
+    Ok(())
+}
+
+fn currentsmoothness(it: &mut Interp) -> Result<(), PsError> {
+    let s = it.gfx.state().smoothness;
+    it.push(Object::real(f32_readback(f64::from(s))));
+    Ok(())
+}
+
 fn setdash(it: &mut Interp) -> Result<(), PsError> {
     let phase = it.pop_f64()?;
     let obj = it.pop()?;
@@ -909,6 +1008,17 @@ fn pop_rect_under_height(it: &mut Interp, h: f64) -> Result<Vec<[f64; 4]>, PsErr
     Ok(vec![[x, y, w, h]])
 }
 
+/// [`Gfx::rects_in_box`] with its work charged: a step per 256 rectangles.
+fn gate_rects(it: &mut Interp, rects: &[[f64; 4]], always: bool) -> Result<bool, PsError> {
+    let probe = it.limit_probe();
+    let mut scanned = 0;
+    let boxed = it.gfx.rects_in_box(rects, always, &probe, &mut scanned);
+    // What was scanned is charged on every path out, a refusal and a caught
+    // `rangecheck` included.
+    it.charge_probed_steps(scanned / 256);
+    boxed
+}
+
 fn append_rects(it: &mut Interp, rects: &[[f64; 4]]) -> Result<(), PsError> {
     for &[x, y, w, h] in rects {
         it.gfx.moveto(x, y);
@@ -927,6 +1037,10 @@ fn rectfill(it: &mut Interp) -> Result<(), PsError> {
         return Ok(());
     }
     let rects = pop_rects(it)?;
+    // Under a CTM that is not rectilinear gs takes an empty path to build the
+    // rectangles on, and a `setbbox` box applies (#1264).
+    let boxed = gate_rects(it, &rects, false)?;
+    let probe = it.limit_probe();
     it.gfx.gsave();
     it.gfx.newpath();
     let built = append_rects(it, &rects);
@@ -934,12 +1048,14 @@ fn rectfill(it: &mut Interp) -> Result<(), PsError> {
     if built.is_ok() {
         // Under the limits like `fill` (#1188): a numarray can hold
         // millions of rectangles.
-        let probe = it.limit_probe();
         work = it.gfx.fill_limited(FillRule::Winding, &probe);
     }
     it.gfx.grestore();
     built?;
     it.charge_probed_steps(work? / 1024);
+    if boxed {
+        it.gfx.forget_bbox();
+    }
     Ok(())
 }
 
@@ -958,6 +1074,9 @@ fn rectstroke(it: &mut Interp) -> Result<(), PsError> {
         None
     };
     let rects = pop_rects(it)?;
+    // gs builds the rectangles on an empty current path itself, and a
+    // `setbbox` box applies to them (#1264), except in the form with a matrix.
+    let boxed = matrix.is_none() && gate_rects(it, &rects, true)?;
     it.gfx.gsave();
     it.gfx.newpath();
     let built = append_rects(it, &rects);
@@ -977,6 +1096,9 @@ fn rectstroke(it: &mut Interp) -> Result<(), PsError> {
         }
     }
     it.gfx.grestore();
+    if boxed && built.is_ok() {
+        it.gfx.forget_bbox();
+    }
     built
 }
 
@@ -1008,6 +1130,123 @@ fn rectclip(it: &mut Interp) -> Result<(), PsError> {
         }
     }
     Ok(())
+}
+
+/// `form execform -` (#1271): paint a form, as the PLRM and Ghostscript do.
+/// Inside a `gsave` it concatenates the form's `/Matrix`, clips to its
+/// `/BBox` (as `rectclip`) and runs its `/PaintProc` with the form
+/// dictionary on the operand stack; the `grestore` comes when the PaintProc
+/// has returned or been unwound ([`Interp::begin_form`]).
+///
+/// The checks run in Ghostscript's order (`.execform1`): `/FormType`
+/// (1, or 1.0), `/Matrix` (six numbers), `/BBox` (four numbers), then
+/// `/PaintProc` (any object: it is `exec`ed), and a form with no
+/// `/Implementation` is given a null one, which the PLRM reserves for the
+/// implementation. An error raised by any of them leaves the operands and
+/// the graphics state as they were; so does one in the PaintProc.
+fn execform(it: &mut Interp) -> Result<(), PsError> {
+    let top = it
+        .operand_stack()
+        .last()
+        .ok_or(PsError::StackUnderflow)?
+        .clone();
+    let Value::Dict(d) = &top.value else {
+        return Err(PsError::Typecheck);
+    };
+    let below = it.operand_stack().len() - 1;
+    let form_type = d.borrow().get("FormType");
+    let one = match form_type.as_ref().map(|o| &o.value) {
+        Some(Value::Integer(1)) => true,
+        Some(Value::Real(r)) => *r == 1.0,
+        _ => false,
+    };
+    if !one {
+        return Err(PsError::Undefined("FormType".to_string()));
+    }
+    // Everything that can be refused for room or limits comes first, as one
+    // question: a refused `execform` allocates nothing and changes nothing,
+    // not even the form.
+    let snapshot_slots = if d.borrow().get("Implementation").is_none() {
+        it.dict_snapshot_slots(d)
+    } else {
+        0
+    };
+    it.form_preflight(snapshot_slots)?;
+    it.gfx.gsave();
+    match form_setup(it, d, below) {
+        Ok(paintproc) => it.begin_form(top, paintproc),
+        Err(e) => {
+            it.do_grestore();
+            Err(e)
+        }
+    }
+}
+
+/// The steps of `execform` that change the graphics state or the form, up
+/// to the PaintProc, and the PaintProc.
+fn form_setup(
+    it: &mut Interp,
+    d: &std::rc::Rc<std::cell::RefCell<Dict>>,
+    below: usize,
+) -> Result<Object, PsError> {
+    let get = |key: &str| {
+        d.borrow()
+            .get(key)
+            .ok_or_else(|| PsError::Undefined(key.to_string()))
+    };
+    let matrix = crate::ops::matrix::read_matrix(&get("Matrix")?)?;
+    it.gfx.concat_ctm(matrix);
+    form_clip(it, &get("BBox")?, below)?;
+    let paintproc = get("PaintProc")?;
+    match d.borrow().get("Implementation") {
+        None => {}
+        Some(o) if matches!(o.value, Value::Null) => return Ok(paintproc),
+        // A form with an implementation of its own: gs looks for a cached
+        // form in it. Nothing here makes one.
+        Some(o) if matches!(o.value, Value::Dict(_)) => {
+            return Err(PsError::Undefined("FormID".to_string()));
+        }
+        Some(_) => return Err(PsError::Typecheck),
+    }
+    // The PLRM's private `/Implementation`, put even in a read-only form.
+    // The journal's copy of the dictionary was asked for in the preflight.
+    it.journal_dict(d);
+    d.borrow_mut()
+        .put("Implementation".into(), Object::lit(Value::Null));
+    Ok(paintproc)
+}
+
+/// Clip to the `/BBox` as gs does: `aload pop exch 3 index sub exch 2 index
+/// sub rectclip`, so `[llx lly urx ury]` is the rectangle `llx lly
+/// (urx-llx) (ury-lly)`. Gs runs that on whatever the array holds, which is
+/// four numbers or an error: a non-array is `typecheck`; an array of two,
+/// three or more than four is `typecheck` (it reaches the form dictionary or
+/// the CTM); one of none or one runs out of operands (`stackunderflow`) when
+/// the stack has fewer than four under the `3 index`, `typecheck` otherwise.
+fn form_clip(it: &mut Interp, bbox: &Object, below: usize) -> Result<(), PsError> {
+    let Value::Array(a) = &bbox.value else {
+        return Err(PsError::Typecheck);
+    };
+    if a.len() != 4 {
+        return Err(if a.len() < 2 && below + 2 + a.len() < 4 {
+            PsError::StackUnderflow
+        } else {
+            PsError::Typecheck
+        });
+    }
+    let mut v = [0.0f64; 4];
+    for (i, slot) in v.iter_mut().enumerate() {
+        *slot = match a.get(i).map(|o| o.value) {
+            Some(Value::Integer(n)) => n as f64,
+            Some(Value::Real(r)) => r,
+            _ => return Err(PsError::Typecheck),
+        };
+    }
+    let [llx, lly, urx, ury] = v;
+    for n in [llx, lly, urx - llx, ury - lly] {
+        it.push(Object::real(n));
+    }
+    rectclip(it)
 }
 
 fn clip(it: &mut Interp) -> Result<(), PsError> {

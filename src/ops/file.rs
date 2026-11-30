@@ -51,6 +51,19 @@ fn pop_ps_string(it: &mut Interp) -> Result<PsString, PsError> {
     }
 }
 
+/// The string a read operator fills: a string, and one that can be written
+/// (`readonly` and `noaccess` are `invalidaccess`, #1499).
+fn pop_writable_string(it: &mut Interp) -> Result<PsString, PsError> {
+    let obj = it.pop()?;
+    match &obj.value {
+        Value::String(s) => {
+            obj.check_writable()?;
+            Ok(s.clone())
+        }
+        _ => Err(PsError::Typecheck),
+    }
+}
+
 /// Read a filename the way a program wrote it: absolute, or relative
 /// through the resource resolver (`crate::paths`, whose module doc has
 /// the search order). A name that resolves relative to the current
@@ -62,6 +75,14 @@ fn pop_ps_string(it: &mut Interp) -> Result<PsString, PsError> {
 /// the bytes arrive, so `(/dev/zero) (r) file` or a FIFO ends in a limit
 /// error instead of running on inside this one operator (issue #702).
 pub(super) fn read_resource(it: &mut Interp, name: &str) -> Result<Vec<u8>, PsError> {
+    // A host's virtual file (#1407) answers before the search order does. It
+    // is memory, not disk: read roots do not gate it, and the copy it makes
+    // is charged as a read of that size, before it is made.
+    if let Some(bytes) = it.virtual_file(name) {
+        it.poll_limits((bytes.len() / 1024) as u64)?;
+        it.check_alloc(bytes.len())?;
+        return Ok(bytes.to_vec());
+    }
     // A program reads back what it wrote, closed or not (issue #762). A
     // file whose write failed reports that itself, not through this read.
     let _ = it.flush_files();
@@ -186,13 +207,13 @@ pub(super) fn write_bytes(it: &mut Interp, f: &FileHandle, bytes: &[u8]) -> Resu
         None => return Err(PsError::Io),
         Some(Sink::Disk(_)) => true,
         Some(Sink::Stderr) => {
-            return it.write_stderr(bytes, false).map_err(|_| PsError::Io);
+            return it.write_stderr(bytes, false);
         }
         Some(Sink::Stdout) => false,
     };
     if !disk {
         // Through the interpreter, outside the borrow.
-        return it.write_stdout(bytes, false).map_err(|_| PsError::Io);
+        return it.write_stdout(bytes, false);
     }
     // A disk file: count the bytes against the write cap first (issue #762).
     it.charge_write_bytes(bytes.len() as u64)?;
@@ -210,11 +231,11 @@ fn flush_output(it: &mut Interp, f: &FileHandle) -> Result<(), PsError> {
         Some(Sink::Disk(d)) => d.flush(),
         Some(Sink::Stderr) => {
             drop(file);
-            it.write_stderr(&[], true).map_err(|_| PsError::Io)
+            it.write_stderr(&[], true)
         }
         Some(Sink::Stdout) => {
             drop(file);
-            it.write_stdout(&[], true).map_err(|_| PsError::Io)
+            it.write_stdout(&[], true)
         }
     }
 }
@@ -267,7 +288,7 @@ fn writehexstring(it: &mut Interp) -> Result<(), PsError> {
 /// flush — push `print` and `%stdout` output out now, and the buffered
 /// bytes of every disk file the program has open.
 fn flush(it: &mut Interp) -> Result<(), PsError> {
-    it.write_stdout(&[], true).map_err(|_| PsError::Io)?;
+    it.write_stdout(&[], true)?;
     // A file whose write failed reports that from its own `closefile`, not
     // from every `flush` in the program.
     let _ = it.flush_files();
@@ -371,7 +392,7 @@ fn read(it: &mut Interp) -> Result<(), PsError> {
 /// file string readstring → substring filled — the workhorse of image
 /// data loops. The bool reports whether the string filled completely.
 fn readstring(it: &mut Interp) -> Result<(), PsError> {
-    let s = pop_ps_string(it)?;
+    let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
     let mut n = 0;
     while n < s.len() {
@@ -391,7 +412,12 @@ fn readstring(it: &mut Interp) -> Result<(), PsError> {
 /// file string readhexstring → substring filled. Non-hex bytes are
 /// ignored, per the PLRM.
 fn readhexstring(it: &mut Interp) -> Result<(), PsError> {
-    let s = pop_ps_string(it)?;
+    // Both operands are taken before the string is looked at, as gs does
+    // (`(s) readonly readline` is `stackunderflow`; `readstring` differs).
+    if it.operand_stack().len() < 2 {
+        return Err(PsError::StackUnderflow);
+    }
+    let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
     let mut n = 0;
     let mut hi: Option<u8> = None;
@@ -420,7 +446,12 @@ fn readhexstring(it: &mut Interp) -> Result<(), PsError> {
 /// file string readline → substring found — up to (not including) the
 /// newline; rangecheck if the line doesn't fit.
 fn readline(it: &mut Interp) -> Result<(), PsError> {
-    let s = pop_ps_string(it)?;
+    // Both operands are taken before the string is looked at, as gs does
+    // (`(s) readonly readline` is `stackunderflow`; `readstring` differs).
+    if it.operand_stack().len() < 2 {
+        return Err(PsError::StackUnderflow);
+    }
+    let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
     let mut n = 0;
     let found = loop {
@@ -562,6 +593,10 @@ fn status(it: &mut Interp) -> Result<(), PsError> {
 /// a root costs nothing and the execution limits have nothing to meter.
 fn status_fields(it: &mut Interp, name: &str) -> Option<[i64; 4]> {
     use std::cell::RefCell;
+    // A host's virtual file (#1407): in memory, no times.
+    if let Some(bytes) = it.virtual_file(name) {
+        return Some([bytes.len().div_ceil(512) as i64, bytes.len() as i64, 0, 0]);
+    }
     // What a program wrote is on disk before it asks.
     let _ = it.flush_files();
     let stat: RefCell<Option<[i64; 4]>> = RefCell::new(None);

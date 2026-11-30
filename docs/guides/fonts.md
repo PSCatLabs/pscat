@@ -19,8 +19,8 @@ PostScript operators (`findfont`, `scalefont`, `setfont`, `show`).
   and the `N RD <binary>` idiom. Ghostscript accepts the Type 1 file the test
   suite generates, byte for byte.
 
-This guide covers accented text in the standard fonts, placing each glyph
-yourself, the Type 3 display library, the typewriter, and the runtime catalog of 67 outline faces. For the handwriting font see
+This guide covers accented text in the standard fonts, UTF-8 text and emoji, placing each glyph
+yourself, the Type 3 display library, the retro screen and printer faces, the typewriter, and the runtime catalog of 67 outline faces. For the handwriting font see
 [handwriting](handwriting.md). For the design behind all of it, see `docs/dev/FONTS.md`
 in the repo root.
 
@@ -57,7 +57,80 @@ encoding holds, with Level 2 `glyphshow`:
 lacks advances by `.notdef`'s width. On a Type 3 font it calls `BuildGlyph`
 with the name. A Type 3 font with only `BuildChar` gets the first Encoding
 slot holding the name, or 0, as in Ghostscript. Latin faces do not read UTF-8:
-a byte is an Encoding slot.
+a byte is an Encoding slot, unless the font is Unicode-mode (next section).
+`pscat --lint` reports a string of well-formed UTF-8 text shown in a byte-mode
+font as `[utf8-in-byte-font]`, since `(aπb) show` there draws a stray accent
+and nothing fails.
+
+## Unicode text and emoji
+
+Put `/PSCatUnicode true` in a copy of any outline font and its strings are
+read as UTF-8: accented names, Greek, Cyrillic, arrows, math signs and colour
+emoji, straight from a UTF-8-saved `.ps` file, with no re-encoding.
+
+```postscript
+/Helvetica findfont dup length dict copy dup /PSCatUnicode true put
+/Helvetica-U exch definefont 18 scalefont setfont
+72 700 moveto (Zoë Saldaña · Ωμέγα · Жук · Café ☕ 👍🏽 🇫🇷) show
+```
+
+(`/Helvetica findfont 18 scalefont dup /PSCatUnicode true put setfont` works
+too. On Symbol and ZapfDingbats the key means characters, not codes: `α` is
+Symbol's alpha, `✓` Dingbats' check mark, and `A` falls back to a Latin A.) Each character is looked up by code point in the font's own face first.
+A character it lacks comes from the compiled-in fallback faces, in order:
+Liberation Sans, Serif and Mono (Latin, Greek, Cyrillic, Hebrew letters, most
+punctuation and symbols), Symbol (math, arrows) and ZapfDingbats (✓ ✔ ★ ☎).
+An emoji comes from the bundled colour face, [Twemoji](../../fonts/emoji/PROVENANCE.md),
+drawn as coloured vector layers in PNG, SVG and PDF alike, one em wide on the
+baseline with a slight descent, at the size of the text around it.
+
+- **Emoji or text.** A character that is an emoji by default (😀, 🍕, ☕)
+  draws as one. One that is text by default (❤ ☺ #) draws from the text faces
+  unless U+FE0F follows it (`❤️` is the red heart); U+FE0E keeps it text.
+- **Sequences.** Flags (🇺🇸), skin tones (👍🏽), keycaps (#️⃣) and ZWJ
+  sequences (👨‍👩‍👧) join into one glyph when the emoji face has it; an
+  unknown sequence draws its parts.
+- **Invisible characters.** Joiners, variation selectors and the other
+  default-ignorable characters take no width; a control character (a `\n`
+  left in a string) is blank with a space's width, as in byte mode.
+- **Missing characters.** A character no face has is drawn as the font's
+  `.notdef` box and reported once on stderr (and in `Interp::font_warnings` and
+  the npm `warnings`): `pscat: warning: no glyph for U+AC00 (가) in /Helvetica
+  or its fallback faces; drew .notdef`. Korean, Japanese and Thai are not in
+  the compiled-in chain; the warning names the Unicode-mode catalog face that
+  has them (`/NotoSansKR`, `/NotoSansJP`, `/NotoSansThai`). Up to 32
+  characters are reported per run.
+- **Measuring.** `stringwidth` and `charpath` take the same path as `show`, so
+  a width measured to wrap or centre a line is the width drawn. `kshow`,
+  `cshow` and `xshow` see one character per code point; the extra code points
+  of a joined emoji draw nothing and take no width (with `xshow` they still
+  take a number each), and `ashow`/`widthshow` add no spacing after them or
+  after a joiner or variation selector.
+- **Not supported.** No shaping, ligatures or bidi for text: Arabic and Hebrew
+  come out in logical order and unjoined, and Thai marks stack by their
+  advances. Fallback faces are regular weight, whatever the font's.
+
+`pscat --lint` tells you when you forgot it: `[utf8-in-byte-font]` names the
+font, the characters and the line, for any show, `stringwidth` or `charpath` of
+a string that is wholly well-formed UTF-8 with a non-ASCII character in a font
+without the key. It stays quiet for Latin-1 and binary strings (`(caf\351)`), a
+string that mixes UTF-8 with a stray Latin-1 byte, Symbol and ZapfDingbats, user
+Type 3 fonts, a font with `/PSCatUnicode false` (bytes on purpose), a font with
+a custom Encoding (anything but StandardEncoding or ISOLatin1Encoding: its
+codes may be assigned on purpose), `kshow` (its proc may change the font),
+strings over 4096 bytes, and any program with a `%lint: allow utf8-in-byte-font`
+comment line.
+
+The key is a pscat extension: Ghostscript ignores it and shows the bytes. The
+four catalog faces for Korean, Japanese and Thai have always been
+Unicode-mode, and now fall back the same way (an emoji in Korean text works).
+`examples/unicode_text.ps` is a specimen: a text-message conversation, film
+credits and signs.
+
+The emoji artwork is Twemoji, under CC BY 4.0. A render with an emoji in it
+carries that art, so a shared image or video credits it, for example: "Emoji
+graphics by Twemoji (Twitter, Inc and other contributors), CC BY 4.0"
+(`THIRD_PARTY_NOTICES.md`, "Colour emoji").
 
 ## Placing each glyph: xshow, yshow, xyshow and cshow
 
@@ -131,6 +204,94 @@ are the specimen posters:
 cargo run --release -- --png poster.png examples/font_library.ps
 cargo run --release -- --png poster2.png examples/font_library2.ps
 ```
+
+## Retro screen and printer faces
+
+Four more files in `lib/fonts/` hold bitmap faces for old machines (issue #1426),
+our own pixel designs, not copies of any terminal, printer or LED controller's
+character ROM:
+
+| Face | File | Grid |
+|---|---|---|
+| `/Phosphor`, `/Phosphor-Scan` | `phosphor.ps` | a video terminal: 8x16 cell (cap height 10, descenders 3), square pixels; `-Scan` leaves the dark gap between scan lines |
+| `/Pinpoint-Draft`, `/Pinpoint-NLQ` | `pinpoint.ps` | a nine-pin dot-matrix printer: 9 pins x 8 columns, round dots; NLQ adds a pass of dots between neighbours, so strokes print solid |
+| `/Pinpoint-Sparse` | `pinpoint.ps` | the same printer on a sparser grid (issue #1539): 9 pins x 6 columns (five dot columns and a dark one), one-dot strokes, a one-dot period, dots a little under the pitch; for a small print size, and for a program that reads `/Bitmaps` and draws its own dots, where Draft's eight columns run together into lines |
+| `/Diode7` | `diode7.ps` | an LED sign: 7 lamps high plus a descender row, proportional |
+| `/Diode5` | `diode5.ps` | a very low LED strip: 5 lamps high, capitals only (a-z print as capitals), proportional |
+
+All cover printable ASCII (32-126). They draw in the current colour, so a
+green or amber screen and a red sign are one `setrgbcolor`, and the em is the
+cell height in pixels: `16 scalefont` on `/Phosphor`, `9` on `/Pinpoint-*`,
+`8` on `/Diode7` and `5` on `/Diode5` put one font pixel on one unit. With
+square marks the size of the pitch (`/Phosphor`'s default), 72 dpi and
+whole-number coordinates, a glyph lands exactly on device pixels. For a raw LED
+grid (a 65x5 page as a real 65x5 strip, each lamp fully on or off) make that
+variant of the round-lamp faces:
+`/Diode5-Grid /Diode5 << /DotShape /square /DotSize 1 >> pf-variant`. Round dots
+and scan-line gaps are a look, not a grid: they need at least two device pixels
+per font pixel (a scan gap at 16 points and 72 dpi just dims the text).
+
+```postscript
+(lib/fonts/phosphor.ps) run
+0 setgray clippath fill  0.3 1 0.45 setrgbcolor
+/Phosphor findfont 16 scalefont setfont
+36 700 moveto (READY.) show
+```
+
+The look is set by dials in the font dict: `/DotShape` (`/square` or
+`/round`), `/DotSize` (the mark as a fraction of the pixel pitch; below 1 the
+marks stand apart), `/ScanGap` (the fraction of each row left dark, square
+marks) and `/Interpolate` (the in-between dots, round marks). Make a variant
+with `pf-variant`, which every one of these files defines, or with the usual
+copy-and-`definefont` idiom:
+
+```postscript
+(lib/fonts/phosphor.ps) run
+/Amber-Dots /Phosphor << /DotShape /round /DotSize 0.85 >> pf-variant
+/Amber-Dots findfont 32 scalefont setfont
+```
+
+`pf-variant` checks the dials: `/DotSize` above 0 up to 4, `/ScanGap` from 0 up to
+(not including) 1, a wrong type is a `typecheck` and a value out of range a
+`rangecheck`, and nothing is defined. Do not `put` into a defined font to change a dial: Ghostscript makes a defined
+font read-only, and a glyph it has already cached would not change. The glyph
+data is public: `/Diode5 findfont /Bitmaps get /A get` is the A's rows, top to
+bottom, `#` lit and `.` dark, for a program that drives a real LED grid or
+writes a frame at grid size. Look a character up through the font's `/Encoding`
+(code, then glyph name, then `/Bitmaps`): `/Diode5` has no lowercase bitmaps,
+its Encoding maps a-z to the capitals. `/space` is one row of dark pixels on
+every face, as wide as the face's glyph box: the advance less the dark gap
+after a glyph (the font's `/Gap` on `/Diode7` and `/Diode5`, on `/Phosphor`,
+`/Pinpoint-Draft` and `-NLQ` the last of the 8 cell columns, which every glyph
+but `underscore` leaves dark, so 7 there; on `/Pinpoint-Sparse` the last of its
+6, so 5, and every row of every glyph there is exactly 5 wide), and a program
+reading the rows needs no special case for it. Each face has a `/FontName`, the name it
+is registered under; a `pf-variant` copy gets its own.
+
+Loading. Run the file before the first `findfont` of one of its faces: a
+`findfont` before it gives the Helvetica substitute under that name, with no
+message, and `FontDirectory /Phosphor known` is then true. Run it once, in a
+program's setup, not per page or animation frame: preparing the glyphs takes
+some milliseconds (about 13 to 30 ms for `phosphor.ps`, measured on a loaded
+machine). A file leaves one name in the dictionary current when it runs,
+`pf-variant`, the stable entry point for making a variant (its name and its
+`/New /Base << dials >> pf-variant` form do not change); its other helpers are
+not left behind. A program with a `pf-variant` of its own runs the file inside
+a dictionary and calls the file's `pf-variant` from there:
+
+```postscript
+/fontlib 10 dict def
+fontlib begin (lib/fonts/phosphor.ps) run end
+/Green-Round /Phosphor << /DotShape /round >> fontlib /pf-variant get exec
+```
+
+`examples/retro_fonts.ps` is the specimen:
+
+<p><img src="../dev/design/retro_fonts/specimen.png" width="60%" alt="Every glyph of /Phosphor, /Pinpoint-Draft, /Pinpoint-NLQ, /Pinpoint-Sparse, /Diode7 and /Diode5, magnified and at true size"/></p>
+
+The designs are original work for pscat, under the same licence as the rest of
+`lib/` (MIT OR Apache-2.0). At these sizes some letters have only one legible
+form, so a likeness to other pixel fonts there comes from the grid.
 
 ## The /Typewriter font
 
