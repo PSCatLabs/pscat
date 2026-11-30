@@ -113,12 +113,18 @@ PIL composite. A one-call typewriter or chart is not added yet.
   "GPU preview" below). Errors still return the partial render with the error text.
   Runs the lint pass and appends a `Lint:` block when it finds something
   (a blank page, an unbalanced `gsave`, stuff left on the stack with the line the oldest item was left on: `[stack-leak]`, a built-in
-  operator name such as `/sub` redefined as a plain value, with the line it was redefined on: `[shadowed-operator]`, silenced by a `%lint: allow shadowed-operator` comment line). A run that
+  operator name such as `/sub` redefined as a plain value, with the line it was redefined on: `[shadowed-operator]`, silenced by a `%lint: allow shadowed-operator` comment line; a string of UTF-8 text such as `π` shown in a font that reads bytes, which draws a stray accent or a blank: `[utf8-in-byte-font]`, with the `/PSCatUnicode true` fix, silenced by `%lint: allow utf8-in-byte-font`). A run that
   ended in a PostScript error gets the `PostScript error:` block and the
   partly drawn page, and no `Lint:` block for the findings that describe
   where the run stopped: they would only be consequences of the error (#942).
-  The one kept is `[shadowed-operator]`, in its own `Lint:` block after the
-  error, because a redefined operator is often why the run failed (#1110).
+  The ones kept are `[shadowed-operator]`, in its own `Lint:` block after the
+  error, because a redefined operator is often why the run failed (#1110), and
+  `[shadowed-library-name]`: a name a loaded library defines (a procedure, say) that your
+  program has replaced with a value of another kind (an array, a number: `2 dict begin /shade
+  [..] def` is the case) and that a library procedure ran before the error, so it may have used
+  yours; the text says what to rename (a library name set to a value of the same kind, as
+  a hook is, is never reported); silenced by `%lint: allow shadowed-library-name` (#1456). A
+  program that works gets no new line.
   `render_postscript`, `handwrite`, `chalkboard_math`, `review_sheet` and
   `eval_postscript` also
   return what a *successful* run wrote to stderr (a font falling back to a

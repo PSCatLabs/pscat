@@ -38,7 +38,8 @@ agent integration — skill, `pscat-mcp`, `pscat -` (14), the
 font library `lib/fonts/` — /Neon, /Marquee, /Constellation,
 /Lapidary + specimen (15), the browser build — wasm + web/pscat.js (16), the Pages site + pipeline — site/, scripts/build_site.sh, .github/workflows/pages.yml (17), and the font catalog —
 `fonts/catalog/` runtime loader completing the standard 35, plus
-/Circuitry, /Stitchwork, /Confetti (18), the art toolkit —
+/Circuitry, /Stitchwork, /Confetti (18; and the retro bitmap faces
+/Phosphor, /Pinpoint-Draft/-NLQ/-Sparse, /Diode7, /Diode5, #1426, #1539), the art toolkit —
 pathforall/flattenpath, lib/artkit.ps, the psart skill, Hortus
 Machinalis (19), and the style packs — `lib/styles/`
 steampunk/psychedelic/scifi/toon motif libraries over artkit, with
@@ -101,7 +102,15 @@ BuildChar" addendum) that lets a Type 3 `BuildChar` receive a full
 Unicode codepoint instead of a byte; Unicode's Hangul-syllable
 arithmetic decomposes each codepoint into its jamo, which compose from
 just 14 atomic consonant stroke shapes plus a handful of vowel
-primitives (docs/archive/NOTES.md's entry has the full story). Also done: issue #10,
+primitives (docs/archive/NOTES.md's entry has the full story). Also done:
+issue #1425, UTF-8 text and colour emoji in any outline font —
+`/PSCatUnicode true` in the font dict, a fallback chain over the
+compiled-in faces, the bundled Twemoji COLR face painted layer by layer,
+and a once-per-character warning for what nothing covers
+(`src/font/unicode.rs`; docs/dev/FONTS.md's "Unicode text, fallback faces
+and colour emoji" addendum; `notes/1425-unicode-text-emoji.md`). Gotcha:
+the emoji art is CC BY 4.0, so the package licence expression carries
+`CC-BY-4.0` and THIRD_PARTY_NOTICES.md the credit. Also done: issue #10,
 hyperbolic geometry in the Poincare disk — `lib/artkit.ps`'s
 `hpoint`/`hpolar`/`horthocircle`/`hreflect`/`hgeo`/`hpoly`/`httile`
 (a breadth-first-reflection generator for regular {p,q} tessellations),
@@ -579,6 +588,10 @@ renders eight examples in both and compares block-downsampled output).
   stand in for global VM (#1159, `notes/1159-gcheck-globaldict.md`,
   `tests/gcheck_globaldict.rs`): a composite made in global mode reports
   local here, and no `invalidaccess` guards `globaldict`.
+  `scheck`, `statusdict`, `serverdict`, `internaldict`, `GlobalFontDirectory` and
+  `SharedFontDirectory` (#1469, `notes/1469-statusdict-internaldict-scheck.md`,
+  `tests/statusdict_internaldict.rs`) are defined as empty dictionaries (and `scheck` as `gcheck`)
+  so a probe finds them; none holds gs's printer or font-hook entries.
 - **`string status`** (#952) is the file-existence probe: `pages bytes
   referenced created true`, or `false`. It resolves the name through the
   same search order and the same read roots as `file`/`run`
@@ -595,17 +608,26 @@ renders eight examples in both and compares block-downsampled output).
 - `charpath` on Type 3 advances without capturing outlines; its bool
   operand is ignored for outline fonts.
 - Type 1 hints are ignored entirely; no `/Metrics`, no CID/CFF.
-- Access control is modelled for arrays, and only the write half (#1189):
+- Access control is modelled for arrays and strings, and only the write half (#1189, #1499):
   `readonly`, `executeonly`, `noaccess`, `packedarray` and `bind` (on the
-  procedures nested in the one it is given) set a flag on the array
-  reference, `wcheck` reports it, and `put`, `putinterval`, `astore` and
-  `copy` into it raise `invalidaccess`. Not modelled: reading is never refused
-  (`rcheck` is always true, `get` on a `noaccess` array works), strings,
-  dictionaries and files have no attribute except one: `noaccess` on a string
-  or file makes executing it `invalidaccess` (#1321, `Object::noaccess`; the
-  other operators are identities on them), `wcheck` on a name or operator answers true where gs raises
+  procedures nested in the one it is given) set a flag on the array or string
+  reference, `wcheck` reports it, and `put`, `putinterval`, `astore`, `copy`,
+  `cvs`/`cvrs` (the buffer) and `readstring`/`readline`/`readhexstring` into it
+  raise `invalidaccess`; the views `getinterval`, `search`, `anchorsearch` and
+  `token` cut from a read-only string are read-only too. Not modelled: reading is
+  never refused for arrays (`rcheck` is true, `get` on a `noaccess` array works) or
+  for an `executeonly` string (gs refuses it); dictionaries and files have no
+  attribute except one: `noaccess` on a string or file makes executing it
+  `invalidaccess` (#1321, `Object::noaccess`), `rcheck` and `wcheck` false, and on a
+  string also `copy`, `cvs`, `cvrs`, `search`, `anchorsearch`, `token` (#1362), `cvi`,
+  `cvr`, `cvn`, `get`, `getinterval`, `put` and `putinterval` (#1499) `invalidaccess`
+  (`length`, `forall`, `eq`, `=` and `print` still read it, where gs refuses). `cvs`
+  and `cvrs` check their operands in gs's order (stack depth, radix, buffer type and
+  access, then the number: a non-number is `rangecheck`), and every copy of a string's bytes (`token`, `putinterval`, `copy`,
+  `cvs`) is asked of the memory cap and counted as work by `Interp::charge_copy`; `cvi` and
+  `cvr` read the string in place and count the scan (`charge_scan`), `cvn` does both. `wcheck` on a name or operator answers true where gs raises
   `typecheck`, and procedures scanned under `true setpacking` stay
-  writable arrays. See `notes/1189-bind-read-only.md`.
+  writable arrays. See `notes/1189-bind-read-only.md`, `notes/1499-string-access.md`.
 - `systemdict` is the one read-only dictionary (#1337), as in gs: `put`,
   `def` (after `systemdict begin`), `store` of a name it defines, `undef` and
   `copy` into it raise `invalidaccess`, and `systemdict wcheck` is false.
@@ -638,12 +660,35 @@ renders eight examples in both and compares block-downsampled output).
   stack (#1047), as a PLRM handler would see them.
 - An error inside an image's data procedure names the operator that
   failed in `$error /command`; gs names `image` (#1047,
-  `tests/operand_restore.rs`).
+  `tests/operand_restore.rs`). The image frame holds the operator object
+  itself, not its name, so redefining `image` later does not change the
+  blame (#1242).
 - `nulldevice` is a flag in the graphics state (#739): marking operators
   consume their operands and paint and record nothing, `showpage`/
   `copypage` emit no page, the CTM and `defaultmatrix` are identity.
   There is no `setdevice`/`currentdevice`, so nothing else can install a
   device.
+- Hit tests and user paths (#1264, `notes/1264-hit-testing-and-user-paths.md`):
+  `infill ineofill instroke inufill inueofill inustroke uappend upath ufill
+  ueofill ustroke ustrokepath ucache setbbox` match gs on the 182 programs of
+  `tests/upath.rs` (run with stroke adjustment off: with it on gs also hits
+  the pixel a stroke edge only touches). `setbbox` is a path property
+  (`PsPath::bbox`) the path operators enforce; a hit test is the area-coverage
+  rasteriser on one pixel, so it is "would pscat's `fill` paint it". The region
+  forms (`userpath infill`, `userpath1 userpath2 inufill`, ...: do the two share
+  a painted pixel, tested in bounded 1024-pixel tiles) and encoded user paths
+  (a data array or encoded number string plus an operator string) are done too,
+  pinned by `tests/upath_region.rs` against `tests/data/upath_region_cases.txt`
+  (gs-measured, 21 deviations listed). `stroke`/`ustroke`/`rectstroke` are priced
+  before the stroker and charged what it made (a group of subpaths at a time),
+  and `setbbox` is carried through `flattenpath` and enforced by `charpath`'s
+  advance and by `rectfill`/`rectstroke` on an empty path as gs does
+  (`tests/setbbox_builders.rs`; gs drops it in `reversepath` and ignores it in a
+  plain `rectfill`). Nothing of #1264 is open.
+- `reversepath` (#1266, `notes/1266-reversepath.md`) matches gs on every
+  `pathforall` trace pinned in `tests/reversepath.rs`; a trailing lone
+  `moveto` is dropped unless it is the whole path (gs does; the PLRM is
+  silent), and it is limit-aware like `flattenpath`.
 - `showpage`
   doesn't erase; ints are i64; `flattenpath` uses a fixed
   quarter-pixel tolerance (`setflat` not modeled — chord counts
@@ -721,7 +766,8 @@ renders eight examples in both and compares block-downsampled output).
   transparent stop costs tiny-skia its opaque fast path. A radial whose
   circles are not nested, end unextended, paints from a two-gradient
   layer (`two_root_layer`) so a point takes its smaller root as gs does,
-  and a degenerate radial paints gs's disk. SVG export gets
+  and a degenerate radial paints gs's disk. SVG gets the same two roots as
+  two gradients (#1370, `notes/1370-svg-cone-smaller-root.md`). SVG export gets
   real `<linearGradient>`/`<radialGradient>`, lengthened past an
   unextended end with a transparent run (`extended_for_svg`); PDF export writes a real
   `sh` on a `/Shading` resource (#1028: before, a flat fill in the
@@ -778,7 +824,11 @@ renders eight examples in both and compares block-downsampled output).
   made in is placed as gs places it, its device matrix read in gs's
   pattern-accumulator coordinates (#1300, `Capture::to_gs`,
   `pattern::foreign_placement`; PDF writes a copy of the pattern stream
-  under the new `/Matrix`);
+  under the new `/Matrix`); a TilingType 2 lattice is laid out in gs's
+  device coordinates for the painting context (`to_gs`), so it keeps its
+  `floor(i * step)` spacing in any context, a flipped capture included
+  (#1373, `pattern::lattice_in_gs`; a context not pixel-aligned with gs's
+  device still paints from the period);
   a mark painted with a pattern (of either kind) inside an *uncoloured*
   pattern's `PaintProc` paints that pattern's coverage, as gs's raster
   does (#1340, `notes/1340-uncoloured-paintproc-coverage.md`): SVG draws it
@@ -787,6 +837,9 @@ renders eight examples in both and compares block-downsampled output).
   uncoloured pattern whose resources hold a soft mask, so such an outer
   pattern is written PaintType 1 in each colour it is used in
   (`PdfRecorder::colored_variant`);
+  the capture's `/BBox` clip mask is whole pixels on its edge rows and
+  columns, so a shape ending at the `/BBox` paints its edge once
+  (#1375, `Gfx::snap_clip_to_pixels`);
   text output modes keep outlines under a pattern. `imagemask` paints the
   pattern through its stencil (#1299, `Gfx::fill_pattern_stencil`; SVG a
   `<mask>`, PDF the `/ImageMask` after `/Pattern cs`). Anything that reads `gfx.pixmap`
@@ -800,7 +853,13 @@ renders eight examples in both and compares block-downsampled output).
   `mesh::mesh_layer` for a mesh, #1378), which
   `pattern_source` hands the fill, stroke or stencil as its shader. SVG is
   the gradient itself, or a canvas-sized `<pattern>` with the background,
-  `/BBox` clip or a Type 1 image; PDF a `/PatternType 2` dictionary on the
+  `/BBox` clip or a Type 1 image (cut to the canvas it was made on; a use
+  in another context or on a canvas of another size makes its own image in
+  `Gfx::pattern_source`, #1368, `ShadingPattern::svg_uses`; the image
+  `makepattern` made is held to the steps, clock and cap as that one is, #1477, and so are
+  a tile's first-fill coverage mask, every fill's mask and an uncoloured tile's
+  recoloured period, #1505, `notes/1505-pattern-leftovers.md`); PDF a
+  `/PatternType 2` dictionary on the
   shading (`PdfRecorder::shading_pattern`). Patterns of both kinds share
   the registry and `PatternColor` as `pattern::PatternRef`.
   SVG's two-circle radial
@@ -851,6 +910,24 @@ renders eight examples in both and compares block-downsampled output).
   (`restore_glyph_snapshot`, `leave_capture`, `showpage`/`copypage`/`erase`,
   `step_n` at the end of a program); a new such route must too.
   `notes/1406-transparency-groups.md`.
+  A group's extra cost is the composite at `endgroup` (16-bit, every painted
+  pixel), not the layer; it composites each row's painted span only, in a loop
+  held bit for bit to the old one by a test (#1495,
+  `notes/1495-group-composite-cost.md`). Keep its float operations in order.
+  `Interp::open_group_count()` and `innermost_group_serial()` (#1494, `host.rs`,
+  `notes/1494-open-group-query.md`) read `Gfx::groups` for a host (psanim): the
+  groups with `captures == 0` (the page's, the ones `swap_canvas` and a
+  `PaintProc`'s `endgroup` see), and `Group::serial` from the never-reset
+  `Gfx::groups_opened` (checked since #1502: `begin_group` takes the next serial with
+`checked_add` before anything changes, so after `u64::MAX` groups (the last serial) every
+later `begingroup` is `limitcheck`, never a wrap). Keep them pure reads on `&self`;
+their run time is on the same wall clock as the run (no explicit accounting, but not
+exempt from the time limit).
+  `Interp::gsave_depth()` (#1497, `host.rs`, `notes/1497-gsave-depth.md`) is
+  `Gfx::saved.len()`: `save` pushes no level, `begingroup`, a `PaintProc` and a
+  Type 3 `BuildChar` push one of their own, `endgroup` truncates to the group's
+  start. It is the one stack across captures, so inside a `PaintProc` it includes
+  the page's levels. Keep it a pure read on `&self`.
 - `gstate .sameclip bool` (issue #488) is a third pscat extension, dot-named
   because it is non-standard (gs has no `.sameclip`): true when the clip in
   force is the very clip chain the gstate holds (both none, or the same
@@ -899,6 +976,28 @@ renders eight examples in both and compares block-downsampled output).
   `serialnumber` 0 are the PLRM identity operators (#1048,
   `src/ops/level2.rs`). As PLRM operators they are not in the
   capabilities catalog, which lists only pscat extensions.
+- `defineuserobject`, `execuserobject` and `undefineuserobject` (#1265,
+  `src/ops/level2.rs`) keep objects in `userdict`'s `UserObjects` array,
+  copying Ghostscript's `gs_dps2.ps`: indices to 65535, the array grows by its
+  rule, and a growth is charged to the step, time and memory limits before it
+  is made. `notes/1265-user-objects.md` lists the deliberate differences.
+- **Level 3 coverage test** (#1280, `tests/plrm_operators.rs`): every operator in the
+  PLRM third edition's "Operator Details" (`tests/data/plrm_operators.txt`,
+  derived by `scripts/plrm_operator_index.py`) must be in `systemdict` or listed in
+  `tests/data/plrm_operator_gaps.txt` (`missing`, each with its issue, or `omitted`, each
+  with a reason). Define an operator on that list and the test fails until you delete its
+  line; a new gap fails it until it is listed. `languagelevel` stays 2 until no `missing`
+  line is left (`notes/1280-plrm-operator-coverage-test.md`).
+
+- `execform` (#1271, `src/ops/graphics.rs`, `Frame::Form` in `src/interp.rs`)
+  paints a `FormType 1` form as Ghostscript's `.execform1` does: `gsave`,
+  `/Matrix`, `/BBox` clip, `/PaintProc` with the form twice on the stack, then
+  gs's clean-up and the `grestore`. A failure or `stop` puts the operands (the
+  top 256) back and does one `grestore`, so a PaintProc's unmatched `gsave`
+  stays, as in gs; everything `execform` allocates is asked of the limits in
+  one preflight first; 64 forms open at most. `defineresource` of a
+  `Form` is `typecheck` for a non-dictionary. `notes/1271-execform.md` lists
+  the deliberate differences; `resourceforall` is still #1218.
 
 - `resourcestatus` of a Font (#1214) uses `font::locate`, the lookup
   `findfont` is built on (`font::resolve` = `locate` plus the missing-pack
@@ -908,6 +1007,27 @@ renders eight examples in both and compares block-downsampled output).
   category now, as gs. `resourceforall` is not implemented.
 
 ## Working conventions that matter (beyond AGENTS.md)
+
+- **The dispatcher's loop is four scripts and a template** (#1527, `notes/1527-dispatcher-scripts.md`,
+  `docs/dev/DISPATCH.md` "Dispatcher scripts"): `scripts/pr_review_prep.sh` (review worktree, tier,
+  owner paths, head binary), `scripts/codex_review_prompt.py` (the Codex prompt; wording avoids the
+  words OpenAI's content filter refuses, and the script exits 2 rather than print one),
+  `scripts/post_round.py` (the round comment on the PR and the issue), `scripts/pr_merge.sh` (merge
+  into `feature/*` only, never `--admin`, exact-path cleanup), and `docs/dev/dispatch-prompt-template.md`.
+  The first-pass limits checklist lives in three places, `DISPATCH.md` canonical; the test
+  `scripts/test_codex_review_prompt.py` fails when they differ. A follow-up is filed as an issue only
+  for a crash or panic, wrong output on realistic input, or a repeatable slowdown above 2x; the rest
+  goes to the feature's `DEVIATIONS` table or notes.
+
+- **Three source lints run in CI** (#1526, `docs/dev/lint-checks.md`, job `source-lints`):
+  `scripts/check_alloc_sites.py` (a program-sized allocation in `src/ops/**` or `src/gfx.rs` has a
+  `check_alloc`-family call above it or an `// alloc-checked: <why>` note, else it must be in
+  `scripts/alloc_sites_baseline.txt`; adding to the baseline needs a reason in the PR body),
+  `scripts/check_test_vacuity.py` (a test that reads `steps_used()` sets a limit, one that reads
+  `live_bytes()` has a `#[global_allocator]`; exempt with `// vacuity-ok: <why>`) and
+  `scripts/check_notes_numbers.py` ("N cases" in a changed note paragraph equals the rows of the
+  `tests/data/*_cases.txt` it names). A new test of a limit therefore sets one, and a note that quotes
+  a count gets it right the first time.
 
 - **The CLI's stdout is the program's alone** (#1058, #1059). Reports
   (`pscat: wrote FILE`, notices, lint, errors) go to stderr, and `main.rs`
@@ -934,6 +1054,10 @@ renders eight examples in both and compares block-downsampled output).
 - **Test scratch paths: `common::scratch_dir(tag)` only** (#487). A fixed
   temp name makes two parallel `cargo test` runs clobber each other;
   `tests/scratch_paths.rs` enforces it.
+  Cleanup (#1481, unix): the process removes `pscat-test-<pid>` at exit
+  (`atexit`), the first call sweeps stale ones of dead pids (an hour old, 200
+  per process, `PSCAT_KEEP_TEST_TMP=1` keeps yours). Windows leaves its
+  directories (no `libc` there). `notes/1481-test-scratch-cleanup.md`.
 
 - **`pscat::syntax::check_syntax` is the supported way to ask "does this
   scan?"** (#1096, `src/syntax.rs`): token count or the first syntax error
@@ -1279,37 +1403,63 @@ renders eight examples in both and compares block-downsampled output).
    (`notes/1080-718-1087-chalk-input-checks.md`).
    #1409: dcchalk's `/From`/`/To` (0..1) draw part of each stroke by arc length
    (after /Hand and /Corners). The stroke's variation, profile (`dcT*`, `dcL`, `dcdot`)
-   is computed on the WHOLE polyline; only the polyline handed to `dkstroke` is cut
-   (`dcpiece`, over `dctrim`) and `/Touch`/`/Pressure` read `From + t (To - From)`. Dust
+   is computed on the WHOLE polyline. drychalk never cuts a polyline itself: a tip
+   stroke (#1419) and each `/Tilt` lane (#1420, after its ragged-end `dctrim`) go to
+   drykit whole with `/From`/`/To`, and drykit cuts them (see below), so a lane's on-off
+   dropout chain is the whole lane's. Dust
    draws every speck's random numbers in order and fills only those whose arc position
-   is in `[From, To)` (To 1 closed), so pieces partition the dust. Gotchas: `dctrim`
-   returns the WHOLE polyline when nothing is left (hence `dcpiece` decides empty
-   first); dots/zero-length strokes belong to the piece holding t = 0.5; the default
-   path (From 0, To 1) is untouched code (`dcPart` false), byte-identical. Measured: frames
-   3-4% apart leave the drawn part pixel-identical behind the pen's last ~12 widths, except
-   one edge-AA shift (<= ~43/255, edge rows only) where the stroke crosses a drykit chunk
-   boundary (proposed drykit follow-up: stable chunking). Incremental `/From prev /To now`
-   pieces are fine down to ~0.3 widths; much shorter ones overdraw their round caps and
-   lose texture (N=1500 pieces on a 190pt line: visibly greyer), so prefer `/From 0 /To t`.
-   drykit walks a piece's stops from its own start, so a seam is within ~40 levels (tip; up to ~110 and a few % of ink clearly different with /Tilt, where a lane flips on or off),
-   not exact, and a /Tilt piece past 0 draws its lanes' dropout chain afresh (the lane seed
-   is mixed with From: with the whole lane's seed alone, a lane that starts "off" stayed
-   off in every incremental piece, review finding on #1416). `notes/1409-drychalk-from-to.md`.
-   #1418: `dkstroke` takes `/From`/`/To` too (and `dycrayon`, `dhstroke` through it).
-   drykit cuts AFTER resolving: `dkSsub` still resolves the whole subpath (stops, touch
-   bands, widths, lanes' chains, seed), and only when `dkSpart` it tags each lane stop
-   with its progress `t` (a 4th number; a dot is 0.5) and `dkFrun` cuts each run in
-   `dkSrecord` (interpolated end stops, plain `[x y hw]` back out), so the downstream
-   code never sees a 4-element stop. Fallout stops carry `t` too and `dkZfallout`'s
-   `/Mark` draws only particles whose place in the chunk is in range (all are placed, so
-   the random numbers match the whole). Default path (`dkSpart` false) is the old code,
-   identity-checked. Gotcha: about 1 frame in 14 a few hundred texture pixels along the WHOLE drawn part change (up to ~80 of 255,
-charcoal); cause not isolated (not the chunk budget, not `dkZthin`: both ruled out, `notes/1418-dry-media-from-to.md`).
-dcchalk still cuts its
-   polyline itself (a seam of a few tens of levels, a `/Tilt` piece's dropout chain
-   fresh); moving it onto drykit's keys would fix both but change its partial output.
-   `dhhatch`/`dhsketch` pass the keys to every stroke they lay (not stripped).
-   `notes/1418-dry-media-from-to.md`.
+   is in `[From, To)` (To 1 closed), so pieces partition the dust. Gotchas:
+   dots/zero-length strokes belong to the piece holding t = 0.5; the default
+   path (From 0, To 1) is untouched code (`dcPart` false), byte-identical. #1418 gave
+   `dkstroke`/`dycrayon`/`dhstroke` the same keys, cut in drykit after the whole subpath
+   is resolved (`dkFrun`). #1419 made a growing part exact: the one-frame shimmer was NOT a
+   chunk boundary but `dkZink`'s two ink branches (a round-capped `stroke` for a
+   constant-width run, a filled disc-and-quad union otherwise) anti-aliasing differently,
+   so a cut run flipped branch when it first reached a change of width; and `dkZthin`'s
+   step came from the cut run's length. Now a part's stops are `[x y hw ref]`, `ref`
+   = `[flags hwmax canvaslength n]` of the WHOLE run (flags: 2 width varies, 1 cut at its
+   start), and the ink branch, the thinning step and `dkZgroup`'s chunk reach use it; a run
+   cut at its start is clipped flat (`dkZbehind`), so incremental pieces do not paint their
+   faint level and halo back over the last piece. Gotchas: anything that destructures a
+   stop must take 4 slots (`0 3 getinterval`); a run split into chunks still thins and
+   inks each chunk by its own stops when drawn whole, so a stroke long enough to chunk
+   (thousands of points) may change once at `/To 1`; incremental pieces under a device
+   pixel long lose ~10% weight to AA at every cut (no fix in PostScript), so prefer
+   `/From 0 /To t` (`notes/1419-drykit-stable-growing-parts.md`). #1420: `/Tilt` chalk
+   pieces used to restart each lane's dropout chain (a seam up to ~110 levels); now
+   drykit walks the whole lane, so halves/thirds differ by under ~60 on a few pixels and a
+   growing `/Tilt` stroke keeps every drawn pixel (`notes/1420-drychalk-tilt-whole-lanes.md`).
+   #1444: at a touch-band change within one reach of a `/From` cut the new band's run
+   keeps its round start (and the old one its round end), so `dkFrun` (`dkFover`) puts
+   the old run's tail before it as an overlap run (flag 16, clipped by `dkZover` to the
+   shared stop's reach on the far side of the cut, drawn at every level but the
+   faintest; a level is one colour for the whole record, so the brightest level wins): the pieces layer their levels there as
+   the whole stroke does (ring of up to 82 levels gone; `notes/1444-drykit-band-change-cut.md`).
+   Gotcha: `dkrender` leaves an overlap out of the passes it lacks by `dkZp`/`dkZmax`, so
+   nothing it calls before that filter may reuse those names.
+   #1483: the overlap's flags end with `j`, the tail's first stop's index in its whole run,
+   and `dkZthin` keeps the whole run's own catch stops (multiples of its step) inside the
+   tail, so the tail's catch is the whole stroke's (it was thinned from the tail's start: up
+   to 46 levels on a pixel on a curve). The "within one reach" test stays a straight
+   line: on a tight curl an along-the-path test joined the pieces worse (30-33 against
+   42-44 pixels over 32 (`notes/1483-drykit-overlap-nitpicks.md`).
+   #1500: an ordinary `/From a` part had the same thinning phase (a curved constant-touch
+   stroke in two pieces differed by 77 levels on ~200 pixels along the whole part). A cut
+   part's first stop's flags are now `[flags hwmax canvaslength n i]`, `i` the whole run's
+   stop at or before the cut, and `dkZthin` aligns any ref longer than 4 (the cut part's 5,
+   the overlap's 15) to the whole run's lattice by its last element. Gotchas: only the
+   first stop's ref has 5 slots (`dkFref` on the others stays 4), so a `dkZsplit` half or a
+   later `dkZgroup` chunk of a cut part thins from its own start (as before); a `/To` end
+   still thins on the part's own last window, part of the near-cut residual
+   (`notes/1500-drykit-from-part-catch-lattice.md`).
+   #1482: walkpath repeats a subpath's last pitch stop when the pitch divides its length
+   (a segment of no length); `dkFrun` keeps it in a part that reaches it, because the whole
+   run inks that stop twice and pscat's AA counts a coincident disc again (a part used to
+   differ by ~40 levels at the far end). Many `/From prev /To now` pieces are heavy at a low
+   touch (`/Touch 0.5`: +9-32%) because pscat's clip mask is anti-aliased and each piece's
+   round end is repainted by the next few; gs (hard clip) stays within 1%. Not fixable in
+   the lib without changing `/From 0 /To t` tips or biting a lone `/From` part; documented
+   (`notes/1482-drykit-incremental-pieces.md`).
    #239 shipped `lib/drycrayon.ps` (`dy-`): `dycrayon` (a core and a rim
    `dkstroke` per subpath, one wax level each), `dypaper`, the crayon box
    (`dybox`, `dycolors`, `dycolor`) and six child motions with paintkit's
@@ -1517,6 +1667,30 @@ dcchalk still cuts its
 
 ## Gotchas for the next implementer
 
+- **Virtual files and host rasters (#1407, `src/virtual_files.rs`, `Interp::draw_page`,
+  `Gfx::plan_raster`/`place_raster`).** `read_resource` (`run`, `file`, `readreals`) and
+  `status_fields` ask `Interp::virtual_file` first; it is one `HashMap` lookup, skipped when nothing is
+  registered, and it sits outside the search order and read roots on purpose (memory, not disk).
+  `draw_page` charges before it paints (`plan.area / 1024` plus the recorders' pixels, through
+  `host_poll`) and fills the clipped footprint polygon with a tiny-skia `Pattern` shader, never the raw
+  unit square: tiny-skia panics on corners about 1e9 pixels away (`bbox_in_guard`'s reason). SVG and PDF
+  embed the raster through `svg_image`/`pdf_image`, so a new recorder feature for `image` (a new
+  `ImageData` form, a different clip chain) applies here too. A group is closed at the end of a run, so
+  a test of the layer must place from a host operator or between `step_n` slices.
+  `notes/1407-host-virtual-files-and-raster.md`.
+
+- **Procedure bodies keep their source lines in a side table (#1405, `src/srcpos.rs`).**
+  `Object` has no room for a position, so the scanner records, per procedure body read from the main
+  program or a `run` file, the first element's line and `(element, line)` runs, keyed by the address of
+  the body's storage (a `Weak` keeps the address from being reused; dead entries are swept when the
+  table quadruples). `TraceFrame::line`/`file` and the lint's def sites (#1338) read it. A `run` file
+  is named by `run`'s argument; the main program only if the host called `set_main_file_name` while it
+  was scanned, otherwise its entries go when the next program begins (its line 3 is not the next
+  program's). Executable strings, `token` and `eexec` record nothing; `copy`, `astore` and run-time
+  arrays have no entry. Do not clear the table per program for named sources: psanim loads its prelude
+  in one `run_str` and errors in later ones. The cost is the bytes in `notes/1405-source-positions.md`;
+  a new walk over the table must charge `register`'s returned work.
+
 - **halftonekit's faint-tone limit mirrors a renderer floor (#1408).** `hfthresh` (0.1 device px) in
   `lib/halftonekit.ps` is the stroker's minimum width (`device_line_width` / `stroke_params` in
   `src/gfx.rs`). A line/cross rule thinner than it is shortened, not thinned, so a tone fading to 0
@@ -1542,7 +1716,9 @@ dcchalk still cuts its
   object and `OffendingCommand` its name, found from the procedure on top
   of the execution stack or systemdict when the step carried only the
   function. `ProcStep` stays one word plus a tag: adding the name to it
-  cost 15% on a step-heavy loop.
+  cost 15% on a step-heavy loop. `exec_room` asks for room by what an
+  executable name resolves to, so `exec` of a name at the execution-stack
+  limit leaves the name on the stack too (#1242).
 
 - **Ghostscript tests go through `common::gs_available()`** (#985,
   `tests/common/mod.rs`; `notes/985-ci-require-ghostscript.md`). Never probe
@@ -1565,6 +1741,10 @@ dcchalk still cuts its
   A zero-length subpath under square caps is dropped before either path
   (`Gfx::stroke_dropped`, #1215, `notes/1215-square-cap-zero-length-subpath.md`):
   gs draws nothing for it, tiny-skia and SVG would draw a square.
+  `stroke_dropped` also drops a zero-length segment of a subpath that has
+  length, at the start, the end or the middle, under every cap (#1224,
+  `notes/1224-zero-length-segments-in-a-stroke.md`): gs ignores it, and
+  tiny-skia would aim a cap or a join along rounding noise.
 
 - **The page size has a precedence** (#921, #909): `--page` (MCP
   `width`/`height`, any `Interp::with_page` caller) > `setpagedevice
@@ -1623,6 +1803,14 @@ dcchalk still cuts its
   pixel) would pass a quarter of the cap; fills then blend on the 8-bit
   page. A `--bands` run keeps a shadow only for its own rows. See
   `notes/731-16bit-compositing-shadow.md`.
+  `swap_canvas` clears the shadow (`Gfx::swap_pixmap`); that is pinned and must
+  not change quietly (psanim relies on it, #1506). `Interp::drop_fill_shadow()`
+  (`Gfx::drop_fill_shadow`, `notes/1506-fill-shadow-drop.md`) clears the same
+  shadow (`page_slot_mut`: the page below the outermost page group; nothing in a
+  `PaintProc` with no page group) and touches nothing else, so it must stay a pure
+  effect on `Deep`. Carrying the shadow with a `Page` was measured and not done
+  (the shadow is 8 bytes a pixel, twice the pixmap, so a `Page` that carried it
+  would be 3x today's); the numbers are in the note.
 
 - **Transcendental math goes through `src/fmath/`, never `f64::sin` and
   friends** (#738). The platform libm rounds differently on macOS, Linux and
@@ -1711,6 +1899,31 @@ dcchalk still cuts its
     empty body never yields an object, so `next_item` calls `tick()` on every
     `Iterate*` action to poll the limits itself; a new loop-like frame must tick
     too, or `{ } loop` hangs again.
+  - A program's stdout/stderr write can block on a reader (#1457), so under a
+    time limit or an interrupt flag `Interp::write_stdout`/`write_stderr` take
+    `src/timed_write.rs` for an anonymous pipe or a stream socket: a write no
+    bigger than the room (Linux: `pwritev2(RWF_NOWAIT)`; macOS: `fstat`'s free
+    space, letting a full pipe grow 16 -> 64 KiB; `send(MSG_DONTWAIT)` on a
+    Linux socket), never `O_NONBLOCK` (the description is shared). Stdout
+    keeps std's `LineWriter` rules exactly in `timed_write::LINE` (1024
+    bytes, owned by one `Interp` at a time), so `2>&1` order and the operator
+    a write error surfaces in are the plain path's; never flush it at a slice
+    end. At the end of a timed run nothing is sent: the deadline is recorded, and
+    the bytes leave at the next flush point through the timed writer, never
+    after a "has room" prediction (the PR #1465 confirmation round found two
+    that were wrong) and never earlier than std would send them (round 4:
+    sending at the run's end put them before `--profile`'s table). The CLI's
+    interpreters (`leave_stdout_to_process`) leave them in the buffer on
+    `Drop`; a finished run's dropped bytes make `main` report
+    `limitexceeded (time)` and exit 1. Anything else that writes to stdout sends it first with
+    `pscat::hand_over_stdout()` and passes its error on (the CLI's
+    `stdout_text`/`flush_stdout`, the window prompt, bands; the owner's `Drop`
+    sends its own). A
+    new writer to fd 1 or 2 goes through those two methods and passes their
+    `PsError` up unchanged (a `map_err` to `Io` would make the stop
+    catchable). No limit, a file, a terminal, a datagram socket, a macOS named
+    FIFO, Windows: the old blocking write. `tests/stdout_deadline.rs` compares
+    merged output with and without a limit; `notes/1457-stdout-write-deadline.md`.
   - A whole-file read (`file`, `run`) is inside one operator, so it polls the
     limits itself (#702): `ops/file.rs` `read_resource` takes
     `file::read_path_limited` (64 KiB chunks, a helper thread for anything that
@@ -1732,6 +1945,15 @@ dcchalk still cuts its
     filter-drain rows (the image drain, the skip loops, the scanner, and
     FlateDecode's accidental cap) and #1188 most of the rest
     (`notes/1188-single-operator-limits-remaining.md`).
+  - Work in proportion to an operand's size is charged with
+    `charge_copy`/`charge_scan` (a step per KiB) or `charge_slots` (a step per
+    64 slots), after every other refusal and before the work.
+    `tests/operator_cost_conformance.rs` (#1524) measures every systemdict
+    operator with large operands and pins the classes in
+    `tests/data/operator_cost_classes.txt`; a new operator fails it until it
+    has a row, and a lost charge fails it. How to classify:
+    [`OPERATOR_COSTS.md`](OPERATOR_COSTS.md). Its `exempt (known gap)` rows are
+    the open list of uncharged work.
   - `clip` of a path with very many edges (#1219) is the one place the
     raster's anti-aliasing depends on the path: tiny-skia's `Mask::fill_path`
     cannot be stopped, so `Gfx::clip_coverage` estimates the work first
@@ -1926,9 +2148,19 @@ dcchalk still cuts its
   the stitched pages, not `check_band`.
   After an error (`[run-error]`) both `--lint` and `split_lint_findings` drop the
   end-of-run findings (#942, #947) except those in
-  `lint::ERROR_EXPLAINING_CHECKS` (`shadowed-operator`, #1110): add a check there
+  `lint::ERROR_EXPLAINING_CHECKS` (`shadowed-operator`, #1110, and `shadowed-library-name`, #1456): add a check there
   only if it reads state that survives the abort and can name the cause
   (`notes/1110-lint-notes-in-a-failed-render.md`).
+  `[shadowed-library-name]` (#1456, `notes/1456-lint-library-name-clash.md`) is made only for a
+  run that ended in an error, and only when it can be shown: under `--lint`,
+  `Interp::note_library_name` (in `def`/`store`, next to the operator-shadow note) keeps
+  `lint::NameClashes`, the names `run` files define in `userdict` (at most 3584, allocated when
+  tracing starts, not charged to `--max-memory`) with their file and kind; `snapshot_error_trace`
+  keeps the names library procedure frames had run (the elements up to the running one); the check
+  looks each name up through the dictionary stack as the error left it and reports it only if its
+  kind differs from the library's. A hook set to the same kind is silent. The static alternative (a
+  note on every program that defines a library's name) was swept and rejected: 7 of 124
+  library-loading programs do it, correctly.
   `[shadowed-operator]` (#1052, #1109, `notes/1109-shadowed-operator-line-and-systemdict.md`)
   reads the finished `userdict`/`systemdict`; `Interp::trace_operator_shadows` (on
   under `--lint`, via `Options::new_interp`) makes `def`/`store` record the scanner
@@ -1937,7 +2169,28 @@ dcchalk still cuts its
   `[stack-leak]` (#1081, `notes/1081-stack-leak-location.md`) names the line that left the
   oldest leftover item: `Interp::trace_stack_leaks` (on under `--lint`) samples the operand
   depth at each source-token boundary in `sync_scan_line` into `lint::StackTrace` (runs, not
-  per item) and credits growth to the previous token's line.
+  per item, at most 1024) and credits what the token left to its line. #1366
+  (`notes/1366-stack-leak-own-line.md`) names the leaking *element's* line instead (a loop
+  body's, a procedure's), from the #1405 table: while tracing, `step_n` runs `step_n_timed` (the
+  `--profile-ops` copy of the step loop; it does not fuse `{ } if`, which is most of the lint's
+  cost), and before each step `note_stack_step` keeps the lowest depth since the token boundary
+  and the element that pushed the item above it, as a `storage_site` resolved to a line at
+  the boundary, and only if it was written in the text being scanned (a library's line is
+  not named; its call is), the table of lines has not changed since the site was taken
+  (`BodyLines::generation`) and the slot still holds what the element pushed (`Witness`); else the
+  token's line. The plain loop is untouched: a third copy of it cost the plain path
+  2% in instructions (inlining shifts), so do not add one.
+  `[utf8-in-byte-font]` (#1412, `notes/1412-lint-utf8-in-byte-font.md`) reads
+  `Interp::trace_utf8_text` (on under `--lint`): `Interp::begin_show`, which every
+  show-family operator reaches, passes the string and font to `font::utf8_in_byte_font`,
+  which errs toward silence (whole-string UTF-8, outline non-symbolic face, no
+  `/PSCatUnicode`), into a bounded `lint::Utf8TextTrace`. The CLI and this crate's
+  `pscat mcp` server (it runs `--lint`) get it; a host that builds its own `Interp`
+  (psanim's `check`, the separate pscat-mcp repo) calls the public
+  `Interp::set_utf8_text_check(true)` before the run and reads
+  `utf8_text_findings()` after it (#1446, `notes/1446-utf8-text-host-api.md`,
+  `docs/guides/library.md`); the doc(hidden) `trace_utf8_text()` stays for the CLI
+  and pscat-mcp.
 - **`--profile` (#737).** Per-procedure call counts and inclusive/exclusive time
   on stderr (`src/profile.rs`, a `Profiler` on `Interp`). `execute_resolved` takes
   the name a body was reached through (`via`, `NO_NAME` for `exec`/`if`) and, with
@@ -2014,8 +2267,31 @@ dcchalk still cuts its
   `run`, eexec and the main program stay boundaries), `noaccess` on one makes running it
   `invalidaccess`, and `//name` met in a scanned stream runs it (`Interp::execute_element`). One
   deviation stays: tail recursion through a string (`/f [ (f) cvx ] cvx def f`) is
-  `execstackoverflow`, where gs loops forever. `tests/exec_strings.rs`;
+  `execstackoverflow`, where gs loops forever. #1362: `cvs`/`cvrs` into a `noaccess` buffer, `cvs`
+  of a `noaccess` string and `search`/`anchorsearch`/`token` on one are `invalidaccess` (no flagged
+  views come back, gs refuses); #1499 finished the list (`cvi`, `cvr`, `cvn`, `get`, `getinterval`, `rcheck`, `wcheck`) and gave strings a `readonly` flag. `tests/exec_strings.rs`, `tests/string_access.rs`;
   `notes/1321-executable-string-gs-parity.md`.
+- **Parameter, cache, job-control, overprint and smoothness operators (#1270).** `src/ops/params.rs`:
+  `setuserparams`/`currentuserparams`, `setsystemparams`/`currentsystemparams`,
+  `setdevparams`/`currentdevparams`, the font and path cache operators, `vmreclaim`,
+  `setvmthreshold`, `startjob` and `exitserver` (an operator in `serverdict`). The tables of
+  parameters (`USER`, `SYSTEM`) carry gs's type and range checks; the user set is an
+  `Rc<Vec<PVal>>` in `Interp::params` that each `SaveRecord` holds, so `restore` rolls it
+  back and a `save` copies nothing. A parameter that would change a limit or reach outside
+  the sandbox is `invalidaccess` (a limit or resource directory unless set to its current value;
+  the file-permission arrays and passwords always). `setoverprint` and
+  `setsmoothness` are `GraphicsState` fields (`initgraphics` keeps overprint, resets
+  smoothness); `shareddict` is the `globaldict` object. Every operand count and error is
+  pinned from gs in `tests/data/params_cases.txt` (`tests/params.rs`, with `DEVIATIONS`).
+  A new parameter goes in the table with the kind gs checks it by. Details and every
+  deviation: `notes/1270-parameter-operators.md`.
+- **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs
+  10.07.1 shows the same constructs (`frame_shape` / `frame_entries` at the end of `src/interp.rs`:
+  a procedure as its read-only unexecuted rest, a loop as its control values, body and the loop
+  operator standing in for gs's internal `--%..._continue--`, `stopped` as `--stopped--`); show,
+  image, `PostOp`, `Pattern` and `ProfReturn` frames show nothing. A new `Frame` variant must be
+  given a shape there (the matches have no wildcard). Counts differ from gs's by its 38-entry
+  startup, so tests pin differences. `notes/1468-execstack-dictstack.md`, `tests/execstack.rs`.
 - **`currentfilename` and `pscat lib install` (#1056).** `currentfilename` (a pscat
   extension, `- currentfilename string`) answers with the name of the file the error
   report's `Line:` would name: the innermost `run` file's `Lexer::run_name`, else the main
@@ -2039,6 +2315,10 @@ dcchalk still cuts its
   A killed install's `.NAME.new-<pid>` stage is swept by the next install and named by
   `lib list` (#1344, `notes/1344-lib-install-stale-stage.md`); only a stage whose process is
   gone and that carries a pscat marker (a real file, not a link) is deleted.
+  One test of "ours" (#1491): `package_source` (a bounded read of `.pscat-lib`, which must be a
+  regular file with install's text) decides for `install` (replace), `list`, `remove` (without
+  `--force`) and the stage sweep; a refused install changes nothing (the sweep runs after the
+  swap, a `lib/` it made is taken away again on failure). See `notes/1491-lib-ours-one-test.md`.
 - **`pscat lib remove NAME [--force]` (#1345).** Deletes `lib/NAME/` under the install
   directory (`src/subcmd/lib_pkg.rs`, `remove`). Without `--force` only a directory whose
   `.pscat-lib` marker is a regular file; a symlink or plain file named NAME is never
@@ -2827,6 +3107,22 @@ dcchalk still cuts its
   sequence number. Before #277 the non-name half used a randomly seeded
   hash map and changed on every run (#258's symptom). `dkcatch` still
   keeps its own first-seen list (it predates the fix).
+- **A dictionary never shrinks, and anything that walks it costs its
+  size, not its length** (#1422). `undef` leaves the table at its largest
+  size, so `pairs` (`forall`, `copy`, the host value copy) and the error
+  backtrace's name scan pass over every empty slot. `capacity()` is no
+  measure of that size after removals (tombstones are not free slots: a
+  300,000-entry table read 363,000 of 458,752 once emptied, and the gap
+  grows with the hash's clustering), so `Dict::undef` records the largest
+  `capacity()` it saw, and `Dict::name_overhead` is that minus the live entries
+  and minus what a table that only grew has (twice its length), so ordinary
+  dictionaries are never charged.
+  The host copy (`host.rs` `Walk::scan`) and the name scan
+  (`snapshot_error_trace`, from a slot budget of its own, leaving the entry
+  budget alone) charge it, four slots to a node or entry. Do not
+  shrink on `undef` to fix this: the table size sets the `forall` order of
+  name keys. `forall` and `copy` on a sparse dictionary are still not
+  charged (steps stand for iterations there).
 - tiny-skia `Transform::from_row(sx, ky, kx, sy, tx, ty)` matches the
   PS matrix order `[a b c d tx ty]` — `ops/matrix.rs` documents it;
   don't rediscover this the hard way.
@@ -2840,7 +3136,28 @@ dcchalk still cuts its
   operator lookup about 30% more (`notes/307-*.md` has the numbers). The
   catch is that an operator redefined after a library loads no longer
   reaches its procedures; library names that are not operators are still
-  late-bound, so overriding `dkbudget`, `pkribbon` and the like works.
+  late-bound where a procedure body writes them as a bare name (data such as
+  `dkbudget` and `wkmaxsegs`, forward references, recursion). **A helper
+  that is already defined when a body is scanned is reached as `//name exec`
+  instead** (#1225): a caller's own `/shade` or `/mix3` on the dictionary
+  stack can no longer shadow it (that was a `typecheck: shade` inside
+  `pkliner`). So write `//helper exec` for a new call to an earlier
+  procedure and keep state by name; `tests/lib_helper_shadowing.rs` fails on a
+  bare name that the same file also reaches through `//`.
+  `notes/1225-library-helpers-by-name.md` lists what stays by name and why.
+  Redefining a converted helper such as `frnd` or `walkpath` no longer changes
+  what a library does (a test that needs a stand-in overwrites the start of the
+  procedure's array in place, `tests/paintkit.rs`'s
+  `pre_walkpath_scans_refuse_...`, and only works because the stand-in is never
+  meant to return).
+  A library loaded without what its `@requires` line names fails at load, and
+  says which library: `drykit needs (lib/paintkit.ps) run first` (#1455). The
+  check is one line per prerequisite right under the tag (a `where` probe for a
+  name the prerequisite defines, then `errordict /undefined get exec`), so it
+  defines nothing and costs nothing after load. Add the line when you add a
+  prerequisite to a `@requires` line, and a probe name for a new prerequisite
+  library to `SENTINELS` in `tests/lib_requires_check.rs`, which checks every
+  library's lines against its `@requires` line.
   drychalk's `dcscratch` private dictionary still pays once the library is
   bound (20% to 30% on its specimen), so it stays. drycrayon and the older
   kits are deliberately unbound: drycrayon gained under 1%, and the rest
@@ -2848,11 +3165,22 @@ dcchalk still cuts its
   nothing to win (`notes/318-bind-drychalk.md`). drycharcoal is bound too, but
   it gains little: 0.4% of the instructions on its specimen and, in one
   pair of runs, 3% on the Lincoln portrait in gs (`notes/326-bind-drycharcoal.md`).
+- The retro bitmap faces (`lib/fonts/{phosphor,pinpoint,diode7,diode5}.ps`)
+  leave exactly one name in the current dictionary, `pf-variant` (#1492):
+  psanim calls it by that name from a private dictionary, so its name, form
+  and place stay; `tests/retro_fonts.rs` checks nothing else leaks.
+  `/Pinpoint-Sparse` (#1539) is a `pf-variant` of Draft carrying its own
+  `/Cell 6`, `/Bitmaps` and `/Glyphs`; Draft and NLQ must stay
+  byte-identical (psanim's films use them), and its name is written once,
+  on its `pf-variant` line, until the owner settles the face names.
 - Test Interps at 100×100; golden runs at 500×500/r72. Metric
   assertions use 1e-3 tolerances where the pen is f32.
 - **Program output goes through `Interp::write_stdout`** (#252), not
   `println!`. `=`, `==`, `=only`, `==only` (#1413: Ghostscript's newline-less
-  forms, one shared `print_top` in src/ops/misc.rs), `stack`, `pstack` and `print` call it; the wasm
+  forms, one shared `print_top` in src/ops/misc.rs), `stack`, `pstack` and `print` call it
+  (#1428: `=`, `stack` and `cvs` print an operator by name and a string's bytes
+  raw, as gs does, and `format_real` spells an exponent `1e+20`/`1e-05`; the
+  digits stay f64, `notes/1428-print-operators-gs-parity.md`); the wasm
   build turns on `capture_stdout` (a wasm32 module has no stdout) and
   `pscat.js` exposes the buffer as `ps.output`, which the playground
   shows. A new printing operator must use it too, or its output vanishes
@@ -2872,7 +3200,9 @@ dcchalk still cuts its
   `scripts/build_npm.sh` runs `build_wasm.sh` and copies `web/pscat.js` in
   as `core.js`, so a change to the C ABI (`src/wasm.rs`) or to
   `web/pscat.js` ships in the package too: keep `npm/renderer.js` and
-  `npm/index.d.ts` in step, and run the `npm` workflow's steps
+  `npm/index.d.ts` in step (the step cap is `maxSteps` / `frameMaxSteps` /
+  `stepsUsed`, #1223: `begin()` always re-arms the module instance's cap (kept
+  across programs), 0 when the option is absent, so a cap never leaks into the next program), and run the `npm` workflow's steps
   (`build_npm.sh --pack`, `npm test` in `npm/`, `cargo test --test wasm`,
   `test_npm_tarball.sh`). The standard 35 are compiled in (#757: the
   Liberation core plus `fonts/base35/`, `font::EMBEDDED`); fonts beyond

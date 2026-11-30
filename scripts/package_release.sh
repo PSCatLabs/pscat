@@ -37,7 +37,7 @@
 # LICENSE-OFL and fonts/LICENSE (the Liberation faces and the Courier
 # Prime-derived lib/typewriter_outlines.ps compiled into the binaries), the
 # licence files of the compiled-in TeX Gyre and URW faces under fonts/base35/
-# (issue #757; the same set scripts/build_npm.sh ships), THIRD_PARTY_NOTICES.md with licenses/assets.json, and the cargo-about
+# (issue #757) and of the Twemoji colour emoji under fonts/emoji/ (issue #1425; the same set scripts/build_npm.sh ships), THIRD_PARTY_NOTICES.md with licenses/assets.json, and the cargo-about
 # notices for every Rust dependency linked into the binaries.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -103,7 +103,7 @@ done
 cp "$ROOT/licenses/assets.json" "$BUNDLE/licenses/assets.json"
 cp "$ROOT/fonts/LICENSE" "$BUNDLE/fonts/LICENSE"
 BASE35_LICENCES=()
-for f in "$ROOT"/fonts/base35/*/GUST-FONT-LICENSE.txt "$ROOT"/fonts/base35/URW-symbols/{LICENSE.md,LICENSE.OFL,PROVENANCE.md}; do
+for f in "$ROOT"/fonts/base35/*/GUST-FONT-LICENSE.txt "$ROOT"/fonts/base35/URW-symbols/{LICENSE.md,LICENSE.OFL,PROVENANCE.md} "$ROOT"/fonts/emoji/{LICENSE.md,PROVENANCE.md}; do
   rel=${f#"$ROOT/"}
   BASE35_LICENCES+=("$rel")
   mkdir -p "$BUNDLE/$(dirname "$rel")"
@@ -217,6 +217,21 @@ for f in "${REQUIRED[@]}"; do
   grep -qx "$NAME/$f" <<<"$LISTING" || { echo "FAIL: $NAME/$f is not in the archive" >&2; exit 1; }
 done
 
+# The scratch directories made below (issue #1486). The EXIT trap removes
+# whichever exist on every way out, a `FAIL:` exit included; each variable is
+# set only once its directory exists, and the inline `rm -rf`s still tidy up
+# early on the success path. Only $ARCHIVE under $OUT_BASE is left for the caller.
+# `|| true`: a failing rm must neither skip the other directories nor replace
+# the script's own exit status (the trap runs under `set -e`).
+EMPTY_HOME="" TOOLS="" SYMLINK_DIR=""
+cleanup_scratch() {
+  local d
+  for d in "$EMPTY_HOME" "$TOOLS" "$SYMLINK_DIR"; do
+    if [[ -n "$d" ]]; then rm -rf "$d" || true; fi
+  done
+  return 0
+}
+trap cleanup_scratch EXIT
 # ---------------------------------------------------------------------------
 # Run the bundle. From outside the checkout with no $PSCAT_HOME, so exe-sibling
 # resolution (src/paths.rs) must find lib/ next to the binary: the scenario

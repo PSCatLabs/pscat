@@ -567,3 +567,132 @@ Both licences permit embedding and redistribution. The choice, the
 candidate sheet and the caveat that the photo does not identify the
 original font are in `docs/archive/groovy_font_choice.md`; the specimen is
 `examples/groovy_faces.ps`, tested by `tests/groovy_faces.rs`.
+
+## Post-roadmap addendum — retro screen and printer faces (issue #1426)
+
+`lib/fonts/phosphor.ps`, `pinpoint.ps`, `diode7.ps` and `diode5.ps` are
+bitmap Type 3 faces (terminal, nine-pin dot matrix, LED rows) drawn by one
+pixel renderer, copied verbatim into each file so each stays self-contained
+(`tests/retro_fonts.rs` checks the copies match). Choices that differ from the
+older display library:
+
+- **The caller's colour.** BuildChar sets no colour and calls
+  `setcachedevice`, widened by the overhang of a mark larger than the pitch,
+  so the faces cache in gs and print in any ink.
+- **Dials in the font dict, variants by copy.** The display faces keep their
+  dials in a scratch dict (`/work`) the caller mutates. These read `/DotShape`,
+  `/DotSize`, `/ScanGap` and `/Interpolate` from the font dict itself, and a
+  variant is a copy defined under a new name (`pf-variant`). A mutated dial
+  would leave gs serving stale cached glyphs; a copy gets a new font and a new
+  cache. Do not move the dials back into `/work`.
+- **Precomputed at load.** Each `/Bitmaps` entry (rows of `#` and `.`, the
+  source of truth, editable in place) becomes `[advance runs dots mids]` once,
+  when the file runs. BuildChar builds one path of counterclockwise squares or
+  discs and fills it once: no seams between abutting rows, and overlapping
+  marks union under the nonzero rule.
+- **The em is the cell.** FontMatrix is 1/rows, so `rows scalefont` puts one
+  font pixel on one unit; at 72 dpi and integer coordinates a square-mark
+  glyph is pixel-exact (tested against `/Bitmaps`).
+- **One name left behind (#1492).** The font dict is built anonymously
+  (`40 dict begin ... currentdict end /Name exch definefont pop`), so a file
+  leaves only `pf-variant` in the dictionary current when it runs. psanim's
+  `pixelvariant` calls `pf-variant` by that name from the private dictionary
+  it ran the file in: keep its name, its `/New /Base << dials >>` form and
+  that place. Every face, and every `pf-variant` copy, carries `/FontName`
+  (its registered name). `/Bitmaps /space` is one row of `.` as wide as
+  the glyph box (advance less the gap: `(.......)` on the 8-column monospaced
+  faces, `(..)` with `/Gap 1` on the Diode faces); psanim's `pkpixel.ps` pads
+  monospaced columns to 7, so a wider row would widen its space.
+- **A face with its own grid in the same file (#1539).** `/Pinpoint-Sparse`
+  is a `pf-variant` of `/Pinpoint-Draft` whose dials include its own
+  `/Cell 6`, `/FontBBox`, `/Bitmaps` and `/Glyphs`. The glyphs are prepared
+  with the shared `prep` while Draft's font dict and then the new face's
+  key dict are on the dictionary stack (in that order, so `/Cell 6` wins);
+  the key dict is anonymous, so the file still leaves only `pf-variant`.
+  Every row of its glyphs is exactly 5 wide, `(.....)` for `/space`: a host
+  that takes a glyph's width from its first row and pads to `/Cell` - 1
+  (pkpixel) sees five dot columns, the same cell as psanim's own 9-pin font.
+  Its name is written once in the file, on the `pf-variant` line, while the
+  owner's face-naming decision is open.
+
+All the work is PostScript, so it counts against `--max-steps`,
+`--max-time` and `--max-memory` like any program. `pscat fonts list` now
+also lists every Type 3 face with the `run` line that defines it
+(`capabilities::type3_faces`); `--fonts` does not, since it lists what
+`findfont` reaches with nothing loaded.
+
+## Post-roadmap addendum — Unicode text, fallback faces and colour emoji (issue #1425)
+
+The Unicode-mode addenda above covered four catalog faces, each on its
+own: a character the face lacked advanced blank and nothing said so.
+#1425 opens Unicode mode to every outline font and gives it somewhere to
+go for a missing character.
+
+- **Opt-in by dict key.** `/PSCatUnicode true` (`font::UNICODE_KEY`) in an
+  outline font dict (`fid >= 0`) makes it Unicode-mode, alongside the
+  FID-keyed `CatalogEncoding::Unicode` faces (`font::outline_unicode`).
+  It rides `scalefont`/`makefont`'s shallow copy and the copy-and-
+  `definefont` idiom, so derived fonts keep it. Byte-mode fonts are
+  untouched: same bytes, same `Encoding` reads, so Ghostscript parity
+  holds (gs ignores the key). Type 1 dicts are not covered.
+- **Per scalar** (`src/font/unicode.rs`, `show_scalar`): the font's own
+  `cmap`; then a default-ignorable character (ZWJ, variation selectors,
+  bidi controls, tags) is zero width and a C0/C1 control blank with the
+  missing-glyph advance (as byte mode gives `\n`), neither reported; then
+  the compiled-in chain: Liberation Sans, Serif, Mono by `cmap`, and URW
+  Symbol and ZapfDingbats by glyph name through their encodings (their
+  `cmap`s hold only byte codes; a reverse map built once, so one hash
+  probe). A Symbol or Dingbats *primary* face is read the same way, so
+  `A` in a Unicode-mode Symbol falls back to a Latin A rather than the
+  byte-code Alpha; then the emoji face; then the font's own
+  `.notdef` (glyph 0, a box on Liberation) with its own advance, and a
+  report. The emoji face goes first instead when the character has
+  `Emoji_Presentation` (Unicode 14 table), or U+FE0F, a skin-tone modifier
+  or U+20E3 follows; U+FE0E keeps it last.
+- **The catalog's Korean/Japanese/Thai faces are not in the chain.** They
+  are font packs, not compiled in, and loading a 10 MB face mid-show (the
+  memory and time to charge, the directory scan per glyph to avoid) is a
+  follow-up. The warning names the face (and pack) that has the script.
+- **Emoji.** `fonts/emoji/TwemojiMozilla.ttf` (Twemoji 14.0.1, Mozilla's
+  COLR v0 build, CC BY 4.0; `fonts/emoji/PROVENANCE.md`), `include_bytes!`d
+  and parsed once. A colour glyph's layers are collected through
+  ttf-parser's `colr::Painter` and each filled with its palette colour by
+  `Gfx::fill_path_rgb`, which swaps the state's colour (and colour space,
+  pattern, CMYK record; alpha multiplied) for the one fill and puts it
+  back, error or not. So emoji are vector in PNG, SVG and PDF, follow the
+  clip, CTM and current alpha, and are never written as SVG/PDF text.
+  `charpath` appends every layer's outline. Only the bundled face is
+  COLR-painted: a user's COLR font as the primary keeps its monochrome
+  outlines, so hostile COLR data never reaches the painter. The emoji em
+  is the text em (same FontMatrix); Twemoji spans −1/8 to 7/8 em.
+- **Sequences.** The face's GSUB type-4 ligatures (one `ccmp` lookup:
+  flags, keycaps, skin tones, ZWJ sequences) are matched longest-first
+  against at most 16 following scalars, decoded once into a fixed buffer;
+  every component compared is charged as work (U+1F468 starts 300-odd
+  ligatures). The scalars a ligature takes in stay glyph steps of their
+  own (`ShowCtx::absorb_end`), drawing nothing at zero width, so
+  `glyph_count`, `kshow`, `cshow` and `xshow` still see one step per
+  scalar. A kshow proc that switches to a byte-mode font ends the
+  ligature.
+- **Reporting.** `ShowCtx` records a missing character with the font's
+  name; the interpreter drains it after the step (and when an unwound
+  show frame is cleaned up) into `font_warnings` and stderr, once per
+  character, at most 32 per interpreter (`MISSING_GLYPH_NOTES`) and one
+  "not reported" line after.
+- **Limits.** Layer fills go through `fill_path_direct` with the show's
+  probe and work; the ligature search and each fallback face tried add to
+  `work`; registering an embedded fallback face is held against the
+  memory cap. `ShowCtx::take_work` hands over whole KiB and keeps the
+  rest, so many cheap glyphs still add up to steps. `charpath` appends
+  through `Gfx::append_path_limited`, which holds each glyph's segments
+  against the memory cap before adding them and charges them as work
+  (byte-mode fonts too: a long `charpath` used to grow the path far past
+  `--max-memory` and stop only after the whole string). Nothing is read
+  from disk.
+- **Not done.** Shaping, GPOS, bidi; COLR v1 (gradients); style-matched
+  fallback (the chain is regular weight); Latin-1 recovery of invalid
+  UTF-8 (it is U+FFFD, reported).
+
+Size: the face is 1,474,284 bytes, compiled into the binary and wasm
+(numbers in `notes/1425-unicode-text-emoji.md`). Tests:
+`tests/unicode_text.rs`; specimen `examples/unicode_text.ps`.

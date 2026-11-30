@@ -26,7 +26,7 @@ use std::rc::Rc;
 use tiny_skia::FillRule;
 
 use crate::gfx::{BlendMode, ClipNode, Composite};
-use crate::pattern::{Ink, PatternTile, ShadingPattern, SvgTile};
+use crate::pattern::{Ink, PatternTile, ShadingPattern, SvgImage, SvgTile};
 use crate::textrun::{GlyphText, Placement, TextRun};
 
 /// How SVG output writes text set in the standard fonts (#1119).
@@ -98,6 +98,11 @@ pub struct SvgRecorder {
     /// Shading pattern paints on this page (#1298), by pattern identity,
     /// placement and pen; the `Rc` keeps the address from being reused.
     shading_ids: HashMap<ShadingKey, (Rc<ShadingPattern>, String)>,
+    /// Images written to this page's defs for uses in another context
+    /// (#1368), by the image's address (the `Rc` keeps it from being
+    /// reused): the id each is `<use>`d by. An image is written once however
+    /// many `<pattern>`s (one per pen, per placement) show it.
+    image_ids: HashMap<usize, (Rc<SvgImage>, String)>,
     /// Coverage masks in an uncoloured tile (#1340), by the paint they
     /// take the alpha of: the mask's id.
     coverage_ids: HashMap<String, String>,
@@ -106,8 +111,9 @@ pub struct SvgRecorder {
     groups: Vec<usize>,
 }
 
-/// A shading pattern's address, its placement's bits and a pen's.
-type ShadingKey = (usize, Option<[u32; 6]>, Option<[u32; 6]>);
+/// A shading pattern's address, its placement's bits, a pen's and the
+/// canvas's size (a Type 1 pattern's image is cut to it, #1368).
+type ShadingKey = (usize, Option<[u32; 6]>, Option<[u32; 6]>, (u32, u32));
 
 pub(crate) type Chain = Option<Rc<ClipNode>>;
 
@@ -151,6 +157,7 @@ impl SvgRecorder {
             next_pattern: 0,
             imported: Vec::new(),
             shading_ids: HashMap::new(),
+            image_ids: HashMap::new(),
             coverage_ids: HashMap::new(),
             groups: Vec::new(),
         }
@@ -250,6 +257,25 @@ impl SvgRecorder {
     /// or the Type 1 layer as an image, cut to the `/BBox`. The canvas is
     /// all a mark here can show, so the cell never repeats where it is
     /// seen.
+    fn shading_key(
+        &self,
+        sp: &ShadingPattern,
+        hop: Option<tiny_skia::Transform>,
+        pen: Option<tiny_skia::Transform>,
+    ) -> ShadingKey {
+        let bits = |t: tiny_skia::Transform| [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f32::to_bits);
+        (
+            std::ptr::from_ref(sp) as usize,
+            hop.map(bits),
+            pen.map(|l| {
+                bits(tiny_skia::Transform::from_row(
+                    l.sx, l.ky, l.kx, l.sy, 0.0, 0.0,
+                ))
+            }),
+            (self.width, self.height),
+        )
+    }
+
     fn shading_ref(
         &mut self,
         sp: &Rc<ShadingPattern>,
@@ -259,16 +285,7 @@ impl SvgRecorder {
         let Some(form) = &sp.svg else {
             return "none".to_string();
         };
-        let bits = |t: tiny_skia::Transform| [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f32::to_bits);
-        let key = (
-            Rc::as_ptr(sp) as usize,
-            hop.map(bits),
-            pen.map(|l| {
-                bits(tiny_skia::Transform::from_row(
-                    l.sx, l.ky, l.kx, l.sy, 0.0, 0.0,
-                ))
-            }),
-        );
+        let key = self.shading_key(sp, hop, pen);
         if let Some((_, paint)) = self.shading_ids.get(&key) {
             return paint.clone();
         }
@@ -277,16 +294,30 @@ impl SvgRecorder {
         let to_here = pen_inv.unwrap_or_default().pre_concat(hop_t);
         let as_row = |t: tiny_skia::Transform| [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
         let prefix = self.prefix.clone();
+        // A use in another context, or on a canvas of another size, has an
+        // image of its own (#1368), made by the mark before it was recorded
+        // (`Gfx::svg_use_image`): in this recorder's device space, so the
+        // hop does not apply to it. `Some(None)`: the shading does not reach
+        // this canvas. `None`: the made image serves.
+        let foreign = sp
+            .svg_use_key(hop, (self.width, self.height))
+            .and_then(|key| sp.svg_uses.borrow().get(&key).cloned());
         let paint = match (&form.gradient, &form.image) {
+            // A cone's smaller root is a second gradient (#1370), which
+            // takes the canvas `<pattern>` below, not one `url(#…)`.
             (Some((kind, ctm, stops, extend)), _)
-                if form.bbox.is_none() && form.background.is_none() =>
+                if form.bbox.is_none()
+                    && form.background.is_none()
+                    && !needs_smaller_root(kind, *extend) =>
             {
                 match self.gradient_def(kind, as_row(to_here.pre_concat(*ctm)), stops, *extend) {
                     Some(id) => format!("url(#{prefix}g{id})"),
                     None => "none".to_string(),
                 }
             }
-            (None, None) if form.background.is_none() => "none".to_string(),
+            (None, None) if form.background.is_none() && !matches!(foreign, Some(Some(_))) => {
+                "none".to_string()
+            }
             _ => {
                 // The canvas, in the shading's context's coordinates.
                 let (w, h) = (self.width as f32, self.height as f32);
@@ -324,22 +355,30 @@ impl SvgRecorder {
                         Self::color(rgb)
                     );
                 }
-                if let Some((kind, ctm, stops, extend)) = &form.gradient
-                    && let Some(id) = self.gradient_def(kind, as_row(*ctm), stops, *extend)
-                {
-                    let _ = write!(
-                        content,
-                        "<path d=\"{region}\" fill=\"url(#{prefix}g{id})\"/>"
-                    );
+                if let Some((kind, ctm, stops, extend)) = &form.gradient {
+                    let ids = self.gradient_defs(kind, as_row(*ctm), stops, *extend);
+                    for id in ids {
+                        let _ = write!(
+                            content,
+                            "<path d=\"{region}\" fill=\"url(#{prefix}g{id})\"/>"
+                        );
+                    }
                 }
-                if let Some((png, iw, ih, x, y)) = &form.image {
+                let made = match &foreign {
+                    Some(_) => None,
+                    None => form.image.as_ref(),
+                };
+                // Written into `content` as it is encoded, so the base64 is
+                // not a second copy of itself beside the string it joins.
+                if let Some((png, iw, ih, x, y)) = made {
                     let _ = write!(
                         content,
                         "<image width=\"{iw}\" height=\"{ih}\" preserveAspectRatio=\"none\" \
                          transform=\"translate({x} {y})\" \
-                         xlink:href=\"data:image/png;base64,{}\"/>",
-                        base64(png)
+                         xlink:href=\"data:image/png;base64,"
                     );
+                    base64_into(&mut content, png);
+                    content.push_str("\"/>");
                 }
                 if let Some(q) = &form.bbox {
                     let _ = write!(
@@ -352,6 +391,28 @@ impl SvgRecorder {
                 }
                 if hop.is_some() {
                     content = format!("<g transform=\"{}\">{content}</g>", svg_matrix(hop_t));
+                }
+                if let Some(Some(img)) = &foreign {
+                    // Outside the hop group, cut to the `/BBox`'s corners as
+                    // this recorder sees them. The image is a def of its own,
+                    // written once, that each `<pattern>` shows.
+                    let id = self.image_def(img);
+                    let tag = format!("<use xlink:href=\"#{id}\"/>");
+                    match &form.bbox {
+                        Some(q) => {
+                            let mut pts = q.map(|(x, y)| tiny_skia::Point::from_xy(x, y));
+                            hop_t.map_points(&mut pts);
+                            let _ = write!(
+                                self.defs,
+                                "<clipPath id=\"{prefix}sh{n}\" clipPathUnits=\"userSpaceOnUse\">\
+                                 <path d=\"{}\"/></clipPath>",
+                                poly(&pts.map(|p| (p.x, p.y)))
+                            );
+                            let _ =
+                                write!(content, "<g clip-path=\"url(#{prefix}sh{n})\">{tag}</g>");
+                        }
+                        None => content.push_str(&tag),
+                    }
                 }
                 let transform = match pen_inv {
                     Some(inv) => format!(" patternTransform=\"{}\"", svg_matrix(inv)),
@@ -369,6 +430,97 @@ impl SvgRecorder {
         };
         self.shading_ids.insert(key, (sp.clone(), paint.clone()));
         paint
+    }
+
+    /// The bytes writing `img`'s def would take, at most, and 0 when this
+    /// recorder already holds it (#1368): its base64, the tag, the growth of
+    /// the defs string (a copy of it when it must move) and of the id table.
+    /// The mark asks before it is recorded, so a cap that cannot hold the def
+    /// refuses the mark whole.
+    pub(crate) fn image_cost(&self, img: &Rc<SvgImage>) -> usize {
+        if self.image_ids.contains_key(&(Rc::as_ptr(img) as usize)) {
+            return 0;
+        }
+        let need = Self::base64_bytes(img.0.len());
+        let grow = self.defs_growth(need);
+        let table = if self.image_ids.len() == self.image_ids.capacity() {
+            self.image_ids.capacity().max(4).saturating_mul(2 * 96)
+        } else {
+            0
+        };
+        need.saturating_add(grow).saturating_add(table)
+    }
+
+    /// The bytes of the base64 text of `png_len` bytes, and the tag around it.
+    fn base64_bytes(png_len: usize) -> usize {
+        png_len.div_ceil(3).saturating_mul(4).saturating_add(256)
+    }
+
+    /// What the defs string takes to grow by `need` bytes: nothing while it
+    /// has the room, else the copy `String` makes when it moves.
+    fn defs_growth(&self, need: usize) -> usize {
+        let room = self.defs.capacity() - self.defs.len();
+        if room >= need {
+            0
+        } else {
+            self.defs
+                .len()
+                .saturating_add(need)
+                .max(self.defs.capacity().saturating_mul(2))
+        }
+    }
+
+    /// The bytes recording a mark that paints with a shading's own image (the
+    /// one `makepattern` made, `png_len` bytes of PNG) would take, at most
+    /// (#1477): the image sits inline in a `<pattern>`, whose content the
+    /// clip and hop groups copy once each (two copies are alive at a time)
+    /// before it goes into the defs. A mark whose pattern this recorder has
+    /// written already, under the same hop and pen (`shading_ref`'s key),
+    /// writes nothing and costs nothing; a pen-space stroke under another pen
+    /// writes a copy of its own and is charged for it.
+    pub(crate) fn made_image_cost(
+        &self,
+        sp: &ShadingPattern,
+        hop: Option<tiny_skia::Transform>,
+        pen: Option<tiny_skia::Transform>,
+        png_len: usize,
+    ) -> usize {
+        if self
+            .shading_ids
+            .contains_key(&self.shading_key(sp, hop, pen))
+        {
+            return 0;
+        }
+        self.made_write_bytes(png_len)
+    }
+
+    /// [`made_image_cost`](Self::made_image_cost) for a mark that has not
+    /// written the image yet.
+    pub(crate) fn made_write_bytes(&self, png_len: usize) -> usize {
+        let need = Self::base64_bytes(png_len);
+        need.saturating_mul(2)
+            .saturating_add(self.defs_growth(need))
+    }
+
+    /// The id of `img`'s `<image>` def, written to the defs on first use.
+    fn image_def(&mut self, img: &Rc<SvgImage>) -> String {
+        let key = Rc::as_ptr(img) as usize;
+        if let Some((_, id)) = self.image_ids.get(&key) {
+            return id.clone();
+        }
+        // Ids share the gradients' counter: the letter keeps them apart.
+        let id = format!("{}i{}", self.prefix, self.next_grad);
+        self.next_grad += 1;
+        let (png, iw, ih, x, y) = &**img;
+        let _ = write!(
+            self.defs,
+            "<image id=\"{id}\" width=\"{iw}\" height=\"{ih}\" preserveAspectRatio=\"none\" \
+             transform=\"translate({x} {y})\" xlink:href=\"data:image/png;base64,"
+        );
+        base64_into(&mut self.defs, png);
+        self.defs.push_str("\"/>");
+        self.image_ids.insert(key, (img.clone(), id.clone()));
+        id
     }
 
     /// `url(#…)` of `tile`'s `<pattern>` (in `rgb`, if uncoloured).
@@ -919,9 +1071,8 @@ impl SvgRecorder {
     /// runs on past it (`extended_for_svg`) and is transparent there, so the
     /// padding beyond is transparent too. SVG paints only a point's larger
     /// root, so a radial whose circles are not nested, its end not extended,
-    /// leaves a point whose larger root is past the end unpainted where the
-    /// raster and PDF paint its smaller root (the circles-not-nested gap
-    /// below already applies to such a radial).
+    /// is two gradients (`gradient_defs`, #1370): the smaller root's under
+    /// the larger's, as the raster's two-root layer is.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn shfill(
         &mut self,
@@ -934,16 +1085,70 @@ impl SvgRecorder {
         chain: &Chain,
     ) {
         self.flush_text();
-        let Some(id) = self.gradient_def(kind, ctm, stops, extend) else {
+        let ids = self.gradient_defs(kind, ctm, stops, extend);
+        if ids.is_empty() {
             return;
-        };
+        }
         let (open, close, leftover) = self.clip_wrappers(chain, Self::blend_style(comp.blend));
-        let _ = write!(
-            self.body,
-            "{open}<path d=\"{region_d}\" fill=\"url(#{}g{id})\"{}{leftover}/>{close}",
-            self.prefix,
-            Self::opacity_attr(comp, false),
-        );
+        // The smaller root's gradient, when there is one, is painted first
+        // and the larger over it (#1370). Both go in one group that carries
+        // the mark's opacity and blend, so a translucent mark composites
+        // once, as the raster's two-root layer does, not twice where the
+        // roots overlap.
+        let mut paths = String::new();
+        match ids[..] {
+            [under, over] => {
+                let opacity = if comp.alpha >= 1.0 {
+                    String::new()
+                } else {
+                    format!(" opacity=\"{}\"", fmt_f32(comp.alpha))
+                };
+                let _ = write!(
+                    paths,
+                    "<g{opacity}{leftover}><path d=\"{region_d}\" fill=\"url(#{p}g{under})\"/>\
+                     <path d=\"{region_d}\" fill=\"url(#{p}g{over})\"/></g>",
+                    p = self.prefix,
+                );
+            }
+            [id] => {
+                let _ = write!(
+                    paths,
+                    "<path d=\"{region_d}\" fill=\"url(#{}g{id})\"{}{leftover}/>",
+                    self.prefix,
+                    Self::opacity_attr(comp, false),
+                );
+            }
+            _ => {}
+        }
+        let _ = write!(self.body, "{open}{paths}{close}");
+    }
+
+    /// The gradients `shfill` paints, in paint order (#1370): one, or for a
+    /// radial whose circles are not nested and whose end does not extend,
+    /// the smaller root's gradient first and the ordinary one over it.
+    /// SVG paints only the largest of its own `t` that a point's circles
+    /// reach, which is PostScript's larger `t`; where that one is past the
+    /// end the raster, PDF and gs paint the smaller, so it is a second
+    /// gradient, the same circles run backwards. Empty when the numbers
+    /// have no SVG spelling (nothing is written, as for `gradient_def`).
+    fn gradient_defs(
+        &mut self,
+        kind: &ShKind,
+        ctm: [f32; 6],
+        stops: &[(f32, f32, f32, f32)],
+        extend: [bool; 2],
+    ) -> Vec<usize> {
+        let Some(main) = self.gradient_def(kind, ctm, stops, extend) else {
+            return Vec::new();
+        };
+        if !needs_smaller_root(kind, extend) {
+            return vec![main];
+        }
+        let (back_kind, back_stops, back_extend) = run_backwards(kind, stops, extend);
+        match self.gradient_def(&back_kind, ctm, &back_stops, back_extend) {
+            Some(under) => vec![under, main],
+            None => vec![main],
+        }
     }
 
     /// `shfill`'s gradient def (#20), its id number (`{prefix}g{id}`), or
@@ -960,6 +1165,7 @@ impl SvgRecorder {
         // number. Then it is done at an eighth of the size, the transform
         // multiplying it back (a power of two, so exact); if even that is
         // not finite, nothing is written, as the PDF writes nothing.
+        let cone = is_cone(kind);
         let mut ctm = ctm;
         let mut extended = extended_for_svg(kind, stops, extend);
         if !sh_finite(&extended.0) {
@@ -1029,31 +1235,43 @@ impl SvgRecorder {
                 // which would need fr > r to represent directly and
                 // gets silently clamped/degenerated by SVG if emitted
                 // that way. Swap which circle is "outer" vs "focal"
-                // when that happens, and reverse the stops to
+                // when that happens (nested circles; a cone is below),
+                // and reverse the stops to
                 // compensate (offset' = 1 - offset, order reversed so
                 // they stay non-decreasing) — caught by a Codex
                 // review; every hand-tested example here only grows.
                 //
-                // Documented gap SVG's model can't fully absorb even
-                // with that swap: SVG's cone construction only renders
-                // *faithfully* when the focal circle is entirely
-                // inside the outer one (distance(centers) + focal_r <=
-                // outer_r) — an off-center two-circle shading that
-                // fails that (a real, valid ShadingType 3; PostScript
-                // has no such constraint) isn't detected or worked
-                // around here, so its SVG export can visibly diverge
-                // from the raster (browsers vary in how they degrade
-                // it). Caught by a Codex review pointing out this
-                // file's *own* two-circle test/example geometry was
-                // itself uncontained — both were replaced with a
-                // contained one; a genuinely faithful fallback for the
-                // uncontained case (e.g. rasterizing just that
-                // gradient into an embedded PNG, the way `image`
-                // already embeds bitmap content) is out of scope here.
-                let (outer_x, outer_y, outer_r, focal_x, focal_y, focal_r, shrinking) = if r0 > r1 {
+                // A cone (circles not nested, #1370: neither circle inside
+                // the other, which SVG 1.1 has no gradient for) is not
+                // swapped: SVG paints the largest of its own `t` a point's
+                // circles reach, so which circle is the focal one decides
+                // which of a point's two roots shows (the larger
+                // PostScript `t` with the start as focal; `gradient_defs`
+                // adds the other for an end that does not extend). That
+                // takes `fr > r` for a shrinking cone, which Chrome 158
+                // and resvg both draw as a canvas gradient does; checked
+                // against the PNG for every `/Extend`, `tests/svg_shading.rs`.
+                // A viewer that clamps `fr` to `r` would show the cone
+                // wrong, as it did before this.
+                let swap = r0 > r1 && !cone;
+                let (outer_x, outer_y, outer_r, focal_x, focal_y, focal_r, shrinking) = if swap {
                     (x0, y0, r0, x1, y1, r1, true)
                 } else {
                     (x1, y1, r1, x0, y0, r0, false)
+                };
+                // An outer radius of 0 is SVG's "paint the last stop
+                // everywhere", which a cone shrinking to a point would
+                // get; a hair of radius keeps the cone. The hair moves the
+                // apex along the axis by hair x distance / radius change,
+                // so it is sized for a shift of `CONE_APEX_SHIFT` units
+                // whatever the distance (Codex round 1 on PR #1461: a hair
+                // scaled by the distance moved the apex 100 units for
+                // circles 1e7 apart).
+                let outer_r = if cone && outer_r <= 0.0 {
+                    let dist = crate::fmath::hypotf(x1 - x0, y1 - y0);
+                    ((r0 - r1).abs() * CONE_APEX_SHIFT / dist).max(1e-5)
+                } else {
+                    outer_r
                 };
                 let tags = if shrinking {
                     let mut reversed: Vec<SvgStop> = stops
@@ -1121,6 +1339,7 @@ impl SvgRecorder {
         self.pattern_ids.clear();
         self.tile_groups.clear();
         self.shading_ids.clear();
+        self.image_ids.clear();
         self.coverage_ids.clear();
         self.groups.clear();
     }
@@ -1384,6 +1603,77 @@ fn extended_for_svg(
     (kind, out)
 }
 
+/// How far, in the shading's own units, a cone's apex may move along its axis
+/// when the radius-0 workaround gives its outer circle a hair of radius
+/// (`gradient_def`).
+const CONE_APEX_SHIFT: f32 = 1e-3;
+
+/// Whether `kind` is a radial whose circles are neither inside the other,
+/// so a point can lie on two of them (the test `gradient_parts` makes for
+/// the raster).
+fn is_cone(kind: &ShKind) -> bool {
+    match *kind {
+        ShKind::Axial { .. } => false,
+        ShKind::Radial {
+            x0,
+            y0,
+            r0,
+            x1,
+            y1,
+            r1,
+        } => crate::fmath::hypotf(x1 - x0, y1 - y0) > (r1 - r0).abs(),
+    }
+}
+
+/// Whether the SVG needs a second gradient for `kind` under `extend`: a
+/// cone whose end does not extend, where a point's larger root can fall
+/// past the end and its smaller one is painted (`gradient_parts`).
+pub(crate) fn needs_smaller_root(kind: &ShKind, extend: [bool; 2]) -> bool {
+    !extend[1] && is_cone(kind)
+}
+
+/// A shading's geometry, stops and `/Extend`.
+type BackwardShading = (ShKind, Vec<(f32, f32, f32, f32)>, [bool; 2]);
+
+/// The same shading run the other way: its circles swapped, the stops
+/// mirrored and the ends exchanged. Its larger root is the original's
+/// smaller one.
+fn run_backwards(
+    kind: &ShKind,
+    stops: &[(f32, f32, f32, f32)],
+    extend: [bool; 2],
+) -> BackwardShading {
+    let kind = match *kind {
+        ShKind::Axial { x0, y0, x1, y1 } => ShKind::Axial {
+            x0: x1,
+            y0: y1,
+            x1: x0,
+            y1: y0,
+        },
+        ShKind::Radial {
+            x0,
+            y0,
+            r0,
+            x1,
+            y1,
+            r1,
+        } => ShKind::Radial {
+            x0: x1,
+            y0: y1,
+            r0: r1,
+            x1: x0,
+            y1: y0,
+            r1: r0,
+        },
+    };
+    let stops = stops
+        .iter()
+        .rev()
+        .map(|&(t, r, g, b)| (1.0 - t, r, g, b))
+        .collect();
+    (kind, stops, [extend[1], extend[0]])
+}
+
 /// Whether every number of `kind` is finite.
 fn sh_finite(kind: &ShKind) -> bool {
     match *kind {
@@ -1432,8 +1722,16 @@ fn fmt_precise(v: f32) -> String {
 
 /// Standard base64, no external dependency needed for one use.
 fn base64(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    base64_into(&mut out, data);
+    out
+}
+
+/// [`base64`] appended to `out`, which is reserved once, so the encoding is
+/// never a second copy of itself beside the string it joins.
+fn base64_into(out: &mut String, data: &[u8]) {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    out.reserve(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b = [
             chunk[0],
@@ -1454,7 +1752,6 @@ fn base64(data: &[u8]) -> String {
             '='
         });
     }
-    out
 }
 
 #[cfg(test)]

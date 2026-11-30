@@ -11,6 +11,8 @@
 
 use tiny_skia::Pixmap;
 
+use std::rc::Rc;
+
 use crate::object::PsString;
 use crate::{Interp, Object, Value};
 
@@ -31,9 +33,13 @@ pub struct LintFinding {
 /// ran before the error: `/sub (hello) def` and a later `5 3 sub` is a
 /// `typecheck` that never mentions `sub`, and this finding names the cause.
 ///
+/// `shadowed-library-name` (#1456) is made only for a run that ended in an
+/// error: it names a name a library defines that the program has replaced with
+/// a value of another kind and that a library procedure ran before the error.
+///
 /// `pscat-mcp`'s `split_lint_findings` (this crate's `mcp_server`) uses the
 /// same list, so the two cannot drift.
-pub const ERROR_EXPLAINING_CHECKS: &[&str] = &["shadowed-operator"];
+pub const ERROR_EXPLAINING_CHECKS: &[&str] = &["shadowed-operator", "shadowed-library-name"];
 
 /// Whether `check` (a [`LintFinding::check`] slug) is in
 /// [`ERROR_EXPLAINING_CHECKS`].
@@ -72,6 +78,8 @@ pub fn check_with_pages(
     check_gsave_balance(interp, &mut findings);
     check_stack_leaks(interp, render_checks, &mut findings);
     check_shadowed_operators(interp, &mut findings);
+    check_shadowed_library_names(interp, &mut findings);
+    check_utf8_in_byte_font(interp, &mut findings);
     findings
 }
 
@@ -89,6 +97,8 @@ pub fn check_band(interp: &Interp, declared_pages: &DeclaredPages) -> Vec<LintFi
     check_gsave_balance(interp, &mut findings);
     check_stack_leaks(interp, true, &mut findings);
     check_shadowed_operators(interp, &mut findings);
+    check_shadowed_library_names(interp, &mut findings);
+    check_utf8_in_byte_font(interp, &mut findings);
     findings
 }
 
@@ -325,12 +335,16 @@ fn string_preview(s: &PsString) -> String {
 }
 
 /// The checks a program silences for itself with a `%lint: allow NAME`
-/// comment line (issue #1052). Only `shadowed-operator` can be silenced:
-/// the other checks are what `--lint-strict` drivers depend on, and a
-/// program has no business turning them off.
+/// comment line (issue #1052). Only the heuristics that can be wrong about a
+/// deliberate choice can be silenced: `shadowed-operator`,
+/// `shadowed-library-name` (#1456) and `utf8-in-byte-font` (#1412). The other
+/// checks are what `--lint-strict` drivers depend on, and a program has no
+/// business turning them off.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LintAllows {
     shadowed_operator: bool,
+    shadowed_library_name: bool,
+    utf8_in_byte_font: bool,
 }
 
 /// Read the `%lint: allow ...` comment lines of a program's source. A line
@@ -352,8 +366,11 @@ pub fn scan_lint_allows(source: &[u8]) -> LintAllows {
             continue;
         }
         for name in names.split(|c: char| c.is_whitespace() || c == ',') {
-            if name == "shadowed-operator" {
-                allows.shadowed_operator = true;
+            match name {
+                "shadowed-operator" => allows.shadowed_operator = true,
+                "shadowed-library-name" => allows.shadowed_library_name = true,
+                "utf8-in-byte-font" => allows.utf8_in_byte_font = true,
+                _ => {}
             }
         }
     }
@@ -366,6 +383,12 @@ impl LintAllows {
         if self.shadowed_operator {
             findings.retain(|f| f.check != "shadowed-operator");
         }
+        if self.shadowed_library_name {
+            findings.retain(|f| f.check != "shadowed-library-name");
+        }
+        if self.utf8_in_byte_font {
+            findings.retain(|f| f.check != "utf8-in-byte-font");
+        }
         findings
     }
 }
@@ -375,53 +398,128 @@ impl LintAllows {
 /// stays readable.
 const SHADOWED_SHOWN: usize = 10;
 
-/// Where the operand stack grew, as the interpreter saw it token by token
-/// (issue #1081), so `[stack-leak]` can say where the oldest leftover item
-/// came from. The stack is sampled at each source token's boundary, where it
-/// holds the result of every earlier token (a loop or a call has finished),
-/// and growth is credited to the previous token's line.
+/// Where the operand stack grew, as the interpreter saw it (issues #1081,
+/// #1366), so `[stack-leak]` can say where the oldest leftover item came from.
+///
+/// The stack is sampled at each source token's boundary, where it holds the
+/// result of every earlier token (a loop or a call has finished). What a
+/// token left is credited to that token's line, and, when the item that
+/// lasted from the token's run is the work of one procedure element, to that
+/// element too (#1366): between two tokens the interpreter notes after every
+/// step how low the stack went and which element pushed the item just above
+/// that low point, which is the oldest item the token left.
+///
+/// A credit is kept only while it can be shown to still hold. The element's
+/// site is turned into a line at the boundary, if no body has been added to or
+/// dropped from the table of lines since the site was taken (an address freed
+/// and given to another body is not the same body) and the item at that slot
+/// is still what the element pushed ([`Witness`]); otherwise the token's line
+/// is credited, as before #1366. The bottom item's witness is checked at every
+/// boundary, so an item replaced in place (`]` for its mark, `exch`, `restore`)
+/// takes the token's line too (#1081).
 ///
 /// Kept as runs, not one entry per item: `start` is the depth at which a run
 /// of items begins, and a run is dropped when the depth falls back to it, so
 /// `clear`, `aload` of 10 000 items or a loop that pushes a million values
-/// cost a handful of entries.
-#[derive(Default, Clone)]
+/// cost a handful of entries. At most [`MAX_RUNS`] of them, in a vector
+/// allocated when tracing starts (so the memory cap sees it then, and a run
+/// never grows it): a program that leaks from thousands of lines would
+/// otherwise keep one each, so past the cap the newest items share the last
+/// run's origin.
+#[derive(Clone)]
 pub(crate) struct StackTrace {
-    /// The depth at the last sample.
-    depth: usize,
     runs: Vec<StackRun>,
-    /// What the bottom item was when the first run began. A token that
-    /// consumes the whole stack and leaves another (`0 1 9 { ... } for`
-    /// takes its three operands and may leave thirty values) is seen only
-    /// as growth, since the depth is sampled between tokens; a changed
-    /// bottom item says the old runs are gone. A guess: a bottom item that
-    /// is replaced by an equal one keeps the old line, which is still the
-    /// statement that started it.
+    /// The lowest depth since the last boundary: the items below it are the
+    /// same ones, the items from it up are new.
+    low: usize,
+    /// What the bottom item was when the first run began, to see it replaced.
     bottom: Option<Witness>,
+    /// The element that pushed the item at depth `low`, valid when `item_set`.
+    item: Credit,
+    item_set: bool,
+    /// The procedure element the step now running executes. A `tentative`
+    /// one is the first element of the body of the loop frame on top, guessed
+    /// before the loop has said whether it iterates; the next sample checks it
+    /// ([`StackTrace::ran`]).
+    pending: Site,
+    tentative: bool,
+    /// The depth of the execution stack when a tentative site was set.
+    pending_frames: usize,
 }
 
-/// Enough of an object to notice it was replaced: its kind and, for a
-/// scalar, its value. Composites compare by kind alone.
+/// A procedure element, as a
+/// [`storage_site`](crate::object::PsArray::storage_site), and the generation
+/// of the table of lines when it was taken. Key `0` is no element: a scanned
+/// token, or a loop's own push.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Site {
+    pub(crate) key: usize,
+    pub(crate) slot: usize,
+    pub(crate) generation: u32,
+}
+
+/// An element's claim to the item it pushed: the site, and what the item was.
+#[derive(Clone, Copy)]
+struct Credit {
+    site: Site,
+    wit: Witness,
+}
+
+impl Credit {
+    const NONE: Credit = Credit {
+        site: Site {
+            key: 0,
+            slot: 0,
+            generation: 0,
+        },
+        wit: Witness::NONE,
+    };
+}
+
+/// Enough of an object to notice it was replaced: its kind and, for a scalar,
+/// its value; a composite by its storage and extent, so another array or
+/// string is another object. Three words, compared as numbers: it is taken at
+/// every token boundary.
 #[derive(Clone, Copy, PartialEq)]
-enum Witness {
-    Int(i64),
-    Real(u64),
-    Bool(bool),
-    Name(u32),
-    Kind(&'static str),
+struct Witness {
+    kind: u8,
+    a: u64,
+    b: u64,
 }
 
 impl Witness {
+    const NONE: Witness = Witness {
+        kind: 0,
+        a: 0,
+        b: 0,
+    };
+
+    #[inline]
     fn of(o: &Object) -> Witness {
-        match &o.value {
-            Value::Integer(i) => Witness::Int(*i),
-            Value::Real(r) => Witness::Real(r.to_bits()),
-            Value::Boolean(b) => Witness::Bool(*b),
-            Value::Name(n) => Witness::Name(n.id()),
-            _ => Witness::Kind(o.type_name()),
-        }
+        let (kind, a, b) = match &o.value {
+            Value::Integer(i) => (1, *i as u64, 0),
+            Value::Real(r) => (2, r.to_bits(), 0),
+            Value::Boolean(v) => (3, u64::from(*v), 0),
+            Value::Name(n) => (4, u64::from(n.id()), 0),
+            Value::Array(arr) => {
+                let (k, off, len) = arr.identity();
+                (5, k as u64, ((off as u64) << 32) ^ len as u64)
+            }
+            Value::String(st) => {
+                let (k, off, len) = st.identity();
+                (6, k as u64, ((off as u64) << 32) ^ len as u64)
+            }
+            Value::Dict(d) => (7, Rc::as_ptr(d) as *const () as u64, 0),
+            // The other kinds by their type name (a string literal's address).
+            _ => (8, o.type_name().as_ptr() as u64, 0),
+        };
+        Witness { kind, a, b }
     }
 }
+
+/// Most runs a [`StackTrace`] keeps. Each is a few dozen bytes, so the trace
+/// is bounded at tens of KiB whatever the program leaks.
+const MAX_RUNS: usize = 1024;
 
 #[derive(Clone)]
 struct StackRun {
@@ -429,50 +527,236 @@ struct StackRun {
     at: Origin,
 }
 
-/// A source line and, for a `run` file, the file.
+/// What the scanner was on when the stack grew, and the line of the procedure
+/// element that left the oldest of the new items, when one did (#1366). Plain
+/// numbers, no address: nothing here can name a body that is gone.
 #[derive(Clone, PartialEq)]
 struct Origin {
-    line: Option<usize>,
-    file: Option<std::rc::Rc<str>>,
+    /// The element's own line, `0` for none.
+    own: u32,
+    /// The line of the scanner's last token: the call (or the loop's end)
+    /// that ran the element, and what is named when the element's own line is
+    /// not known or is not in this text. `0` when unknown, which a run left
+    /// by an earlier program is.
+    line: u32,
+    /// The text the scanner was reading: a `run` file's name, or the main
+    /// program's (the host's name for it, `None` if it has none).
+    source: Option<Rc<str>>,
+    /// Whether `source` is a `run` file (named in the finding) and not the
+    /// main program.
+    is_run: bool,
+}
+
+/// The frame on top of the execution stack after a step, as
+/// [`StackTrace::ran`] needs it.
+#[derive(Clone, Copy)]
+pub(crate) enum TopFrame {
+    /// A procedure: its body's key, its `pc`, and the site of the element
+    /// before the `pc` (key `0` if it is the first).
+    Proc {
+        key: usize,
+        pc: usize,
+        before: Site,
+    },
+    /// A loop: its body's key.
+    Loop {
+        key: usize,
+    },
+    None,
+}
+
+/// What the interpreter knows of the scanner when it samples the stack.
+#[derive(Clone, Copy)]
+pub(crate) struct ScanAt<'a> {
+    /// The line of the last token scanned.
+    pub(crate) line: Option<usize>,
+    /// The `run` file being read, `None` for the main program.
+    pub(crate) run: Option<&'a Rc<str>>,
+    /// The name the host gave the main program.
+    pub(crate) main: Option<&'a Rc<str>>,
+}
+
+/// How the trace stands at a boundary, before this boundary's own run.
+struct Settled {
+    /// The lowest depth that was kept: runs from it up are dropped.
+    low: usize,
+    /// The bottom item was replaced in place (or the runs are lost): drop them
+    /// all, and credit the token.
+    replaced: bool,
 }
 
 impl StackTrace {
-    /// The stack is now `ostack`; the token that ran since the last sample
-    /// was on `line` of `file`.
+    pub(crate) fn new() -> Self {
+        StackTrace {
+            runs: Vec::with_capacity(MAX_RUNS),
+            low: 0,
+            bottom: None,
+            item: Credit::NONE,
+            item_set: false,
+            pending: Site::default(),
+            tentative: false,
+            pending_frames: 0,
+        }
+    }
+
+    /// After a step: the stack is `ostack`. Notes how low it has been since the
+    /// last boundary and, when an item has just appeared at that low point,
+    /// which procedure element pushed it and what it was. Constant work,
+    /// inlined into the traced step loop. `ran` is asked for only then (the
+    /// element that has just run, with the table generation to match it).
+    #[inline(always)]
+    pub(crate) fn step(&mut self, ostack: &[Object], ran: impl FnOnce(&Self) -> Site) {
+        let d = ostack.len();
+        if d <= self.low {
+            self.low = d;
+            self.item_set = false;
+        } else if !self.item_set {
+            // A token or a loop's own push has no element to name: nothing
+            // to look at, nothing to check later.
+            self.item = if self.pending.key == 0 && !self.tentative {
+                Credit::NONE
+            } else {
+                Credit {
+                    site: ran(self),
+                    wit: Witness::of(&ostack[self.low]),
+                }
+            };
+            self.item_set = true;
+        }
+    }
+
+    /// Whether the next sample will read the element the step about to run
+    /// executes: only when no item has been found at the low point yet.
+    #[inline(always)]
+    pub(crate) fn wants_pending(&self) -> bool {
+        !self.item_set
+    }
+
+    /// The procedure element the step about to run executes (key `0` for
+    /// none), and whether that is only the guess for a loop's first element.
+    #[inline(always)]
+    pub(crate) fn set_pending(&mut self, site: Site, tentative: bool, frames: usize) {
+        self.pending = site;
+        self.tentative = tentative;
+        self.pending_frames = frames;
+    }
+
+    /// The element the step that has just run executed. A tentative one (the
+    /// first element of the body of a loop frame that was on top) is the one
+    /// that ran if that body is now on top with one element done, or the loop
+    /// is back on top with as many frames as before (a body of one element is
+    /// popped as its element starts). Otherwise the loop was over and its
+    /// parent's next element ran: the element before the `pc` of the
+    /// procedure now on top, which is right unless that element was the
+    /// parent's last (its frame is gone, and the call into it is named, as
+    /// without #1366).
+    pub(crate) fn ran(&self, top: TopFrame, frames: usize) -> Site {
+        if !self.tentative {
+            return self.pending;
+        }
+        match top {
+            TopFrame::Proc { key, pc, .. } if key == self.pending.key && pc == 1 => self.pending,
+            TopFrame::Loop { key } if key == self.pending.key && frames == self.pending_frames => {
+                self.pending
+            }
+            TopFrame::Proc { before, .. } => before,
+            _ => Site::default(),
+        }
+    }
+
+    /// A program begins: what is on the stack was left by an earlier one,
+    /// whose lines are not this program's. Its runs name no line.
+    pub(crate) fn begin_program(&mut self, depth: usize) {
+        for r in &mut self.runs {
+            r.at.own = 0;
+            r.at.line = 0;
+        }
+        self.low = depth;
+        self.item_set = false;
+        self.pending = Site::default();
+        self.tentative = false;
+    }
+
+    fn settle(&self, ostack: &[Object]) -> Settled {
+        let low = self.low.min(ostack.len());
+        // Below the low point nothing was touched, unless the bottom item was
+        // replaced inside an operator (`]` for its mark, `exch`, `restore`),
+        // which the depth does not show.
+        let replaced = low > 0
+            && (self.runs.is_empty() || self.bottom.is_some_and(|w| Witness::of(&ostack[0]) != w));
+        Settled {
+            low: if replaced { 0 } else { low },
+            replaced,
+        }
+    }
+
+    /// The origin of what lies above `low`, which is new: the token, and the
+    /// element's own line when it can be shown to be the right one.
+    fn origin(
+        &self,
+        ostack: &[Object],
+        low: usize,
+        trusted: bool,
+        at: ScanAt<'_>,
+        lines: &crate::srcpos::BodyLines,
+    ) -> Origin {
+        let source = at.run.or(at.main).cloned();
+        let c = &self.item;
+        let own = if trusted && self.item_set && c.site.key != 0 {
+            (c.site.generation == lines.generation() && Witness::of(&ostack[low]) == c.wit)
+                .then(|| lines.position_at((c.site.key, c.site.slot)))
+                .flatten()
+                .filter(|(_, name)| name.map(|n| &**n) == source.as_deref())
+                .map_or(0, |(line, _)| line)
+        } else {
+            0
+        };
+        Origin {
+            own,
+            line: at.line.and_then(|l| u32::try_from(l).ok()).unwrap_or(0),
+            source,
+            is_run: at.run.is_some(),
+        }
+    }
+
+    /// A token boundary: the stack is now `ostack` and the scanner `at`. What
+    /// the last token (and everything it ran) left above the lowest the stack
+    /// went is a new run credited to it, and to the element that pushed its
+    /// oldest item when there was one.
     pub(crate) fn note(
         &mut self,
         ostack: &[Object],
-        line: Option<usize>,
-        file: Option<&std::rc::Rc<str>>,
+        at: ScanAt<'_>,
+        lines: &crate::srcpos::BodyLines,
     ) {
         let depth = ostack.len();
-        if self.depth > 0 && depth > 0 && self.bottom.is_some_and(|w| w != Witness::of(&ostack[0]))
-        {
-            // The old bottom item was consumed along the way.
+        let Settled { low, replaced } = self.settle(ostack);
+        if replaced {
             self.runs.clear();
-            self.depth = 0;
         }
-        if depth > self.depth {
-            let at = Origin {
-                line,
-                file: file.cloned(),
-            };
-            // A run that continues on the same line stays one entry.
-            if self.runs.last().is_none_or(|r| r.at != at) {
-                if self.depth == 0 {
+        // Whatever was above the low point is gone.
+        while self.runs.last().is_some_and(|r| r.start >= low) {
+            self.runs.pop();
+        }
+        if depth > low {
+            let origin = self.origin(ostack, low, !replaced, at, lines);
+            // A run that continues from the same place stays one entry; past
+            // the cap the newest items join the last run.
+            if self.runs.len() < MAX_RUNS && self.runs.last().is_none_or(|r| r.at != origin) {
+                if self.runs.is_empty() {
                     self.bottom = Some(Witness::of(&ostack[0]));
                 }
                 self.runs.push(StackRun {
-                    start: self.depth,
-                    at,
+                    start: low,
+                    at: origin,
                 });
             }
-        } else {
-            while self.runs.last().is_some_and(|r| r.start >= depth) {
-                self.runs.pop();
-            }
         }
-        self.depth = depth;
+        self.low = depth;
+        self.item_set = false;
+        // A boundary step runs a scanned token, no procedure element.
+        self.pending = Site::default();
+        self.tentative = false;
     }
 
     #[cfg(test)]
@@ -482,21 +766,45 @@ impl StackTrace {
 
     /// Where the oldest item on the finished `ostack` came from, as
     /// `line N` (` (file)` for a `run` file). The last token ran after the
-    /// last sample, so it is noted first. `None` when no line is known.
-    fn oldest(
+    /// last sample, so it is settled first, as [`note`](Self::note) would,
+    /// without changing the trace. `None` when no line is known.
+    ///
+    /// The line is the element's own (#1366) when the program wrote it in the
+    /// text the scanner was reading then: the main program, or the `run` file
+    /// by that name. Otherwise it is the line of the scanner's token that ran
+    /// it: a library procedure that leaves a value has no better name than
+    /// the call into it, and a prelude the host named and ran earlier is not
+    /// this program.
+    pub(crate) fn oldest(
         &self,
         ostack: &[Object],
-        last: (Option<usize>, Option<&std::rc::Rc<str>>),
+        last: ScanAt<'_>,
+        lines: &crate::srcpos::BodyLines,
     ) -> Option<String> {
-        let mut done = self.clone();
-        done.note(ostack, last.0, last.1);
-        let at = &done.runs.first()?.at;
+        if ostack.is_empty() {
+            return None;
+        }
+        let Settled { low, replaced } = self.settle(ostack);
+        let kept = self.runs.first().filter(|r| !replaced && r.start < low);
+        let made;
+        let at = match kept {
+            Some(r) => &r.at,
+            None => {
+                made = self.origin(ostack, low, !replaced, last, lines);
+                &made
+            }
+        };
+        let line = if at.own > 0 { at.own } else { at.line };
+        if line == 0 {
+            return None;
+        }
         let file = at
-            .file
+            .source
             .as_deref()
+            .filter(|_| at.is_run)
             .map(|f| format!(" ({})", crate::interp::report_name(f)))
             .unwrap_or_default();
-        Some(format!("line {}{file}", at.line?))
+        Some(format!("line {line}{file}"))
     }
 }
 
@@ -525,164 +833,8 @@ pub(crate) struct ShadowTrace {
     /// was made, as `when the program reached line N` (` (file)` for a
     /// `run` file), `None` when the scanner's line is unknown.
     sites: std::collections::HashMap<(u32, ShadowScope), Option<String>>,
-    /// The source line of every element of the procedure bodies scanned from
-    /// the main program or a `run` file, so a `def` inside a body can say
-    /// where it is written (#1338). Shared with the scanner, which fills it
-    /// as it scans; read only when a shadow is first recorded.
-    pub(crate) bodies: std::rc::Rc<std::cell::RefCell<BodyLines>>,
-}
-
-/// Most elements whose lines are kept. A program scans each procedure once, so
-/// this is only reached by a source file of millions of procedure elements;
-/// past it a `def` falls back to the line that ran it.
-const BODY_LINES_CAP: usize = 4_000_000;
-
-/// Source lines per procedure body, keyed by the address of the body's
-/// storage (see [`PsArray::storage_site`](crate::object::PsArray)). The entry
-/// holds a `Weak` handle, which keeps that address from being given to
-/// another array while the entry exists.
-#[derive(Default)]
-pub(crate) struct BodyLines {
-    bodies: std::collections::HashMap<usize, BodyEntry>,
-    held: usize,
-}
-
-struct BodyEntry {
-    _storage: std::rc::Weak<std::cell::RefCell<Vec<Object>>>,
-    /// One line per element, in scan order.
-    lines: Vec<u32>,
-    /// The `run` file the body was scanned from, `None` for the main program.
-    file: Option<std::rc::Rc<str>>,
-    /// Byte offsets in that source of the body's `{` and of the end of its
-    /// `}`, so the body that sits right before a token can be found.
-    span: (usize, usize),
-    /// How the body ends, kept because the body itself may be gone by the
-    /// time its `def` runs (a branch of `{ ... } if` is freed as it finishes).
-    tail: Tail,
-}
-
-/// How a procedure body ends (#1338).
-#[derive(Clone, PartialEq, Eq)]
-enum Tail {
-    /// In `def` or `store`; the literal names the body spells before it.
-    Def(Vec<u32>),
-    /// In a call to this name.
-    Call(u32),
-    /// In anything else (a literal, or nothing).
-    Other,
-}
-
-impl BodyLines {
-    /// Keep `lines` (one per element) for the freshly scanned `body`.
-    pub(crate) fn register(
-        &mut self,
-        body: &crate::object::PsArray,
-        lines: Vec<u32>,
-        file: Option<std::rc::Rc<str>>,
-        span: (usize, usize),
-    ) {
-        if lines.len() != body.len() || self.held + lines.len() + 1 > BODY_LINES_CAP {
-            return;
-        }
-        // Each body costs a map slot and a `Weak` too: count it, so a million
-        // empty bodies are bounded as well.
-        self.held += lines.len() + 1;
-        let tail = body.with_slice(|els| match els.split_last() {
-            Some((last, before)) if is_binding_op(last) => Tail::Def(
-                before
-                    .iter()
-                    .filter_map(|o| match &o.value {
-                        Value::Name(n) if !o.executable => Some(n.id()),
-                        _ => None,
-                    })
-                    .collect(),
-            ),
-            Some((last, _)) => match &last.value {
-                Value::Name(n) if last.executable => Tail::Call(n.id()),
-                _ => Tail::Other,
-            },
-            None => Tail::Other,
-        });
-        self.bodies.insert(
-            body.storage_site(0).0,
-            BodyEntry {
-                _storage: body.storage_weak(),
-                lines,
-                file,
-                span,
-                tail,
-            },
-        );
-    }
-
-    /// The line of the `def` of `name_id` that ends the literal body (or, for
-    /// `ifelse`, the one of the `count` bodies) written right before the token
-    /// the scanner is running at `token_at`: `{ ... } if` in the program text,
-    /// whose branch no frame holds any more (#1338). The bodies are found by
-    /// position, `blank(from, to)` telling that only white space and comments
-    /// lie between them and the token, so the bodies are the operands the
-    /// operator takes and not some other body spelling the same name.
-    ///
-    /// Answers only when exactly one of them ends in a `def` of the name and
-    /// each of the others cannot have run one: it ends in a literal, or in a
-    /// `def` of other names, or in a call that `inert` says is an operator
-    /// that runs nothing. Otherwise `None`, and the caller keeps the line that
-    /// ran it.
-    pub(crate) fn before_token(
-        &self,
-        file: Option<&std::rc::Rc<str>>,
-        token_at: usize,
-        count: usize,
-        name_id: u32,
-        blank: &dyn Fn(usize, usize) -> bool,
-        inert: &dyn Fn(u32) -> bool,
-    ) -> Option<(u32, Option<std::rc::Rc<str>>)> {
-        let mut found: Option<(u32, Option<std::rc::Rc<str>>)> = None;
-        let mut before = token_at;
-        for _ in 0..count {
-            // The body whose `}` ends just before `before`. Two entries can
-            // share an end only when one file was scanned twice: the same body.
-            let mut same = self.bodies.values().filter(|e| {
-                e.file.as_ref() == file && e.span.1 <= before && blank(e.span.1, before)
-            });
-            let entry = same.next()?;
-            if same.any(|e| e.span != entry.span || e.tail != entry.tail || e.lines != entry.lines)
-            {
-                return None;
-            }
-            match &entry.tail {
-                Tail::Def(names) if names.contains(&name_id) => {
-                    // Two bodies that both define it: not a guess to make.
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some((*entry.lines.last()?, entry.file.clone()));
-                }
-                Tail::Def(_) | Tail::Other => {}
-                Tail::Call(id) if inert(*id) => {}
-                Tail::Call(_) => return None,
-            }
-            before = entry.span.0;
-        }
-        found
-    }
-
-    /// Forget every body: a new program's lines start again from 1.
-    pub(crate) fn clear(&mut self) {
-        self.bodies.clear();
-        self.held = 0;
-    }
-
-    /// The line (and `run` file) element `i` of `body` was written on.
-    pub(crate) fn line_of(
-        &self,
-        body: &crate::object::PsArray,
-        i: usize,
-    ) -> Option<(u32, Option<std::rc::Rc<str>>)> {
-        let (key, at) = body.storage_site(i);
-        let entry = self.bodies.get(&key)?;
-        Some((*entry.lines.get(at)?, entry.file.clone()))
-    }
+    /// The names libraries define and the program also does (#1456).
+    pub(crate) names: NameClashes,
 }
 
 impl ShadowTrace {
@@ -726,6 +878,173 @@ impl ShadowTrace {
     }
 }
 
+/// Most names the table of library definitions holds. The libraries in `lib/`
+/// define about 1300 distinct names among them; the table is allocated whole
+/// when tracing starts (3584 is the most a table of 4096 buckets keeps without
+/// growing), so a definition never grows it. Past the cap a name is not
+/// followed, which is a silent miss: the finding is not made for it. The same
+/// holds for the 64th file.
+pub(crate) const MAX_LIBRARY_NAMES: usize = 3584;
+/// Most distinct `run` files whose names are followed.
+const MAX_LIBRARY_FILES: usize = 64;
+/// Most `shadowed-library-name` findings for one run.
+const CLASHES_SHOWN: usize = 5;
+
+/// What a binding is, as far as "the program replaced the library's value by a
+/// different sort of value" goes. A hook set to another value of the same kind
+/// (a number by a number, a procedure by a procedure, a name by a name) is the
+/// deliberate way to configure a library, and is never reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Procedure,
+    Array,
+    Number,
+    /// A name, literal or executable.
+    Name,
+    /// Any other type, by its type name.
+    Other(&'static str),
+}
+
+impl Kind {
+    pub(crate) fn of(o: &Object) -> Kind {
+        match &o.value {
+            Value::Array(_) if o.executable => Kind::Procedure,
+            Value::Array(_) => Kind::Array,
+            Value::Integer(_) | Value::Real(_) => Kind::Number,
+            Value::Name(_) => Kind::Name,
+            _ => Kind::Other(o.type_name()),
+        }
+    }
+
+    /// With its article, for a message.
+    fn phrase(self) -> String {
+        match self {
+            Kind::Procedure => "a procedure".to_string(),
+            Kind::Array => "an array".to_string(),
+            Kind::Number => "a number".to_string(),
+            Kind::Name => "a name".to_string(),
+            Kind::Other(t) => {
+                let t = t.strip_suffix("type").unwrap_or(t);
+                format!("{} {t}", article(t))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LibraryName {
+    /// An index into [`NameClashes::files`]: the file that defined it last.
+    file: u16,
+    /// What the library defined it as, when it was loaded.
+    kind: Kind,
+    /// The line of the program's last `def` or `store` of the name that was
+    /// found to be written in the program's own text, `0` when the last one
+    /// was not (a callback, a call through a name): then no line is claimed.
+    line: u32,
+}
+
+/// The names libraries define, noted as the program ran when
+/// [`Interp::trace_operator_shadows`] turned tracing on (issue #1456), so that
+/// `[shadowed-library-name]` can say, after an error, that a library procedure
+/// ran a name the program had replaced.
+///
+/// A library's name is one a `run` file defines in `userdict` while it is the
+/// innermost source being read, with the kind of what it defined. That is all
+/// that is kept of a definition: whether the program's own binding is in force
+/// is decided when the finding is made, by looking the name up through the
+/// dictionary stack as it stands, so an ended dictionary, a restore, a
+/// definition made before the library loaded or one made by a callback need no
+/// tracking. The one thing noted per program is the line of the last `def` of
+/// the name that is certainly in the program's text.
+///
+/// Bounded: [`MAX_LIBRARY_NAMES`] names and [`MAX_LIBRARY_FILES`] files, in
+/// tables allocated when tracing starts (a fixed overhead of about 70 KiB; it
+/// is not charged to `--max-memory`, which the CLI sets after tracing starts).
+/// A `def` costs a probe of one table in the traced run; a plain run is not
+/// traced at all.
+pub(crate) struct NameClashes {
+    names: std::collections::HashMap<u32, LibraryName, crate::name::IdHashBuilder>,
+    files: Vec<Rc<str>>,
+    /// The names that library procedures had run when the last run failed:
+    /// the executable names before (and at) the running element of each
+    /// procedure frame that was written in a `run` file.
+    read: Vec<u32>,
+}
+
+impl Default for NameClashes {
+    fn default() -> Self {
+        NameClashes {
+            names: std::collections::HashMap::with_capacity_and_hasher(
+                MAX_LIBRARY_NAMES,
+                crate::name::IdHashBuilder,
+            ),
+            files: Vec::with_capacity(MAX_LIBRARY_FILES),
+            read: Vec::new(),
+        }
+    }
+}
+
+impl NameClashes {
+    /// `file`, loaded by `run`, defined `name` as a `kind`. The latest
+    /// definition counts (a `restore` may have taken an earlier one away).
+    pub(crate) fn library_def(&mut self, name: u32, file: &Rc<str>, kind: Kind) {
+        if self.names.len() >= MAX_LIBRARY_NAMES && !self.names.contains_key(&name) {
+            return;
+        }
+        let index = match self.files.iter().position(|f| **f == **file) {
+            Some(i) => i,
+            None if self.files.len() < MAX_LIBRARY_FILES => {
+                self.files.push(file.clone());
+                self.files.len() - 1
+            }
+            None => return,
+        };
+        self.names.insert(
+            name,
+            LibraryName {
+                file: index as u16,
+                kind,
+                line: 0,
+            },
+        );
+    }
+
+    pub(crate) fn contains(&self, name: u32) -> bool {
+        self.names.contains_key(&name)
+    }
+
+    /// The last `def` of `name` while the program ran was `line` of the
+    /// program's text, or (`0`) of a place that is not known to be.
+    pub(crate) fn set_line(&mut self, name: u32, line: u32) {
+        if let Some(n) = self.names.get_mut(&name) {
+            n.line = line;
+        }
+    }
+
+    /// A library procedure, run while the program ran, `def`ined `name` as a
+    /// `kind`: what the library has is that now.
+    pub(crate) fn set_library_kind(&mut self, name: u32, kind: Kind) {
+        if let Some(n) = self.names.get_mut(&name) {
+            n.kind = kind;
+            n.line = 0;
+        }
+    }
+
+    /// A new program is starting: the lines of the last one are not this
+    /// one's (the libraries it loaded are still loaded).
+    pub(crate) fn begin_program(&mut self) {
+        for n in self.names.values_mut() {
+            n.line = 0;
+        }
+        self.read.clear();
+    }
+
+    /// The names library procedures had run where the run failed.
+    pub(crate) fn set_read(&mut self, names: Vec<u32>) {
+        self.read = names;
+    }
+}
+
 /// The word for the value's type when binding it over `builtin` is a
 /// shadow, `None` when it is not: a procedure (wrapping an operator is the
 /// deliberate way to redefine one) or the operator bound to its own name.
@@ -764,6 +1083,169 @@ pub(crate) fn writes_name(body: &crate::object::PsArray, end: usize, name_id: u3
 pub(crate) fn spells_name(els: &[Object], name_id: u32) -> bool {
     els.iter()
         .any(|o| !o.executable && matches!(&o.value, Value::Name(n) if n.id() == name_id))
+}
+
+/// UTF-8 text a show gave a font that reads bytes (issue #1412), noted as
+/// the program ran when [`Interp::trace_utf8_text`] turned tracing on, so
+/// `[utf8-in-byte-font]` can name the font, the characters and the line.
+/// Bounded: [`UTF8_FONTS_SHOWN`] fonts, [`UTF8_CHARS_SHOWN`] distinct
+/// characters each, so a program that shows a long UTF-8 text in a loop
+/// costs a set lookup per show and no growth.
+#[derive(Default)]
+pub(crate) struct Utf8TextTrace {
+    fonts: Vec<Utf8Font>,
+    /// Distinct fonts past [`UTF8_FONTS_SHOWN`] that took UTF-8 text, up to
+    /// [`UTF8_MORE_FONTS_COUNTED`]: a set, so a font shown again is not
+    /// counted again (#1446).
+    more_fonts: std::collections::HashSet<Box<str>>,
+}
+
+struct Utf8Font {
+    name: String,
+    chars: Vec<char>,
+    /// More distinct characters than are kept.
+    more_chars: bool,
+    /// Where the program was at the first show in this font.
+    site: Utf8Site,
+}
+
+/// Where the scanner was when the program showed UTF-8 text in a byte-mode
+/// font: the line of the last source token scanned, which is the line that
+/// ran the show when a procedure did (the position `ErrorDetails::line`
+/// reports, not where the procedure was written).
+#[derive(Clone, Default)]
+pub(crate) struct Utf8Site {
+    pub(crate) line: Option<usize>,
+    /// The `run` file `line` is in, as the lint names it; `None` for the
+    /// main program.
+    pub(crate) run_file: Option<String>,
+    /// The name the host gave the main program, when `line` is one of its
+    /// lines. Not part of the lint message, which names run files only.
+    pub(crate) main_file: Option<String>,
+}
+
+/// Fonts named by `[utf8-in-byte-font]`; the rest are counted in a closing
+/// finding.
+pub(crate) const UTF8_FONTS_SHOWN: usize = 5;
+/// Distinct characters named per font.
+pub(crate) const UTF8_CHARS_SHOWN: usize = 6;
+/// Fonts past [`UTF8_FONTS_SHOWN`] that are counted (by name, so each costs at
+/// most a name's bytes): a program that makes more fonts than this reads
+/// "at least".
+pub(crate) const UTF8_MORE_FONTS_COUNTED: usize = 1024;
+
+impl Utf8TextTrace {
+    pub(crate) fn clear(&mut self) {
+        self.fonts.clear();
+        self.more_fonts.clear();
+    }
+
+    /// What the program showed, for a host that reads it as data
+    /// ([`Interp::utf8_text_findings`]).
+    pub(crate) fn report(&self) -> crate::host::Utf8TextReport {
+        crate::host::Utf8TextReport {
+            fonts: self
+                .fonts
+                .iter()
+                .map(|f| crate::host::Utf8TextFinding {
+                    font: f.name.clone(),
+                    characters: f.chars.clone(),
+                    more_characters: f.more_chars,
+                    line: f.site.line,
+                    file: f
+                        .site
+                        .line
+                        .and(f.site.run_file.clone().or_else(|| f.site.main_file.clone())),
+                })
+                .collect(),
+            more_fonts: self.more_fonts.len(),
+        }
+    }
+
+    /// Record `text` (well-formed UTF-8 with a non-ASCII character) shown in
+    /// the byte-mode font `font`. `site` runs only for a font not seen yet,
+    /// so a loop of shows costs no allocation for where it was.
+    pub(crate) fn note(&mut self, font: &str, text: &str, site: impl FnOnce() -> Utf8Site) {
+        let idx = match self.fonts.iter().position(|f| f.name == font) {
+            Some(i) => i,
+            None if self.fonts.len() < UTF8_FONTS_SHOWN => {
+                self.fonts.push(Utf8Font {
+                    name: font.to_string(),
+                    chars: Vec::new(),
+                    more_chars: false,
+                    site: site(),
+                });
+                self.fonts.len() - 1
+            }
+            None => {
+                if self.more_fonts.len() < UTF8_MORE_FONTS_COUNTED
+                    && !self.more_fonts.contains(font)
+                {
+                    self.more_fonts.insert(font.into());
+                }
+                return;
+            }
+        };
+        let f = &mut self.fonts[idx];
+        for c in text.chars().filter(|c| !c.is_ascii()) {
+            if f.chars.contains(&c) {
+                continue;
+            }
+            if f.chars.len() >= UTF8_CHARS_SHOWN {
+                f.more_chars = true;
+                break;
+            }
+            f.chars.push(c);
+        }
+    }
+}
+
+/// A string of UTF-8 text shown in a font that reads one character per byte
+/// (issue #1412): `(aπb) show` in Helvetica draws `aˇ b`, which is correct
+/// PostScript and so says nothing at run time. The fix is a font that opts
+/// into UTF-8 with `/PSCatUnicode true` (see [`crate::font::utf8_in_byte_font`]
+/// for what counts, and what is deliberately left alone: the false positive
+/// is the worse mistake). Silenced by `%lint: allow utf8-in-byte-font`.
+fn check_utf8_in_byte_font(interp: &Interp, findings: &mut Vec<LintFinding>) {
+    let Some(trace) = interp.utf8_text_trace() else {
+        return;
+    };
+    for f in &trace.fonts {
+        let chars = f
+            .chars
+            .iter()
+            .map(|c| {
+                if c.is_control() {
+                    format!("U+{:04X}", u32::from(*c))
+                } else {
+                    format!("{c} U+{:04X}", u32::from(*c))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if f.more_chars { ", ..." } else { "" };
+        let at = match (f.site.line, &f.site.run_file) {
+            (Some(line), Some(file)) => format!(" when the program reached line {line} ({file})"),
+            (Some(line), None) => format!(" when the program reached line {line}"),
+            (None, _) => String::new(),
+        };
+        findings.push(LintFinding {
+            check: "utf8-in-byte-font",
+            message: format!(
+                "a string holding UTF-8 text ({chars}{more}) was shown in the font /{}{at}; that font reads each byte as one character, so the text draws as stray accents or blanks; put /PSCatUnicode true in a copy of the font to read UTF-8 (docs/guides/fonts.md, \"Unicode text and emoji\"), or silence this with a `%lint: allow utf8-in-byte-font` comment line",
+                f.name
+            ),
+        });
+    }
+    if !trace.more_fonts.is_empty() {
+        findings.push(LintFinding {
+            check: "utf8-in-byte-font",
+            message: format!(
+                "UTF-8 text was also shown in {} more byte-mode font(s) ({UTF8_FONTS_SHOWN} shown)",
+                trace.more_fonts.len()
+            ),
+        });
+    }
 }
 
 /// One shadow to report.
@@ -865,6 +1347,91 @@ fn check_shadowed_operators(interp: &Interp, findings: &mut Vec<LintFinding>) {
     }
 }
 
+/// A name a library defines that the program has replaced with something of a
+/// different kind, when a library procedure ran that name before the run failed
+/// (issue #1456, after #1225): a program that keeps a colour in a local
+/// `/shade` while a library procedure calls `shade` by name gets an error from
+/// deep inside the library that never mentions the program's `/shade`.
+///
+/// Made only for a run that ended in an error, and only when it can be shown:
+///
+/// - the name is one a `run` file defined in `userdict` (the table of
+///   [`NameClashes`]), and a procedure frame written in a `run` file had run it,
+///   by the elements up to and including the running one in its context lines
+///   (not the ones after it, which had not run);
+/// - looked up now, through the dictionary stack as the error left it, the name
+///   is something of another kind than the library's own definition (a
+///   procedure replaced by an array or a number). A hook set to a value of the
+///   same kind is deliberate (`sfworld`, `spmetal`, `ty.max-height`, `showctr`),
+///   and an ended `begin`, a `restore` or a definition the library then replaced
+///   leave the library's own binding in force;
+///
+/// The text says "may": the error can still be the library's own. A program
+/// that works gets nothing, and `pscat lint` without an error has nothing to
+/// say either: the sweep over `lib/`, `gallery/` and `examples/` found 7 of the
+/// 124 programs that load a library define a name a library defines, every one
+/// on purpose and working (notes/1456-lint-library-name-clash.md).
+fn check_shadowed_library_names(interp: &Interp, findings: &mut Vec<LintFinding>) {
+    let Some(trace) = interp.shadow_trace() else {
+        return;
+    };
+    let names = &trace.names;
+    let mut hits: Vec<(String, Kind, Kind, u32, &str)> = Vec::new();
+    for &id in &names.read {
+        let Some(lib) = names.names.get(&id) else {
+            continue;
+        };
+        let Some(now) = interp.load_id(id) else {
+            continue;
+        };
+        // An operator of that name is not a program's definition.
+        if matches!(now.value, Value::Operator(_)) {
+            continue;
+        }
+        let now_kind = Kind::of(&now);
+        if now_kind == lib.kind {
+            continue;
+        }
+        let file = names
+            .files
+            .get(usize::from(lib.file))
+            .map_or("a library", |f| &**f);
+        hits.push((
+            crate::name::resolve(id).to_string(),
+            lib.kind,
+            now_kind,
+            lib.line,
+            file,
+        ));
+    }
+    hits.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, lib_kind, now_kind, line, file) in hits.iter().take(CLASHES_SHOWN) {
+        let file = crate::interp::report_name(file);
+        let set = if *line > 0 {
+            format!(" (set at line {line})")
+        } else {
+            String::new()
+        };
+        findings.push(LintFinding {
+            check: "shadowed-library-name",
+            message: format!(
+                "`{name}` is {} in {file}, but your program's `{name}`{set} is now {}, and a library procedure ran `{name}` before the error, so it may have used yours instead of the library's. If the error looks unrelated to your code, that is why: rename yours to a name the library does not define. (`//{name}` captures the binding visible when the program is scanned, so it helps your own code only if it is scanned before yours is defined, and it cannot recover a library definition you replaced.)",
+                lib_kind.phrase(),
+                now_kind.phrase()
+            ),
+        });
+    }
+    if hits.len() > CLASHES_SHOWN {
+        findings.push(LintFinding {
+            check: "shadowed-library-name",
+            message: format!(
+                "{} more name(s) a library defines were replaced by the program and run by a library procedure before the error ({CLASHES_SHOWN} shown, in name order)",
+                hits.len() - CLASHES_SHOWN
+            ),
+        });
+    }
+}
+
 fn shadow_message(s: &Shadow) -> String {
     let Shadow {
         name,
@@ -926,7 +1493,7 @@ fn check_stack_leaks(interp: &Interp, render_checks: bool, findings: &mut Vec<Li
             // operand). The line is known only when the run traced it.
             let from = interp
                 .stack_trace()
-                .and_then(|t| t.oldest(ostack, interp.last_scan_location()));
+                .and_then(|t| t.oldest(ostack, interp.last_scan_at(), &interp.body_lines()));
             let oldest = match (&from, ostack.len() > SHOWN) {
                 (Some(at), _) => format!(
                     "; the oldest, {}, was left when the program reached {at}",
@@ -1381,12 +1948,25 @@ mod tests {
     fn leak_message(src: &str) -> String {
         let mut it = Interp::with_page(50, 50).expect("page");
         it.trace_stack_leaks();
-        let _ = it.run_str(src);
+        it.run_str(src).expect("the program runs");
         check(&it, true)
             .into_iter()
             .find(|f| f.check == "stack-leak")
             .map(|f| f.message)
             .unwrap_or_default()
+    }
+
+    /// The line `[stack-leak]` names for the oldest item.
+    fn leak_line(src: &str) -> usize {
+        let m = leak_message(src);
+        let at = m
+            .split("was left when the program reached line ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no line in: {m}"));
+        at.split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no line number in: {m}"))
     }
 
     #[test]
@@ -1435,7 +2015,11 @@ mod tests {
     }
 
     #[test]
-    fn a_leak_in_a_loop_points_at_the_loop_not_its_body() {
+    fn a_leak_in_a_loop_names_the_element_in_its_body() {
+        // #1366: the line of the leaking element, not the closing `} for`.
+        // The first item here is the loop index, swapped away by `exch` and
+        // `pop`: the tracker cannot show which element's value it is, so the
+        // loop's closing line is named (as before #1366).
         let src = "0 1 9 {\n  /gq exch\n  pop\n  /gq 1\n} for\nshowpage";
         let m = leak_message(src);
         assert!(m.contains("30 item(s)"), "{m}");
@@ -1443,16 +2027,356 @@ mod tests {
             m.contains("was left when the program reached line 5"),
             "{m}"
         );
+        let src = "0 1 9 {\n  pop\n  /gq 1\n} for\nshowpage";
+        let m = leak_message(src);
+        assert!(
+            m.contains("the oldest, /gq, was left when the program reached line 3"),
+            "{m}"
+        );
     }
 
     #[test]
-    fn a_leaky_call_is_credited_to_the_call_not_the_definition() {
+    fn a_leaky_call_names_the_element_that_left_the_item() {
+        // #1366: the line inside the procedure, not the call site (#1081).
         let src = "/leak {\n  1 2\n  3\n} def\n1 2 add pop\nleak\nshowpage";
         let m = leak_message(src);
         assert!(m.contains("3 item(s)"), "{m}");
         assert!(
-            m.contains("was left when the program reached line 6"),
+            m.contains("the oldest, 1, was left when the program reached line 2"),
             "{m}"
+        );
+    }
+
+    #[test]
+    fn a_leak_two_calls_deep_names_the_innermost_element() {
+        // `mul` replaced the 7 with 14: its producer's value is gone, so the
+        // call that ran it is named.
+        let src = "/f {\n  1 pop\n  7\n} def\n/g {\n  f\n  2 mul\n} def\ng\n";
+        let m = leak_message(src);
+        assert!(
+            m.contains("the oldest, 14, was left when the program reached line 9"),
+            "{m}"
+        );
+        // The leak is in `f`, which `g` calls and nothing pops.
+        let src = "/f {\n  1 pop\n  7\n} def\n/g {\n  f\n} def\ng\n";
+        let m = leak_message(src);
+        assert!(
+            m.contains("the oldest, 7, was left when the program reached line 3"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_leak_in_a_conditional_branch_names_its_line() {
+        let src = "/f {\n  true {\n    5\n  } if\n} def\nf\n";
+        let m = leak_message(src);
+        assert!(
+            m.contains("the oldest, 5, was left when the program reached line 3"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_leak_from_a_run_file_stays_on_the_call_into_it_when_the_caller_is_the_program() {
+        // A library procedure that returns a value the program does not pop:
+        // the lib's own line is no use to its caller, the call is (#1366).
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.trace_stack_leaks();
+        it.add_virtual_file("lib.ps", b"% lib\n/leak {\n  42\n} def\n".as_slice())
+            .expect("virtual file");
+        it.run_str("(lib.ps) run\n\nleak\n").expect("runs");
+        let m = check(&it, true)
+            .into_iter()
+            .find(|f| f.check == "stack-leak")
+            .expect("leak")
+            .message;
+        assert!(
+            m.contains("the oldest, 42, was left when the program reached line 3"),
+            "{m}"
+        );
+        assert!(!m.contains("lib.ps"), "{m}");
+        // Through a procedure of the program's own: the token that ran it,
+        // the same as without #1366 (the frames between are not walked, to
+        // keep a sample constant work).
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.trace_stack_leaks();
+        it.add_virtual_file("lib.ps", b"% lib\n/leak {\n  42\n} def\n".as_slice())
+            .expect("virtual file");
+        it.run_str("(lib.ps) run\n/user {\n  1 pop\n  leak\n  2\n} def\n\nuser\n")
+            .expect("runs");
+        let m = check(&it, true)
+            .into_iter()
+            .find(|f| f.check == "stack-leak")
+            .expect("leak")
+            .message;
+        assert!(
+            m.contains("the oldest, 42, was left when the program reached line 8"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_leak_in_a_run_file_names_the_line_in_that_file() {
+        // The scanner is in the file when its own procedure leaks.
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.trace_stack_leaks();
+        it.add_virtual_file(
+            "lib.ps",
+            b"% lib\n/leak {\n  42\n} def\n\nleak\n".as_slice(),
+        )
+        .expect("virtual file");
+        it.run_str("(lib.ps) run\n").expect("runs");
+        let m = check(&it, true)
+            .into_iter()
+            .find(|f| f.check == "stack-leak")
+            .expect("leak")
+            .message;
+        assert!(
+            m.contains("the oldest, 42, was left when the program reached line 3 (lib.ps)"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_prelude_the_host_named_is_not_mistaken_for_the_program() {
+        // psanim's pattern (#1405): a prelude read in one `run_str` under a
+        // name, a scene in a later one. A body of the prelude has a line, but
+        // not of this text.
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.trace_stack_leaks();
+        it.set_main_file_name(Some("prelude.ps"));
+        it.run_str("% prelude\n\n/leak {\n  42\n} def\n")
+            .expect("runs");
+        it.set_main_file_name(None);
+        it.run_str("leak\n").expect("runs");
+        let m = check(&it, true)
+            .into_iter()
+            .find(|f| f.check == "stack-leak")
+            .expect("leak")
+            .message;
+        assert!(
+            m.contains("the oldest, 42, was left when the program reached line 1"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_program_that_leaks_from_every_line_keeps_the_trace_bounded() {
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.trace_stack_leaks();
+        it.run_str(&"1\n".repeat(5000)).expect("runs");
+        let t = it.stack_trace().expect("trace");
+        // One run per line, up to a cap (the items past it share the last
+        // run), not one per leaked item.
+        assert_eq!(t.run_count(), 1024);
+        let m = check(&it, true)
+            .into_iter()
+            .find(|f| f.check == "stack-leak")
+            .expect("leak")
+            .message;
+        assert!(
+            m.contains("the oldest, 1, was left when the program reached line 1"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_loop_that_pushes_from_two_lines_keeps_the_trace_small() {
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.trace_stack_leaks();
+        it.run_str("100000 {\n  1\n  2\n} repeat").expect("runs");
+        assert!(it.stack_trace().expect("trace").run_count() < 4);
+        let m = check(&it, true)
+            .into_iter()
+            .find(|f| f.check == "stack-leak")
+            .expect("leak")
+            .message;
+        assert!(
+            m.contains("the oldest, 1, was left when the program reached line 2"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_loop_that_is_over_does_not_lend_its_first_line_to_the_next_element() {
+        // The step after a finished loop runs its parent's next element: the
+        // guess that it is the loop's first element (line 3) must not stick.
+        // The element is the last of `f`, whose frame is gone, so the call
+        // is named.
+        let src = "/f {\n  2 {\n    1 pop\n  } repeat\n  9\n} def\nf\n";
+        let m = leak_message(src);
+        assert!(
+            m.contains("the oldest, 9, was left when the program reached line 7"),
+            "{m}"
+        );
+        // With an element after it the frame is there, and the line is its own.
+        let src = "/f {\n  2 {\n    1 pop\n  } repeat\n  9\n  1 pop\n  8\n} def\nf\n";
+        let m = leak_message(src);
+        assert!(
+            m.contains("the oldest, 9, was left when the program reached line 5"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn an_empty_loop_body_names_the_loop_not_line_0() {
+        // Nothing in the body to name: the loop's own push is the loop's.
+        assert_eq!(leak_line("0 1 9 { } for\n"), 1);
+        assert_eq!(leak_line("0 1 100000 {\n} for\n"), 2);
+        assert_eq!(leak_line("[1 2 3] {\n} forall\n"), 2);
+        assert_eq!(leak_line("0 1 9 {\n} for\n"), 2);
+    }
+
+    #[test]
+    fn a_loop_index_the_body_does_not_pop_is_credited_to_the_first_element() {
+        // The step that starts an iteration pushes the index and runs the first
+        // element, so the index is the first element's.
+        let m = leak_message("0 1 9 {\n  1 pop\n} for\n");
+        assert!(
+            m.contains("the oldest, 0, was left when the program reached line 2"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn a_body_of_one_element_is_named_too() {
+        let src = "3 {\n  1\n} repeat\n";
+        let m = leak_message(src);
+        assert!(
+            m.contains("the oldest, 1, was left when the program reached line 2"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn tracing_the_stack_changes_no_step_count_or_result() {
+        // The traced run steps through the instrumented loop, which does not
+        // fuse `{ } if`: the count and the stacks must be the same (#1213).
+        let src =
+            "0 1 200 {\n  dup 2 mod 0 eq { 1 add } { 2 sub } ifelse\n  3 gt { 5 } if\n} for\n";
+        let run = |on: bool| {
+            let mut it = Interp::with_page(50, 50).expect("page");
+            it.set_limits(crate::Limits::none().with_max_steps(10_000_000))
+                .expect("limits");
+            if on {
+                it.trace_stack_leaks();
+            }
+            it.run_str(src).expect("runs");
+            let stack: Vec<String> = it.operand_stack().iter().map(preview).collect();
+            (it.steps_used(), stack)
+        };
+        let (off, on) = (run(false), run(true));
+        assert_eq!(off, on);
+        assert!(off.0 > 0);
+        assert!(!off.1.is_empty());
+    }
+
+    #[test]
+    fn an_item_that_replaced_its_producers_value_falls_back_to_the_token_line() {
+        // Codex round 1 on #1474: the tracker must not name an own line of a
+        // producer whose value was consumed or replaced. Each program's line
+        // is what the base (#1081) named: the token that ran last.
+        let mut wrong = Vec::new();
+        for (src, line) in [
+            // `]` and `>>` consume the mark and push the array or dictionary.
+            ("[\n77\n]\n", 3),
+            ("<<\n/a 77\n>>\n", 3),
+            // `exch pop` leaves the other operand.
+            ("77\n88\nexch pop\n", 3),
+            ("{\n77\n88\n} exec\nexch pop\n", 5),
+            // `restore` takes the save object the program put first.
+            ("save\n/f {\n77\n} def\nf\nexch restore\n", 6),
+            ("77\n88\n2 copy\n4 2 roll pop pop exch pop\n", 4),
+        ] {
+            let got = leak_line(src);
+            if got != line {
+                wrong.push(format!("{src:?}: line {got}, not {line}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_swept_body_is_never_named_by_a_later_one() {
+        // A swept entry's address is reused by a later body (#1405's class):
+        // the leak is the first `{ 77 } exec` (line 2) or, if its body is
+        // gone, the call (line 3), never a line of one of the 32766 that follow.
+        let mut src = String::from("{\n77\n} exec\n");
+        src.push_str(&"{\n1\npop\n} exec\n".repeat(32766));
+        for _ in 0..8 {
+            let line = leak_line(&src);
+            assert!((2..=3).contains(&line), "line {line}");
+        }
+    }
+
+    #[test]
+    fn an_operand_left_by_an_earlier_program_has_no_origin_in_the_next() {
+        // psanim's host sequence: run, look, run again. The 77 was left by the
+        // first program; the second one's lines are not its lines.
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.trace_stack_leaks();
+        it.run_str("{\n77\n} exec\n1 pop\n").expect("first");
+        let first = check(&it, true)
+            .into_iter()
+            .find(|f| f.check == "stack-leak")
+            .expect("leak")
+            .message;
+        assert!(
+            first.contains("the oldest, 77, was left when the program reached line 2"),
+            "{first}"
+        );
+        it.run_str("{1 pop} exec\n").expect("second");
+        let second = check(&it, true)
+            .into_iter()
+            .find(|f| f.check == "stack-leak")
+            .expect("leak")
+            .message;
+        assert!(!second.contains("was left when"), "{second}");
+    }
+
+    #[test]
+    fn a_site_taken_before_the_table_changed_is_not_resolved() {
+        // Address reuse, controlled (no allocator involved): the site of a
+        // body the table knows, but taken at an older generation of the
+        // table, as one is when the body it was taken from is gone and its
+        // address now belongs to this one. It must not name this one's line.
+        let mut it = Interp::with_page(50, 50).expect("page");
+        it.run_str("/a {\n  1\n  2\n} def\n").expect("runs");
+        let Some(Object {
+            value: Value::Array(body),
+            ..
+        }) = it.load("a")
+        else {
+            panic!("a is a procedure");
+        };
+        let (key, slot) = body.storage_site(0);
+        let lines = it.body_lines();
+        let stack = [Object::int(1)];
+        let at = ScanAt {
+            line: Some(9),
+            run: None,
+            main: None,
+        };
+        let say = |generation: u32| {
+            let mut t = StackTrace::new();
+            t.set_pending(
+                Site {
+                    key,
+                    slot,
+                    generation,
+                },
+                false,
+                0,
+            );
+            t.step(&stack, |t| t.ran(TopFrame::None, 0));
+            t.oldest(&stack, at, &lines)
+        };
+        // The same site at the table's current generation is the body's line.
+        assert_eq!(say(lines.generation()).as_deref(), Some("line 2"));
+        // At any other, the token's.
+        assert_eq!(
+            say(lines.generation().wrapping_sub(1)).as_deref(),
+            Some("line 9")
         );
     }
 
@@ -1856,5 +2780,295 @@ mod tests {
         ] {
             assert_eq!(names(src), ["shadowed-operator", "blank-page"], "{src:?}");
         }
+    }
+
+    // --- utf8-in-byte-font (#1412) ---------------------------------------
+
+    fn utf8_messages(src: &str) -> Vec<String> {
+        let mut it = Interp::with_page(80, 80).expect("page");
+        it.trace_utf8_text();
+        let _ = it.run_str(src);
+        check(&it, false)
+            .into_iter()
+            .filter(|f| f.check == "utf8-in-byte-font")
+            .map(|f| f.message)
+            .collect()
+    }
+
+    const BYTE_FONT: &str = "/Helvetica findfont 12 scalefont setfont 5 40 moveto ";
+    const UNICODE_COPY: &str = "/Helvetica findfont dup length dict copy dup /PSCatUnicode true put \
+         /Helvetica-U exch definefont 12 scalefont setfont 5 40 moveto ";
+
+    #[test]
+    fn utf8_text_in_a_byte_font_is_named_with_the_fix() {
+        let m = utf8_messages(&format!("{BYTE_FONT}\n(a\u{3c0}b) show"));
+        assert_eq!(m.len(), 1, "{m:?}");
+        for want in [
+            "\u{3c0} U+03C0",
+            "the font /Helvetica",
+            "when the program reached line 2",
+            "/PSCatUnicode true",
+        ] {
+            assert!(m[0].contains(want), "{want}: {}", m[0]);
+        }
+    }
+
+    #[test]
+    fn every_show_operator_is_checked() {
+        for show in [
+            "(\u{2260}) show",
+            "(\u{2260}) stringwidth pop pop",
+            "(\u{2260}) false charpath",
+            "1 1 (\u{2260}) ashow",
+            "1 0 32 (\u{2260}) widthshow",
+            "1 1 32 1 1 (\u{2260}) awidthshow",
+            "(\u{2260}) [1 1 1] xshow",
+            "{ pop pop pop } (\u{2260}) cshow",
+        ] {
+            let m = utf8_messages(&format!("{BYTE_FONT}{show}"));
+            assert_eq!(m.len(), 1, "{show}: {m:?}");
+        }
+    }
+
+    #[test]
+    fn a_custom_encoding_is_not_reported() {
+        // Codes 195 and 169 deliberately assigned to glyphs: the text draws
+        // "AB" through the Encoding, and /PSCatUnicode true would change it.
+        let custom = "/Helvetica findfont dup length dict copy dup /Encoding StandardEncoding \
+            256 array copy put dup /Encoding get dup 195 /A put 169 /B put \
+            /Custom exch definefont 12 scalefont setfont 5 40 moveto ";
+        assert!(utf8_messages(&format!("{custom}(\u{e9}) show")).is_empty());
+        // An unmodified copy of StandardEncoding is still the standard one.
+        let std = "/Helvetica findfont dup length dict copy dup /Encoding StandardEncoding \
+            256 array copy put /Std exch definefont 12 scalefont setfont 5 40 moveto ";
+        assert_eq!(utf8_messages(&format!("{std}(\u{e9}) show")).len(), 1);
+        // A non-array Encoding is not the standard one either.
+        let odd = "/Helvetica findfont dup length dict copy dup /Encoding 1 put \
+            /Odd exch definefont 12 scalefont setfont 5 40 moveto ";
+        assert!(utf8_messages(&format!("{odd}(\u{e9}) show")).is_empty());
+    }
+
+    #[test]
+    fn a_kshow_is_not_checked_because_its_proc_may_change_the_font() {
+        let src = format!(
+            "{UNICODE_COPY} /U currentfont def {BYTE_FONT} \
+             {{ pop pop U setfont }} (a\u{3c0}) kshow"
+        );
+        assert!(utf8_messages(&src).is_empty());
+        // A kshow with a plain proc is a deliberate miss too.
+        assert!(utf8_messages(&format!("{BYTE_FONT}{{ pop pop }} (\u{3c0}) kshow")).is_empty());
+    }
+
+    #[test]
+    fn a_long_string_is_not_examined() {
+        // The scan per show is bounded (the rest of the string is NULs,
+        // which are ASCII): 4096 bytes are examined, 4097 are not.
+        let at = |n: usize| {
+            utf8_messages(&format!(
+                "{BYTE_FONT}{n} string dup 0 195 put dup 1 169 put show"
+            ))
+            .len()
+        };
+        assert_eq!(at(4096), 1);
+        assert_eq!(at(4097), 0);
+    }
+
+    #[test]
+    fn a_unicode_mode_font_is_not_reported() {
+        let text = "(a\u{3c0} \u{1f44d}) show";
+        // The key in a definefont copy, on a scalefont result, through
+        // selectfont-free scale, and inside a procedure.
+        for setup in [
+            UNICODE_COPY,
+            "/Helvetica findfont 12 scalefont dup /PSCatUnicode true put setfont 5 40 moveto ",
+        ] {
+            assert!(
+                utf8_messages(&format!("{setup}{text}")).is_empty(),
+                "{setup}"
+            );
+        }
+        let in_proc = format!("/say {{ {text} }} def {UNICODE_COPY} say");
+        assert!(utf8_messages(&in_proc).is_empty());
+        // An explicit false is bytes on purpose.
+        let off = "/Helvetica findfont dup length dict copy dup /PSCatUnicode false put \
+                   /H-B exch definefont 12 scalefont setfont 5 40 moveto ";
+        assert!(utf8_messages(&format!("{off}{text}")).is_empty());
+        // A composite (Type 0) dict reads codes of its own.
+        let t0 = "/Helvetica findfont dup length dict copy dup /FontType 0 put \
+                  /H-0 exch definefont 12 scalefont setfont 5 40 moveto ";
+        assert!(utf8_messages(&format!("{t0}{text}")).is_empty());
+        // The catalog's Unicode-mode faces, when this build has one.
+        // (A face that is not found is replaced by Helvetica, so the guard
+        // reads the name the dict ended up with.)
+        let mut it = run("/NanumBrushScript-Regular findfont /FontName get");
+        let loaded = it.pop().is_ok_and(
+            |n| matches!(&n.value, Value::Name(n) if &**n == "NanumBrushScript-Regular"),
+        );
+        if loaded {
+            let src = format!(
+                "/NanumBrushScript-Regular findfont 12 scalefont setfont 5 40 moveto {text}"
+            );
+            assert!(utf8_messages(&src).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_copy_without_the_key_is_still_a_byte_font() {
+        let copy = "/Helvetica findfont dup length dict copy /Helvetica-C exch definefont \
+                    12 scalefont setfont 5 40 moveto ";
+        let m = utf8_messages(&format!("{copy}(\u{3c0}) show"));
+        assert_eq!(m.len(), 1, "{m:?}");
+        // The same copy re-encoded, which is the idiom for Latin-1 text.
+        let latin1 = "/Helvetica findfont dup length dict copy dup /Encoding ISOLatin1Encoding put \
+                      /Helvetica-L exch definefont 12 scalefont setfont 5 40 moveto ";
+        assert_eq!(utf8_messages(&format!("{latin1}(\u{3c0}) show")).len(), 1);
+    }
+
+    #[test]
+    fn a_string_in_procedures_and_loops_is_reported_once_per_font() {
+        let src = format!(
+            "{BYTE_FONT} /say {{ (\u{e9}\u{3c0}) show }} def 200 {{ say }} repeat \
+             /Times-Roman findfont 12 scalefont setfont (\u{e9}) show"
+        );
+        let m = utf8_messages(&src);
+        assert_eq!(m.len(), 2, "{m:?}");
+        assert!(m[0].contains("\u{e9} U+00E9, \u{3c0} U+03C0"), "{}", m[0]);
+        assert!(m[1].contains("/Times-Roman"), "{}", m[1]);
+    }
+
+    #[test]
+    fn latin1_binary_and_ascii_strings_are_not_reported() {
+        for text in [
+            r"(caf\351) show",          // the Latin-1 idiom the guides teach
+            r"(Fr\350re Jacques) show", // an accent between ASCII
+            r"(\377\376\200\201) show", // binary
+            r"(a\317) show",            // a cut-off sequence
+            r"(\317\200\351) show",     // UTF-8 then a Latin-1 byte: a deliberate miss
+            "(plain ASCII) show",
+            "() show",
+            // Symbol's high bytes are symbol codes that can look like UTF-8.
+            "/Symbol findfont 12 scalefont setfont 5 40 moveto (\u{3c0}) show",
+        ] {
+            let src = if text.contains("findfont") {
+                text.to_string()
+            } else {
+                format!("{BYTE_FONT}{text}")
+            };
+            assert!(utf8_messages(&src).is_empty(), "{text}");
+        }
+        // ZapfDingbats too, and a Type 3 font (a user dict, not a face).
+        assert!(
+            utf8_messages(
+                "/ZapfDingbats findfont 12 scalefont setfont 5 40 moveto (\u{2713}) show"
+            )
+            .is_empty()
+        );
+        let t3 = "/T3 8 dict def T3 begin /FontType 3 def /FontMatrix [0.001 0 0 0.001 0 0] def \
+                  /FontBBox [0 0 1000 1000] def /Encoding 256 array def \
+                  /BuildChar { pop pop 1000 0 setcharwidth } def end \
+                  /T3 T3 definefont 12 scalefont setfont 5 40 moveto (\u{3c0}) show";
+        assert!(utf8_messages(t3).is_empty());
+    }
+
+    #[test]
+    fn the_report_is_bounded_and_a_new_program_starts_clean() {
+        let many: String = (0x3b1u32..0x3b1 + 30).filter_map(char::from_u32).collect();
+        let m = utf8_messages(&format!("{BYTE_FONT}({many}) show"));
+        assert_eq!(m.len(), 1);
+        assert!(m[0].contains(", ...)"), "{}", m[0]);
+        assert_eq!(m[0].matches("U+").count(), UTF8_CHARS_SHOWN, "{}", m[0]);
+        // More fonts than are named are counted.
+        let fonts = [
+            "Helvetica",
+            "Times-Roman",
+            "Courier",
+            "Palatino-Roman",
+            "Bookman-Light",
+            "AvantGarde-Book",
+            "NewCenturySchlbk-Roman",
+        ];
+        let src: String = fonts
+            .iter()
+            .map(|f| format!("/{f} findfont 12 scalefont setfont 5 40 moveto (\u{3c0}) show "))
+            .collect();
+        let m = utf8_messages(&src);
+        assert_eq!(m.len(), UTF8_FONTS_SHOWN + 1, "{m:?}");
+        assert!(m.last().unwrap().contains("2 more byte-mode font(s)"));
+        // The next program on the same interpreter is not blamed for it.
+        let mut it = Interp::with_page(80, 80).expect("page");
+        it.trace_utf8_text();
+        let _ = it.run_str(&format!("{BYTE_FONT}(\u{3c0}) show"));
+        assert_eq!(
+            check(&it, false)
+                .iter()
+                .filter(|f| f.check == "utf8-in-byte-font")
+                .count(),
+            1
+        );
+        let _ = it.run_str(&format!("{BYTE_FONT}(ascii) show"));
+        assert!(!checks(&it, false).contains(&"utf8-in-byte-font"));
+    }
+
+    #[test]
+    fn a_font_past_the_limit_is_counted_once_however_often_it_shows_text() {
+        let fonts = [
+            "Helvetica",
+            "Times-Roman",
+            "Courier",
+            "Palatino-Roman",
+            "Bookman-Light",
+            "AvantGarde-Book",
+            "NewCenturySchlbk-Roman",
+            "AvantGarde-Book",
+            "AvantGarde-Book",
+        ];
+        let src: String = fonts
+            .iter()
+            .map(|f| format!("/{f} findfont 12 scalefont setfont 5 40 moveto (\u{3c0}) show "))
+            .collect();
+        let m = utf8_messages(&src);
+        assert_eq!(m.len(), UTF8_FONTS_SHOWN + 1, "{m:?}");
+        assert!(
+            m.last().unwrap().contains("2 more byte-mode font(s)"),
+            "{m:?}"
+        );
+    }
+
+    #[test]
+    fn an_untraced_run_reports_nothing() {
+        let it = run(&format!("{BYTE_FONT}(\u{3c0}) show"));
+        assert!(!checks(&it, false).contains(&"utf8-in-byte-font"));
+    }
+
+    #[test]
+    fn the_allow_comment_silences_utf8_in_a_byte_font_only() {
+        let findings = || {
+            ["utf8-in-byte-font", "shadowed-operator"]
+                .into_iter()
+                .map(|check| LintFinding {
+                    check,
+                    message: String::new(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let names = |src: &[u8]| -> Vec<&'static str> {
+            scan_lint_allows(src)
+                .filter(findings())
+                .iter()
+                .map(|f| f.check)
+                .collect()
+        };
+        assert_eq!(
+            names(b"showpage\n"),
+            ["utf8-in-byte-font", "shadowed-operator"]
+        );
+        assert_eq!(
+            names(b"%lint: allow utf8-in-byte-font\n"),
+            ["shadowed-operator"]
+        );
+        assert_eq!(
+            names(b"%lint: allow shadowed-operator utf8-in-byte-font\n"),
+            Vec::<&str>::new()
+        );
     }
 }
