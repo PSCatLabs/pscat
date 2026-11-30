@@ -278,7 +278,7 @@ Nothing of the issue is left after this slice.
 ### `setbbox` in `rectfill`, `rectstroke`, `charpath`, `flattenpath`, `reversepath`
 
 The issue assumed the box is enforced by `rectfill` and `charpath` and carried
-by `flattenpath` and `reversepath`. It was measured, 123 programs under gs
+by `flattenpath` and `reversepath`. It was measured, 146 programs under gs
 10.07.1 (`tests/data/setbbox_builders_cases.txt`, `tests/setbbox_builders.rs`),
 and the premise was half wrong:
 
