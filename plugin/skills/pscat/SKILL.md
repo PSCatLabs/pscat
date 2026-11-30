@@ -149,7 +149,7 @@ still writes the partial canvas after an error: useful to see how far a
 program got.
 
 **`--lint`** catches mistakes that don't *error*: a blank page, an
-unbalanced `gsave`/`grestore`, stuff left on the operand/dict stack, a built-in operator name such as `/sub` redefined as a plain value (`[shadowed-operator]`; silence a deliberate one with a `%lint: allow shadowed-operator` comment line).
+unbalanced `gsave`/`grestore`, stuff left on the operand/dict stack, a built-in operator name such as `/sub` redefined as a plain value (`[shadowed-operator]`; silence a deliberate one with a `%lint: allow shadowed-operator` comment line), and UTF-8 text such as `π` or `≠` in a string shown in a font that reads bytes (`[utf8-in-byte-font]`; the fix is a font copy with `/PSCatUnicode true`, see the fonts guide; `%lint: allow utf8-in-byte-font` silences it).
 Findings print to stderr as `pscat: lint: [check] message` (or
 `pscat: lint: clean`); the exit code is unchanged (`--lint-strict` makes
 findings fail). A run that errored prints `pscat: lint: [run-error]`.
@@ -195,7 +195,11 @@ render. Two cases:
 With the pack installed the real face is used and nothing changes. The Type
 3 program faces load from the built-in library anywhere:
 `(lib/fonts/neon.ps) run` (/Neon, /Marquee, /Constellation, /Lapidary,
-/Circuitry, /Stitchwork, /Confetti).
+/Circuitry, /Stitchwork, /Confetti), and the retro bitmap faces in the caller's
+colour: /Phosphor and /Phosphor-Scan (terminal, `phosphor.ps`), /Pinpoint-Draft,
+/Pinpoint-NLQ and the sparser /Pinpoint-Sparse (dot matrix, `pinpoint.ps`), /Diode7 and /Diode5 (LED,
+`diode7.ps`, `diode5.ps`); `pscat fonts list` names each but /Pinpoint-Sparse
+with its `run` line.
 
 **Your own font files** (`.ttf`, `.otf`, `.ttc`) need no pack: put one in a
 subdirectory of `fonts/catalog/` in the current directory, `$PSCAT_HOME`, the

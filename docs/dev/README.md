@@ -22,6 +22,7 @@ on it with them. For conventions start with [`AGENTS.md`](../../AGENTS.md) and
 | [`ANNOUNCING.md`](ANNOUNCING.md) | E-mailing a release announcement to the PSCat-announcements Google Group: `/announce-release`, SMTP setup, the sent log. |
 | [`RELEASING-FONTS.md`](RELEASING-FONTS.md) | The font-pack release train: pack formats, cutting a `fonts-*` release, pinning a pscat release to it. |
 | [`CAPABILITIES.md`](CAPABILITIES.md) | The machine-readable art catalog that `pscat --capabilities` prints. |
+| [`OPERATOR_COSTS.md`](OPERATOR_COSTS.md) | Charging an operator's work against the limits, and classifying a new operator for the cost conformance test. |
 | [`PS_LIBRARY_COUPLING.md`](PS_LIBRARY_COUPLING.md) | What a PostScript-only change must touch, and how that list was shortened. |
 | [`SELFTEST.md`](SELFTEST.md) | Checking a PostScript-only change without writing Rust. |
 | [`GS_CHECK_INVENTORY.md`](GS_CHECK_INVENTORY.md) | Every Ghostscript cross-check test, and what each one asserts. |
@@ -30,6 +31,7 @@ on it with them. For conventions start with [`AGENTS.md`](../../AGENTS.md) and
 | [`site/llms.txt`](../../site/llms.txt) | The file AI assistants read to find pscat (llmstxt.org format), published at `/llms.txt`. Add each new `docs/guides/*.md` guide to it: `scripts/check_site_links.py` fails the site build when a guide is missing or a link is dead. |
 | [`DISPATCH.md`](DISPATCH.md) | Running many issues with agents: waves, the concurrency cap, file lanes, the dispatcher scripts, the first-pass limits checklist, the issue-filing rule. |
 | [`dispatch-prompt-template.md`](dispatch-prompt-template.md) | The standard prompt a dispatcher sends an issue agent on the 0.8.0 branch model, so a dispatch is a short message. |
+| [`lint-checks.md`](lint-checks.md) | The three source lints CI runs (`scripts/check_alloc_sites.py`, `check_test_vacuity.py`, `check_notes_numbers.py`): what each flags, what counts as a memory-cap preflight, how to update the allocation baseline and why that needs a reason in the PR. |
 | [`review-log/`](review-log/README.md) | Visible changes merged after a perceptual review, for the owner's read before each release. |
 | [`../STABILITY.md`](../STABILITY.md) | Which surfaces are stable, experimental or internal, pre-1.0 semver and the deprecation rule. |
 | [`../../SECURITY.md`](../../SECURITY.md) | The threat model: what untrusted PostScript and the MCP server can do today, and the limits that do not exist yet. Update it with any change to file, process or MCP behaviour. |

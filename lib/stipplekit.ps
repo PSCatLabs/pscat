@@ -3,6 +3,10 @@
 %%Creator: pscat — issue #50
 %%EndComments
 % @requires: (lib/artkit.ps) run
+% Prerequisite check (#1455): one line per @requires entry, in order, naming the
+% library to load first. It runs before any `//name` below is scanned and
+% defines nothing. tests/lib_requires_check.rs keeps it in step with that line.
+/walkpath where { pop } { (stipplekit needs (lib/artkit.ps) run first) errordict /undefined get exec } ifelse
 
 % A thin convenience layer over lib/artkit.ps's `scatter` (issue #48):
 % one operator, `stipple`, that places dots (or any caller-supplied
@@ -267,7 +271,7 @@
       % started yet (no `sc-` scratch is live to collide with), is
       % what actually guarantees agreement with scatter's own /Weight
       % validation, which is the whole point.
-      spdensbox 0 get sccallable {
+      spdensbox 0 get //sccallable exec {
         spscopts /MaxDensity known not
           { stipple-maxdensity-required-when-density-is-callable } if
         % Same wrap, same reason as /DotRadius above -- a malformed
@@ -288,5 +292,5 @@
     } if
   } if
 
-  spregbox 0 get spscopts scatter
+  spregbox 0 get spscopts //scatter exec
 } def

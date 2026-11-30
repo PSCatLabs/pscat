@@ -20,14 +20,18 @@ pub fn install(dict: &mut Dict) {
     op(dict, "print", print_string);
     op(dict, "quit", quit);
     op(dict, "handleerror", handleerror);
-    // Access is modelled for arrays only, and only the write half (#1189):
-    // `readonly`, `executeonly` and `noaccess` make an array reference
-    // unwritable (`put`, `putinterval`, `astore` and `copy` then raise
-    // `invalidaccess`, and `bind` leaves it alone). Reading is never
-    // refused, and every other type passes through unchanged, as every
-    // real Type 1 font needs: it says `executeonly`/`noaccess` on its way in.
-    // The one read `noaccess` does refuse is running a string or file as
-    // source (#1321).
+    // Access is modelled for arrays (#1189) and strings (#1499), and only the
+    // write half: `readonly`, `executeonly` and `noaccess` make an array or
+    // string reference unwritable (`put`, `putinterval`, `astore`, `copy`,
+    // `cvs`, `cvrs` and the file reads into a string then raise
+    // `invalidaccess`, and `bind` leaves an array alone). Reading is never
+    // refused, and every other type passes through unchanged, as every real
+    // Type 1 font needs: it says `executeonly`/`noaccess` on its way in.
+    // The reads `noaccess` does refuse on a string are running it as source
+    // (#1321), `cvs`, `cvrs`, `search`, `anchorsearch`, `token` and `copy`
+    // (#1362) and `cvi`, `cvr`, `cvn`, `get` and `getinterval` (#1499); the
+    // other string operators still read it. `executeonly` stays a plain
+    // write-protect: gs also refuses to read an `executeonly` string.
     op(dict, "executeonly", access_restrict);
     op(dict, "readonly", access_restrict);
     op(dict, "noaccess", access_noaccess);
@@ -99,7 +103,7 @@ fn reraise(it: &mut Interp, name: &'static str) -> Result<(), PsError> {
             _ => None,
         })
     });
-    let text = command.as_ref().map(|c| c.cvs_text());
+    let text = command.as_ref().map(|c| c.text());
     if let Some(c) = command {
         it.set_error_command(c);
     }
@@ -127,21 +131,24 @@ fn access_noaccess(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// `rcheck` is always true (reads are never refused). `wcheck` is false for
-/// a read-only array and true for everything else; Ghostscript raises
-/// `typecheck` on a name or an operator, pscat answers true.
+/// `rcheck` is true except for a `noaccess` string or file (#1499): reads are
+/// refused for nothing else. Ghostscript raises `typecheck` on a name or an
+/// operator, pscat answers true.
 fn access_check(it: &mut Interp) -> Result<(), PsError> {
-    it.pop()?;
-    it.push(Object::bool(true));
+    let obj = it.pop()?;
+    it.push(Object::bool(!obj.noaccess));
     Ok(())
 }
 
+/// `wcheck` is false for a read-only array or string and a `noaccess` string
+/// or file, and true for everything else; Ghostscript raises `typecheck` on a
+/// name or an operator, pscat answers true.
 fn wcheck(it: &mut Interp) -> Result<(), PsError> {
     let obj = it.pop()?;
     // systemdict is the one dictionary with a write attribute (#1337).
     let writable = match &obj.value {
         Value::Dict(d) => !it.is_systemdict(d),
-        _ => !obj.is_readonly(),
+        _ => !obj.is_unwritable(),
     };
     it.push(Object::bool(writable));
     Ok(())
@@ -164,7 +171,7 @@ fn handleerror(it: &mut Interp) -> Result<(), PsError> {
             // An operator (what a failed operator leaves, #1047) by name,
             // as the CLI report gives it.
             d.get("command")
-                .map(|o| cap_text(&o.cvs_text(), ERROR_NAME_LIMIT)),
+                .map(|o| cap_text(&o.text(), ERROR_NAME_LIMIT)),
         )
     };
     let line = format!(
@@ -180,34 +187,63 @@ fn handleerror(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn print_text(it: &mut Interp) -> Result<(), PsError> {
-    print_top(it, Object::text, true)
+    print_top(it, Form::Text, true)
 }
 
 fn print_syntactic(it: &mut Interp) -> Result<(), PsError> {
-    print_top(it, |o| o.repr_bounded(&OPERATOR_LIMITS), true)
+    print_top(it, Form::Syntactic, true)
 }
 
 /// `=only` and `==only` (#1413), Ghostscript extensions outside the PLRM:
 /// exactly `=` and `==` minus the trailing newline. They share
 /// [`print_top`], so the two forms cannot drift apart.
 fn print_text_only(it: &mut Interp) -> Result<(), PsError> {
-    print_top(it, Object::text, false)
+    print_top(it, Form::Text, false)
 }
 
 fn print_syntactic_only(it: &mut Interp) -> Result<(), PsError> {
-    print_top(it, |o| o.repr_bounded(&OPERATOR_LIMITS), false)
+    print_top(it, Form::Syntactic, false)
 }
 
-/// Pop the top operand and print `render` of it, plus a newline when
+/// Which spelling `print_top` writes.
+#[derive(Clone, Copy)]
+enum Form {
+    /// `=`: `Object::text`, but a string's bytes go out as they are.
+    Text,
+    /// `==`: `repr_bounded`, which escapes a string.
+    Syntactic,
+}
+
+/// Pop the top operand and print it in `form`, plus a newline when
 /// `newline` is set. An empty stack raises `stackunderflow` before any
-/// output.
-fn print_top(it: &mut Interp, render: fn(&Object) -> String, newline: bool) -> Result<(), PsError> {
+/// output. A string under `=` is written straight from its own storage:
+/// no byte is decoded (gs writes a byte above 127 raw) and no copy of a
+/// large string is made.
+fn print_top(it: &mut Interp, form: Form, newline: bool) -> Result<(), PsError> {
     let obj = it.pop()?;
-    let mut line = render(&obj);
-    if newline {
-        line.push('\n');
+    match (&obj.value, form) {
+        (Value::String(s), Form::Text) => {
+            // No copy is made, but the write is work in proportion to the
+            // string: a step per KiB, as a file read counts.
+            it.poll_limits((s.len() / 1024) as u64)?;
+            let bytes = s.borrow_bytes();
+            out(it, &bytes, false)?;
+            if newline {
+                out(it, b"\n", false)?;
+            }
+            Ok(())
+        }
+        _ => {
+            let mut line = match form {
+                Form::Text => obj.text(),
+                Form::Syntactic => obj.repr_bounded(&OPERATOR_LIMITS),
+            };
+            if newline {
+                line.push('\n');
+            }
+            out(it, line.as_bytes(), false)
+        }
     }
-    out(it, line.as_bytes(), false)
 }
 
 /// Print the whole stack, top first, without disturbing it (PLRM `stack`).
@@ -215,26 +251,27 @@ fn print_top(it: &mut Interp, render: fn(&Object) -> String, newline: bool) -> R
 /// not be expanded into a single buffer first. Bounded (#745): see
 /// `print_stack_bounded`.
 fn stack_dump(it: &mut Interp) -> Result<(), PsError> {
-    print_stack_bounded(it, |o| o.text_bounded(OPERATOR_LIMITS.max_string))
+    print_stack_bounded(it, |o| o.text_bytes_bounded(OPERATOR_LIMITS.max_string))
 }
 
 fn pstack_dump(it: &mut Interp) -> Result<(), PsError> {
-    print_stack_bounded(it, |o| o.repr_bounded(&OPERATOR_LIMITS))
+    print_stack_bounded(it, |o| o.repr_bounded(&OPERATOR_LIMITS).into_bytes())
 }
 
 /// One line per operand, top first, each rendered by `render` (already
 /// bounded per item). Stops after `OPERATOR_STACK_BYTES` with one
 /// `... truncated` line for the items below.
-fn print_stack_bounded(it: &mut Interp, render: fn(&Object) -> String) -> Result<(), PsError> {
+fn print_stack_bounded(it: &mut Interp, render: fn(&Object) -> Vec<u8>) -> Result<(), PsError> {
     let mut used = 0usize;
     for i in (0..it.ostack.len()).rev() {
         if used >= OPERATOR_STACK_BYTES {
             let line = format!("{TRUNCATED}\n");
             return out(it, line.as_bytes(), false);
         }
-        let line = format!("{}\n", render(&it.ostack[i]));
+        let mut line = render(&it.ostack[i]);
+        line.push(b'\n');
         used += line.len();
-        out(it, line.as_bytes(), false)?;
+        out(it, &line, false)?;
     }
     Ok(())
 }
@@ -244,14 +281,17 @@ fn print_string(it: &mut Interp) -> Result<(), PsError> {
     let Value::String(s) = &obj.value else {
         return Err(PsError::Typecheck);
     };
-    let bytes = s.borrow_bytes().to_vec();
+    // Written from the string's own storage: a copy of a large string would
+    // be an allocation the memory cap never saw. A step per KiB is charged.
+    it.poll_limits((s.len() / 1024) as u64)?;
+    let bytes = s.borrow_bytes();
     out(it, &bytes, true)
 }
 
 /// Program output goes through the interpreter, which sends it to stdout
 /// or, in the browser build, to a buffer the page reads (issue #252).
 fn out(it: &mut Interp, bytes: &[u8], flush: bool) -> Result<(), PsError> {
-    it.write_stdout(bytes, flush).map_err(|_| PsError::Io)
+    it.write_stdout(bytes, flush)
 }
 
 fn quit(it: &mut Interp) -> Result<(), PsError> {

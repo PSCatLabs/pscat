@@ -157,6 +157,12 @@ impl PsArray {
         (Rc::as_ptr(&self.data) as usize, self.off, self.len)
     }
 
+    /// Slots in the whole backing store, which a view may be a small part
+    /// of: what a `journal_array` copy costs.
+    pub(crate) fn storage_len(&self) -> usize {
+        self.data.try_borrow().map_or(self.len, |d| d.len())
+    }
+
     pub(crate) fn data_rc(&self) -> &Rc<RefCell<Vec<Object>>> {
         &self.data
     }
@@ -295,19 +301,23 @@ pub enum Value {
 pub struct Object {
     pub value: Value,
     pub executable: bool,
-    /// The write-protect attribute of an array (#1189). Like `executable`
-    /// it belongs to the reference, not the storage: `bind` makes the slot
-    /// that holds a nested procedure read-only and the dictionary's own
-    /// reference to the same array stays writable, as in Ghostscript. Only
-    /// arrays ever carry it; see [`Object::is_readonly`].
+    /// The write-protect attribute of an array (#1189) or a string (#1499).
+    /// Like `executable` it belongs to the reference, not the storage: `bind`
+    /// makes the slot that holds a nested procedure read-only and the
+    /// dictionary's own reference to the same array stays writable, as in
+    /// Ghostscript. Only arrays and strings ever carry it; see
+    /// [`Object::is_readonly`].
     pub(crate) readonly: bool,
     /// A packed array (`packedarray`). Read-only like any other, but `bind`
     /// still enters it and the procedures nested in it, as Ghostscript does.
     pub(crate) packed: bool,
     /// `noaccess` was applied to this string or file reference (#1321):
-    /// executing it raises `invalidaccess`, as in Ghostscript. Nothing else
-    /// reads it (a read of a `noaccess` string still succeeds, see
-    /// `ops/misc.rs`), and only strings and files carry it.
+    /// executing it raises `invalidaccess`, as in Ghostscript, and so do
+    /// `copy`, `cvs`, `cvrs`, `search`, `anchorsearch` and `token` (#1362),
+    /// `cvi`, `cvr`, `cvn`, `get`, `getinterval`, `put`, `putinterval` and the
+    /// file reads into a string (#1499); `rcheck` and `wcheck` say false. The
+    /// string reads that are not listed (`length`, `forall`, `eq`, `=`, ...)
+    /// still succeed, see `ops/misc.rs`. Only strings and files carry it.
     pub(crate) noaccess: bool,
 }
 
@@ -332,17 +342,38 @@ impl Object {
         }
     }
 
-    /// True for an array whose reference was made read-only (`readonly`,
-    /// `executeonly`, `noaccess`, `packedarray`, or by `bind` as a nested
-    /// procedure). Access is modelled for arrays only (#1189).
+    /// True for an array or string whose reference was made read-only
+    /// (`readonly`, `executeonly`, `packedarray`, or by `bind` as a nested
+    /// procedure; `noaccess` too, but only for an array). Access is modelled
+    /// for arrays (#1189) and strings (#1499), and only the write half. A
+    /// `noaccess` string is not marked read-only (it has its own flag, so
+    /// this is false for it): ask [`Object::is_unwritable`] to include it, and
+    /// [`Object::check_readable`] for its read half.
     pub fn is_readonly(&self) -> bool {
-        self.readonly && matches!(self.value, Value::Array(_))
+        self.readonly && matches!(self.value, Value::Array(_) | Value::String(_))
     }
 
-    /// `invalidaccess` if this is a read-only array: the check `put`,
-    /// `putinterval`, `astore` and `copy` make before writing one.
+    /// True if a write into this array, string or file is refused: it is
+    /// read-only, or a `noaccess` string (gs refuses to write one too).
+    pub(crate) fn is_unwritable(&self) -> bool {
+        self.is_readonly() || self.noaccess
+    }
+
+    /// `invalidaccess` if this is a read-only array or string, or a
+    /// `noaccess` string: the check `put`, `putinterval`, `astore`, `copy`,
+    /// `cvs`, `cvrs` and the file reads make before writing one.
     pub(crate) fn check_writable(&self) -> Result<(), PsError> {
-        if self.is_readonly() {
+        if self.is_unwritable() {
+            Err(PsError::InvalidAccess)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// `invalidaccess` if this is a `noaccess` string: the check every
+    /// operator that reads a string's bytes makes first (#1362, #1499).
+    pub(crate) fn check_readable(&self) -> Result<(), PsError> {
+        if self.noaccess && matches!(self.value, Value::String(_)) {
             Err(PsError::InvalidAccess)
         } else {
             Ok(())
@@ -362,11 +393,18 @@ impl Object {
     }
 
     /// This reference with its write attribute set: a no-op unless it is
-    /// an array.
+    /// an array or a string.
     pub(crate) fn into_readonly(mut self) -> Self {
-        if matches!(self.value, Value::Array(_)) {
+        if matches!(self.value, Value::Array(_) | Value::String(_)) {
             self.readonly = true;
         }
+        self
+    }
+
+    /// This reference with its write attribute set to `readonly`, as it is
+    /// (for a view made from another reference, #1499).
+    pub(crate) fn with_readonly(mut self, readonly: bool) -> Self {
+        self.readonly = readonly;
         self
     }
 
@@ -466,8 +504,11 @@ impl Object {
     }
 
     /// Text form, as the `=` operator prints it: the "natural" rendering
-    /// for scalars and string contents, `--nostringval--` for everything
-    /// that has no string value.
+    /// for scalars and string contents, an operator's name (as in
+    /// Ghostscript, which `cvs` and `$error /command` also give), and
+    /// `--nostringval--` for everything else that has no string value.
+    /// A string's bytes above 127 come out as U+FFFD here; `=` and `cvs`
+    /// use [`Object::text_bytes`], which keeps them.
     pub fn text(&self) -> String {
         match &self.value {
             Value::Integer(i) => i.to_string(),
@@ -475,24 +516,42 @@ impl Object {
             Value::Boolean(b) => b.to_string(),
             Value::Name(n) => n.to_string(),
             Value::String(s) => s.text(),
+            Value::Operator(op) => op.name.to_string(),
             Value::Mark
             | Value::Null
             | Value::Array(_)
             | Value::Dict(_)
-            | Value::Operator(_)
             | Value::File(_)
             | Value::Save(_)
             | Value::GState(_) => "--nostringval--".to_string(),
         }
     }
 
-    /// What `cvs` writes: `text()`, except that an operator gives its name,
-    /// as in the PLRM and Ghostscript (`=` still prints `--nostringval--`).
-    /// Also how an operator in `$error /command` is named in a report.
-    pub(crate) fn cvs_text(&self) -> String {
+    /// `text()` as the bytes `=`, `cvs` and `stack` write: a string's own
+    /// bytes, unchanged (Ghostscript writes a byte above 127 raw), the
+    /// `text()` of everything else.
+    pub(crate) fn text_bytes(&self) -> Vec<u8> {
         match &self.value {
-            Value::Operator(op) => op.name.to_string(),
-            _ => self.text(),
+            Value::String(s) => s.borrow_bytes().to_vec(),
+            _ => self.text().into_bytes(),
+        }
+    }
+
+    /// `text_bounded` as bytes: a string is cut to `max` bytes (then
+    /// ` ... truncated`) without decoding it.
+    pub(crate) fn text_bytes_bounded(&self, max: usize) -> Vec<u8> {
+        match &self.value {
+            Value::String(s) => {
+                let bytes = s.borrow_bytes();
+                let shown = &bytes[..bytes.len().min(max)];
+                let mut out = shown.to_vec();
+                if shown.len() < bytes.len() {
+                    out.push(b' ');
+                    out.extend_from_slice(TRUNCATED.as_bytes());
+                }
+                out
+            }
+            _ => self.text_bounded(max).into_bytes(),
         }
     }
 
@@ -772,8 +831,22 @@ fn is_container(o: &Object) -> bool {
 
 /// `{:?}` rather than `{}` so whole reals keep their decimal point
 /// (`2.0`, not `2`) — the type distinction is meaningful in PostScript.
+/// An exponent is spelled as Ghostscript's `=` and `==` both spell it, with
+/// a sign and at least two digits (`1e+20`, `1e-05`; Rust gives `1e20`,
+/// `1e-5`). Only the spelling follows gs (#1428): pscat keeps all of an f64's
+/// digits and its own point of switching to an exponent (1e16), where gs
+/// prints a float32 and its two printers disagree with each other.
 pub(crate) fn format_real(r: f64) -> String {
-    format!("{r:?}")
+    let s = format!("{r:?}");
+    let Some(e) = s.find('e') else {
+        return s;
+    };
+    let (mantissa, exp) = (&s[..e], &s[e + 1..]);
+    let (sign, digits) = match exp.strip_prefix('-') {
+        Some(d) => ('-', d),
+        None => ('+', exp),
+    };
+    format!("{mantissa}e{sign}{digits:0>2}")
 }
 
 pub(crate) fn escape_string(bytes: &[u8]) -> String {
@@ -988,6 +1061,14 @@ pub struct Dict {
     exotic: HashMap<ExoticKey, ExoticEntry>,
     /// Next insertion sequence number for `exotic`.
     next_seq: u64,
+    /// The most slots each table (`names`, `exotic`) held at the moment of
+    /// an `undef`. A table never shrinks, and walking it costs its size, but
+    /// `capacity()` is `len` plus the free slots, and removals leave
+    /// tombstones that are not free: after emptying a table it can read a
+    /// fraction of the size. The table is tombstone-free whenever it has
+    /// just grown, and the next `undef` reads it then, so this is its size
+    /// without asking the allocator. See [`name_overhead`](Self::name_overhead).
+    peak_slots: [usize; 2],
 }
 
 /// One non-name dictionary entry: insertion sequence, key object, value.
@@ -1107,9 +1188,11 @@ impl Dict {
     pub fn undef(&mut self, key: &Object) -> Result<(), PsError> {
         match classify_key(key)? {
             KeyClass::Name(n) => {
+                self.peak_slots[0] = self.peak_slots[0].max(self.names.capacity());
                 self.names.remove(&n.id());
             }
             KeyClass::Exotic(k) => {
+                self.peak_slots[1] = self.peak_slots[1].max(self.exotic.capacity());
                 self.exotic.remove(&k);
             }
         }
@@ -1127,6 +1210,34 @@ impl Dict {
     /// The values under name keys, in the map's (fixed) order.
     pub(crate) fn name_values(&self) -> impl Iterator<Item = &Object> {
         self.names.values()
+    }
+
+    /// Empty slots the name-keyed table keeps beyond what a table that only
+    /// ever grew has. Such a table is at least 7/16 full, so it holds fewer
+    /// than its length in empty slots; only `undef` leaves more, and a walk
+    /// over this table costs its size, not its length (#1422). Counting
+    /// only the excess over twice the length leaves every dictionary that
+    /// never lost many entries uncharged, so an existing program is
+    /// untouched.
+    pub(crate) fn name_overhead(&self) -> usize {
+        Self::overhead(
+            self.names.capacity().max(self.peak_slots[0]),
+            self.names.len(),
+        )
+    }
+
+    /// [`name_overhead`](Self::name_overhead) for both tables: the retained
+    /// slots a walk over every entry ([`pairs`](Self::pairs)) passes over.
+    pub(crate) fn slot_overhead(&self) -> usize {
+        self.name_overhead()
+            + Self::overhead(
+                self.exotic.capacity().max(self.peak_slots[1]),
+                self.exotic.len(),
+            )
+    }
+
+    fn overhead(table_slots: usize, len: usize) -> usize {
+        (table_slots - len).saturating_sub(2 * len)
     }
 
     /// The name-keyed entries as (interned id, value), in the order

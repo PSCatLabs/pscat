@@ -36,6 +36,148 @@ pub(crate) const SUBSTITUTE: i64 = 0;
 /// can't serve: the idiom often renames it.
 pub(crate) const FACE_KEY: &str = "PSCatFace";
 
+mod unicode;
+pub(crate) use unicode::missing_glyph_note;
+
+/// The font dict key that makes any outline font Unicode-mode (issue
+/// #1425): with `/PSCatUnicode true`, `show`, `stringwidth` and `charpath`
+/// read the string as UTF-8, look each character up by code point, fall
+/// back across the compiled-in faces and the bundled colour emoji, and
+/// report a character nothing has. A pscat extension, like
+/// `/UnicodeBuildChar` for Type 3; Ghostscript ignores the key and shows
+/// the bytes. Copied by `scalefont`, `makefont` and the copy-and-
+/// `definefont` idiom, so a derived font keeps it.
+pub(crate) const UNICODE_KEY: &str = "PSCatUnicode";
+
+/// Whether an outline font (`fid >= 0`) is Unicode-mode: a Unicode-mode
+/// catalog face, or a dict carrying [`UNICODE_KEY`] `true`.
+fn outline_unicode(fs: &FontState) -> bool {
+    is_unicode_font(fs.fid)
+        || fs
+            .dict
+            .borrow()
+            .get(UNICODE_KEY)
+            .is_some_and(|o| matches!(o.value, Value::Boolean(true)))
+}
+
+/// Whether showing `text` in `fs` is the mistake `[utf8-in-byte-font]`
+/// reports (issue #1412): UTF-8 text given to a font that reads one
+/// character per byte, which draws stray accents and blanks. Returns the
+/// font's name and the text. A heuristic that errs toward silence:
+/// - the WHOLE string must be well-formed UTF-8 with a non-ASCII scalar, so
+///   `(caf\351)`, other Latin-1 and binary strings are never reported;
+/// - an outline face only (`fid >= 0`): a user Type 3 or Type 1 dict is
+///   skipped, as is Symbol and ZapfDingbats, whose high bytes are symbol
+///   codes that can happen to form UTF-8;
+/// - a Unicode-mode font ([`UNICODE_KEY`], and so a copy made by
+///   `scalefont`, `definefont` and the like), a font that says
+///   `/PSCatUnicode false` (bytes on purpose) and a `/FontType 0` dict
+///   (whose codes are the program's own) are left alone.
+///
+/// - a font with a custom Encoding (anything but StandardEncoding or
+///   ISOLatin1Encoding, name for name) is left alone: its program may have
+///   assigned codes such as 195 and 169 to glyphs on purpose, and
+///   `/PSCatUnicode true` would change what it draws. A re-encoding to
+///   ISOLatin1Encoding, the idiom for Latin-1 text, is still reported.
+///
+/// A string longer than [`UTF8_SCAN_MAX`] bytes is not examined, so the cost
+/// of the check per show is bounded whatever the program shows, however
+/// often (a miss, never a false positive).
+pub(crate) fn utf8_in_byte_font<'a>(fs: &FontState, text: &'a [u8]) -> Option<(String, &'a str)> {
+    if fs.fid < 0 || text.len() > UTF8_SCAN_MAX || !text.iter().any(|&b| b >= 0x80) {
+        return None;
+    }
+    if outline_unicode(fs) || symbolic_encoding(fs.fid).is_some() {
+        return None;
+    }
+    // `/PSCatUnicode false` is bytes on purpose; a composite font (Type 0)
+    // reads multi-byte codes of its own, which can look like UTF-8.
+    let dict = fs.dict.borrow();
+    let off = dict
+        .get(UNICODE_KEY)
+        .is_some_and(|o| matches!(o.value, Value::Boolean(false)));
+    let composite = dict
+        .get("FontType")
+        .is_some_and(|o| matches!(o.value, Value::Integer(0)));
+    if off || composite {
+        return None;
+    }
+    drop(dict);
+    let text = std::str::from_utf8(text).ok()?;
+    if custom_encoding(fs) {
+        return None;
+    }
+    Some((font_name_up_to(fs, UTF8_FONT_NAME_MAX), text))
+}
+
+/// The longest string [`utf8_in_byte_font`] examines (#1412).
+const UTF8_SCAN_MAX: usize = 4096;
+
+/// The longest font name [`utf8_in_byte_font`] returns, in bytes: a program
+/// can give a font dict a `FontName` of any size, and the name is made for
+/// every show that qualifies and kept (#1446).
+pub(crate) const UTF8_FONT_NAME_MAX: usize = 128;
+
+/// Whether `fs` has an Encoding that is neither StandardEncoding (which a
+/// dict without one gets) nor ISOLatin1Encoding.
+fn custom_encoding(fs: &FontState) -> bool {
+    let enc = fs.dict.borrow().get("Encoding");
+    let Some(enc) = enc else {
+        return false;
+    };
+    let Value::Array(a) = &enc.value else {
+        return true;
+    };
+    let same = |table: [&str; 256]| {
+        a.len() == 256
+            && table.iter().enumerate().all(|(i, want)| {
+                matches!(a.get(i).as_ref().map(|o| &o.value), Some(Value::Name(n)) if &**n == *want)
+            })
+    };
+    !(same(encodings::standard_encoding()) || same(encodings::iso_latin1_encoding()))
+}
+
+/// The `FontName` of a font dict, for a message; `?` when it has none.
+fn font_name(fs: &FontState) -> String {
+    font_name_up_to(fs, usize::MAX)
+}
+
+/// [`font_name`], cut to `max` bytes (at a character boundary) and ended
+/// with `...` when it was longer. Only the part kept is copied, however long
+/// the name.
+fn font_name_up_to(fs: &FontState, max: usize) -> String {
+    fn cut(text: &str, max: usize) -> String {
+        if text.len() <= max {
+            return text.to_string();
+        }
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}...", &text[..end])
+    }
+    match fs.dict.borrow().get("FontName").map(|o| o.value.clone()) {
+        Some(Value::Name(n)) => cut(&n, max),
+        Some(Value::String(s)) if s.len() <= max => s.text(),
+        // One byte past `max` is enough for `cut` to see that it was cut.
+        Some(Value::String(s)) => cut(
+            &String::from_utf8_lossy(&s.borrow_bytes()[..max.saturating_add(1).min(s.len())]),
+            max,
+        ),
+        _ => "?".to_string(),
+    }
+}
+
+/// Whether `fs` decodes its strings as UTF-8: an outline font by
+/// [`outline_unicode`], a Type 3 dict by `/UnicodeBuildChar`.
+fn font_unicode_mode(fs: &FontState) -> bool {
+    if fs.fid >= 0 {
+        outline_unicode(fs)
+    } else {
+        is_unicode_type3(&fs.dict)
+    }
+}
+
 /// The registry face a font dict's [`FACE_KEY`] names, if it names one that
 /// exists. A program can write anything there, so anything that is not an
 /// integer naming a loaded face is `None` (the caller substitutes).
@@ -856,6 +998,18 @@ pub(crate) fn is_unicode_font(fid: i64) -> bool {
         .is_some_and(|c| matches!(c.encoding, CatalogEncoding::Unicode))
 }
 
+/// The encoding of a symbolic face (Symbol or ZapfDingbats), whose `cmap`
+/// maps byte codes rather than characters; `None` for every other face.
+fn symbolic_encoding(fid: i64) -> Option<CatalogEncoding> {
+    let idx = usize::try_from(fid).ok()?.checked_sub(BUILTINS.len())?;
+    let encoding = CATALOG.read().ok()?.get(idx)?.encoding;
+    matches!(
+        encoding,
+        CatalogEncoding::Symbol | CatalogEncoding::Dingbats
+    )
+    .then_some(encoding)
+}
+
 /// The character a Symbol or ZapfDingbats glyph name (`alpha`,
 /// `summation`, `a12` ...) stands for, when the face is the Symbol or
 /// Dingbats catalog face and PDF text is being written (#1026). It comes
@@ -1538,6 +1692,26 @@ fn paint_resolved_glyph(
     .unwrap_or((0.0, 0.0))
 }
 
+/// Glyph units of `face` → device space for a glyph at `pen`: the em
+/// normalisation, the FontMatrix (its translation a per-glyph user-space
+/// offset) and the CTM, composed once.
+fn glyph_transform(gfx: &Gfx, face: &Face, fm: [f64; 6], pen: DevPoint) -> GlyphTransform {
+    let k = 1000.0 / f64::from(face.units_per_em());
+    let g = [fm[0] * k, fm[1] * k, fm[2] * k, fm[3] * k];
+    let ctm = gfx.ctm();
+    let (c00, c01) = (f64::from(ctm.sx), f64::from(ctm.kx));
+    let (c10, c11) = (f64::from(ctm.ky), f64::from(ctm.sy));
+    let fm_off = ctm_lin(gfx, (fm[4], fm[5]));
+    GlyphTransform {
+        a: c00 * g[0] + c01 * g[1],
+        b: c10 * g[0] + c11 * g[1],
+        c: c00 * g[2] + c01 * g[3],
+        d: c10 * g[2] + c11 * g[3],
+        tx: f64::from(pen.x) + fm_off.0,
+        ty: f64::from(pen.y) + fm_off.1,
+    }
+}
+
 /// [`paint_resolved_glyph`] under the limits (#1332): `probe` is looked at
 /// as the glyph is painted and its work (the rasteriser's and a pattern
 /// layout's) is added to `work`, for the show to charge.
@@ -1562,19 +1736,7 @@ fn paint_resolved_glyph_limited(
     if let Some(gid) = gid
         && !matches!(mode, ShowMode::Width)
     {
-        let ctm = gfx.ctm();
-        let (c00, c01) = (f64::from(ctm.sx), f64::from(ctm.kx));
-        let (c10, c11) = (f64::from(ctm.ky), f64::from(ctm.sy));
-        // The FontMatrix translation is a per-glyph user-space offset.
-        let fm_off = ctm_lin(gfx, (fm[4], fm[5]));
-        let m = GlyphTransform {
-            a: c00 * g[0] + c01 * g[1],
-            b: c10 * g[0] + c11 * g[1],
-            c: c00 * g[2] + c01 * g[3],
-            d: c10 * g[2] + c11 * g[3],
-            tx: f64::from(pen.x) + fm_off.0,
-            ty: f64::from(pen.y) + fm_off.1,
-        };
+        let m = glyph_transform(gfx, face, fm, pen);
         let mut sink = PathSink {
             path: PsPath::default(),
             m,
@@ -1620,7 +1782,7 @@ fn paint_resolved_glyph_limited(
         } else if !sink.path.is_empty() {
             match mode {
                 ShowMode::Paint => gfx.fill_path_direct(&sink.path, probe, work)?,
-                ShowMode::Charpath => gfx.append_path(&sink.path),
+                ShowMode::Charpath => gfx.append_path_limited(&sink.path, probe, work)?,
                 ShowMode::Width => unreachable!("checked above"),
             }
         }
@@ -1745,39 +1907,6 @@ fn outline_glyph(
     };
     paint_resolved_glyph_limited(
         gfx, face, fs.matrix, gid, mode, pen, text, missing, probe, work,
-    )
-}
-
-/// One glyph on a Unicode-mode catalog face (see `CatalogEncoding`):
-/// the decoded codepoint maps straight to a glyph id via the face's
-/// `cmap`, with no Encoding array or glyph-name lookup involved — the
-/// 256-slot Encoding model can't address Hangul/kana/kanji, so these
-/// faces skip it entirely.
-fn unicode_glyph(
-    gfx: &mut Gfx,
-    fs: &FontState,
-    code: u32,
-    mode: &ShowMode,
-    pen: DevPoint,
-    probe: &crate::limits::LimitProbe,
-    work: &mut u64,
-) -> Result<(f64, f64), PsError> {
-    let face = face_for(fs.fid)?;
-    let ch = char::from_u32(code);
-    let gid = ch.and_then(|c| glyph_for_char(face, c));
-    // Never a standard face, so SVG keeps the outlines; PDF text takes the
-    // character for its `/ToUnicode` map (Hangul, kana, kanji, Thai).
-    paint_resolved_glyph_limited(
-        gfx,
-        face,
-        fs.matrix,
-        gid,
-        mode,
-        pen,
-        ch.map(|c| (fs.fid, c)),
-        GlyphId(0),
-        probe,
-        work,
     )
 }
 
@@ -1927,7 +2056,7 @@ fn type1_glyph(
         if !path.is_empty() {
             match mode {
                 ShowMode::Paint => gfx.fill_path_direct(&path, probe, work)?,
-                ShowMode::Charpath => gfx.append_path(&path),
+                ShowMode::Charpath => gfx.append_path_limited(&path, probe, work)?,
                 ShowMode::Width => unreachable!("checked above"),
             }
         }
@@ -1997,11 +2126,7 @@ pub(crate) enum ShowStep {
 /// next glyph of the same show.)
 fn current_unicode_mode(gfx: &Gfx) -> Result<bool, PsError> {
     let fs = gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
-    Ok(if fs.fid >= 0 {
-        is_unicode_font(fs.fid)
-    } else {
-        is_unicode_type3(&fs.dict)
-    })
+    Ok(font_unicode_mode(fs))
 }
 
 /// How many glyphs a show of `text` paints with the current font: one per
@@ -2111,6 +2236,18 @@ pub(crate) struct ShowCtx {
     /// Work the glyphs painted since the interpreter last took it (the
     /// rasteriser's and a pattern layout's, #1332), to charge as steps.
     work: u64,
+    /// Unicode mode: the scalars that start before this byte offset were
+    /// joined into the emoji ligature drawn before them (#1425), so they
+    /// draw nothing and take no width.
+    absorb_end: usize,
+    /// Characters no face had, with the font's name, since the
+    /// interpreter last took them (`take_missing`), for its warnings.
+    missing: Vec<(u32, String)>,
+    /// The glyph being finished draws nothing at zero width (a scalar an
+    /// emoji ligature took in, or a default-ignorable one), so it takes no
+    /// `ashow`/`widthshow` extra: letter-spacing a joined emoji must not
+    /// space out its invisible parts. Read and cleared by `advance`.
+    no_extra: bool,
 }
 
 impl ShowCtx {
@@ -2136,12 +2273,36 @@ impl ShowCtx {
             cshow: None,
             probe: crate::limits::LimitProbe::NONE,
             work: 0,
+            absorb_end: 0,
+            missing: Vec::new(),
+            no_extra: false,
         }
     }
 
-    /// The glyph work done since the last call.
+    /// The glyph work done since the last call, in whole KiB (the caller
+    /// charges a step per KiB). The rest stays for the next glyph, so many
+    /// glyphs of a few hundred units each still add up (#1425, Codex round 1).
     pub(crate) fn take_work(&mut self) -> u64 {
-        std::mem::take(&mut self.work)
+        let whole = self.work - self.work % 1024;
+        self.work -= whole;
+        whole
+    }
+
+    /// The characters with no glyph shown since the last call, each with
+    /// the font's name (at most one per step).
+    pub(crate) fn take_missing(&mut self) -> Vec<(u32, String)> {
+        std::mem::take(&mut self.missing)
+    }
+
+    /// Whether a `kshow` proc runs between characters, and so may change the
+    /// font mid-string (the lint's UTF-8 check skips such a show).
+    pub(crate) fn has_kshow_proc(&self) -> bool {
+        self.kshow_proc.is_some()
+    }
+
+    /// The string being shown, as given (for the lint's UTF-8 check).
+    pub(crate) fn text(&self) -> &[u8] {
+        &self.text
     }
 
     pub(crate) fn set_limit_probe(&mut self, probe: crate::limits::LimitProbe) {
@@ -2249,11 +2410,13 @@ impl ShowCtx {
         // font is live right now rather than trusting a decision made
         // when the show began (issue #31).
         let fs = gfx.state().font.clone().ok_or(PsError::InvalidFont)?;
-        let unicode = if fs.fid >= 0 {
-            is_unicode_font(fs.fid)
-        } else {
-            is_unicode_type3(&fs.dict)
-        };
+        let unicode = font_unicode_mode(&fs);
+        // A kshow proc that switched to a byte-mode font mid-sequence ends
+        // the emoji ligature: its remaining bytes are glyphs of their own.
+        if !unicode {
+            self.absorb_end = 0;
+        }
+        let start = self.pos;
         let Some((code, len)) = decode_one(&self.text, self.pos, unicode) else {
             return Ok(match self.mode {
                 // cshow measures in this mode too, but returns nothing.
@@ -2279,15 +2442,32 @@ impl ShowCtx {
                     &self.probe,
                     &mut self.work,
                 )?,
-                None if unicode => unicode_glyph(
-                    gfx,
-                    &fs,
-                    code,
-                    &self.mode,
-                    self.pen,
-                    &self.probe,
-                    &mut self.work,
-                )?,
+                // Taken into the emoji ligature drawn before it.
+                None if unicode && start < self.absorb_end => {
+                    self.no_extra = true;
+                    (0.0, 0.0)
+                }
+                None if unicode => {
+                    let shown = unicode::show_scalar(
+                        gfx,
+                        &fs,
+                        code,
+                        &self.text,
+                        self.pos,
+                        &self.mode,
+                        self.pen,
+                        &self.probe,
+                        &mut self.work,
+                    )?;
+                    if shown.absorbed > 0 {
+                        self.absorb_end = self.pos + shown.absorbed;
+                    }
+                    if shown.missing {
+                        self.missing.push((code, font_name(&fs)));
+                    }
+                    self.no_extra = shown.ignorable;
+                    shown.adv
+                }
                 None => {
                     let name = encoding_name(&fs, code as u8);
                     outline_glyph(
@@ -2342,7 +2522,7 @@ impl ShowCtx {
         code: u32,
         adv: (f64, f64),
     ) -> Result<ShowStep, PsError> {
-        let adv = self.advance(gfx, code, adv);
+        let adv = self.advance(gfx, code, adv)?;
         if let Some(c) = &mut self.cshow {
             c.in_proc = true;
             return Ok(ShowStep::Exec {
@@ -2361,13 +2541,22 @@ impl ShowCtx {
     /// place of all of it an xshow displacement) to the running total
     /// and, when painting, to the pen and current point. Returns the
     /// advance applied.
-    fn advance(&mut self, gfx: &mut Gfx, code: u32, mut adv: (f64, f64)) -> (f64, f64) {
+    fn advance(
+        &mut self,
+        gfx: &mut Gfx,
+        code: u32,
+        mut adv: (f64, f64),
+    ) -> Result<(f64, f64), PsError> {
         if let Some(d) = &mut self.displace {
             adv = d.take();
         }
-        adv.0 += self.params.extra.0;
-        adv.1 += self.params.extra.1;
+        let extras = !std::mem::take(&mut self.no_extra);
+        if extras {
+            adv.0 += self.params.extra.0;
+            adv.1 += self.params.extra.1;
+        }
         if let Some((ch, (cx, cy))) = self.params.char_extra
+            && extras
             && ch == code
         {
             adv.0 += cx;
@@ -2381,9 +2570,17 @@ impl ShowCtx {
             self.pen.y += dy as f32;
             // Advance the visible current point per glyph, not at the
             // end: BuildChar and kshow procs are allowed to observe it.
-            gfx.move_to_device(self.pen);
+            // `charpath` builds the path, so a pen that leaves a `setbbox`
+            // box is a `rangecheck` there, as in gs (#1264). The painting
+            // shows leave the box to the programs that set one: gs raises it
+            // for `show` too (a documented difference).
+            if matches!(self.mode, ShowMode::Charpath) {
+                gfx.move_to_device_checked(self.pen)?;
+            } else {
+                gfx.move_to_device(self.pen);
+            }
         }
-        adv
+        Ok(adv)
     }
 
     /// Between two characters (never before the first or after the
