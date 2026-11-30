@@ -596,6 +596,33 @@ mod embedded_tests {
         assert!(String::from_utf8_lossy(&pdf).contains("+LiberationSans"));
     }
 
+    /// The PDF subset of a Type 42 font goes by its dict's `/FontName`
+    /// (a name or a string), not by the TrueType name table inside sfnts;
+    /// without one it takes the table's name (above, `+LiberationSans`).
+    #[test]
+    fn the_pdf_subset_takes_the_dicts_font_name() {
+        for (font_name, subset) in [
+            ("/FontName /MyType42Face", "+MyType42Face"),
+            ("/FontName (Spaced Name)", "+SpacedName"),
+        ] {
+            let mut it = Interp::with_page(80, 60).unwrap();
+            it.gfx.enable_pdf();
+            it.gfx.set_pdf_text(crate::pdf::PdfText::Text);
+            it.run_str(&definition().replacen(
+                "/FontType 42",
+                &format!("{font_name} /FontType 42"),
+                1,
+            ))
+            .unwrap();
+            it.run_str("/Probe findfont 24 scalefont setfont 10 10 moveto (A) show")
+                .unwrap();
+            let pdf = it.gfx.pdf_document().unwrap();
+            let pdf = String::from_utf8_lossy(&pdf);
+            assert!(pdf.contains(subset), "{font_name}");
+            assert!(!pdf.contains("+LiberationSans"), "{font_name}");
+        }
+    }
+
     #[test]
     fn an_invalid_face_is_discarded_and_its_read_is_charged() {
         let mut it = Interp::with_page(80, 60).unwrap();

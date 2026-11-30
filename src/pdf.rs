@@ -1137,10 +1137,14 @@ impl PdfRecorder {
     /// (#1026). `built` is the charstring the show engine made from its
     /// own outline walk when [`would_build`](Self::would_build) said one
     /// was needed; the recorder never walks an outline itself.
+    /// `font_name` is a document (Type 42) face's `/FontName`, read only
+    /// when the font joins the document (`font::pdf_face_name`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn glyph(
         &mut self,
         g: &GlyphText,
         face: &ttf_parser::Face,
+        font_name: Option<&str>,
         built: crate::pdf_font::Built,
         rgb: (f32, f32, f32),
         comp: Composite,
@@ -1165,7 +1169,7 @@ impl PdfRecorder {
                 let built = used.charstring_len(g.gid);
                 let i = self.fonts.len();
                 self.fonts
-                    .push((crate::font::pdf_face_name(g.fid, face), used));
+                    .push((crate::font::pdf_face_name(g.fid, face, font_name), used));
                 self.font_ids.insert(g.fid, i);
                 (i, cid, built)
             }

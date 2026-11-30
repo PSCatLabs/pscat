@@ -6846,7 +6846,15 @@ impl Gfx {
                 // glyph's charstring is charged as work, a step per KiB or
                 // part of one (#1026): whole KiB, so the show's per-glyph
                 // rounding down never drops it.
-                Some(g) => match pdf.glyph(g, face, built, rgb, comp, &chain) {
+                Some(g) => match pdf.glyph(
+                    g,
+                    face,
+                    self.document_fonts.font_name(g.fid),
+                    built,
+                    rgb,
+                    comp,
+                    &chain,
+                ) {
                     Some(built) => {
                         let kib = built.div_ceil(1024) as u64;
                         *work = work.saturating_add(kib.saturating_mul(1024));

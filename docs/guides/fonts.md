@@ -21,8 +21,12 @@ PostScript operators (`findfont`, `scalefont`, `setfont`, `show`).
 - **Embedded Type 42 fonts.** A document may supply TrueType outlines in
   `sfnts` and integer glyph indices in `CharStrings`. The native and Wasm
   builds use the document's Encoding to select those glyphs. Each assembled
-  face is limited to 16 MiB. Its name takes precedence over a host font while
-  the binding is in scope. A PostScript `restore` releases faces defined
+  face is limited to 16 MiB, and the copy counts against `--max-memory`.
+  A ttcf collection, or `sfnts` that do not parse as one face, is
+  `invalidfont`; a `definefont` that fails leaves no face and no `/FID`.
+  In a PDF the embedded subset is named after the dict's `/FontName`, or
+  the face's own PostScript name without one. Its name takes precedence
+  over a host font while the binding is in scope. A PostScript `restore` releases faces defined
   since the matching save. Dropping the interpreter releases all remaining
   document faces. A host font installed with the
   Wasm wrapper's `addFont` remains available for later runs.

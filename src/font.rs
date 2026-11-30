@@ -811,7 +811,8 @@ pub(crate) fn register_font_bytes(name: &str, data: Vec<u8>) -> Result<i64, Stri
 #[derive(Default)]
 pub(crate) struct DocumentFonts {
     // Increasing serials keep this sorted even when restore truncates it.
-    faces: Vec<(i64, Rc<OwnedFace>)>,
+    // Each face keeps its dict's `/FontName`, for the PDF subset's name.
+    faces: Vec<(i64, Rc<OwnedFace>, Option<String>)>,
     serial: i64,
 }
 
@@ -819,7 +820,12 @@ pub(crate) struct DocumentFonts {
 pub(crate) struct PendingFace {
     serial: i64,
     face: OwnedFace,
+    name: Option<String>,
 }
+
+/// The most of a Type 42 dict's `/FontName` kept for its PDF subset name
+/// (`pdf_font::name_token` keeps 60 characters of it).
+const FONT_NAME_MAX: usize = 127;
 
 impl DocumentFonts {
     pub(crate) fn len(&self) -> usize {
@@ -830,16 +836,23 @@ impl DocumentFonts {
         self.faces.truncate(count);
     }
 
-    pub(crate) fn get(&self, fid: i64) -> Option<&Rc<OwnedFace>> {
+    fn index(&self, fid: i64) -> Option<usize> {
         if fid >= FID_NONE {
             return None;
         }
         let serial = fid.checked_neg()?;
-        let i = self
-            .faces
-            .binary_search_by_key(&serial, |(id, _)| *id)
-            .ok()?;
-        Some(&self.faces[i].1)
+        self.faces
+            .binary_search_by_key(&serial, |(id, ..)| *id)
+            .ok()
+    }
+
+    pub(crate) fn get(&self, fid: i64) -> Option<&Rc<OwnedFace>> {
+        Some(&self.faces[self.index(fid)?].1)
+    }
+
+    /// The `/FontName` the dict that defined `fid` had, if it had one.
+    pub(crate) fn font_name(&self, fid: i64) -> Option<&str> {
+        self.faces[self.index(fid)?].2.as_deref()
     }
 
     /// Parse the Type 42 face `d`'s `sfnts` describes, without registering
@@ -916,13 +929,25 @@ impl DocumentFonts {
             .max(1)
             .checked_add(1)
             .ok_or(PsError::Limitcheck)?;
-        Ok(PendingFace { serial, face })
+        // A name or a string, as `findfont` keys take; bounded, since a
+        // program can make it as long as a string goes.
+        let name = match d.get("FontName").map(|o| o.value) {
+            Some(Value::Name(n)) => Some(n.chars().take(FONT_NAME_MAX).collect::<String>()),
+            Some(Value::String(s)) => {
+                let bytes = s.borrow_bytes();
+                Some(String::from_utf8_lossy(&bytes[..bytes.len().min(FONT_NAME_MAX)]).into_owned())
+            }
+            _ => None,
+        }
+        .filter(|n| !n.is_empty());
+        Ok(PendingFace { serial, face, name })
     }
 
     /// Register a face [`Self::define`] parsed; infallible, so it can run
     /// after the last fallible step of `definefont`.
     pub(crate) fn commit(&mut self, pending: PendingFace) -> i64 {
-        self.faces.push((pending.serial, Rc::new(pending.face)));
+        self.faces
+            .push((pending.serial, Rc::new(pending.face), pending.name));
         self.serial = pending.serial;
         -pending.serial
     }
@@ -1952,13 +1977,21 @@ fn glyph_text(
     }
 }
 
-/// The name to record with an embedded PDF subset on its first glyph.
-pub(crate) fn pdf_face_name(fid: i64, face: &Face) -> String {
+/// The name to record with an embedded PDF subset on its first glyph: a
+/// catalog face's `FontName`; a document (Type 42) face's dict `/FontName`
+/// (`font_name`); else the face's own PostScript name, then the built-in
+/// stand-in's name or `EmbeddedType42`.
+pub(crate) fn pdf_face_name(fid: i64, face: &Face, font_name: Option<&str>) -> String {
     if let Ok(i) = usize::try_from(fid)
         && let Some(idx) = i.checked_sub(BUILTINS.len())
-        && let Some(entry) = CATALOG.read().unwrap().get(idx)
+        // A poisoned catalog lock falls through to the face's own name.
+        && let Ok(catalog) = CATALOG.read()
+        && let Some(entry) = catalog.get(idx)
     {
         return entry.ps_name.clone();
+    }
+    if let Some(name) = font_name {
+        return name.to_string();
     }
     crate::guard::catch(|| {
         face.names()
