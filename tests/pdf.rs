@@ -24,6 +24,12 @@ fn pdf_and_canvas(src: &[u8]) -> (Vec<u8>, Pixmap) {
     )
 }
 
+#[test]
+fn vector_only_page_declares_empty_resources() {
+    let (pdf, _) = pdf_and_canvas(b"10 20 30 40 rectfill showpage");
+    assert!(String::from_utf8_lossy(&pdf).contains("/Resources << >>"));
+}
+
 fn gs_rasterize(pdf: &[u8], name: &str) -> Pixmap {
     let dir = common::scratch_dir("pscat_pdftest");
     let pdf_path = dir.join(format!("pscat_pdftest_{name}.pdf"));
