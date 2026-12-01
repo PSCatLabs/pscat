@@ -164,6 +164,7 @@
 // The supported surface: documented, and checked by `missing_docs`.
 pub mod catalog;
 pub mod chalkboard;
+pub mod dos_eps;
 pub mod error;
 pub mod handwriting;
 pub mod host;

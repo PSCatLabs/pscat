@@ -37,6 +37,7 @@ pub struct PageBox {
 /// Whether `source` starts with an EPSF header line
 /// (`%!PS-Adobe-3.0 EPSF-3.0`, any versions).
 pub fn is_epsf(source: &[u8]) -> bool {
+    let source = crate::dos_eps::postscript_or_all(source);
     let first = lines(source).next().unwrap_or_default();
     first.starts_with(b"%!PS-Adobe-")
         && first
@@ -50,6 +51,8 @@ pub fn is_epsf(source: &[u8]) -> bool {
 /// (not EPSF, or an EPSF file without one). `Err`: a box that cannot be
 /// used, as a message for a warning.
 pub fn page_box(source: &[u8], any_header: bool) -> Result<Option<PageBox>, String> {
+    // A DOS EPS file's comments are in its PostScript section (#1572).
+    let source = crate::dos_eps::postscript_or_all(source);
     if !any_header && !is_epsf(source) {
         return Ok(None);
     }

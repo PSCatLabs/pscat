@@ -714,7 +714,19 @@ fn eexec(it: &mut Interp) -> Result<(), PsError> {
 /// filename run — execute a program file from disk.
 fn run(it: &mut Interp) -> Result<(), PsError> {
     let name = pop_ps_string(it)?.text();
-    let data = read_resource(it, &name)?;
+    let mut data = read_resource(it, &name)?;
+    // A DOS EPS file runs its PostScript section alone, as in Ghostscript
+    // (`file` still reads the raw bytes). The section is cut out in place:
+    // no allocation, only a move of bytes already held, charged as a scan.
+    match crate::dos_eps::postscript_range(&data) {
+        Ok(None) => {}
+        Ok(Some(range)) => {
+            it.charge_scan(range.len())?;
+            data.truncate(range.end);
+            data.drain(..range.start);
+        }
+        Err(e) => return Err(PsError::Syntax(e.to_string())),
+    }
     let f = PsFile::from_bytes(data);
     it.run_file(f, name.as_str().into())
 }

@@ -3138,6 +3138,7 @@ impl NamedObj {
 /// (`dc:title`/`dc:creator` XMP entries) — so honoring the same two
 /// comments here matches an established convention, not a new one.
 pub fn scan_document_info(source: &[u8]) -> (Option<String>, Option<String>) {
+    let source = crate::dos_eps::postscript_or_all(source);
     let mut title = None;
     let mut author = None;
     for raw_line in source.split(|&b| b == b'\n') {

@@ -638,11 +638,14 @@ fn run_one(name: &str, src: &[u8], path: &Path) -> (Class, String, Option<f64>) 
         };
     }
     if !run.status.success() {
-        return (
-            Class::Error,
-            format!("pscat exit {:?}", run.status.code()),
-            None,
-        );
+        // No PostScript error line: pscat refused the input outright (a DOS EPS
+        // header that lies, #1572). As above, the gap is pscat's only if gs
+        // renders the file.
+        let detail = format!("pscat exit {:?}", run.status.code());
+        return match theirs {
+            Some(t) if !is_blank(&t) => (Class::Error, detail, None),
+            _ => (Class::NoRef, format!("gs has no page ({detail})"), None),
+        };
     }
     let Some(theirs) = theirs else {
         let why = String::from_utf8_lossy(&gs_run.stderr);

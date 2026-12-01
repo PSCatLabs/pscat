@@ -838,10 +838,13 @@ fn run_cli() -> ExitCode {
         }
         let prelude = match &options.file {
             None => None,
-            Some(path) => match std::fs::read(path) {
+            Some(path) => match std::fs::read(path)
+                .map_err(|e| format!("cannot read {path}: {e}"))
+                .and_then(|bytes| program_bytes(bytes, path))
+            {
                 Ok(bytes) => Some(bytes),
                 Err(e) => {
-                    eprintln!("pscat: cannot read {path}: {e}");
+                    eprintln!("pscat: {e}");
                     return ExitCode::FAILURE;
                 }
             },
@@ -931,14 +934,24 @@ fn window_without_terminal(stdin_is_terminal: bool, stdout_is_terminal: bool) ->
 /// unused canvas (up to 256MB at max `--page`) alive for the sweep's
 /// entire run, on top of the frames it streams itself.
 fn read_source(path: &str) -> Result<Vec<u8>, String> {
-    if path == "-" {
+    let bytes = if path == "-" {
         let mut buf = Vec::new();
         io::Read::read_to_end(&mut io::stdin().lock(), &mut buf)
             .map_err(|e| format!("cannot read stdin: {e}"))?;
-        Ok(buf)
+        buf
     } else {
-        std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))
-    }
+        std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?
+    };
+    program_bytes(bytes, if path == "-" { "stdin" } else { path })
+}
+
+/// The program in a file's bytes: a DOS EPS file (a binary header, then a
+/// PostScript section and a preview) is cut down to its PostScript section
+/// here, so the bounding box, the lint and the `--pdf` title read the section
+/// and not the preview, and a header that is truncated or points outside the
+/// file stops the run with a message that names the file (#1572).
+fn program_bytes(bytes: Vec<u8>, name: &str) -> Result<Vec<u8>, String> {
+    pscat::dos_eps::into_postscript(bytes).map_err(|e| format!("{name}: {e}"))
 }
 
 /// `--max-steps`, `--max-time` and `--max-memory` (issue #604): the three

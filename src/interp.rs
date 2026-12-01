@@ -1167,7 +1167,11 @@ impl Interp {
     }
 
     /// [`run_str`](Self::run_str) for program text as bytes, which is what
-    /// PostScript files are: binary data and Latin-1 strings are fine.
+    /// PostScript files are: binary data and Latin-1 strings are fine. A DOS
+    /// EPS file (one that starts with the binary header `C5 D0 D3 C6`) runs
+    /// its PostScript section alone; a header that is truncated or points
+    /// outside the file is a [`PsError::Syntax`] saying so (see
+    /// [`dos_eps`](crate::dos_eps)).
     pub fn run_source(&mut self, src: &[u8]) -> Result<(), PsError> {
         self.contained(|me| me.run_source_unguarded(src))
     }
@@ -1646,8 +1650,16 @@ impl Interp {
         if let Some(trace) = self.utf8_text_trace.as_mut() {
             trace.clear();
         }
+        // A DOS EPS file runs its PostScript section alone (#1572). A header
+        // that is cut short or lies about its section queues a scanner that
+        // fails with the reason, so the host gets a normal error from
+        // `step_n`, as for any other program that cannot be read.
+        let lexer = match crate::dos_eps::postscript_section(src) {
+            Ok(program) => Lexer::main_program(program.to_vec()),
+            Err(e) => Lexer::failing(PsError::Syntax(e.to_string())),
+        };
         self.estack.push(Frame::Scanner(
-            Lexer::main_program(src.to_vec()).with_limits(self.decode_budget.clone()),
+            lexer.with_limits(self.decode_budget.clone()),
         ));
     }
 
