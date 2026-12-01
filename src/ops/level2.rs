@@ -1,7 +1,10 @@
 //! Level 2 odds and ends — Stage 8 task 5: packedarray, the clocks,
 //! languagelevel, and resource-category basics; plus the PLRM's
-//! interpreter-identity operators `product`, `version`, `revision` and
-//! `serialnumber` (issue #1048).
+//! interpreter-identity names `product`, `version`, `revision` and
+//! `serialnumber` (issue #1048). As in Ghostscript, `languagelevel`,
+//! `product`, `version` and `revision` are values in systemdict, not
+//! operators (#1573, #1574): `systemdict /languagelevel get 2 ge` and
+//! `version cvr` work. `serialnumber` is an operator, as in Ghostscript.
 //!
 //! The user-object operators (`defineuserobject`, `execuserobject`,
 //! `undefineuserobject`, issue #1265) follow Ghostscript's own PostScript
@@ -29,10 +32,19 @@ pub fn install(dict: &mut Dict) {
     op(dict, "currentpacking", currentpacking);
     op(dict, "usertime", usertime);
     op(dict, "realtime", realtime);
-    op(dict, "languagelevel", languagelevel);
-    op(dict, "product", product);
-    op(dict, "version", version);
-    op(dict, "revision", revision);
+    // Values, not operators, as in Ghostscript: a prolog reads them with
+    // `systemdict /languagelevel get` and `version cvr` (#1573, #1574).
+    // The strings are read-only, as Ghostscript's are (`version wcheck` is false).
+    dict.put("languagelevel".into(), Object::int(LANGUAGE_LEVEL));
+    dict.put(
+        "product".into(),
+        Object::string(b"pscat".to_vec()).into_readonly(),
+    );
+    dict.put(
+        "version".into(),
+        Object::string(version_string()).into_readonly(),
+    );
+    dict.put("revision".into(), Object::int(REVISION));
     op(dict, "serialnumber", serialnumber);
     op(dict, "defineresource", defineresource);
     op(dict, "findresource", findresource);
@@ -96,25 +108,24 @@ fn realtime(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-fn languagelevel(it: &mut Interp) -> Result<(), PsError> {
-    it.push(Object::int(2));
-    Ok(())
-}
+/// The PostScript language level: what `languagelevel` and `systemdict
+/// /languagelevel get` give. Ghostscript reports 3. pscat stays at 2 until
+/// every Level 3 operator exists (#1280); the switch is this one number, and
+/// `version` follows it.
+const LANGUAGE_LEVEL: i64 = 2;
 
-/// – product → `(pscat)`: the interpreter's name.
-fn product(it: &mut Interp) -> Result<(), PsError> {
-    it.push(Object::string(b"pscat".to_vec()));
-    Ok(())
-}
-
-/// – version → the crate version, e.g. `(0.7.0)` or `(0.7.0-rc.4)`. The
-/// PLRM only says "a string"; pscat's own version is the useful one,
-/// since it is what a program gates a pscat feature on.
-fn version(it: &mut Interp) -> Result<(), PsError> {
-    it.push(Object::string(
-        env!("CARGO_PKG_VERSION").as_bytes().to_vec(),
-    ));
-    Ok(())
+/// `version`: the interpreter's PostScript version as a string `cvr` parses,
+/// as Ghostscript's `(3010)` is, so a prolog can write `version cvr 2012 ge`.
+/// Adobe's Level 2 interpreters report 2xxx and its Level 3 ones 3xxx; pscat
+/// says `(2017)` at Level 2 and Ghostscript's `(3010)` at Level 3. pscat's own
+/// release is not here: it is `revision`, and `pscat --version` prints it.
+fn version_string() -> Vec<u8> {
+    let v: &[u8] = if LANGUAGE_LEVEL >= 3 {
+        b"3010"
+    } else {
+        b"2017"
+    };
+    v.to_vec()
 }
 
 /// The crate version as one comparable integer, `major*10000 +
@@ -137,12 +148,6 @@ pub(crate) const REVISION: i64 = {
         + parse(env!("CARGO_PKG_VERSION_MINOR")) * 100
         + parse(env!("CARGO_PKG_VERSION_PATCH"))
 };
-
-/// – revision → int: `REVISION`.
-fn revision(it: &mut Interp) -> Result<(), PsError> {
-    it.push(Object::int(REVISION));
-    Ok(())
-}
 
 /// – serialnumber → 0. There is no device serial number to report; the
 /// PLRM allows any integer, and 0 says "none".

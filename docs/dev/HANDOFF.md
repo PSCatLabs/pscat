@@ -981,10 +981,13 @@ exempt from the time limit).
   `runChain` (#1116, parsed the same way). Tagging procedure bodies with scan positions
   would mean a position per array element: not done
   (`notes/1048-identity-operators-run-error-location.md`).
-- `product` `(pscat)`, `version` (the crate version string), `revision`
-  (`major*10000 + minor*100 + patch`, pre-release dropped) and
-  `serialnumber` 0 are the PLRM identity operators (#1048,
-  `src/ops/level2.rs`). As PLRM operators they are not in the
+- `languagelevel` (2), `product` `(pscat)`, `version` (`(2017)`, a string `cvr`
+  parses; `(3010)` at Level 3) and `revision` (`major*10000 + minor*100 + patch`,
+  pre-release dropped) are **values** in systemdict, as in Ghostscript, not
+  operators (#1573, #1574); `serialnumber` 0 is an operator, as in Ghostscript
+  (#1048, `src/ops/level2.rs`). pscat's own release is `revision`; the exact
+  string is `pscat --version`. The Level 3 switch (#1280) is the one constant
+  `LANGUAGE_LEVEL`, and `version` follows it. As PLRM names they are not in the
   capabilities catalog, which lists only pscat extensions.
 - `defineuserobject`, `execuserobject` and `undefineuserobject` (#1265,
   `src/ops/level2.rs`) keep objects in `userdict`'s `UserObjects` array,

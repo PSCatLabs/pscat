@@ -206,7 +206,6 @@ kernelcompile	memory (known gap)	P@1	compiling a 1M-object procedure takes about
 kernelimage	O1	-	-
 known	exempt (known gap)	D1+S0,S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
 kshow	O1	-	-
-languagelevel	O1	-	-
 le	exempt (known gap)	S1+S0	the comparison reads both strings (a 16 MiB memcmp, about 0.5 ms a call) uncharged
 length	O1	-	-
 lineto	O1	-	-
@@ -240,7 +239,6 @@ pdfmark	O1	-	-
 pop	O1	-	-
 print	linear	S@0	-
 printobject	O1	-	-
-product	O1	-	-
 pstack	O1	-	-
 put	exempt (known gap)	D2+S1,D2+S1+A0,D2+S1+D0,D2+S1+N0,D2+S1+P0,D2+S1+S0,S@1	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
 putinterval	late (known gap)	A2+A0,P2+A0,A2+P0,P2+P0	its last look at the clock comes before the copy of the elements (Codex round 2 on PR #1535: `--max-time 0.002 --pstack-on-error -e "/A 1000000 array def /B 1000000 array def B 0 A putinterval"` can stop with the operands taken; how often depends on load)
@@ -265,7 +263,6 @@ resetfile	O1	-	-
 resourcestatus	exempt (known gap)	A1+N0,D1+N0,N@0,N1+N0,P1+N0,S@1,S1+N0	a large string or name as a resource key or category is converted and looked up uncharged (about 5-15 ms a call)
 restore	exempt	*	not probed: VM snapshots: covered by tests/vm.rs and tests/limits_memory.rs
 reversepath	O1	-	-
-revision	O1	-	-
 ridged2	O1	-	-
 ridged3	O1	-	-
 rlineto	O1	-	-
@@ -354,7 +351,6 @@ upath	O1	-	-
 usertime	O1	-	-
 ustroke	O1	-	-
 ustrokepath	O1	-	-
-version	O1	-	-
 vfbm2	O1	-	-
 vfbm3	O1	-	-
 vmreclaim	O1	-	-

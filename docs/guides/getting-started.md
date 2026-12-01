@@ -678,10 +678,10 @@ so the stack `--pstack-on-error` shows, or that a program sees after
 
 ## Which pscat is running
 
-`product` returns `(pscat)` and `version` the release, for example
-`(0.7.0)`. `revision` is the release as one integer, `major*10000 +
-minor*100 + patch` with any pre-release tag dropped (0.7.0 and 0.7.0-rc.4 are
-both 700), so a program can test for a release that has a feature it needs:
+`product` returns `(pscat)`. `revision` is the release as one integer,
+`major*10000 + minor*100 + patch` with any pre-release tag dropped (0.7.0 and
+0.7.0-rc.4 are both 700), so a program can test for a release that has a
+feature it needs:
 
 ```postscript
 /revision where { pop product (pscat) eq revision 700 ge and } { false } ifelse
@@ -689,12 +689,19 @@ both 700), so a program can test for a release that has a feature it needs:
 
 `serialnumber` returns 0. Other interpreters answer these too (Ghostscript's
 `product` is `(GPL Ghostscript)`), so check `product` before reading `revision`
-as a pscat release. pscat's `version` is not a number (`(0.7.0-rc.4)`), unlike
-Ghostscript's `(3010)`: compare `revision`, never `version cvr`.
+as a pscat release.
 
-A procedure that keeps one of these four names as a local variable (`dict
-begin /version exch def ... end`) and is `bind`-ed gets the operator instead,
-as in Ghostscript: rename the local.
+`version` is the PostScript version, not pscat's release, as in Ghostscript
+(`(3010)`): a string that `cvr` reads, `(2017)` while `languagelevel` is 2.
+Prologs from Illustrator and other programs compare it (`version cvr 2012 ge`).
+For the release, read `revision`; `pscat --version` prints the full version
+string, pre-release tag included.
+
+`languagelevel`, `product`, `version` and `revision` are values in `systemdict`,
+as in Ghostscript, not operators: `systemdict /languagelevel get 2 ge` works,
+and `/version load type` is `/stringtype`. A procedure can keep any of these
+names as a local variable (`dict begin /version exch def ... end`) even when it
+is `bind`-ed.
 
 ## Caching objects by number
 
