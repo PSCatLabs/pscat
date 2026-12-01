@@ -1257,7 +1257,7 @@ class ReleaseScript(unittest.TestCase):
         # 99.0.0 is released on release-99.0 (its tag is not on main, as under squash merges).
         p = self.release("99.0.0", "--no-push", "--allow-unpinned")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-        self.git("tag", "-a", "v99.0.0", "-m", "t")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "tag", "-a", "v99.0.0", "-m", "t")
         # main moves on; 99.1 is cut from it.
         self.commit_on("main", "new-feature.txt", "x\n", "feature: a change after the 99.0 cut (#9001)")
         p = self.release("cut", "99.1", "--no-push")
@@ -1282,7 +1282,7 @@ class ReleaseScript(unittest.TestCase):
         os.makedirs(os.path.join(self.clone, "docs/dev/review-log/v99.0.0"), exist_ok=True)
         self.git("mv", "docs/dev/review-log/pending/9999-fixture", "docs/dev/review-log/v99.0.0/9999-fixture")
         self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "review log")
-        self.git("tag", "-a", "v99.0.0", "-m", "t")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "tag", "-a", "v99.0.0", "-m", "t")
         tagged = self.git("show", "v99.0.0:CHANGELOG.md")
         self.git("checkout", "--quiet", "main")
         before = rs.cargo_version(self.clone)
