@@ -164,6 +164,7 @@ needs.
 | Chalkboards, crayon drawings, charcoal and hatching | `lib/drykit.ps`, `drychalk`, `drycrayon`, `drycharcoal` | [references/dry-media.md](references/dry-media.md) |
 | Formulas on a board (TeX subset, aligned derivations, braces) | `lib/mathkit.ps` | [references/board-math.md](references/board-math.md) |
 | Steampunk, psychedelic, sci-fi or cartoon motifs; Type 3 faces; the typewriter; a "released document" | `lib/styles/`, `lib/fonts/`, `lib/typewriter.ps`, `lib/released.ps` | [references/styles-and-type.md](references/styles-and-type.md) |
+| A slow piece, or one with thousands of marks, per-pixel work or animation: what costs, `bind`, `kernelimage`, `--bands`, measuring | (any) | [references/performance.md](references/performance.md) |
 
 Also in the library, documented in each file's header and in
 `--capabilities`: `surfacekit` (paper, canvas, print surfaces),

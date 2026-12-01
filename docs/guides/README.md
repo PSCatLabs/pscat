@@ -26,6 +26,9 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
 - [pscat in Muse](muse.md): install pscat in Muse with a prebuilt local binary
   (the staging preview of the hosted server is paused), with the prompts to
   paste and what Muse should report back.
+- [Fast PostScript in pscat](performance.md): measuring a render, what
+  operations and the art libraries cost, `bind`, and when `kernelimage` and
+  `--bands` pay off.
 - [pscat as a Rust library](library.md): the crate's API, its `window`
   feature, the supported builds and the stability policy.
 
