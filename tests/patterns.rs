@@ -3677,8 +3677,8 @@ fn pen_variants_of_one_context_write_one_image() {
 /// a clean run. Its page and SVG are then the finished ones. A marker the
 /// program sets after its fill tells the two stops apart, so a fill that
 /// commits and then fails its own final look (page and SVG finished, marker
-/// unset) still fails here. The program is a few dozen objects, far under
-/// one limited slice (512), so no slice ends between the fill and the
+/// unset) still fails here. The program fits one limited slice (512
+/// objects, asserted below), so no slice ends between the fill and the
 /// marker.
 #[test]
 fn the_clock_leaves_a_foreign_use_all_or_nothing() {
@@ -3687,6 +3687,17 @@ fn the_clock_leaves_a_foreign_use_all_or_nothing() {
     let (r, svg_done, px_done, marked) = run_600_marked(&tile, pscat::Limits::none());
     assert_eq!(r, Ok(()));
     assert!(marked, "an unlimited run reaches the marker");
+    // One limited slice (512 objects) runs the whole program, so the only
+    // slice-end look is after the marker.
+    let mut it = Interp::with_page(600, 600).expect("page");
+    it.gfx_mut().enable_svg();
+    it.run_source(grad_600().as_bytes()).expect("setup");
+    it.begin_source(format!("{tile}\nuserdict /ladder_done true put").as_bytes());
+    assert_eq!(
+        it.step_n(512),
+        Ok(false),
+        "the program fits one limited slice"
+    );
     assert_eq!(svg_done[0].matches("<image ").count(), 1);
     let (mut stopped, mut finished) = (0, 0);
     for ms in [1u64, 2, 4, 8, 16, 32, 64, 128, 256, 512, 2048] {

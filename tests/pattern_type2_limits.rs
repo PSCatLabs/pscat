@@ -224,6 +224,15 @@ fn foreign_layouts_obey_the_limits() {
     );
     let (whole, r) = run(1000, 1000, Limits::none(), &src);
     assert_eq!(r, Ok(()));
+    // One limited slice (512 objects) runs it all: no slice-end look falls
+    // between the last fill and the marker.
+    let mut it = Interp::with_page(1000, 1000).expect("page");
+    it.begin_source(src.as_bytes());
+    assert_eq!(
+        it.step_n(512),
+        Ok(false),
+        "the program fits one limited slice"
+    );
     let (mut stopped, mut finished) = (0, 0);
     for ms in [1u64, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096] {
         let limits = Limits::none().with_max_time(std::time::Duration::from_millis(ms));

@@ -39,5 +39,10 @@ missed this third outcome.
   `tests/pattern_type2_limits.rs`, which had the same latent flake (a stop
   after the last fill leaves the whole page, not a blank one).
 
-The program is a few dozen objects, far under one limited slice (512), so no
-slice boundary falls between the fill and the marker.
+Both programs finish in one limited slice (512 objects; measured with
+`begin_source` and `step_n(512)`, and now asserted in each test), so no
+slice-end look falls between the fill and the marker.
+
+Not covered: the Type 2 ladder had no sweep or mutation run of its own (its
+marker-set branch has not been seen to run), and the dense sweeps ran with
+`--no-default-features` only.
