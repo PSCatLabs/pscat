@@ -9,7 +9,7 @@ That is small, so the bigger options are listed below as follow-ups, not built h
 ### What changed (`lib/drykit.ps` only)
 
 - **The band walk.**
-  - `dkcell` was called once per cell a segment reaches. It did 6 `def`s and recomputed the column's
+  - `dkcell` was called once per cell a segment reaches. It did 5 `def`s on a cell's first visit and 6 on a repeat and recomputed the column's
     terms each time.
   - It is now two bodies, `dkcell` (a segment) and `dkcellpt` (a dot or a zero-length segment).
     `dkseg1` picks one per segment and hands it straight to `for`, with no extra call.
@@ -21,7 +21,7 @@ That is small, so the bigger options are listed below as follow-ups, not built h
   - The budget guard pops its two working values before it raises, so a rejected catch leaves the
     stack as before (checked: `count` is 0 after a `stopped` guard, and `dkOver` is true in both trees).
 - **`dkemit`.**
-  - Each knuckle was 13 `def`s and then a push of six names.
+  - Each knuckle was 14 `def`s (13 plus the `dkk` count) and then a push of six names.
   - It now computes `cx cy ex ey ea eb` on the stack above `q ci cj s`, and `10 6 roll` with four
     `pop`s lifts the six out.
   - Under pscat they go into `.appendovals`'s array. `dkk` becomes the array's length, which is 0

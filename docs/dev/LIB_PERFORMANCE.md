@@ -34,7 +34,7 @@ are in [`notes/1580-perf-measure-kernel-texture.md`](../../notes/1580-perf-measu
 - **The interpreter.** Interpreting library PostScript is 69 to 96% of every drykit and paintkit
   workload measured (86 to 96% for strokes). Rasterising is 2 to 23%.
 - **Chalk.** 94% of a chalk stroke is `dkcatch`:
-  - the swept-band walk (`dkcell`, a dict lookup per cell visited);
+  - the swept-band walk (`dkcell`, a dict lookup per cell visited and a dict write per new cell);
   - the per-cell arithmetic in `dkemit`;
   - one ellipse path per knuckle (`dkoval`; under pscat one `.appendovals` call per catch since
     #1587).
