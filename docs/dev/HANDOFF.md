@@ -2248,7 +2248,9 @@ exempt from the time limit).
   `Interp::trace_utf8_text` (on under `--lint`): `Interp::begin_show`, which every
   show-family operator reaches, passes the string and font to `font::utf8_in_byte_font`,
   which errs toward silence (whole-string UTF-8, outline non-symbolic face, no
-  `/PSCatUnicode`), into a bounded `lint::Utf8TextTrace`. The CLI and this crate's
+  `/PSCatUnicode`; or, #1556, a Type 3 font whose 256-entry `Encoding` leaves every
+  high byte of the text at `.notdef`, a finding with `no_glyph` set), into a bounded
+  `lint::Utf8TextTrace`. The CLI and this crate's
   `pscat mcp` server (it runs `--lint`) get it; a host that builds its own `Interp`
   (psanim's `check`, the separate pscat-mcp repo) calls the public
   `Interp::set_utf8_text_check(true)` before the run and reads
