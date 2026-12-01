@@ -232,8 +232,13 @@ class Timing(unittest.TestCase):
                 "SDLC.md", ".github/CODEOWNERS", ".claude/skills/work-issue/SKILL.md"]
         self.assertEqual(review_tier.matches([pre], must), must)
         regex = review_tier.pre_merge_regex(text)
-        for call in ("self.check_alloc(n)?", "interp.charge_scan(len)", "poll_limits(interp)?"):
+        for call in ("self.check_alloc(n)?", "interp.charge_scan(len)", "poll_limits(interp)?",
+                     "interp.set_read_roots(roots)", "clear_read_roots()", "interp.set_write_roots(w)",
+                     "let read_root_args = x;", "keep_operand_stack(n)"):
             self.assertTrue(regex.search(call), call)
+        # The root-call half matches inside any identifier on purpose (set_read_roots,
+        # clear_read_roots): a false pre-merge costs one review, a miss costs a day unreviewed.
+        self.assertFalse(regex.search("discharge_x(n)"))
 
 
 class MainTiming(Main):
