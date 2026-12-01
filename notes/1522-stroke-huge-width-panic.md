@@ -104,7 +104,7 @@ the old programs under the sweep's limits.
 
 - A stroker call on a huge **curve** with a wide pen is slow and uninterruptible
   (`1e6 setlinewidth 10 10 moveto 1e9 1e9 1e9 -1e9 -1e9 1e9 curveto stroke`:
-  1.7 s in a debug build, 7 s at the 2^24 cap, 170 MB, and `--max-time 2` stops
+  1.7 s in a debug build, 7 s at the 2^24 cap and 170 MB; in a release build 0.06 s at 1e6 and 0.24 s, 82 MB at the cap; and `--max-time 2` stops
   it only after the call returns). That is #1523's class (the per-curve price is
   fixed), on the base as well; the cap bounds it.
 - A coordinate past `f32` after the CTM (`1e30 1e30 scale`) reaches the SVG as
