@@ -80,6 +80,17 @@ fn limited_interp() -> Option<Interp> {
     Some(interp)
 }
 
+/// `interp.run_source(data)`, panicking again on a panic the interpreter
+/// contained (#1560): a panic is what a fuzzer looks for, and the replay
+/// in `tests/fuzz_corpus.rs` would otherwise see an ordinary error. (Under
+/// libFuzzer its hook aborts at the panic itself, before any containment.)
+fn run(interp: &mut Interp, data: &[u8]) -> Result<(), crate::PsError> {
+    match interp.run_source(data) {
+        Err(crate::PsError::Panicked(message)) => panic!("pscat panicked: {message}"),
+        other => other,
+    }
+}
+
 /// Run `data` as a PostScript program on a tiny page, under
 /// [`fuzz_limits`].
 pub fn interpreter(data: &[u8]) {
@@ -91,7 +102,7 @@ pub fn interpreter(data: &[u8]) {
 /// stopped by a limit and not by luck.
 pub fn interpreter_result(data: &[u8]) -> Result<(), crate::PsError> {
     match limited_interp() {
-        Some(mut interp) => interp.run_source(data),
+        Some(mut interp) => run(&mut interp, data),
         None => Ok(()),
     }
 }
@@ -107,8 +118,9 @@ pub fn type1_font(data: &[u8]) {
     };
     // The program may have defined its font and then failed on trailing
     // junk; the epilogue runs on whatever exists either way.
-    let _ = interp.run_source(data);
-    let _ = interp.run_source(
+    let _ = run(&mut interp, data);
+    let _ = run(
+        &mut interp,
         b"\n\n FontDirectory { exch pop { 12 scalefont setfont 5 20 moveto \
           (AaBb Zz\\000\\377) show (Aa) stringwidth pop pop newpath 5 20 moveto \
           (Ab) false charpath pathbbox pop pop pop pop (a) true charpath } stopped \
@@ -274,9 +286,9 @@ pub fn image(data: &[u8]) {
         return;
     };
     if data.starts_with(b"%!") {
-        let _ = interp.run_source(data);
+        let _ = run(&mut interp, data);
     } else {
-        let _ = interp.run_source(&image_recipe(data));
+        let _ = run(&mut interp, &image_recipe(data));
     }
 }
 

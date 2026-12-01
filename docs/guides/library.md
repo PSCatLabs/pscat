@@ -688,6 +688,20 @@ operator that calls `check_limits`, and when the program ends, so a run during
 which the flag was up fails however short it is. A program cannot catch it,
 nor an `Interrupted` a host operator returns.
 
+**After a panic.** A panic is a bug in pscat or in a host operator. Inside
+`run_str`, `run_source`, `begin_source` or `step_n` it does not unwind into
+your application: the call returns `PsError::Panicked` with the message, and
+that interpreter is poisoned (`poisoned()` says so). Every later run on it
+returns the same error, and its accessors are memory-safe but read whatever
+the panic left (possibly half-updated, and not themselves contained), so drop
+it and make a new one. Other interpreters, on the same thread or not,
+keep working: the name table they share cannot be left half-updated, and
+pscat's process-wide locks recover from a panic. This needs a build that
+unwinds (`panic = "abort"` still ends the process), the panic hook still
+prints the message, and calls that run no PostScript (the constructors,
+`pages`, `swap_canvas`, the SVG and PDF writers) are not covered. The `host`
+module's "Panics" section has the details.
+
 **Many pictures from one program.** These compose with PostScript's own
 `save` and `restore` into a frame loop. Run the program's setup once, take a
 `save`, then for each picture restore to it, erase, and call the drawing

@@ -407,6 +407,23 @@ struct CatalogFace {
 /// single-threaded.
 static CATALOG: std::sync::RwLock<Vec<CatalogFace>> = std::sync::RwLock::new(Vec::new());
 
+/// [`CATALOG`] to read. A panic while another caller held it (a
+/// contained one, #1560) leaves the list whole, since the only write is
+/// one `push`; so poisoning is ignored rather than failing every later
+/// font lookup in the process.
+fn catalog() -> std::sync::RwLockReadGuard<'static, Vec<CatalogFace>> {
+    CATALOG
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// [`CATALOG`] to write; see [`catalog`].
+fn catalog_mut() -> std::sync::RwLockWriteGuard<'static, Vec<CatalogFace>> {
+    CATALOG
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Requested-name → catalog file stem for the names found PostScript
 /// actually uses: the rest of the standard 35 (Palatino, Bookman,
 /// New Century Schoolbook, Avant Garde, Zapf Chancery,
@@ -562,7 +579,7 @@ pub(crate) fn has_glyph(requested: &str, c: char) -> bool {
 /// for a key-only lookup), so a face with an empty name record can't
 /// stand in for an unrelated file (Codex, PR #1216).
 fn loaded_fid(want: &str, requested: &str) -> Option<i64> {
-    let cat = CATALOG.read().unwrap();
+    let cat = catalog();
     cat.iter()
         .position(|c| catalog_entry_matches(&c.key, &c.ps_name, want, requested))
         .map(|i| (BUILTINS.len() + i) as i64)
@@ -980,7 +997,7 @@ fn parse_face(data: &[u8], index: u32) -> Option<Face<'_>> {
 fn register_face(key: String, data: &'static [u8]) -> Option<i64> {
     let (face, encoding, ps_name) = prepare_face(&key, data)?;
     let face: &'static Face<'static> = Box::leak(Box::new(face));
-    let mut cat = CATALOG.write().unwrap();
+    let mut cat = catalog_mut();
     cat.push(CatalogFace {
         key,
         ps_name,
@@ -1139,9 +1156,7 @@ pub(crate) fn is_unicode_font(fid: i64) -> bool {
     if idx < BUILTINS.len() {
         return false;
     }
-    CATALOG
-        .read()
-        .unwrap()
+    catalog()
         .get(idx - BUILTINS.len())
         .is_some_and(|c| matches!(c.encoding, CatalogEncoding::Unicode))
 }
@@ -1150,7 +1165,7 @@ pub(crate) fn is_unicode_font(fid: i64) -> bool {
 /// maps byte codes rather than characters; `None` for every other face.
 fn symbolic_encoding(fid: i64) -> Option<CatalogEncoding> {
     let idx = usize::try_from(fid).ok()?.checked_sub(BUILTINS.len())?;
-    let encoding = CATALOG.read().ok()?.get(idx)?.encoding;
+    let encoding = catalog().get(idx)?.encoding;
     matches!(
         encoding,
         CatalogEncoding::Symbol | CatalogEncoding::Dingbats
@@ -1172,7 +1187,7 @@ fn symbolic_text_char(gfx: &Gfx, fid: i64, name: &str) -> Option<char> {
         return None;
     }
     let idx = usize::try_from(fid).ok()?.checked_sub(BUILTINS.len())?;
-    let encoding = CATALOG.read().ok()?.get(idx)?.encoding;
+    let encoding = catalog().get(idx)?.encoding;
     match encoding {
         CatalogEncoding::Symbol => encodings::symbol_name_to_char(name),
         CatalogEncoding::Dingbats => encodings::dingbat_name_to_char(name),
@@ -1445,7 +1460,7 @@ static FACES: std::sync::OnceLock<Vec<Face<'static>>> = std::sync::OnceLock::new
 fn face_for(fid: i64) -> Result<&'static Face<'static>, PsError> {
     let idx = usize::try_from(fid).map_err(|_| PsError::InvalidFont)?;
     if idx >= BUILTINS.len() {
-        let cat = CATALOG.read().unwrap();
+        let cat = catalog();
         return cat
             .get(idx - BUILTINS.len())
             .map(|c| c.face)
@@ -1488,7 +1503,7 @@ pub(crate) fn build_builtin_dict(fid: i64) -> Result<Rc<RefCell<Dict>>, PsError>
             encodings::standard_encoding(),
         )
     } else {
-        let cat = CATALOG.read().unwrap();
+        let cat = catalog();
         let c = &cat[idx - BUILTINS.len()];
         let enc = match c.encoding {
             // Unicode-mode faces never read this array at show time
@@ -1984,9 +1999,7 @@ fn glyph_text(
 pub(crate) fn pdf_face_name(fid: i64, face: &Face, font_name: Option<&str>) -> String {
     if let Ok(i) = usize::try_from(fid)
         && let Some(idx) = i.checked_sub(BUILTINS.len())
-        // A poisoned catalog lock falls through to the face's own name.
-        && let Ok(catalog) = CATALOG.read()
-        && let Some(entry) = catalog.get(idx)
+        && let Some(entry) = catalog().get(idx)
     {
         return entry.ps_name.clone();
     }
@@ -2014,9 +2027,7 @@ pub(crate) fn pdf_face_name(fid: i64, face: &Face, font_name: Option<&str>) -> S
 fn missing_glyph(face: &Face, fid: i64) -> GlyphId {
     let standard = match usize::try_from(fid) {
         Ok(i) if i < BUILTINS.len() => true,
-        Ok(i) => CATALOG
-            .read()
-            .unwrap()
+        Ok(i) => catalog()
             .get(i - BUILTINS.len())
             .is_some_and(|c| EMBEDDED.iter().any(|(k, _)| k.eq_ignore_ascii_case(&c.key))),
         Err(_) => false,
@@ -2864,6 +2875,28 @@ impl ShowCtx {
 mod tests {
     use super::*;
 
+    /// #1560: a panic while the process-wide font catalog was held does
+    /// not make every later font lookup in the process panic.
+    #[test]
+    fn a_poisoned_catalog_still_answers() {
+        let fid = embedded_fid(EMBEDDED[0].0).expect("an embedded face");
+        let _ = std::thread::spawn(|| {
+            let _held = catalog_mut();
+            panic!("poison the catalog");
+        })
+        .join();
+        assert!(CATALOG.is_poisoned());
+        assert!(face_for(fid).is_ok());
+        assert!(!is_unicode_font(fid));
+        let mut interp = crate::Interp::new();
+        interp.capture_stdout();
+        interp
+            .run_str("/Times-Roman 12 selectfont (Ab) stringwidth pop 0 gt =")
+            .expect("a font lookup after the poisoning");
+        assert_eq!(interp.captured_stdout(), b"true\n");
+        CATALOG.clear_poison();
+    }
+
     /// A key-only lookup (empty `requested`) never matches on the
     /// PostScript name, so a face whose name record is empty can't
     /// answer for another file's stem (Codex round 2, PR #1216).
@@ -2982,7 +3015,7 @@ mod tests {
             assert_eq!(missing_pack(name), None, "{name}");
             let fid = embedded_fid(name).unwrap_or_else(|| panic!("{name} is not embedded"));
             assert!(fid >= BUILTINS.len() as i64, "{name}");
-            let cat = CATALOG.read().unwrap();
+            let cat = catalog();
             let face = &cat[fid as usize - BUILTINS.len()];
             assert_eq!(face.key, stem, "{name}");
         }

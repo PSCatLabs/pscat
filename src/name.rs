@@ -99,6 +99,13 @@ thread_local! {
     static INTERNER: RefCell<Interner> = RefCell::new(Interner::default());
 }
 
+// Every update below is atomic with respect to unwinding (#1560): whatever
+// can panic (the detached cap, growing a table, which panics on capacity
+// overflow) happens before the first write, and what follows the first
+// write is pushes and inserts into room already reserved, which allocate
+// nothing and cannot panic. A panic while interning, caught by an embedder
+// or by `Interp`'s containment, so leaves the table as it was, and the
+// other interpreters on the thread, which share it, keep consistent ids.
 impl Interner {
     /// The name for an id `by_text` already holds. A detached name the
     /// program hasn't interned yet takes a sequential slot now, the one a
@@ -111,6 +118,9 @@ impl Interner {
                 text: self.by_id[id as usize].clone(),
             };
         }
+        // Room first: the slot is taken only once the push cannot fail.
+        self.by_id.reserve(1);
+        crate::failpoint::hit("intern");
         let (text, pending) = &mut self.detached[(id - DETACHED_BASE) as usize];
         let text = text.clone();
         // Inside `detached` a repeat mention is still the preamble's.
@@ -121,11 +131,19 @@ impl Interner {
     }
 
     fn insert(&mut self, text: Rc<str>) -> PsName {
-        let id = if self.detaching {
+        if self.detaching {
             assert!(
                 self.detached.len() < DETACHED_CAP,
                 "too many detached names"
             );
+            self.detached.reserve(1);
+        } else {
+            self.by_id.reserve(1);
+        }
+        self.by_text.reserve(1);
+        crate::failpoint::hit("intern");
+        // Nothing from here on can panic.
+        let id = if self.detaching {
             self.detached.push((text.clone(), true));
             DETACHED_BASE + (self.detached.len() - 1) as u32
         } else {
@@ -135,6 +153,38 @@ impl Interner {
         self.by_text.insert(text.clone(), id);
         PsName { id, text }
     }
+
+    /// Panics unless `by_text`, `by_id` and `detached` agree: every text
+    /// maps to an id that names it, and every sequential slot and every
+    /// detached name is in `by_text`. For the tests of #1560.
+    #[cfg(test)]
+    fn assert_consistent(&self) {
+        for (text, &id) in &self.by_text {
+            let named = if id < DETACHED_BASE {
+                self.by_id.get(id as usize)
+            } else {
+                self.detached
+                    .get((id - DETACHED_BASE) as usize)
+                    .map(|(t, _)| t)
+            };
+            assert_eq!(named.map(|t| &**t), Some(&**text), "id {id}");
+        }
+        for (slot, text) in self.by_id.iter().enumerate() {
+            assert!(self.by_text.contains_key(text), "slot {slot} ({text})");
+        }
+        for (text, _) in &self.detached {
+            assert!(self.by_text.contains_key(text), "detached {text}");
+        }
+        let held = self.by_id.len() + self.detached.len();
+        let taken = self.detached.iter().filter(|(_, pending)| !pending).count();
+        assert_eq!(self.by_text.len() + taken, held, "a text held twice");
+    }
+}
+
+/// [`Interner::assert_consistent`] on this thread's table.
+#[cfg(test)]
+pub(crate) fn assert_consistent() {
+    INTERNER.with(|i| i.borrow().assert_consistent());
 }
 
 /// Run `f` with name interning detached from the program's id sequence
@@ -156,7 +206,16 @@ pub fn detached<T>(f: impl FnOnce() -> T) -> T {
     struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            INTERNER.with(|i| i.borrow_mut().detaching = self.0);
+            // `try_`: this can run while a panic unwinds, where a second
+            // panic would abort the process. Nothing holds the table then
+            // (interning never calls out while borrowing it), so it is a
+            // guard, not a path taken; nor can the slot be gone, since the
+            // `detached` call that made this guard is still on the stack.
+            let _ = INTERNER.try_with(|i| {
+                if let Ok(mut i) = i.try_borrow_mut() {
+                    i.detaching = self.0;
+                }
+            });
         }
     }
     let _restore =
@@ -331,6 +390,26 @@ mod tests {
             });
             assert!(r.is_err());
             assert!(intern("new-868").id() < DETACHED_BASE);
+        });
+    }
+
+    /// #1560: the detached cap's panic, caught, leaves the table whole and
+    /// detached mode off, so names interned afterwards take sequential ids.
+    #[test]
+    fn a_caught_panic_while_detached_leaves_the_table_whole() {
+        on_fresh_thread(|| {
+            detached(|| {
+                for k in 0..DETACHED_CAP {
+                    intern(&format!("cap-1560-{k}"));
+                }
+            });
+            let caught = std::panic::catch_unwind(|| detached(|| intern("one-too-many-1560")));
+            assert!(caught.is_err(), "the cap panics");
+            assert_consistent();
+            assert_eq!(lookup("one-too-many-1560"), None);
+            assert!(intern("after-1560").id() < DETACHED_BASE);
+            assert!(intern("one-too-many-1560").id() < DETACHED_BASE);
+            assert_consistent();
         });
     }
 

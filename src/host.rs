@@ -88,6 +88,62 @@
 //! assert_eq!(interp.pop_f64()?, 45.0);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # Panics
+//!
+//! A panic is a bug in pscat or in a host operator, never something a
+//! program can cause on purpose; this is what an embedder may assume when
+//! one happens (#1560), for instance a host that runs many programs in one
+//! long-lived process.
+//!
+//! - **Contained at the run entries.** A panic inside
+//!   [`run_str`](Interp::run_str), [`run_source`](Interp::run_source),
+//!   [`begin_source`](Interp::begin_source) or [`step_n`](Interp::step_n),
+//!   a host operator's included, does not unwind into the host: the call
+//!   returns [`PsError::Panicked`] with the panic's message. The program
+//!   cannot catch it with `stopped`.
+//! - **That interpreter is poisoned.** [`Interp::poisoned`] says so, and
+//!   each of those entries returns the same error from then on, running no
+//!   PostScript. Its accessors (`captured_stdout`, `pages`,
+//!   `canvas_premultiplied_rgba8`, `operand_count` and the rest) are
+//!   memory-safe and hold no borrow, but what they read is wherever the
+//!   panic left it, possibly half-updated across fields: useful for a
+//!   report, not as a result, and an accessor that trips over that state
+//!   panics into the host (accessors are not contained). Drop it to free
+//!   what it holds (dropping it after a panic is supported and tested); it
+//!   cannot be repaired.
+//! - **Other interpreters are not affected,** on the same thread or not,
+//!   before or after the poisoned one is dropped. What every interpreter on
+//!   a thread shares, the name table, cannot be left half-updated by a
+//!   panic; the process-wide locks pscat takes (the font catalog, warning
+//!   and cache tables) recover from a panic that poisoned them; and per-run
+//!   scratch state is restored as the panic unwinds.
+//! - **Not contained elsewhere.** The constructors, the page and output
+//!   readers ([`Interp::pages`](crate::Interp::pages),
+//!   [`swap_canvas`](crate::Interp::swap_canvas),
+//!   [`draw_page`](Interp::draw_page), the SVG and PDF writers) and the
+//!   value methods here run no PostScript and are not wrapped: a panic in
+//!   one unwinds into the host as usual. A host that must never unwind
+//!   wraps those calls in its own `catch_unwind`, and treats that
+//!   interpreter as poisoned itself.
+//! - **Only where panics unwind.** Containment is `catch_unwind`, so it
+//!   needs `panic = "unwind"` (Rust's default). In a build with
+//!   `panic = "abort"`, pscat's browser build among them, a panic still
+//!   ends the process.
+//! - **The panic hook still runs.** The message is printed to stderr (or
+//!   wherever the host's hook sends it) when the panic happens, before the
+//!   error comes back.
+//! - **A nested run does not catch.** A host operator that runs a program
+//!   on its own interpreter from inside a run is inside the outer call: a
+//!   panic there stops the outer run too, and the operator's code after
+//!   the nested call does not run. An operator that catches that unwind
+//!   itself still leaves the interpreter poisoned: the outer program stops
+//!   as the operator returns, with a `Panicked` whose message says only
+//!   that (the panic's own message is in the payload the operator caught).
+//! - **A relayed `Panicked` poisons nothing here.** A host operator may
+//!   return a [`PsError::Panicked`] it got from another interpreter; this
+//!   one returns it but is not poisoned. [`Interp::poisoned`] is the test
+//!   for which interpreter to drop.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -640,7 +696,13 @@ fn trampoline<const N: usize>(interp: &mut Interp) -> Result<(), PsError> {
         .get(N)
         .cloned()
         .ok_or_else(|| PsError::Undefined(format!("host operator {N}")))?;
-    op(interp)
+    let result = op(interp);
+    // The operator caught a panic in a nested run itself (#1560): stop
+    // here, uncatchably, not at the end of the slice.
+    if let Some(message) = &interp.poisoned {
+        return Err(PsError::Panicked(message.clone()));
+    }
+    result
 }
 
 macro_rules! trampoline_row {
@@ -1662,5 +1724,325 @@ impl Interp {
     /// ```
     pub fn gsave_depth(&self) -> usize {
         self.gfx().gsave_depth()
+    }
+}
+
+/// Panics this process has contained at an [`Interp`] boundary
+/// ([`Interp::poisoned`]): the CLI exits as a crash would when there was
+/// one, whichever interpreter (a band, a sweep variant) had it.
+static CONTAINED_PANICS: AtomicU64 = AtomicU64::new(0);
+
+/// How many panics this process has contained at an [`Interp`] boundary.
+pub(crate) fn contained_panics() -> u64 {
+    CONTAINED_PANICS.load(Ordering::Relaxed)
+}
+
+/// A panic payload's message, as the default hook prints it.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| (*s).to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".to_string())
+}
+
+impl Interp {
+    /// The message of the panic that stopped a run of this interpreter, if
+    /// one did; `None` for a healthy interpreter.
+    ///
+    /// A panic is a bug in pscat or in a host operator, never something a
+    /// program can cause on purpose. When one happens inside
+    /// [`run_str`](Interp::run_str), [`run_source`](Interp::run_source),
+    /// [`begin_source`](Interp::begin_source) or [`step_n`](Interp::step_n),
+    /// the call returns [`PsError::Panicked`] instead of unwinding into the
+    /// host, and the interpreter is poisoned: each of those calls returns
+    /// the same error from then on (`begin_source` queues nothing) and runs
+    /// no PostScript. Drop it and make a new one to go on. What else an
+    /// embedder may assume afterwards is in this module's "Panics" section.
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::new();
+    /// interp.register_operator("oops", |_| panic!("a host bug"))?;
+    /// # let hook = std::panic::take_hook();
+    /// # std::panic::set_hook(Box::new(|_| {}));
+    /// let err = interp.run_str("1 oops").unwrap_err();
+    /// # std::panic::set_hook(hook);
+    /// assert_eq!(err, pscat::PsError::Panicked("a host bug".into()));
+    /// assert_eq!(interp.poisoned(), Some("a host bug"));
+    /// assert_eq!(interp.run_str("1 1 add").unwrap_err(), err);
+    /// drop(interp);
+    /// // Another interpreter on the thread is unaffected.
+    /// pscat::Interp::new().run_str("1 1 add pop")?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn poisoned(&self) -> Option<&str> {
+        self.poisoned.as_deref()
+    }
+
+    /// Run `f`, the body of a public entry that runs PostScript, so that a
+    /// panic in it poisons this interpreter and comes back as
+    /// [`PsError::Panicked`] instead of unwinding into the host (#1560).
+    /// A poisoned interpreter runs nothing: `f` is not called.
+    ///
+    /// Only the outermost contained call catches. A host operator that runs
+    /// a nested program on its own interpreter is inside the outer call, so
+    /// its panic unwinds through the operator to the outer catch, and the
+    /// operator cannot drop the error and let the outer program run on
+    /// with state the panic left half-updated.
+    ///
+    /// `AssertUnwindSafe` is sound because nothing `f` can leave
+    /// half-updated is relied on again: the interpreter is poisoned, so no
+    /// later call runs it, and its accessors read data that is whole,
+    /// though possibly stale (no `RefCell` stays borrowed: unwinding
+    /// released every guard). What it shares with other interpreters on
+    /// the thread is unwind-safe on its own: the name table's updates
+    /// cannot be cut short (`name.rs`), the per-call scopes (`detached`,
+    /// the shading sample cache, `guard::catch`) are restored by guards as
+    /// the panic unwinds, the process-wide locks recover from poisoning, and
+    /// the one counter a run leaves behind (the mesh work not yet charged)
+    /// is cleared here.
+    pub(crate) fn contained<T>(
+        &mut self,
+        f: impl FnOnce(&mut Interp) -> Result<T, PsError>,
+    ) -> Result<T, PsError> {
+        if let Some(message) = &self.poisoned {
+            return Err(PsError::Panicked(message.clone()));
+        }
+        if self.contain_depth > 0 {
+            // Nested: let the panic unwind to the outer catch. Poison on the
+            // way through too, in case the host operator in between catches
+            // the unwind itself: the interpreter must not run on then.
+            struct PoisonIfUnwinding<'a>(&'a mut Interp);
+            impl Drop for PoisonIfUnwinding<'_> {
+                fn drop(&mut self) {
+                    if std::thread::panicking() && self.0.poisoned.is_none() {
+                        // The message is with the payload, which the
+                        // operator holds; this one says what happened.
+                        self.0.poisoned =
+                            Some("a panic in a nested run, caught by a host operator".to_string());
+                    }
+                }
+            }
+            let guard = PoisonIfUnwinding(self);
+            return f(guard.0);
+        }
+        self.contain_depth = 1;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        self.contain_depth = 0;
+        // A nested run's panic that a host operator caught itself poisoned
+        // this interpreter without unwinding to here: the run still fails.
+        if let (Ok(_), Some(message)) = (&outcome, &self.poisoned) {
+            let message = message.clone();
+            return Err(self.note_contained_panic(message));
+        }
+        outcome.unwrap_or_else(|payload| {
+            let message = panic_message(&*payload);
+            // Dropping the payload runs its `Drop`, which could panic in
+            // turn: contain that too, and forget a second payload rather
+            // than drop it outside any catch.
+            if let Err(again) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
+            {
+                std::mem::forget(again);
+            }
+            // The outer catch names the panic itself, over a nested run's
+            // placeholder.
+            Err(self.note_contained_panic(message))
+        })
+    }
+
+    /// What every contained panic does, whether it unwound to the outer
+    /// catch or a host operator caught it in a nested run: poison this
+    /// interpreter with `message`, clear the thread's per-run residue, and
+    /// count it for the CLI's exit status.
+    fn note_contained_panic(&mut self, message: String) -> PsError {
+        crate::mesh::reset_pending();
+        CONTAINED_PANICS.fetch_add(1, Ordering::Relaxed);
+        self.poisoned = Some(message.clone());
+        PsError::Panicked(message)
+    }
+}
+
+/// #1560: a panic deep inside pscat, while it holds its own borrows, is
+/// contained at the `Interp` boundary; the interpreter is poisoned; and
+/// the other interpreters on the thread, which share its name table, keep
+/// working, before and after it is dropped.
+#[cfg(test)]
+mod panic_tests {
+    use crate::failpoint;
+    use crate::{Interp, PsError};
+
+    /// Disarm the failpoint even when an assertion fails.
+    struct Disarm;
+    impl Drop for Disarm {
+        fn drop(&mut self) {
+            failpoint::arm(None);
+        }
+    }
+
+    /// The name table is per thread: each test starts from a fresh one.
+    fn on_fresh_thread(f: impl FnOnce() + Send + 'static) {
+        std::thread::spawn(f).join().expect("test thread");
+    }
+
+    fn page() -> Interp {
+        let mut interp = Interp::with_page(16, 16).expect("valid page size");
+        interp.capture_stdout();
+        interp
+    }
+
+    /// The victim panics at failpoint `site` partway through a program that
+    /// has a `gsave`, a transparency group, a `begin` and a `forall` open,
+    /// while a bystander is in the middle of its own program.
+    fn panic_at(site: &'static str, victim_program: &str) {
+        let _disarm = Disarm;
+        let mut bystander = page();
+        bystander.begin_source(b"/acc 0 def 1 1 1000 { /acc exch acc add def } for acc =");
+        assert!(
+            bystander.step_n(100).expect("bystander runs"),
+            "still running"
+        );
+
+        let mut victim = page();
+        victim
+            .run_str("(before) print /d 10 dict def")
+            .expect("setup");
+        failpoint::arm(Some(site));
+        let err = victim.run_str(victim_program).unwrap_err();
+        let message = format!("failpoint {site}");
+        assert_eq!(err, PsError::Panicked(message.clone()));
+        assert_eq!(err.name(), "panic");
+        assert_eq!(victim.poisoned(), Some(message.as_str()));
+        // Poisoned: every entry that runs PostScript returns the panic.
+        assert_eq!(victim.run_str("1 1 add").unwrap_err(), err);
+        victim.begin_source(b"1 1 add");
+        assert_eq!(victim.step_n(10).unwrap_err(), err);
+        // Its accessors still answer (stale but whole data).
+        assert_eq!(victim.captured_stdout(), b"before");
+        let _ = victim.open_group_count();
+        let _ = victim.gsave_depth();
+        crate::name::assert_consistent();
+
+        // The bystander goes on, mid-program, and interns new names.
+        while bystander.step_n(100).expect("bystander finishes") {}
+        bystander
+            .run_str("/brand-new-1560 7 def brand-new-1560 =")
+            .expect("new names");
+        assert_eq!(bystander.captured_stdout(), b"500500\n7\n");
+
+        drop(victim);
+        crate::name::assert_consistent();
+        bystander
+            .run_str("/after-drop-1560 8 def after-drop-1560 =")
+            .expect("after the drop");
+        let mut fresh = page();
+        fresh
+            .run_str("/x 3 def gsave x 2 mul = grestore")
+            .expect("a new interpreter");
+        assert_eq!(fresh.captured_stdout(), b"6\n");
+        crate::name::assert_consistent();
+    }
+
+    /// A panic inside `put` while the dictionary's `RefMut` is held.
+    #[test]
+    fn a_panic_holding_a_dict_borrow_poisons_only_that_interpreter() {
+        on_fresh_thread(|| {
+            panic_at(
+                "dict-put",
+                "gsave << >> begingroup userdict begin \
+                 [1 2 3] { d exch /k exch put } forall end endgroup grestore",
+            );
+        });
+    }
+
+    /// A panic inside the name table, while it is borrowed, leaves the
+    /// name it was adding out of it altogether.
+    #[test]
+    fn a_panic_mid_intern_leaves_the_shared_table_whole() {
+        on_fresh_thread(|| {
+            panic_at(
+                "intern",
+                "gsave << >> begingroup userdict begin \
+                 [1 2 3] { /never-seen-1560 exch def } forall end endgroup grestore",
+            );
+            assert_eq!(crate::name::lookup("never-seen-1560"), None);
+            let n = crate::name::intern("never-seen-1560");
+            assert_eq!(&*crate::name::resolve(n.id()), "never-seen-1560");
+        });
+    }
+
+    /// A host operator that runs a nested program cannot swallow its
+    /// panic: only the outermost entry catches, so the outer program stops
+    /// too and the operator's code after the nested run never runs.
+    #[test]
+    fn a_nested_run_cannot_swallow_a_panic() {
+        on_fresh_thread(|| {
+            let _disarm = Disarm;
+            let after = std::rc::Rc::new(std::cell::Cell::new(false));
+            let mut interp = page();
+            let seen = after.clone();
+            interp
+                .register_operator("nest", move |i| {
+                    failpoint::arm(Some("dict-put"));
+                    let _ = i.run_str("<< >> /k 1 put");
+                    seen.set(true);
+                    Ok(())
+                })
+                .expect("register");
+            let err = interp.run_str("nest (unreached) print").unwrap_err();
+            assert!(matches!(err, PsError::Panicked(_)), "{err:?}");
+            assert!(!after.get(), "the operator went on after the panic");
+            assert!(interp.poisoned().is_some());
+            assert_eq!(interp.captured_stdout(), b"");
+        });
+    }
+
+    /// A host operator that catches a nested run's unwind itself still
+    /// leaves the interpreter poisoned, and the outer run fails.
+    #[test]
+    fn an_operator_catching_the_unwind_still_poisons() {
+        on_fresh_thread(|| {
+            let _disarm = Disarm;
+            let mut interp = page();
+            interp
+                .register_operator("swallow", |i| {
+                    failpoint::arm(Some("dict-put"));
+                    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _ = i.run_str("<< >> /k 1 put");
+                    }));
+                    assert!(caught.is_err(), "the nested panic unwinds to here");
+                    Ok(())
+                })
+                .expect("register");
+            // It stops right after the operator, not at the end of the slice.
+            let err = interp.run_str("swallow (unreached) print").unwrap_err();
+            assert!(matches!(err, PsError::Panicked(_)), "{err:?}");
+            assert!(interp.poisoned().is_some());
+            assert_eq!(interp.captured_stdout(), b"");
+            assert!(matches!(
+                interp.run_str("1 1 add").unwrap_err(),
+                PsError::Panicked(_)
+            ));
+        });
+    }
+
+    /// A program cannot catch a panic with `stopped`, even one a host
+    /// operator relays from another interpreter.
+    #[test]
+    fn stopped_does_not_catch_a_relayed_panic() {
+        on_fresh_thread(|| {
+            let mut interp = page();
+            interp
+                .register_operator("relay", |_| Err(PsError::Panicked("elsewhere".into())))
+                .expect("register");
+            let err = interp
+                .run_str("{ relay } stopped (caught) print")
+                .unwrap_err();
+            assert_eq!(err, PsError::Panicked("elsewhere".into()));
+            assert_eq!(interp.captured_stdout(), b"");
+            // Relayed, not its own: this interpreter is not poisoned.
+            assert_eq!(interp.poisoned(), None);
+            interp.run_str("1 1 add pop").expect("still runs");
+        });
     }
 }

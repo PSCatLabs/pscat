@@ -198,6 +198,7 @@ pub(crate) mod coverage;
 pub(crate) mod deep;
 #[doc(hidden)]
 pub mod encodings;
+pub(crate) mod failpoint;
 #[doc(hidden)]
 pub mod file;
 #[doc(hidden)]
@@ -290,6 +291,15 @@ pub fn hand_over_stdout() -> std::io::Result<()> {
     return timed_write::send_line(None);
     #[cfg(not(unix))]
     Ok(())
+}
+
+/// How many panics this process has contained at an `Interp` boundary
+/// (#1560): each came back to its caller as `PsError::Panicked`. The CLI
+/// exits with a crash's status (101) when this is nonzero, so a pscat bug
+/// still fails a script that runs it.
+#[doc(hidden)]
+pub fn contained_panics() -> u64 {
+    host::contained_panics()
 }
 
 /// Whether program stdout a finished timed run left buffered was dropped
