@@ -70,8 +70,10 @@ impl ClockSource {
     /// Each read of `usertime` or `realtime` calls `f` with which one it was,
     /// and pushes the integer it returns, in milliseconds.
     ///
-    /// The closure runs inside the operator, so it must not panic or call
-    /// back into the interpreter. A host whose two clocks agree ignores the
+    /// The closure runs inside the operator, so a panic in it unwinds
+    /// through the run like one in the interpreter's own code. It has no
+    /// access to the interpreter, so it shares the host's time through a
+    /// `Cell` or the like. A host whose two clocks agree ignores the
     /// argument.
     pub fn host<F>(f: F) -> Self
     where
