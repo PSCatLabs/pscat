@@ -175,7 +175,10 @@ fn defineresource(it: &mut Interp) -> Result<(), PsError> {
     let key = it.pop()?;
     // A Form is a dictionary (`/InstanceType /dicttype`, #1271). The
     // operands are put back by the ledger.
-    if &*category == "Form" && !matches!(instance.value, Value::Dict(_)) {
+    // So is a ColorRendering instance, a CRD (#1269; gs: `typecheck`).
+    if (&*category == "Form" || &*category == "ColorRendering")
+        && !matches!(instance.value, Value::Dict(_))
+    {
         return Err(PsError::Typecheck);
     }
     let d = it.resource_category(&category);
