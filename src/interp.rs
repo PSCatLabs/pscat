@@ -777,6 +777,12 @@ pub struct Interp {
     /// Non-Font resource categories (ops/level2.rs). Font shares
     /// FontDirectory instead.
     resources: crate::ops::level2::CategoryMap,
+    /// The instances defined in global VM: `restore` does not undo them
+    /// (gs's `.Instances` against `.LocalInstances`, #1602).
+    pub(crate) global_resources: crate::ops::level2::CategoryMap,
+    /// The built-in instances of a resource category (the listed categories,
+    /// the two encodings): made on first use, never undefined (#1602).
+    pub(crate) builtin_resources: crate::ops::level2::CategoryMap,
     /// Patterns `makepattern` made (#1038), by the address of the pattern
     /// dictionary it returned. The weak reference tells a live entry from
     /// one whose dictionary is gone (and whose address may be reused);
@@ -1119,6 +1125,8 @@ impl Interp {
             clock: crate::clock::Clock::start(),
             clock_source: crate::clock::ClockSource::wall(),
             resources: Default::default(),
+            global_resources: Default::default(),
+            builtin_resources: Default::default(),
             patterns: Default::default(),
             form_depth: 0,
             keep_dicts_on_drop: false,
@@ -4291,10 +4299,35 @@ impl Interp {
         }
     }
 
+    /// The table [`resource_category`](Self::resource_category) would
+    /// return, or `None` when nothing has made it (a read creates nothing).
+    pub(crate) fn existing_resource_category(
+        &self,
+        category: &Rc<str>,
+        global: bool,
+    ) -> Option<Rc<RefCell<Dict>>> {
+        let table = if global {
+            &self.global_resources
+        } else {
+            &self.resources
+        };
+        table.get(category).cloned()
+    }
+
     /// The instance dict for a non-Font resource category, created on
-    /// first touch.
-    pub(crate) fn resource_category(&mut self, category: &Rc<str>) -> Rc<RefCell<Dict>> {
-        self.resources
+    /// first touch: the local-VM one (`restore` rolls it back), or with
+    /// `global` the one global VM keeps across a `restore` (#1602).
+    pub(crate) fn resource_category(
+        &mut self,
+        category: &Rc<str>,
+        global: bool,
+    ) -> Rc<RefCell<Dict>> {
+        let table = if global {
+            &mut self.global_resources
+        } else {
+            &mut self.resources
+        };
+        table
             .entry(category.clone())
             .or_insert_with(|| Rc::new(RefCell::new(Dict::new())))
             .clone()

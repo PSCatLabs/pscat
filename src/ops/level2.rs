@@ -17,6 +17,16 @@
 //! (delegating to findfont/definefont, sharing FontDirectory) plus a
 //! generic per-category registry for everything else. Resource status
 //! and size follow Ghostscript (`resourcestatus`).
+//!
+//! The `Category` category (#1602) lists the categories, each instance
+//! being the category's implementation dictionary (`/Category`,
+//! `/InstanceType` and the five procedures the PLRM names). Those and the
+//! two built-in `Encoding` instances live in a second layer
+//! ([`builtin_instances`]) consulted after the program's own definitions (a
+//! local table `restore` rolls back, and a global one it keeps), so
+//! `undefineresource` cannot remove them. `resourceforall` (#1218) lists
+//! both layers; for `Font` it lists `FontDirectory` and every face `findfont`
+//! reaches without a stand-in.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -49,6 +59,7 @@ pub fn install(dict: &mut Dict) {
     op(dict, "defineresource", defineresource);
     op(dict, "findresource", findresource);
     op(dict, "resourcestatus", resourcestatus);
+    op(dict, "resourceforall", resourceforall);
     op(dict, "undefineresource", undefineresource);
     op(dict, "defineuserobject", defineuserobject);
     op(dict, "execuserobject", execuserobject);
@@ -164,6 +175,163 @@ fn pop_category(it: &mut Interp) -> Result<Rc<str>, PsError> {
     }
 }
 
+/// The categories pscat lists in `Category` (#1602), each with the
+/// `/InstanceType` Ghostscript 10.07.1 gives its implementation dictionary
+/// (`None`: none, instances may be anything). A category is listed when pscat
+/// has the object family it names, or is the mechanism itself (`Category`,
+/// `Generic`). Ghostscript lists 36; the 18 left out belong to machinery pscat
+/// does not have: composite fonts (`CIDFont`, `CMap`, `CIDMap`, `CIDDecoding`,
+/// `SubstCID`, `FMapType`, `Decoding`, #1272), colour rendering
+/// (`ColorRendering`, `ColorRenderingType`, #1269) and the device and
+/// environment categories (`OutputDevice`, `IODevice`, `Emulator`, `PDL`,
+/// `ControlLanguage`, `HWOptions`, `Localization`, `IdiomSet`, `FontSet`).
+/// A program that wants one defines it (`/CIDFont ... /Category defineresource`),
+/// as the Adobe prologs do for the ones they find missing.
+const BUILTIN_CATEGORIES: &[(&str, Option<&str>)] = &[
+    ("Category", Some("dicttype")),
+    ("Generic", None),
+    ("Font", Some("dicttype")),
+    ("Encoding", Some("arraytype")),
+    ("Form", Some("dicttype")),
+    ("FormType", None),
+    ("Pattern", Some("dicttype")),
+    ("PatternType", None),
+    ("ProcSet", Some("dicttype")),
+    ("ColorSpace", Some("arraytype")),
+    ("ColorSpaceFamily", None),
+    ("Halftone", Some("dicttype")),
+    ("HalftoneType", None),
+    ("ShadingType", Some("integertype")),
+    ("FunctionType", Some("integertype")),
+    ("ImageType", None),
+    ("FontType", None),
+    ("Filter", None),
+];
+
+/// The five procedures of a category implementation dictionary (PLRM 3.9.2),
+/// as operators that read the category from the dictionary they are run in
+/// (it is the current dictionary when a program `begin`s it, as the PLRM has
+/// `findresource` do) and hand over to the real operator. pscat's operators do
+/// not call these back, so a program that overrides one in a copy of the
+/// dictionary does not change what `findresource` does (deviation, #1602).
+const CATEGORY_PROCEDURES: &[(&str, crate::object::OpFn)] = &[
+    ("DefineResource", category_define),
+    ("UndefineResource", category_undefine),
+    ("FindResource", category_find),
+    ("ResourceStatus", category_status),
+    ("ResourceForAll", category_forall),
+];
+
+fn category_instance(name: &str, instance_type: Option<&str>) -> Object {
+    let mut d = Dict::new();
+    d.put("Category".into(), Object::name(name));
+    if let Some(t) = instance_type {
+        d.put("InstanceType".into(), Object::name(t));
+    }
+    for &(key, func) in CATEGORY_PROCEDURES {
+        d.put(
+            key.into(),
+            Object::exec(Value::Operator(crate::object::Operator { name: key, func })),
+        );
+    }
+    Object::lit(Value::Dict(Rc::new(RefCell::new(d))))
+}
+
+/// The built-in layer of `category`'s instances (#1602, #1218), made on first
+/// use: the implementation dictionary of each listed category for `Category`,
+/// and `StandardEncoding` and `ISOLatin1Encoding` (the very arrays of
+/// systemdict) for `Encoding`. `None` for every other category.
+pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<RefCell<Dict>>> {
+    if !matches!(category, "Category" | "Encoding") {
+        return None;
+    }
+    if let Some(d) = it.builtin_resources.get(category) {
+        return Some(d.clone());
+    }
+    let mut d = Dict::new();
+    if category == "Category" {
+        for &(name, instance_type) in BUILTIN_CATEGORIES {
+            d.put(name.into(), category_instance(name, instance_type));
+        }
+    } else {
+        for name in ["StandardEncoding", "ISOLatin1Encoding"] {
+            if let Some(o) = it.systemdict().borrow().get(name) {
+                d.put(name.into(), o);
+            }
+        }
+    }
+    let d = Rc::new(RefCell::new(d));
+    it.builtin_resources.insert(category.into(), d.clone());
+    Some(d)
+}
+
+/// The dictionary a definition or removal in the current VM mode goes to, and
+/// whether `restore` may roll it back. Ghostscript keeps what is defined (or
+/// undefined) after `true setglobal` across `restore`, in `.Instances` against
+/// `.LocalInstances` (measured, 10.07.1: a category, an instance and an
+/// `undefineresource` made in global VM all stay, and a local
+/// `undefineresource` does not remove a global instance). pscat has one VM
+/// (`ops/vm.rs`), so the flag `setglobal` records picks the table, and only the
+/// local one is journaled.
+fn writable_table(it: &mut Interp, category: &Rc<str>) -> Rc<RefCell<Dict>> {
+    let global = it.vm_mode.global;
+    let d = it.resource_category(category, global);
+    if !global {
+        it.journal_dict(&d);
+    }
+    d
+}
+
+/// The instance `key` of a non-Font `category`: the program's own
+/// definition in local VM, then in global VM, then the built-in layer.
+fn lookup_instance(
+    it: &mut Interp,
+    category: &Rc<str>,
+    key: &Object,
+) -> Result<Option<Object>, PsError> {
+    for global in [false, true] {
+        let Some(own) = it.existing_resource_category(category, global) else {
+            continue;
+        };
+        let found = own.borrow().get_obj(key)?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    match builtin_instances(it, category) {
+        Some(b) => b.borrow().get_obj(key),
+        None => Ok(None),
+    }
+}
+
+/// `instance` must have the type `/InstanceType` of the category's
+/// implementation dictionary names (`typecheck`, as Ghostscript): a `Form` is
+/// a dictionary (#1271), an `Encoding` an array. A category that is not in
+/// `Category`, or whose dictionary names no type, takes anything.
+fn check_instance_type(
+    it: &mut Interp,
+    category: &Rc<str>,
+    instance: &Object,
+) -> Result<(), PsError> {
+    let key = Object::name(category);
+    let category_category: Rc<str> = "Category".into();
+    let Some(Object {
+        value: Value::Dict(implementation),
+        ..
+    }) = lookup_instance(it, &category_category, &key)?
+    else {
+        return Ok(());
+    };
+    let wanted = implementation.borrow().get("InstanceType");
+    match wanted {
+        Some(Object {
+            value: Value::Name(t),
+            ..
+        }) if &*t.text_rc() != instance.type_name() => Err(PsError::Typecheck),
+        _ => Ok(()),
+    }
+}
+
 /// key instance category defineresource → instance.
 fn defineresource(it: &mut Interp) -> Result<(), PsError> {
     let category = pop_category(it)?;
@@ -173,13 +341,37 @@ fn defineresource(it: &mut Interp) -> Result<(), PsError> {
     }
     let instance = it.pop()?;
     let key = it.pop()?;
-    // A Form is a dictionary (`/InstanceType /dicttype`, #1271). The
-    // operands are put back by the ledger.
-    if &*category == "Form" && !matches!(instance.value, Value::Dict(_)) {
-        return Err(PsError::Typecheck);
+    check_instance_type(it, &category, &instance)?;
+    // A new category: the dictionary names itself, as the PLRM has the
+    // `Category` category's `DefineResource` do and Ghostscript shows (a copy
+    // of `Generic` defined as `/CSA` reads `/Category /CSA`). The key must be
+    // a name or a string for that.
+    if &*category == "Category"
+        && let Value::Dict(implementation) = &instance.value
+    {
+        let name = match &key.value {
+            Value::Name(n) => n.text_rc(),
+            Value::String(s) => Rc::from(s.text()),
+            _ => return Err(PsError::Typecheck),
+        };
+        // A built-in implementation dictionary is read-only in gs
+        // (`invalidaccess`); pscat models no dictionary access, so it says so
+        // here rather than let a program rename a category's own dictionary.
+        if let Some(builtin) = builtin_instances(it, "Category")
+            && builtin
+                .borrow()
+                .pairs()
+                .iter()
+                .any(|(_, v)| matches!(&v.value, Value::Dict(d) if Rc::ptr_eq(d, implementation)))
+        {
+            return Err(PsError::InvalidAccess);
+        }
+        it.journal_dict(implementation);
+        implementation
+            .borrow_mut()
+            .put("Category".into(), Object::name(&name));
     }
-    let d = it.resource_category(&category);
-    it.journal_dict(&d);
+    let d = writable_table(it, &category);
     d.borrow_mut().put_obj(&key, instance.clone())?;
     it.push(instance);
     Ok(())
@@ -193,9 +385,7 @@ fn findresource(it: &mut Interp) -> Result<(), PsError> {
         return super::font::findfont(it);
     }
     let key = it.pop()?;
-    let d = it.resource_category(&category);
-    let found = d.borrow().get_obj(&key)?;
-    match found {
+    match lookup_instance(it, &category, &key)? {
         Some(o) => {
             it.push(o);
             Ok(())
@@ -233,8 +423,7 @@ fn resourcestatus(it: &mut Interp) -> Result<(), PsError> {
             name.and_then(|n| crate::font::locate(&n)).map(|_| 2)
         }
     } else {
-        let d = it.resource_category(&category);
-        d.borrow().known(&key)?.then_some(0)
+        lookup_instance(it, &category, &key)?.map(|_| 0)
     };
     match status {
         Some(status) => {
@@ -247,17 +436,250 @@ fn resourcestatus(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// key category undefineresource —
+/// key category undefineresource — removes the program's own definition made
+/// in the current VM mode (as the PLRM and gs do: a local undefine leaves a
+/// global instance); the built-in layer (the listed categories, the two
+/// encodings) stays.
+/// Removing a category from `Category` leaves its instances stored and
+/// unreachable until the category is defined again.
 fn undefineresource(it: &mut Interp) -> Result<(), PsError> {
     let category = pop_category(it)?;
     let key = it.pop()?;
-    let d = if &*category == "Font" {
-        super::font::font_directory(it)?
-    } else {
-        it.resource_category(&category)
-    };
-    it.journal_dict(&d);
+    if &*category == "Font" {
+        let d = super::font::font_directory(it)?;
+        it.journal_dict(&d);
+        return d.borrow_mut().undef(&key);
+    }
+    // Removed in global VM, an instance is gone from local VM too, as in gs
+    // (the local one comes back when a `restore` made before the undefine
+    // rolls the local table back).
+    if it.vm_mode.global {
+        let local = it.resource_category(&category, false);
+        it.journal_dict(&local);
+        local.borrow_mut().undef(&key)?;
+    }
+    let d = writable_table(it, &category);
     d.borrow_mut().undef(&key)
+}
+
+/// A name or string key's bytes, for matching a `resourceforall` template.
+fn key_bytes(key: &Object) -> Option<Vec<u8>> {
+    match &key.value {
+        Value::Name(n) => Some(n.text_rc().as_bytes().to_vec()),
+        Value::String(s) => Some(s.text().into_bytes()),
+        _ => None,
+    }
+}
+
+/// The keys `resourceforall` offers for `category` that match `template`
+/// (`*` any run, `?` one character, `\` quotes the next, as
+/// `filenameforall`): names and strings as new strings, sorted and without
+/// duplicates (Ghostscript's order is a hash order the PLRM leaves open), then
+/// any other key as defined, which Ghostscript hands over untouched and, as
+/// far as probed, only to the template `*`.
+///
+/// `Font` lists `FontDirectory` and every name `catalog_entries` reaches
+/// (the standard 35, catalog and installed pack faces, and their aliases:
+/// the names `findfont` loads without a stand-in, so `resourcestatus` is
+/// true of each). Any other category lists the program's definitions and
+/// the built-in layer.
+fn matching_keys(
+    it: &mut Interp,
+    category: &Rc<str>,
+    template: &[u8],
+) -> Result<Vec<Object>, PsError> {
+    let mut sources = Vec::new();
+    let font = &**category == "Font";
+    if font {
+        sources.push(super::font::font_directory(it)?);
+    } else {
+        sources.extend(it.existing_resource_category(category, false));
+        sources.extend(it.existing_resource_category(category, true));
+        sources.extend(builtin_instances(it, category));
+    }
+    // Collected, then sorted once: a set insert per key costs a cache miss each.
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    // The non-name keys of each source, deduplicated across sources below.
+    let mut others_by_source: Vec<Vec<Object>> = Vec::new();
+    for d in &sources {
+        // The snapshot of the dictionary's entries: asked of the memory cap
+        // and counted before it is made.
+        // (`pairs` copies each key and each value: two slots an entry.)
+        let len = d.borrow().len();
+        it.charge_slots(len.saturating_mul(2))?;
+        let mut others = Vec::new();
+        for (key, _) in d.borrow().pairs() {
+            // Eight steps an entry, whatever its key: the snapshot copies it,
+            // and sorting and matching it cost about a microsecond a key at
+            // 100 000 keys, which is what a step of the interpreter costs eight
+            // times over, measured.
+            it.poll_limits(8)?;
+            match key_bytes(&key) {
+                Some(bytes) => {
+                    // The key's text is copied before it can be measured
+                    // against the cap, so the cap is asked at once after, and
+                    // before it is kept.
+                    it.check_alloc(bytes.len() + std::mem::size_of::<Vec<u8>>())?;
+                    names.push(bytes);
+                }
+                None => others.push(key),
+            }
+        }
+        if !others.is_empty() {
+            others_by_source.push(others);
+        }
+    }
+    if font {
+        // The catalog is bounded by the install (a directory walk and a parse
+        // of each face), not by the program, so it can only be charged once
+        // it is read.
+        let entries = crate::font::catalog_entries();
+        it.charge_slots(entries.len())?;
+        names.extend(entries.into_iter().map(|e| e.name.into_bytes()));
+    }
+    names.sort_unstable();
+    names.dedup();
+    // The same number defined in both tables is listed once; the usual case,
+    // one source, needs no set.
+    let others: Vec<Object> = if others_by_source.len() <= 1 {
+        others_by_source.pop().unwrap_or_default()
+    } else {
+        let mut seen = Dict::new();
+        let mut out = Vec::new();
+        for key in others_by_source.into_iter().flatten() {
+            if !seen.known(&key)? {
+                seen.put_obj(&key, Object::bool(true))?;
+                out.push(key);
+            }
+        }
+        out
+    };
+    let mut hits: Vec<&Vec<u8>> = Vec::new();
+    for name in &names {
+        // Matching costs up to the name times the template (a run of `*`s
+        // backtracks), so a long template is paid for by the entry.
+        it.poll_limits(1 + (template.len().saturating_mul(name.len()) / 8192) as u64)?;
+        // One match can run long (a backtracking template over a huge name),
+        // so the clock is read from inside it too.
+        if crate::filenames::glob_match_polled(template, name, &mut || it.poll_limits(1))? {
+            hits.push(name);
+        }
+    }
+    let every_other = template == b"*";
+    let bytes: usize = hits.iter().map(|h| h.len()).sum();
+    let count = hits.len() + if every_other { others.len() } else { 0 };
+    it.check_alloc(bytes + count * std::mem::size_of::<Object>())?;
+    let mut out: Vec<Object> = hits
+        .into_iter()
+        .map(|h| Object::string(h.clone()))
+        .collect();
+    if every_other {
+        out.extend(others);
+    }
+    Ok(out)
+}
+
+/// key scratch → substring | key: the body of `resourceforall` hands each key
+/// over in `scratch` when it is a string and untouched otherwise.
+fn copy_key_into_scratch(it: &mut Interp) -> Result<(), PsError> {
+    let stack = it.operand_stack();
+    let is_string = stack
+        .len()
+        .checked_sub(2)
+        .and_then(|i| stack.get(i))
+        .is_some_and(|k| matches!(k.value, Value::String(_)));
+    if is_string {
+        super::data::copy(it)
+    } else {
+        it.pop()?;
+        Ok(())
+    }
+}
+
+/// template proc scratch category resourceforall → . Calls `proc` with each
+/// resource key of `category` that matches `template`, as a substring of
+/// `scratch` (`rangecheck` when a key does not fit), the way `filenameforall`
+/// does; `exit` and `stop` work in `proc`. A category nobody has defined
+/// anything in lists nothing, as every resource operator takes any category
+/// name (deviation from Ghostscript, which says `undefined`).
+fn resourceforall(it: &mut Interp) -> Result<(), PsError> {
+    let category = pop_category(it)?;
+    let scratch = it.pop()?;
+    if !matches!(scratch.value, Value::String(_)) {
+        return Err(PsError::Typecheck);
+    }
+    let proc = it.pop()?;
+    if !(proc.executable && matches!(proc.value, Value::Array(_))) {
+        return Err(PsError::Typecheck);
+    }
+    let template = match it.pop()?.value {
+        Value::String(s) => {
+            // The template is copied to be matched against every key: asked
+            // of the memory cap and counted before it is made.
+            it.charge_copy(s.len())?;
+            s.to_vec()
+        }
+        _ => return Err(PsError::Typecheck),
+    };
+    let keys = matching_keys(it, &category, &template)?;
+    // The last look, before the loop is set up.
+    it.poll_limits(0)?;
+    // `{ scratch copy-or-keep proc exec }` over the keys, with the operators
+    // themselves rather than their names, so a program that redefines `exec`
+    // does not change this one, and `forall` gives `exit` its usual meaning.
+    let opr = |name, func| Object::exec(Value::Operator(crate::object::Operator { name, func }));
+    let body = Object::procedure(vec![
+        scratch,
+        opr("copy", copy_key_into_scratch),
+        proc,
+        opr("exec", super::control::exec),
+    ]);
+    it.push(Object::array(keys));
+    it.push(body);
+    super::data::forall(it)
+}
+
+/// The category the implementation dictionary being run names, pushed for
+/// the operator the `ResourceForAll`-style procedures hand over to.
+fn push_own_category(it: &mut Interp) -> Result<(), PsError> {
+    let own = it.current_dict().borrow().get("Category");
+    match own {
+        Some(c) if matches!(c.value, Value::Name(_)) => {
+            it.push(c);
+            Ok(())
+        }
+        _ => Err(PsError::Undefined("Category".to_string())),
+    }
+}
+
+/// key instance DefineResource → instance
+fn category_define(it: &mut Interp) -> Result<(), PsError> {
+    push_own_category(it)?;
+    defineresource(it)
+}
+
+/// key UndefineResource → –
+fn category_undefine(it: &mut Interp) -> Result<(), PsError> {
+    push_own_category(it)?;
+    undefineresource(it)
+}
+
+/// key FindResource → instance
+fn category_find(it: &mut Interp) -> Result<(), PsError> {
+    push_own_category(it)?;
+    findresource(it)
+}
+
+/// key ResourceStatus → status size true | false
+fn category_status(it: &mut Interp) -> Result<(), PsError> {
+    push_own_category(it)?;
+    resourcestatus(it)
+}
+
+/// template proc scratch ResourceForAll → –
+fn category_forall(it: &mut Interp) -> Result<(), PsError> {
+    push_own_category(it)?;
+    resourceforall(it)
 }
 
 /// Shared with `Interp::resource_category` — the per-category dicts

@@ -28,7 +28,6 @@ missing	composefont	#1272	composite fonts
 missing	findencoding	#1272	composite fonts
 missing	rootfont	#1272	composite fonts
 missing	undefinefont	#1272	composite fonts
-missing	resourceforall	#1218	resourceforall
 omitted	beginbfchar	-	member of the CIDInit procedure set (CMap file syntax), not a systemdict name; pscat has no ProcSet resources and gs's absence from systemdict agrees. Loading CMaps belongs with #1272
 omitted	beginbfrange	-	member of the CIDInit procedure set (CMap file syntax), not a systemdict name; pscat has no ProcSet resources and gs's absence from systemdict agrees. Loading CMaps belongs with #1272
 omitted	begincidchar	-	member of the CIDInit procedure set (CMap file syntax), not a systemdict name; pscat has no ProcSet resources and gs's absence from systemdict agrees. Loading CMaps belongs with #1272
