@@ -297,6 +297,32 @@ const POLLED_BBOX_SHFILL_WORK: u64 = 1 << 28;
 /// by [`crate::coverage`], which can be stopped, not by tiny-skia (#1219).
 const POLLED_CLIP_WORK: u64 = 1 << 25;
 
+/// The device coordinate past which tiny-skia's anti-aliased `fill_path` is not
+/// trusted (#1522). It supersamples 4x4 and keeps coordinates in `i32` after
+/// the shift: a path reaching 2^29 (about 5e8) pixels drops its ink, and one
+/// reaching a few times that panics on an `unwrap` in its `alpha_runs.rs`. A
+/// path at or beyond this (2^28, half the first failure) goes to
+/// [`crate::coverage`], which clips in `f32` and has no such range; every
+/// ordinary page is far inside it, so its pixels are tiny-skia's, unchanged.
+const RASTER_SAFE_COORD: f32 = 268_435_456.0;
+
+/// The widest pen the raster draws, in device pixels (2^24). Past it `f32` can
+/// no longer place the stroker's outline to a pixel, and the stroker's
+/// arithmetic overflows (a width of 1e30 squares past `f32::MAX`) or paints
+/// garbage, so a wider pen is drawn as this one (#1522). It still covers any
+/// canvas the path is within millions of pixels of, which is all a wider pen
+/// would have covered; gs, in fixed point, stops at 2^23 for the same reason
+/// (`1e8 setlinewidth ... strokepath pathbbox` is clamped there).
+const MAX_STROKE_WIDTH: f32 = 16_777_216.0;
+
+/// Whether tiny-skia's anti-aliased fill must not be given a path with these
+/// bounds ([`RASTER_SAFE_COORD`]).
+fn beyond_raster_range(b: &tiny_skia::Rect) -> bool {
+    [b.left(), b.top(), b.right(), b.bottom()]
+        .iter()
+        .any(|c| c.abs() >= RASTER_SAFE_COORD)
+}
+
 /// Work units charged for making one edge in [`PsPath::raster_work`]: a
 /// cubic's setup is a good deal more than one sub-scanline's walk.
 const EDGE_SETUP_WORK: f64 = 16.0;
@@ -4568,10 +4594,21 @@ impl Gfx {
         // The dasher has run (or there was no dash), and the hairline scan
         // must not run it again.
         stroke.dash = None;
-        // The layout of a fractional TilingType 2 pattern (#1332) comes
-        // before the raster source reads it; its work is charged too.
+        // An outline reaching past tiny-skia's range (a pen thousands of
+        // times the page, a path millions of pixels off it: #1522) is not
+        // given to its anti-aliased fill, which drops it or panics, but to the
+        // coverage rasteriser, which makes its own pattern layer and looks at
+        // the limits as it goes.
+        let by_coverage = matches!(
+            &drawable,
+            Some(StrokeDraw::Outline(Some(o))) if beyond_raster_range(&o.bounds())
+        );
         let prepared = match drawable {
+            Some(draw) if by_coverage => Some((draw, None)),
             Some(draw) => {
+                // The layout of a fractional TilingType 2 pattern (#1332)
+                // comes before the raster source reads it; its work is
+                // charged too.
                 let mut lay_work = 0;
                 self.lay_pattern(probe, &mut lay_work)?;
                 let (src, layer_work) = self.pattern_source(
@@ -4580,7 +4617,7 @@ impl Gfx {
                     probe,
                 )?;
                 work = work.saturating_add(layer_work).saturating_add(lay_work);
-                Some((draw, src))
+                Some((draw, Some(src)))
             }
             None => None,
         };
@@ -4589,41 +4626,52 @@ impl Gfx {
         // it was.
         probe.check(work / 1024)?;
         if let Some((draw, src)) = prepared {
-            self.prepare_paint();
-            let paint = self.paint_from(&src);
-            let mask = self.clip_mask();
-            match &draw {
-                StrokeDraw::Device(Some(path)) => self.pixmap.stroke_path(
-                    path,
-                    &paint,
-                    &stroke,
-                    Transform::identity(),
-                    mask.as_deref(),
-                ),
-                // Already mapped to device space (a pen in pen space was
-                // mapped by L group by group), rather than by `fill_path`'s
-                // transform, which would also move a pattern shader off the
-                // device-space placement `makepattern` gave it. This is what
-                // tiny-skia's `stroke_path` does for a pen over a pixel.
-                StrokeDraw::Outline(Some(outline)) => self.pixmap.fill_path(
-                    outline,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    mask.as_deref(),
-                ),
-                StrokeDraw::Device(None) | StrokeDraw::Outline(None) => {}
-                StrokeDraw::Hairlines(groups) => {
-                    for (thin, path) in groups {
-                        self.pixmap.stroke_path(
-                            path,
-                            &paint,
-                            thin,
-                            Transform::identity(),
-                            mask.as_deref(),
-                        );
+            if let Some(src) = &src {
+                self.prepare_paint();
+                let paint = self.paint_from(src);
+                let mask = self.clip_mask();
+                match &draw {
+                    StrokeDraw::Device(Some(path)) => self.pixmap.stroke_path(
+                        path,
+                        &paint,
+                        &stroke,
+                        Transform::identity(),
+                        mask.as_deref(),
+                    ),
+                    // Already mapped to device space (a pen in pen space was
+                    // mapped by L group by group), rather than by `fill_path`'s
+                    // transform, which would also move a pattern shader off the
+                    // device-space placement `makepattern` gave it. This is what
+                    // tiny-skia's `stroke_path` does for a pen over a pixel.
+                    StrokeDraw::Outline(Some(outline)) => self.pixmap.fill_path(
+                        outline,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        mask.as_deref(),
+                    ),
+                    StrokeDraw::Device(None) | StrokeDraw::Outline(None) => {}
+                    StrokeDraw::Hairlines(groups) => {
+                        for (thin, path) in groups {
+                            self.pixmap.stroke_path(
+                                path,
+                                &paint,
+                                thin,
+                                Transform::identity(),
+                                mask.as_deref(),
+                            );
+                        }
                     }
                 }
+            } else if let StrokeDraw::Outline(Some(outline)) = &draw {
+                // Past tiny-skia's range (`by_coverage`): the rasteriser holds
+                // its own work and the page's memory against the limits before
+                // it paints anything, and prepares the page when it does.
+                work = work.saturating_add(self.fill_coverage_limited(
+                    outline,
+                    FillRule::Winding,
+                    probe,
+                )?);
             }
             let (w, cap, join, ml) = (
                 stroke.width,
@@ -4704,11 +4752,17 @@ impl Gfx {
             // on/off across two periods), which is the array doubled --
             // tiny-skia rejects odd arrays outright, which used to turn
             // them into solid lines.
-            let mut scaled: Vec<f32> = pattern.iter().map(|d| (*d * scale) as f32).collect();
+            // A length or a phase too big for `f32` is the biggest `f32` pen:
+            // as a width it would be `inf`, which the stroker rejects (a solid
+            // line, `inf` in the SVG and PDF) (#1522).
+            let wide = |v: f64| {
+                (v * scale).clamp(-f64::from(MAX_STROKE_WIDTH), f64::from(MAX_STROKE_WIDTH)) as f32
+            };
+            let mut scaled: Vec<f32> = pattern.iter().map(|d| wide(*d)).collect();
             if scaled.len() % 2 == 1 {
                 scaled.extend_from_within(..);
             }
-            (scaled, (*phase * scale) as f32)
+            (scaled, wide(*phase))
         });
         let dash = scaled_dash
             .clone()
@@ -4720,7 +4774,9 @@ impl Gfx {
             // magnified by that stretch instead.
             Some(pen) => ((self.state.line_width * scale) as f32).max((0.1 / pen.stretch) as f32),
             None => self.device_line_width(),
-        };
+        }
+        // The pen the raster can draw, whatever the width asked for (#1522).
+        .min(MAX_STROKE_WIDTH);
         let stroke = Stroke {
             width,
             line_cap: self.state.line_cap,
@@ -6878,10 +6934,12 @@ impl Gfx {
     }
 
     pub fn set_miter_limit(&mut self, limit: f64) -> Result<(), PsError> {
-        if limit < 1.0 {
+        if limit.is_nan() || limit < 1.0 {
             return Err(PsError::Rangecheck);
         }
-        self.state.miter_limit = limit as f32;
+        // Past `f32` it is the biggest `f32` (a miter limit that nothing
+        // exceeds), not `inf`, which the SVG and PDF would write as it is.
+        self.state.miter_limit = limit.min(f64::from(f32::MAX)) as f32;
         Ok(())
     }
 
@@ -8219,7 +8277,7 @@ impl Gfx {
         };
         let work = path.raster_work(h as f32);
         probe.check(work / 1024)?;
-        if work < POLLED_CLIP_WORK {
+        if work < POLLED_CLIP_WORK && !beyond_raster_range(&skia.bounds()) {
             mask.fill_path(&skia, rule, true, Transform::identity());
             return Ok((mask, work));
         }

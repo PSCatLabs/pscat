@@ -363,7 +363,7 @@ wide makes millions of segments, so the outline is charged as it comes and the
 heap asked before the copies of it are made. **The outline itself is allocated by
 tiny-skia before its size is known, so it is not asked of the heap first**
 (#1523); and a pen of 1e10 wide panics in the rasteriser, on the base as well
-(#1522). Both are filed, not fixed here.
+(#1522, fixed since: `notes/1522-stroke-huge-width-panic.md`). Both were filed, not fixed here.
 
 The point-form hit tests (`infill`, `ineofill`, `instroke`, first slice) had no
 look at the whole before they answered either; they have it now (`hit_fill`,

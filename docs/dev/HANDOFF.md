@@ -1849,6 +1849,17 @@ exempt from the time limit).
   visible as a 1-2% tint (`lib/drychalk.ps`'s tray had one). Overlap away
   from what must stay clean. See `notes/692-subpixel-fill-coverage.md`.
 
+- **tiny-skia's anti-aliased fill cannot take a path far off the page** (#1522).
+  It drops a path reaching about 5e8 device pixels and panics (an `unwrap` in
+  its `alpha_runs.rs`) on one reaching a few times that, so a stroke outline or
+  a clip mask whose bounds reach `RASTER_SAFE_COORD` (2^28) in `gfx.rs` goes to
+  `coverage.rs` instead (`stroke_limited_in`'s `by_coverage`, `clip_coverage`),
+  and `coverage::push_clipped_far` cuts an edge that far out in `f64`. A pen is
+  also at most `MAX_STROKE_WIDTH` (2^24 px) wide in `stroke_params`, so a width
+  of 1e10 or 1e300 draws as a pen that covers the page and the SVG and PDF never
+  hold an `inf`. A new call to tiny-skia's `fill_path` or `Mask::fill_path` on a
+  path the program shapes needs the same guard (`notes/1522-stroke-huge-width-panic.md`).
+
 - **Every paint runs tiny-skia's f32 pipeline** (`force_hq_pipeline`, #731).
   The default lowp pipeline rounds each blend with a bias, so a stack of
   faint layers (low `setalpha`, or sub-pixel coverage) stalled early. A new

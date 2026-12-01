@@ -133,4 +133,6 @@ to three operands from {0, -0.0, 1, -1, i32::MAX, i64::MAX, i64::MIN, 1e300,
 -1e300, NaN, inf}, plus one or two operands mixing those with a string and two
 arrays of extremes, once with no current path and once with an open one. A
 panic fails, unless `tests/data/operator_panic_gaps.txt` lists it; a listed
-panic that no longer happens fails too. The file takes about a second.
+panic that no longer happens fails too. The list is empty now (#1522, the last
+row, is fixed); a program that was once on it stays as a plain test in the file.
+The file takes about a second.

@@ -25,8 +25,10 @@ in every operator, found in `systemdict` at test time.
   zero to three extreme numbers (NaN, inf, -0.0, the integer extremes, ±1e300)
   and a few composite operands, with and without a current path, under
   step, time and memory caps. No single-operator panic turned up; the #1522
-  stroke panic is listed in `tests/data/operator_panic_gaps.txt` and checked
-  to still panic, so the row goes when it is fixed. About a second.
+  stroke panic was listed in `tests/data/operator_panic_gaps.txt` and checked
+  to still panic, so the row went when it was fixed (`notes/1522-stroke-huge-width-panic.md`;
+  the list is empty now, and `the_old_known_panic_programs_do_not_panic` keeps
+  the program under test). About a second.
 
 Mutation evidence: removing the charge from `token`, `search`, `cvs` or
 `rectstroke` fails the harness on the `linear` rows of each (`token S@0`,

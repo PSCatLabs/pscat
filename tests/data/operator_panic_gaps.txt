@@ -9,4 +9,4 @@
 #   what    the call or the program
 #   issue   the issue that tracks it, or `untracked`
 #   note    what goes wrong
-program	1e10 setlinewidth 10 10 moveto 50 50 lineto 50 10 lineto stroke	#1522	stroke of a 1e10-wide line panics in the stroker
+# (none known: #1522, a 1e10-wide stroke, was the last, and is fixed)

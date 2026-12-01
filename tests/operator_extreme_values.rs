@@ -281,3 +281,23 @@ fn known_panic_programs_still_panic() {
         );
     }
 }
+
+/// The program that was the one known panic (#1522, a 1e10-wide stroke) and
+/// its relatives run under the sweep's limits without one: a regression test
+/// that does not depend on a row in the list of known gaps.
+#[test]
+fn the_old_known_panic_programs_do_not_panic() {
+    for src in [
+        "1e10 setlinewidth 10 10 moveto 50 50 lineto 50 10 lineto stroke",
+        "1e10 setlinewidth 10 10 moveto 50 50 lineto 50 10 lineto strokepath fill",
+        "-1e10 -1e10 2e10 2e10 rectclip 0 0 64 64 rectfill",
+        "20 setlinewidth 0 0 moveto 1e10 1e10 lineto stroke",
+    ] {
+        let mut it = fresh();
+        let boom = panicked(&mut it, |it| {
+            limit(it);
+            let _ = it.run_str(src);
+        });
+        assert!(!boom, "{src} panicked");
+    }
+}
