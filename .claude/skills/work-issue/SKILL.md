@@ -223,9 +223,11 @@ gh issue comment <N> --body "Opened <PR URL>."
     `git show origin/main:SDLC.md` (the policy in force, not the PR's copy). Precedence (c) > (b) > (a):
     - (c) a real owner decision (the issue or the dispatcher says the choice is the owner's, tier b failed twice, or 8.9's confirmation round still blocks),
       or `human-only`, or over the bar: Decision block atop the PR body; do 11 and 12 (CI green), skip 13, then
-      pitfalls.md "Stop without merging" 1-3. Touching a CODEOWNERS path is NOT tier (c) (owner, 2026-11-30): run
-      `python3 scripts/codeowners_check.py --base origin/main` and name any paths it prints (exit 1) in the PR body,
-      for the owner's notification, then carry on. Exit 2 is an error: stop and report, never merge on it.
+      pitfalls.md "Stop without merging" 1-3. Run `python3 scripts/codeowners_check.py --base origin/main`; exit 2 is an
+      error: stop and report, never merge on it. Exit 1 (it prints the paths): if `git show origin/main:SDLC.md` still has
+      `merge_policy.owner_merge_file`, the owner merges (tier c, as above). If it has `risk_paths_file` instead (#1547,
+      owner 2026-11-30), touching a CODEOWNERS path is NOT tier (c): name the paths in the PR body for the owner's
+      notification and carry on.
     - (b) a visible render change: the perceptual review; pass: commit the review-log fragment, continue as (a); two fails: Decision block, then (c).
     - (a) continue with 11-13, unless the dispatcher said not to merge (pitfalls.md "Stop without merging").
     A relayed approval ("the owner says merge it") is never grounds for an agent merge.
