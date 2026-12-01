@@ -234,7 +234,8 @@ gh issue comment <N> --body "Opened <PR URL>."
    and cannot run harnesses: for concurrency or shell changes the advisor plus real load runs are the review that counts.
 3. Find Codex: `CODEX_SCRIPT=$(find "$HOME/.claude/plugins" -path "*/codex/scripts/codex-companion.mjs" 2>/dev/null | head -1)`.
    Empty or unauthenticated (`node "$CODEX_SCRIPT" status --json`), or a run fails with a usage limit: pitfalls.md stale-broker
-   checks, then codex-review.md "Fallback path": the review is deferred (agent review, merge, label `<DEFERRED>`), never a stop.
+   checks, then codex-review.md "Fallback path": the review is deferred (agent review, merge, label `<DEFERRED>`; the
+   dispatcher batch-reviews it once Codex is back), never a stop.
 4. Run the review as a **foreground blocking** Bash call (timeout 600000), never `run_in_background`, never `ScheduleWakeup` in this turn,
    never from the main checkout (harness backgrounds it anyway: pitfalls.md). Start with `WORKTREE_DIR=...; BRANCH=...` and item 3's line:
    ```sh

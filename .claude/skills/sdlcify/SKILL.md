@@ -196,7 +196,7 @@ light-gate sentence: a PR whose every changed path matches `paths`, and none
 
 **`independent_review`** (optional mapping: `cross_family_paths`, a one-line
 JSON list in CODEOWNERS syntax; `codex_timing`; `pre_merge_paths`;
-`pre_merge_diff_regex`; `max_rounds`; `wave_batch_max_prs`;
+`pre_merge_diff_regex`; `codex_model`; `deferred_label`; `max_rounds`; `wave_batch_max_prs`;
 `wave_batch_max_changed_lines`; `stale_pr_days`) applies nothing on GitHub.
 When set, step 8 of `SDLC.md` gets the template's risk-tiered review text and
 the paragraph for its `codex_timing`; the work-issue skill reads the fields

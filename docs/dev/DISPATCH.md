@@ -119,8 +119,8 @@ When Codex is back, the dispatcher:
 4. removes the label from each reviewed PR: `gh pr edit <PR> --remove-label codex-deferred`.
 
 **No release candidate is tagged while a merged PR in its range still has `codex-deferred`**
-(`gh pr list --state merged --label codex-deferred --base release-X.Y` and the `main` PRs since the
-branch was cut must both be empty).
+(both must print nothing: `gh pr list --state merged --label codex-deferred --base release-X.Y`, and
+`gh pr list --state merged --label codex-deferred --base main --search "merged:>=<the date release-X.Y was cut>"`).
 
 ### Batches within a wave (review before merge)
 
