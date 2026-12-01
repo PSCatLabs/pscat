@@ -993,6 +993,7 @@ fn payload_lists_native_operators_with_kind_operator() {
         "setblendmode",
         "currentblendmode",
         ".sameclip",
+        ".appendovals",
         "writereals",
         "readreals",
     ] {

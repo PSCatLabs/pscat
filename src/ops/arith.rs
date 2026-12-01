@@ -146,11 +146,68 @@ fn num_result(
     int_op: fn(i64, i64) -> Option<i64>,
     real_op: fn(f64, f64) -> f64,
 ) -> Value {
+    match num_op(a, b, int_op, real_op) {
+        Num::Int(i) => Value::Integer(i),
+        Num::Real(r) => Value::Real(r),
+    }
+}
+
+#[inline(always)]
+fn num_op(
+    a: Num,
+    b: Num,
+    int_op: fn(i64, i64) -> Option<i64>,
+    real_op: fn(f64, f64) -> f64,
+) -> Num {
     match (a, b) {
         (Num::Int(x), Num::Int(y)) => int_op(x, y)
-            .map(Value::Integer)
-            .unwrap_or_else(|| Value::Real(real_op(x as f64, y as f64))),
-        _ => Value::Real(real_op(a.to_f64(), b.to_f64())),
+            .map(Num::Int)
+            .unwrap_or_else(|| Num::Real(real_op(x as f64, y as f64))),
+        _ => Num::Real(real_op(a.to_f64(), b.to_f64())),
+    }
+}
+
+fn real_add(x: f64, y: f64) -> f64 {
+    x + y
+}
+
+fn real_sub(x: f64, y: f64) -> f64 {
+    x - y
+}
+
+fn real_mul(x: f64, y: f64) -> f64 {
+    x * y
+}
+
+/// `a b add`, as the operator computes it, for native code that must give
+/// the same number a PostScript procedure would (`.appendovals`, #1587).
+#[inline(always)]
+pub(crate) fn num_add(a: Num, b: Num) -> Num {
+    num_op(a, b, i64::checked_add, real_add)
+}
+
+/// `a b sub`, as the operator computes it.
+#[inline(always)]
+pub(crate) fn num_sub(a: Num, b: Num) -> Num {
+    num_op(a, b, i64::checked_sub, real_sub)
+}
+
+/// `a b mul`, as the operator computes it.
+#[inline(always)]
+pub(crate) fn num_mul(a: Num, b: Num) -> Num {
+    num_op(a, b, i64::checked_mul, real_mul)
+}
+
+/// `a neg`, as the operator computes it: an integer stays one (so `0 neg`
+/// is `0`, not `-0.0`) unless it is the one that overflows.
+#[inline(always)]
+pub(crate) fn num_neg(a: Num) -> Num {
+    match a {
+        Num::Int(i) => i
+            .checked_neg()
+            .map(Num::Int)
+            .unwrap_or_else(|| Num::Real(-(i as f64))),
+        Num::Real(r) => Num::Real(-r),
     }
 }
 
@@ -163,15 +220,15 @@ fn max(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn add(it: &mut Interp) -> Result<(), PsError> {
-    binary(it, i64::checked_add, |x, y| x + y)
+    binary(it, i64::checked_add, real_add)
 }
 
 fn sub(it: &mut Interp) -> Result<(), PsError> {
-    binary(it, i64::checked_sub, |x, y| x - y)
+    binary(it, i64::checked_sub, real_sub)
 }
 
 fn mul(it: &mut Interp) -> Result<(), PsError> {
-    binary(it, i64::checked_mul, |x, y| x * y)
+    binary(it, i64::checked_mul, real_mul)
 }
 
 fn div(it: &mut Interp) -> Result<(), PsError> {
@@ -217,12 +274,9 @@ fn ps_mod(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn neg(it: &mut Interp) -> Result<(), PsError> {
-    let obj = match it.pop_num()? {
-        Num::Int(i) => i
-            .checked_neg()
-            .map(Object::int)
-            .unwrap_or_else(|| Object::real(-(i as f64))),
-        Num::Real(r) => Object::real(-r),
+    let obj = match num_neg(it.pop_num()?) {
+        Num::Int(i) => Object::int(i),
+        Num::Real(r) => Object::real(r),
     };
     it.push(obj);
     Ok(())

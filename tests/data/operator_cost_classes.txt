@@ -20,6 +20,7 @@
 #   note    `-`, or the reason (required for exempt rows)
 #
 # Every probe of an operator not named in one of its rows must measure O1.
+.appendovals	O1	-	-
 .kernelcaps	O1	-	-
 .kernelmath	O1	-	-
 .kernelmode	O1	-	-
