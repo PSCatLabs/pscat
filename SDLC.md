@@ -42,6 +42,7 @@ independent_review:
   codex_timing: after-merge
   pre_merge_paths: ["/src/read_roots.rs", "/src/write_roots.rs", "/src/file.rs", "/src/ops/file.rs", "/src/virtual_files.rs", "/src/filenames.rs", "/src/host.rs", "/src/limits.rs", "/src/memtrack.rs", "/src/clock.rs", "/src/mcp_server.rs", "/src/bin/pscat_mcp.rs", "/plugin/mcp.json", "/server.json", "/plugin/scripts/", "/plugin/hooks/", "/plugin/pscat-release", "/plugin-chatgpt/", "/scripts/build_chatgpt_plugin.py", "/.github/workflows/", "/scripts/release.sh", "/scripts/release_stages.py", "/scripts/package_release.sh", "/scripts/build_npm.sh", "/scripts/build_npm_global.mjs", "/cliff.toml", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/npm/package.json", "/deny.toml", "/SDLC.md", "/.github/CODEOWNERS", "/scripts/review_tier.py", "/scripts/codeowners_check.py", "/.claude/skills/work-issue/", "/.claude/skills/sdlcify/", "/.claude/settings.json", "/src/interp.rs", ".claude-plugin/", "/.agents/plugins/", "/plugin/plugin.json", "/docs/dev/work-issue/"]
   pre_merge_diff_regex: "\\b(check_alloc|charge_[a-z_]+|poll_limits|keep_operand_stack|set_limits|check_time_and_memory|steps_used)\\b|max_(time|memory|steps)|(read|write)_root"
+  deferred_label: codex-deferred
   max_rounds: 2
   wave_batch_max_prs: 5
   wave_batch_max_changed_lines: 2000
@@ -145,6 +146,18 @@ this repo's own and survives regeneration.
    diff against the previous release runs before every release candidate.
    A finding category that appears a third time gets a lint, a test or a
    checklist entry.
+   **When the cross-family reviewer is unavailable** (a quota or usage
+   limit, an auth failure, or its runtime down after the stale-runtime
+   checks), its review is **deferred**, never a reason to stop: the PR gets
+   an independent blank-context agent review instead (for limits code,
+   checked against the first-pass limits checklist), merges on green CI plus
+   that review, says "Codex review deferred (unavailable), batch review
+   pending" in its body, and is labelled `codex-deferred`
+   (`independent_review.deferred_label`; owner 2026-11-30, #1571). When the reviewer is back, the
+   dispatcher batch-reviews every merged PR with that label, grouped by area
+   as in the pre-release pass; findings become fix PRs and the label comes
+   off each PR once it is reviewed. No release candidate is tagged while a
+   merged PR in its range still carries the label.
 
    **At most `max_rounds` (2) review rounds**, counting from 1.
    After the last round, only a finding that is a real correctness,

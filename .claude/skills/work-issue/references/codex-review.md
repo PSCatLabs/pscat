@@ -298,6 +298,23 @@ the same per-finding format as above, headed `## Fallback review, round <R>` (ve
 table). Same rule as above: fix or explicitly disposition everything it
 raises, commit and push before any re-review, before continuing.
 
+**Unavailable means deferred, not stopped (#1571).** When Codex is
+unavailable for a reason that will pass (a quota or usage limit such as
+"You've hit your usage limit", an auth failure, or the broker still down after
+the stale-broker checks), the fallback agent review above is the review the PR
+merges on: it is not a reason to stop for the owner. For limits code, give the
+reviewer the repo's limits checklist (`work_issue.references.limits_checklist`).
+Then:
+- write "Codex review deferred (unavailable), batch review pending" in the PR
+  body;
+- label the PR: `gh label create <DEFERRED> --color D4C5F9 --description "Merged
+  with an agent review while Codex was unavailable; batch review pending"
+  2>/dev/null || true; gh pr edit <PR#> --add-label <DEFERRED>`;
+- merge per the tiers as usual (green CI, the review clean).
+The dispatcher batch-reviews every merged PR with the label once Codex is back
+(`dispatch_doc`, "Review"); its findings become fix PRs, and it removes the
+label from each PR it reviewed.
+
 With the review clean (nothing left unfixed without a stated reason,
 via whichever path ran), decide merge eligibility from the policy. Since #674
 this is the merge tiers in `perceptual-review.md` (precedence (c), (b), (a);

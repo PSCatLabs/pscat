@@ -61,6 +61,7 @@ read by the skills and written into the prose only.
 | `merge_policy.visible_change_review.taste_doc` / `.review_log` | turns on tier (b): a visible change merges after an independent perceptual review against `taste_doc`, logged under `review_log` for the owner's read before a release | none: visible changes merge like any other |
 | `independent_review.cross_family_paths` | one-line JSON list, CODEOWNERS syntax: PRs touching these get a cross-family (another model family) review | none: every PR gets the agent review (also when the `independent_review` block exists without this key) |
 | `independent_review.codex_model` | the model the cross-family review pins (`--model`) | `gpt-6.1-sol` (the work-issue skill's pin) |
+| `independent_review.deferred_label` | the label on a PR merged with an agent review because the cross-family reviewer was unavailable; the dispatcher batch-reviews those later | `codex-deferred` |
 | `independent_review.codex_timing` | when that review happens: `before-merge`, `wave-batch` (batched per dispatched wave, before merge) or `after-merge` (a daily batch over the development branch plus a full pass before each RC) | `before-merge` |
 | `independent_review.pre_merge_paths` | one-line JSON list: under `after-merge`, these still get the cross-family review before the merge (required with `after-merge`) | none |
 | `independent_review.pre_merge_diff_regex` | one JSON string: a diff line (added or removed) matching it makes the PR pre-merge too | none |
@@ -220,6 +221,18 @@ this repo's own and survives regeneration.
    cross-family pass over each release branch's diff against the previous
    release runs before every release candidate. A finding category that
    appears a third time gets a lint, a test or a checklist entry.
+   **When the cross-family reviewer is unavailable** (a quota or usage
+   limit, an auth failure, or its runtime down after the stale-runtime
+   checks), its review is **deferred**, never a reason to stop: the PR gets
+   an independent blank-context agent review instead (for limits code,
+   checked against the repo's limits checklist), merges on green CI plus
+   that review, says "Codex review deferred (unavailable), batch review
+   pending" in its body, and is labelled `<deferred_label>`
+   (`independent_review.deferred_label`). When the reviewer is back, the
+   dispatcher batch-reviews every merged PR with that label, grouped by area
+   as in the pre-release pass; findings become fix PRs and the label comes
+   off each PR once it is reviewed. No release candidate is tagged while a
+   merged PR in its range still carries the label.
 
    **At most `max_rounds` (<max_rounds>) review rounds**, counting from 1.
    After the last round, only a finding that is a real correctness,

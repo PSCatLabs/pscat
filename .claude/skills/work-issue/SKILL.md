@@ -64,6 +64,7 @@ development branch (re-read them from `git show origin/<DEV>:SDLC.md` at step 8,
 | references | `work_issue.references.*` (`checklist`, `limits_checklist`, `visible_change`, `demo_surfaces`) | none |
 | `<MAXR>` | `independent_review.max_rounds` | 2 |
 | `<CODEX_MODEL>` | `independent_review.codex_model` | `gpt-6.1-sol` |
+| `<DEFERRED>` | `independent_review.deferred_label` | `codex-deferred` |
 
 No `SDLC.md` at all: stop and say the repo needs `sdlcify` first.
 
@@ -232,7 +233,8 @@ gh issue comment <N> --body "Opened <PR URL>."
 2. If the diff touches `.claude/skills/work-issue/`, say so in every review comment. Codex reviews read-only
    and cannot run harnesses: for concurrency or shell changes the advisor plus real load runs are the review that counts.
 3. Find Codex: `CODEX_SCRIPT=$(find "$HOME/.claude/plugins" -path "*/codex/scripts/codex-companion.mjs" 2>/dev/null | head -1)`.
-   Empty or unauthenticated (`node "$CODEX_SCRIPT" status --json`): pitfalls.md stale-broker checks, then codex-review.md Fallback.
+   Empty or unauthenticated (`node "$CODEX_SCRIPT" status --json`), or a run fails with a usage limit: pitfalls.md stale-broker
+   checks, then codex-review.md "Fallback path": the review is deferred (agent review, merge, label `<DEFERRED>`), never a stop.
 4. Run the review as a **foreground blocking** Bash call (timeout 600000), never `run_in_background`, never `ScheduleWakeup` in this turn,
    never from the main checkout (harness backgrounds it anyway: pitfalls.md). Start with `WORKTREE_DIR=...; BRANCH=...` and item 3's line:
    ```sh

@@ -99,6 +99,29 @@ that landed on `main` since the last batch:
 the previous release (`git diff vA.B.C...release-X.Y`), grouped by area: the full pass that makes
 review after merge safe. Its findings block the candidate.
 
+### When Codex is unavailable: deferred reviews (#1571)
+
+Owner, 2026-11-30: "If we run out of codex usage, defer codex reviews until it becomes available."
+When Codex is out (a quota or usage limit, an auth failure, or the broker down after the stale-broker
+checks), a PR that would get a Codex review gets a blank-context agent review instead (for limits
+code, against the first-pass limits checklist), merges on green CI plus that review, says "Codex
+review deferred (unavailable), batch review pending" in its body, and is labelled `codex-deferred`
+(`independent_review.deferred_label`). Work does not stall.
+
+When Codex is back, the dispatcher:
+
+1. lists the backlog: `gh pr list --state merged --label codex-deferred --limit 200 --json
+   number,title,mergeCommit`;
+2. reviews those merge commits as a batch, grouped by area as in the pre-RC pass (one Codex review
+   per area over a detached worktree at `origin/main`, each told which commits to look at);
+3. turns each real finding into a fix PR (the issue-filing rule below still applies) and posts the
+   round on each PR it covered;
+4. removes the label from each reviewed PR: `gh pr edit <PR> --remove-label codex-deferred`.
+
+**No release candidate is tagged while a merged PR in its range still has `codex-deferred`**
+(`gh pr list --state merged --label codex-deferred --base release-X.Y` and the `main` PRs since the
+branch was cut must both be empty).
+
 ### Batches within a wave (review before merge)
 
 For the PRs that still get Codex before the merge, the dispatcher batches the reviews in a wave, so
