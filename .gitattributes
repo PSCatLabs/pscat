@@ -9,3 +9,6 @@ plugin/scripts/*.cmd text eol=crlf
 plugin/scripts/*.ps1 text eol=crlf
 # The npm install check runs from a Windows checkout in release-check.yml (#668).
 scripts/test_npm_tarball.sh text eol=lf
+# The sweep's vendored files are pinned by sha256 (#1280): a Windows checkout
+# must not rewrite their line endings.
+tests/corpus_sweep/* -text
