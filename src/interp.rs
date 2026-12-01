@@ -369,6 +369,11 @@ pub(crate) enum PostOp {
     /// components it produced and make them the current color (the
     /// color space itself stays Separation).
     SeparationColor { alt_ncomp: u32 },
+    /// `settransfer`/`setcolortransfer` sampling their procedures (#1267):
+    /// stays on the execution stack, calling the next procedure each time it
+    /// is reached, until every table is made. Holds no external state: the
+    /// transfer is installed only when the last procedure has run.
+    Transfer(Box<crate::transfer::Run>),
 }
 
 /// A `PaintProc` running at a pattern's first use (#1341).
@@ -3233,8 +3238,18 @@ impl Interp {
                             }
                         }
                     }
+                    Frame::PostOp(PostOp::Transfer(run)) => match run.step(ostack)? {
+                        crate::transfer::Step::Call(input, proc) => {
+                            Action::ExecWith(vec![Object::real(input)], proc)
+                        }
+                        crate::transfer::Step::Done(t) => {
+                            gfx.set_transfer(t);
+                            Action::Pop
+                        }
+                    },
                     Frame::PostOp(op) => {
                         match op {
+                            PostOp::Transfer(_) => unreachable!("matched above"),
                             PostOp::SeparationColor { alt_ncomp } => {
                                 let n = *alt_ncomp as usize;
                                 // Checked before anything is popped: a bad
@@ -3950,6 +3965,14 @@ impl Interp {
             self.push(o);
         }
         self.push_proc_frame(body.clone())
+    }
+
+    /// Start sampling a transfer function's procedures (#1267): park the
+    /// run as a continuation on the execution stack. The step loop reaches it
+    /// again after each call, so the limits are charged and polled by the
+    /// ordinary machine as the procedures run.
+    pub(crate) fn begin_transfer(&mut self, run: crate::transfer::Run) -> Result<(), PsError> {
+        self.push_frame(Frame::PostOp(PostOp::Transfer(Box::new(run))))
     }
 
     fn push_frame(&mut self, frame: Frame) -> Result<(), PsError> {

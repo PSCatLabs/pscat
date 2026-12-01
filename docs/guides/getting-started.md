@@ -745,6 +745,40 @@ cache, overprint is a flag, and `startjob` always answers `false` (there is
 no job server to leave). `shareddict`, `setshared` and `currentshared` are
 `globaldict`, `setglobal` and `currentglobal`.
 
+## Transfer functions
+
+A print prolog often sets a calibration curve (a gamma, an inversion) with
+`settransfer`, or one curve a channel with `setcolortransfer`. They run, as
+Ghostscript runs them, and change what is painted:
+
+```postscript
+{ 1 exch sub } settransfer       % a negative: black paints white
+0.25 setgray 72 72 100 100 rectfill     % lands as 0.75 gray
+{ pop 0.9 } {} {} {} setcolortransfer   % red, green, blue, gray
+currenttransfer ==                      % {} (the gray procedure)
+```
+
+The procedure is called 256 times when it is set, with 0, 1/255, ... 1, and the
+256 answers (clamped to 0..1) are kept as a table; painting reads the table, so
+the procedure never runs again and a side effect happens 256 times, once. (A
+`setcolortransfer` runs gray, blue, green, then red.) The table is read
+between samples, so a smooth curve is smooth. A procedure that leaves a
+result each call is the whole contract: one that leaves none is a
+`stackunderflow`, and one that leaves a non-number a `typecheck`, as in gs.
+Extra values it leaves stay on the stack.
+
+The output is RGB, so the red, green and blue procedures drive everything, a
+`setgray` or an image sample included; the gray one is read back only. The
+colour you set is not changed (`currentgray` still says what you set): the
+curve applies where the colour reaches the page, to fills, strokes, text,
+images, image masks and shadings, and to the colour the erase after a
+`showpage` fills with, so an inverting curve leaves the next page black. The
+`--svg` and `--pdf` exports write the transferred colours, so all three
+outputs agree. A curve is part of the graphics state: `gsave`, `grestore` and
+gstate objects carry it, `initgraphics` and `showpage` leave it alone. A
+shading pattern and the native PDF forms of a function-based or mesh shading
+are not transferred yet.
+
 ## Drawing a form more than once
 
 A form is a dictionary with a `/FormType 1`, a `/BBox`, a `/Matrix` and a
