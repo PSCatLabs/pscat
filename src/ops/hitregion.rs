@@ -7,7 +7,9 @@
 //! key eohitregion -    % the same, by the even-odd rule (`eofill`)
 //! ```
 //!
-//! `key` is a name or a string. The path is copied as it stands, in device
+//! `key` is a name or a string; a string is read as UTF-8, an invalid byte
+//! becoming U+FFFD (as `cvn` reads one), so two keys that differ only in
+//! invalid bytes are one name. The path is copied as it stands, in device
 //! space (the CTM in force applied), and left where it is, so `/ok
 //! hitregion fill` tags the shape it fills. Later tags are on top of earlier
 //! ones; a name may be tagged more than once (its regions together are the
@@ -76,9 +78,10 @@ fn copy(it: &mut Interp) -> Result<Option<(String, crate::gfx::PsPath)>, PsError
     let key = it.pop()?;
     let name_len = match &key.value {
         Value::Name(n) => n.len(),
+        // Read as UTF-8, an invalid byte becomes U+FFFD, three bytes.
         Value::String(s) => {
             key.check_readable()?;
-            s.len()
+            s.len().saturating_mul(3)
         }
         _ => return Err(PsError::Typecheck),
     };

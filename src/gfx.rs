@@ -2240,8 +2240,6 @@ const MAX_GROUP_DEPTH: usize = 64;
 /// RGBA, so deep nesting on a large page is refused without `--max-memory`.
 const MAX_GROUP_PIXELS: u64 = 1 << 28;
 
-/// An open transparency group (#1406, `begingroup`): its marks go to a
-/// transparent layer of the canvas's size, composited at `endgroup`.
 /// One region `hitregion` tagged (#1565): a copy of the current path as it
 /// was then, in device space, the rule a fill of it uses, and its box (to
 /// pass over a region far from the point without scanning its path).
@@ -2252,6 +2250,8 @@ struct HitRegion {
     bbox: [f32; 4],
 }
 
+/// An open transparency group (#1406, `begingroup`): its marks go to a
+/// transparent layer of the canvas's size, composited at `endgroup`.
 struct Group {
     /// The canvas and 16-bit shadow the layer replaced; `None` for a group
     /// opened while nothing paints (`nulldevice`, a metrics-only glyph),
@@ -6026,18 +6026,23 @@ impl Gfx {
         let Some((px, py)) = Self::hit_pixel(at) else {
             return Ok(names);
         };
+        // The names found so far, for a dedupe that stays linear however
+        // many distinct names hold the point (agent review, PR #1600).
+        let mut found: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for region in self.hit_regions.iter().rev() {
             let b = region.bbox;
             // The test `near` makes of each subpath, on the whole path.
             if b[0] > px + 1.0 || b[2] < px || b[1] > py + 1.0 || b[3] < py {
                 continue;
             }
-            if names.contains(&region.name) {
+            if found.contains(region.name.as_str()) {
                 continue;
             }
             let (hit, _) = Self::path_inks(&region.path, region.rule, at, probe)?;
             if hit {
-                probe.check_alloc(region.name.len())?;
+                // The name, and room for it in the list and the set.
+                probe.check_alloc(region.name.len().saturating_add(64))?;
+                found.insert(region.name.as_str());
                 names.push(region.name.clone());
             }
         }

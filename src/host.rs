@@ -209,7 +209,10 @@
 //! - **Not contained elsewhere.** The constructors, the page and output
 //!   readers ([`Interp::pages`](crate::Interp::pages),
 //!   [`swap_canvas`](crate::Interp::swap_canvas),
-//!   [`draw_page`](Interp::draw_page), the SVG and PDF writers) and the
+//!   [`draw_page`](Interp::draw_page), the SVG and PDF writers, the hit
+//!   region calls [`hit_regions_at`](Interp::hit_regions_at),
+//!   [`hit_region_count`](Interp::hit_region_count) and
+//!   [`clear_hit_regions`](Interp::clear_hit_regions)) and the
 //!   value methods here run no PostScript and are not wrapped: a panic in
 //!   one unwinds into the host as usual. A host that must never unwind
 //!   wraps those calls in its own `catch_unwind`, and treats that
@@ -1836,7 +1839,12 @@ impl Interp {
     /// starts with none. `restore` and `grestore` do not touch them. A host
     /// that draws frame after frame without erasing (layers it keeps, a
     /// canvas it swaps in) clears them itself with
-    /// [`clear_hit_regions`](Self::clear_hit_regions).
+    /// [`clear_hit_regions`](Self::clear_hit_regions). A tag made after a
+    /// `showpage` starts the next page: the shown picture is erased from the
+    /// canvas then (the emitted page and the outputs are not changed), as
+    /// the next paint would. [`swap_canvas`](crate::Interp::swap_canvas)
+    /// leaves the regions alone, including the regions of a page a
+    /// `showpage` finished, whose erase the swap cancels.
     ///
     /// A pure read: it runs no PostScript, and the step and time limits do
     /// not apply (the regions were charged as they were tagged). The memory

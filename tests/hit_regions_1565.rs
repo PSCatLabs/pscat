@@ -340,3 +340,20 @@ fn a_glyph_measured_by_stringwidth_records_nothing() {
     it.run_str("10 10 moveto (a) show").expect("show");
     assert_eq!(at(&it, 15.5, 84.5), ["glyph"]);
 }
+
+/// Many distinct names over one point: each is listed once, topmost first
+/// (the dedupe is a set, so this stays linear; agent review, PR #1600).
+#[test]
+fn many_distinct_names_over_a_point_are_each_listed_once() {
+    let mut it = interp(100, 100);
+    it.run_str(
+        "0 1 19999 { newpath 0 0 100 100 box 10 string cvs hitregion } for
+         newpath 0 0 100 100 box /n5 hitregion",
+    )
+    .expect("tag");
+    let names = at(&it, 50.5, 50.5);
+    assert_eq!(names.len(), 20_001);
+    assert_eq!(names[0], "n5");
+    assert_eq!(names[1], "19999");
+    assert_eq!(names[20_000], "0");
+}

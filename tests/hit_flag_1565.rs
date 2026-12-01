@@ -57,6 +57,22 @@ fn hit_follows_the_program_output_of_a_plain_run() {
     assert_eq!(out, "done\n40.5,90.5: tri\n10.5,60.5:\n");
 }
 
+/// `%` and a line break in a name are escaped, so each name stays one part
+/// of one line.
+#[test]
+fn hit_escapes_percent_and_line_breaks_in_names() {
+    let (ok, out, err) = pscat(&[
+        "--page",
+        "10x10",
+        "-e",
+        "0 0 moveto 10 0 lineto 10 10 lineto closepath (a%0Ab) hitregion (c\\nd) hitregion",
+        "--hit",
+        "9.5,5.5",
+    ]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "9.5,5.5: c%0Ad a%250Ab\n");
+}
+
 #[test]
 fn hit_refuses_a_bad_point_and_the_modes_that_never_reach_it() {
     for bad in ["1", "1,x", "nan,1", "1,inf"] {

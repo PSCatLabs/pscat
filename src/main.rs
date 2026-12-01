@@ -1268,7 +1268,8 @@ fn parse_hit(spec: &str) -> Result<(f64, f64), String> {
 
 /// `--hit` (#1565): one line per point on stdout, `X,Y:` then the names of
 /// the regions that hold it, topmost first, each after a space (nothing
-/// after the colon for none). A line break in a name is written `%0A`.
+/// after the colon for none). In a name, `%` is written `%25` and a line
+/// break `%0A` (`%0D`), so every name is one unambiguous line part.
 /// False if a query failed (the memory limit), which is reported.
 fn print_hits(interp: &Interp, options: &Options) -> bool {
     let mut ok = true;
@@ -1279,7 +1280,12 @@ fn print_hits(interp: &Interp, options: &Options) -> bool {
                 let mut line = format!("{x},{y}:");
                 for name in names {
                     line.push(' ');
-                    line.push_str(&name.replace('\n', "%0A").replace('\r', "%0D"));
+                    line.push_str(
+                        &name
+                            .replace('%', "%25")
+                            .replace('\n', "%0A")
+                            .replace('\r', "%0D"),
+                    );
                 }
                 // A closed stdout must not fail the run.
                 let _ = writeln!(out, "{line}");
