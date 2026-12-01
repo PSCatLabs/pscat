@@ -7,6 +7,7 @@
 use pscat::{Interp, Limits, PsError};
 
 mod common;
+use common::CommandDeadline as _;
 
 fn run(src: &str) -> Interp {
     let mut it = Interp::with_page(100, 100).expect("test page");
@@ -422,6 +423,36 @@ fn a_type_1_dictionary_with_actual_entries_gets_them_filled_in() {
 }
 
 #[test]
+fn a_restore_undoes_the_actual_entries_sethalftone_filled_in() {
+    assert_eq!(
+        eval(
+            "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} \
+             /ActualFrequency 0 >> def save d sethalftone d /ActualFrequency get exch restore \
+             d /ActualFrequency get"
+        ),
+        ["30.0", "0"]
+    );
+}
+
+#[test]
+fn a_threshold_size_that_overflows_is_a_rangecheck() {
+    // 65535 x 65535 cells twice over passes a 32-bit usize only by luck.
+    assert_eq!(
+        error_of(
+            "<< /HalftoneType 10 /Xsquare 65535 /Ysquare 65535 /Thresholds 1 string >> sethalftone"
+        ),
+        PsError::Rangecheck
+    );
+    assert_eq!(
+        error_of(
+            "<< /HalftoneType 16 /Width 65535 /Height 65535 /Width2 65535 /Height2 65535 \
+             /Thresholds 1 string >> sethalftone"
+        ),
+        PsError::Rangecheck
+    );
+}
+
+#[test]
 fn sethalftone_takes_every_type() {
     let ok = [
         // 1: a spot function.
@@ -737,6 +768,8 @@ fn a_step_limit_stops_sethalftone_and_charges_it() {
         .expect_err("over the step limit");
     assert_eq!(err, PsError::StepsExceeded);
     assert!(it.steps_used() > 0);
+    // Stopped by a limit, it leaves just the dictionary, as an error does.
+    assert_eq!(it.operand_stack().len(), 1);
 }
 
 #[test]
@@ -867,13 +900,13 @@ fn ghostscript_gives_the_same_errors_and_readbacks() {
         .args(["-q", "-dNODISPLAY", "-dBATCH", "-dNOSAFER"])
         .arg(&file)
         .stdin(std::process::Stdio::null())
-        .output()
+        .output_deadline()
         .expect("run gs");
     let ours = std::process::Command::new(env!("CARGO_BIN_EXE_pscat"))
         .args(["--headless"])
         .arg(&file)
         .stdin(std::process::Stdio::null())
-        .output()
+        .output_deadline()
         .expect("run pscat");
     let gs_lines = String::from_utf8_lossy(&gs.stdout).to_string();
     let our_lines = String::from_utf8_lossy(&ours.stdout).to_string();

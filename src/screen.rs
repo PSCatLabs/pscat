@@ -275,6 +275,11 @@ fn dimension(d: &Dict, key: &str) -> Result<usize, PsError> {
     }
 }
 
+/// `w x h` cells, a `rangecheck` where it does not fit (a 32-bit `usize`).
+fn area(w: usize, h: usize) -> Result<usize, PsError> {
+    w.checked_mul(h).ok_or(PsError::Rangecheck)
+}
+
 fn spot_entry(
     it: &Interp,
     d: &Dict,
@@ -352,7 +357,7 @@ fn check_dict(
         }
         3 => {
             let (w, h) = (dimension(&dict, "Width")?, dimension(&dict, "Height")?);
-            exact_string(&get(&dict, "Thresholds")?, w * h)?;
+            exact_string(&get(&dict, "Thresholds")?, area(w, h)?)?;
         }
         4 => {
             if nested {
@@ -361,7 +366,7 @@ fn check_dict(
             for name in COLORANTS {
                 let w = dimension(&dict, &format!("{name}Width"))?;
                 let h = dimension(&dict, &format!("{name}Height"))?;
-                exact_string(&get(&dict, &format!("{name}Thresholds"))?, w * h)?;
+                exact_string(&get(&dict, &format!("{name}Thresholds"))?, area(w, h)?)?;
             }
         }
         5 => {
@@ -383,25 +388,29 @@ fn check_dict(
         }
         6 => {
             let (w, h) = (dimension(&dict, "Width")?, dimension(&dict, "Height")?);
-            string_or_file(&get(&dict, "Thresholds")?, w * h, plan)?;
+            string_or_file(&get(&dict, "Thresholds")?, area(w, h)?, plan)?;
         }
         10 => {
             let x = dimension(&dict, "Xsquare")?;
             let y = dimension(&dict, "Ysquare")?;
-            exact_string(&get(&dict, "Thresholds")?, x * x + y * y)?;
+            let need = area(x, x)?.checked_add(area(y, y)?);
+            exact_string(&get(&dict, "Thresholds")?, need.ok_or(PsError::Rangecheck)?)?;
         }
         16 => {
             let (w, h) = (dimension(&dict, "Width")?, dimension(&dict, "Height")?);
-            let mut cells = w * h;
+            let mut cells = area(w, h)?;
             // A second rectangle takes both its sides.
             match (dict.get("Width2"), dict.get("Height2")) {
                 (None, None) => {}
                 _ => {
                     let (w2, h2) = (dimension(&dict, "Width2")?, dimension(&dict, "Height2")?);
-                    cells += w2 * h2;
+                    cells = cells
+                        .checked_add(area(w2, h2)?)
+                        .ok_or(PsError::Rangecheck)?;
                 }
             }
-            string_or_file(&get(&dict, "Thresholds")?, cells * 2, plan)?;
+            let need = cells.checked_mul(2).ok_or(PsError::Rangecheck)?;
+            string_or_file(&get(&dict, "Thresholds")?, need, plan)?;
         }
         _ => return Err(PsError::Rangecheck),
     }
@@ -457,6 +466,7 @@ pub(crate) fn set_halftone(it: &mut Interp) -> Result<(), PsError> {
     // A type 1 dictionary that has room for them gets the screen the device
     // made from its request (gs fills /ActualFrequency and /ActualAngle in;
     // pscat's screen is exactly what was asked for).
+    fill_actuals(it, d);
     let halftone = Halftone::new(top.clone(), false, plan.screens);
     let base = it.ostack.len();
     it.begin_screen(Run::new(halftone, plan.jobs, Some(base)))
@@ -647,7 +657,6 @@ impl Run {
                 if let Some(base) = self.strict {
                     ostack.truncate(base.saturating_sub(1));
                 }
-                self.fill_actuals();
                 return Ok(Step::Done(self.halftone.clone()));
             };
             if self.k >= job.n * job.n {
@@ -666,32 +675,37 @@ impl Run {
             return Ok(Step::Call(x, y, spot));
         }
     }
+}
 
-    /// A type 1 dictionary the program gave that already has `/ActualFrequency`
-    /// or `/ActualAngle` gets the values the screen was made with, as gs fills
-    /// them in. pscat's screen is exactly the one asked for.
-    fn fill_actuals(&self) {
-        if self.strict.is_none() {
-            return;
-        }
-        let Value::Dict(d) = &self.halftone.dict.value else {
-            return;
-        };
-        let mut d = d.borrow_mut();
-        let is_type1 = matches!(
+/// A type 1 dictionary the program gave that already has `/ActualFrequency`
+/// or `/ActualAngle` gets the values the screen was made with, as gs fills
+/// them in (never added). pscat's screen is exactly the one asked for. Written
+/// through the save journal, so a `restore` undoes it.
+fn fill_actuals(it: &mut Interp, d: &Rc<RefCell<Dict>>) {
+    let wanted = {
+        let d = d.borrow();
+        if !matches!(
             d.get("HalftoneType").map(|o| o.value),
             Some(Value::Integer(1))
-        );
-        if !is_type1 {
+        ) {
             return;
         }
+        let mut wanted = Vec::new();
         for (key, source) in [("ActualFrequency", "Frequency"), ("ActualAngle", "Angle")] {
             if d.get(key).is_some()
                 && let Some(v) = d.get(source).and_then(|o| o.num())
             {
-                d.put(key.into(), Object::real(v.to_f64()));
+                wanted.push((key, v.to_f64()));
             }
         }
+        wanted
+    };
+    if wanted.is_empty() {
+        return;
+    }
+    it.journal_dict(d);
+    for (key, v) in wanted {
+        d.borrow_mut().put(key.into(), Object::real(v));
     }
 }
 

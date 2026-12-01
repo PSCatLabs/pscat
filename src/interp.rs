@@ -2092,10 +2092,9 @@ impl Interp {
             // An `execform` unwound: the form's operands and graphics state
             // come back (#1271).
             Frame::Form(run) => self.abort_form(*run),
-            // A `sethalftone` whose spot function failed or was stopped
-            // leaves just its dictionary, as gs does; a limit leaves the
-            // stack as it stood (#1268).
-            Frame::PostOp(PostOp::Screen(run)) if !limit => {
+            // A `sethalftone` whose spot function failed or was stopped (by
+            // a limit too) leaves just its dictionary, as gs does (#1268).
+            Frame::PostOp(PostOp::Screen(run)) => {
                 if let Some(base) = run.depth_after_error() {
                     self.ostack.truncate(base);
                 }

@@ -129,8 +129,13 @@ has the tables.
 
 ### Identity
 
-`scripts/identity_check.sh` over the `lib/artkit.ps` loaders, base binary at the merge base, head binary here,
-control `{ currentscreen } stopped` (draws differently per binary): see the PR for the output.
+`scripts/identity_check.sh` with `--loader lib/artkit.ps`, the base binary built at the merge base (`9e7ba191`) and
+the head binary here: **127 of 127 page renders identical across 96 files**, and the control (a driver that
+paints red where `{ currentscreen } stopped` succeeds and black where it is undefined) differs between the trees,
+as it must. A program that never calls these operators renders as before.
+
+`/ActualFrequency` and `/ActualAngle` are written when the screen is set, before the spot functions run, through
+the save journal (a `restore` undoes them; a later failure leaves them written).
 
 ### Proposed follow-ups
 
