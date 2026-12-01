@@ -18,7 +18,7 @@
 //! 0.5522847 is the circle's own), and a `closepath`, in the current user
 //! space. The numbers are computed exactly as the PostScript procedures
 //! below compute them, with the arithmetic operators' own integer and real
-//! rules ([`crate::ops::arith::num_add`] and its siblings), and go through
+//! rules (`ops::arith::num_add` and its siblings), and go through
 //! the same path calls as `moveto`, `curveto` and `closepath`, so the path
 //! is the one the procedures make, segment for segment and bit for bit:
 //!
@@ -55,7 +55,7 @@
 //!
 //! Limits (`docs/dev/DISPATCH.md`, the first-pass limits checklist): the
 //! heap the path may need is asked of the memory cap before it grows; each
-//! ellipse is a step, counted and looked at every [`POLL`] ellipses, and
+//! ellipse is a step, counted and looked at every `POLL` (1024) ellipses, and
 //! once more, for the rest, before every return.
 
 use crate::error::PsError;
