@@ -56,6 +56,7 @@ executed, so dropping a `def` only pays when it also drops the name pushes and l
   main at `3272ab30` and this branch. The workloads are `perf1580`'s, at 72 dpi.
 - **Instructions retired** are the median of 5, from `/usr/bin/time -l`. They do not depend on load.
 - **CPU** (user plus system) is the best of 5, in interleaved A/B pairs. The load average was 5 to 13.
+  `/usr/bin/time` reports CPU in 10 ms steps, so for rows under about 0.4 s read the instructions.
 
 | workload | instructions, main | instructions, #1604 | speed-up | CPU, main | CPU, #1604 | speed-up |
 |---|---:|---:|---:|---:|---:|---:|
@@ -76,8 +77,9 @@ executed, so dropping a `def` only pays when it also drops the name pushes and l
 
 **Where the catch's time is now** (`pscat --profile` on the poster under load, so read it as
 shares):
-- `dkemit` and the band walk (`dkseg1` with its cell bodies) are about a fifth (`dkemit`) and
-  a third (the walk) less than on main, scaled by the profile's overall inflation.
+- `dkemit` and the band walk (`dkseg1` with its cell bodies) are roughly a fifth (`dkemit`) and
+  a third (the walk) less than on main. That is approximate: the two profiles were taken at
+  different times and rescaled by their overall inflation.
 - More than half of `dkemit`'s inclusive time is now inside paintkit's per-cell functions, which it
   calls through `//`: `pjheight` (668,000 calls, almost all memo hits), `pjmottle` (160,000 misses)
   and `pjhash` (1.15 million calls).
@@ -99,7 +101,8 @@ shares):
   - a rotated and anisotropically scaled CTM;
   - `pjWholePage`;
   - a zero-width run at touch 0.9;
-  - a `dkstroke` under `/dkbudget 400`.
+  - a `dkstroke` under `/dkbudget 400` (it did not split: `dkZsplit` ran 0 times. The #324 split is
+    exercised by `tests/drykit.rs`'s split test in the gate, which asserts the split happens).
 - **The budget guard**, under a `stopped`: the same `count`, `dkOver` and `dkn` in both trees.
 - **Ghostscript 10.07.1.** `drystrokes.ps` (`/MEDIUM` 1 to 4), `pkcanvas_dry.ps` and the scratch
   page render, and each PNG is byte-identical between main and this branch. Since the gs fallback
@@ -122,7 +125,7 @@ shares):
    biggest per-stroke gain inside pscat. It is not byte-identical, so it needs a tolerance and a
    perceptual review.
 4. **The band walk's `dkseen` dict.** About half of the walk's cell visits are repeats. A dense
-   array over the catch's box would make each a single `get`. The dict operators are about 5% of
-   the walk (`--profile-ops`), and a dense array costs memory in proportion to the box, so expect
+   array over the catch's box would make each a single `get`. By the microbenchmark (`known` about 62 ns, a dict `get`
+   about 72 ns, a plain operator about 12 ns) the dict operators are roughly 12 to 16% of the walk, and a dense array costs memory in proportion to the box, so expect
    a few per cent.
 5. **`pjcatch` per-cell `def`s.** A few per cent of a paint catch, at most (see above).
