@@ -599,6 +599,9 @@ fn run_one(name: &str, src: &[u8], path: &Path) -> (Class, String, Option<f64>) 
         "-sDEVICE=png16m",
         "-dGraphicsAlphaBits=4",
         "-dTextAlphaBits=4",
+        // gs's default paper is A4 on some builds (the Linux CI one), letter
+        // on others; pscat's is letter.
+        "-sPAPERSIZE=letter",
     ]);
     if epsf {
         gs.arg("-dEPSCrop");
