@@ -5,8 +5,10 @@
 #                          [--issue N] [--extra-worktree PATH]... [--scratch DIR]
 #
 # What it does, in this order, stopping at the first refusal:
-#   1. Refuses unless the PR's BASE is a feature/* branch. It never merges into main (or any
-#      other base), whatever the arguments say. It never passes --admin to gh.
+#   1. Refuses unless the PR's BASE is `main` (the development branch, #1547), a release branch
+#      `release-X.Y` (X and Y numbers), or a short-lived epic branch `feature/<name>`. Any other
+#      base (`release/X.Y`, `develop`, ...) is refused, whatever the arguments say. It never passes
+#      --admin to gh.
 #   2. Refuses unless the PR is OPEN, not a draft, not from a fork, and its branch number agrees
 #      with its `Closes #N` line.
 #   3. `git merge-tree --write-tree` against the base (conflicts refuse), then the merge-readiness
@@ -22,8 +24,9 @@
 #      is kept), any --extra-worktree PATH given, the target dirs
 #      $PR_MERGE_TARGET_ROOT/issue-N and idbase-N (default root /Volumes/T7/pscat-target; nothing
 #      else is ever rm -rf'd), the local branch, the remote branch if still there, and the
-#      work-issue lock dir. It does not touch the issue or its labels: on the 0.8.0-style branch
-#      model issues stay open until the feature branch merges.
+#      work-issue lock dir. It does not touch the issue or its labels: a PR into `main` closes its
+#      issue through `Closes #N`, and the caller clears the labels (work-issue finish.md step 9).
+#      Into a release or epic branch, the issue stays open until the fix reaches `main`.
 #
 # --dry-run runs every read-only check and prints each mutating command instead of running it.
 # It exits 0 when a real run would go ahead, 1 when it would refuse (the reason is printed).
@@ -105,11 +108,14 @@ case "$HEAD_SHA" in ''|*[!0-9a-f]*) die "no head sha for PR $PR" ;; esac
 echo "PR #$PR $URL"
 echo "  state=$STATE base=$BASE head=$HEAD_REF sha=$HEAD_SHA"
 
-# 1. the base guard: feature/<something>, never main, in a real run and a dry run alike.
+# 1. the base guard, in a real run and a dry run alike: main, release-X.Y, or feature/<name>.
+BASE_OK=0
 case "$BASE" in
-  feature/?*) ;;
-  *) hard_refuse "PR #$PR targets '$BASE'. This script merges only into feature/* branches, never main." ;;
+  main|feature/?*) BASE_OK=1 ;;
 esac
+if printf '%s\n' "$BASE" | grep -Eqx 'release-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then BASE_OK=1; fi
+case "$BASE" in *..*|*//*|*/) BASE_OK=0 ;; esac
+[ "$BASE_OK" = 1 ] || hard_refuse "PR #$PR targets '$BASE'. This script merges only into main, release-X.Y or feature/<name>."
 
 # The issue number: --issue, else the branch (feature|fix/<N>-slug), cross-checked with Closes #N.
 BRANCH_N=""
@@ -217,10 +223,11 @@ elif [ "$CLEANUP_ONLY" = 0 ]; then
     [ "$NOW" = "$HEAD_SHA $BASE" ] || refuse "the head or base moved while checking ($HEAD_SHA $BASE -> $NOW): re-run"
   fi
   if [ "$REFUSED" = 0 ]; then
-    # Owner-path note: the dispatcher merges into feature/* under the owner's standing permission.
+    # Informational (#1547): CODEOWNERS paths no longer gate the merge; they get the cross-family
+    # review and GitHub notifies the owner. Listed so the log shows what was merged.
     OWNED=$(git diff --no-renames --name-only "origin/$BASE...$HEAD_SHA" | xargs python3 "$HERE/codeowners_check.py" 2>/dev/null || true)
     if [ -n "$OWNED" ]; then
-      echo "  NOTE: this PR touches CODEOWNERS paths (owner-merge rule; you merge into $BASE only under the owner's standing permission):"
+      echo "  note: this PR touches CODEOWNERS paths (informational; the owner is notified, the merge is not gated):"
       printf '%s\n' "$OWNED" | sed 's/^/    /'
     fi
     # The comment goes up only now that the PR is known to be ready (a refused PR carries no "merging" note).
@@ -309,7 +316,7 @@ else
 fi
 # the issue worktree: whoever has the PR's branch checked out, never the main checkout
 case "$HEAD_REF" in
-  main|master|"$BASE"|feature/0.*) PROTECTED=1 ;;
+  main|master|"$BASE"|feature/0.*|release-*) PROTECTED=1 ;;
   *) PROTECTED=0 ;;
 esac
 BRANCH_OK=0
@@ -382,7 +389,11 @@ elif [ -n "$N" ]; then
     echo "  absent: lock $LOCK"
   fi
 fi
-echo "Not touched: issue #${N:-?} and its labels (it closes when the feature branch merges)."
+if [ "$BASE" = main ]; then
+  echo "Not touched: issue #${N:-?} and its labels (Closes #N closes it on main; the caller clears the labels)."
+else
+  echo "Not touched: issue #${N:-?} and its labels (it stays open until the change reaches main)."
+fi
 if [ "$DRY" = 1 ]; then
   [ "$REFUSED" = 0 ] && { echo "DRY RUN VERDICT: would merge"; exit 0; }
   echo "DRY RUN VERDICT: would refuse"; exit 1

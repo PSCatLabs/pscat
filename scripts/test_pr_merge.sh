@@ -57,6 +57,7 @@ printf 'line\n' > x.txt
 git add -A && git commit -q -m base && git push -q origin main
 git checkout -q -b feature/0.8.0
 printf 'base side\n' > x.txt && git commit -q -am "base moves x" && git push -q origin feature/0.8.0
+git push -q origin feature/0.8.0:refs/heads/release-0.9   # a release branch (#1547)
 # a branch from before "base moves x" that edits x differently: conflicts
 git checkout -q -b feature/88-conflict main
 printf 'other side\n' > x.txt; printf 'x\n' > src/z.rs; git add -A; git commit -q -m conflict
@@ -107,14 +108,21 @@ commented() { grep -q '^pr comment' "$FAKE/calls.log"; }
 
 # --- refusals: nothing is merged, nothing is removed ---------------------------------------------
 mkissue
-mkpr OPEN main feature/77-demo "$ISSUE_SHA" "Closes #77" MERGEABLE CLEAN "$OKCHECKS"
-runm 5 --comment "$TMP/clone/x.txt"
-[ "$RC" -eq 1 ] && ! merged_called && ! commented && echo "$OUT" | grep -q "never main" || bad "base main must be refused before anything (rc=$RC): $OUT"
-mkpr OPEN main feature/77-demo "$ISSUE_SHA" "Closes #77" MERGEABLE CLEAN "$OKCHECKS"
-runm 5 --dry-run; [ "$RC" -eq 1 ] && echo "$OUT" | grep -q "never main" || bad "base main must be refused in a dry run too"
-for b in release/1.0 develop feature/ ""; do
+# #1547: main (the development branch) and release-X.Y are accepted bases.
+for b in main release-0.9; do
   mkpr OPEN "$b" feature/77-demo "$ISSUE_SHA" "Closes #77" MERGEABLE CLEAN "$OKCHECKS"
-  runm 5; [ "$RC" -ne 0 ] && ! merged_called || bad "base '$b' must be refused"
+  runm 5 --dry-run
+  [ "$RC" -eq 0 ] && ! merged_called && echo "$OUT" | grep -q "DRY RUN VERDICT: would merge" \
+    && echo "$OUT" | grep -q "DRY-RUN: gh pr merge 5 --squash --match-head-commit $ISSUE_SHA" || bad "base '$b' must be accepted (rc=$RC): $OUT"
+done
+echo "$OUT" | grep -q "stays open until the change reaches main" || bad "a release-X.Y merge must say the issue stays open: $OUT"
+mkpr OPEN main feature/77-demo "$ISSUE_SHA" "Closes #77" MERGEABLE CLEAN "$OKCHECKS"
+runm 5 --dry-run; echo "$OUT" | grep -q "Closes #N closes it on main" || bad "a main merge must say Closes closes the issue: $OUT"
+for b in release/1.0 develop feature/ "" release-1 release-1.2.3 release-x.y release-01.2 mainline release-1.2/x feature/a/../b; do
+  mkpr OPEN "$b" feature/77-demo "$ISSUE_SHA" "Closes #77" MERGEABLE CLEAN "$OKCHECKS"
+  runm 5 --comment "$TMP/clone/x.txt"
+  [ "$RC" -eq 1 ] && ! merged_called && ! commented && echo "$OUT" | grep -q "merges only into main, release-X.Y or feature/<name>" || bad "base '$b' must be refused before anything (rc=$RC): $OUT"
+  runm 5 --dry-run; [ "$RC" -eq 1 ] || bad "base '$b' must be refused in a dry run too"
 done
 ready; jq '.state="CLOSED"' "$FAKE/pr.json" > "$FAKE/t" && mv "$FAKE/t" "$FAKE/pr.json"
 runm 5; [ "$RC" -eq 1 ] && ! merged_called && echo "$OUT" | grep -q "not OPEN" || bad "a CLOSED PR must be refused: $OUT"
@@ -261,7 +269,7 @@ OUT=$(cd "$TMP/clone" && SCRATCH="$TMP/scratch2" bash "$P" 5 --no-build 2>&1); R
 [ "$RC" -eq 0 ] || bad "prep failed: $OUT"
 echo "$OUT" | grep -q "head sha:          $ISSUE_SHA" || bad "prep must print the head sha: $OUT"
 echo "$OUT" | grep -q "review tier:       agent" || bad "a docs-only PR is tier agent: $OUT"
-echo "$OUT" | grep -q "owner merge:       none" || bad "no owner paths expected: $OUT"
+echo "$OUT" | grep -q "codeowners:        none" || bad "no owner paths expected: $OUT"
 echo "$OUT" | grep -q "rev-5 (created)" && [ "$(git -C "$TMP/scratch2/rev-5" rev-parse HEAD)" = "$ISSUE_SHA" ] || bad "rev-5 must be created at the head"
 echo "$OUT" | grep -q "issue worktree:    $ISSUE_WT" || bad "prep must find the issue worktree: $OUT"
 echo "$OUT" | grep -q "head binary:       none (--no-build" || bad "--no-build must not build: $OUT"
@@ -278,7 +286,7 @@ echo "$OUT" | grep -q "not the PR head: not built" || bad "a stale issue worktre
 # owner and cross-family paths
 mkpr OPEN feature/0.8.0 feature/90-owner "$OWNER_SHA" "Closes #90" MERGEABLE CLEAN "$OKCHECKS"
 OUT=$(cd "$TMP/clone" && SCRATCH="$TMP/scratch2" bash "$P" 7 --no-build 2>&1)
-echo "$OUT" | grep -q "owner merge:       OWNER MERGE" && echo "$OUT" | grep -q "SDLC.md" || bad "an owner path must be reported: $OUT"
+echo "$OUT" | grep -q "codeowners:        CODEOWNERS paths below (informational" && echo "$OUT" | grep -q "SDLC.md" || bad "an owner path must be reported, as information: $OUT"
 mkpr OPEN feature/0.8.0 feature/88-conflict "$CONFLICT_SHA" "Closes #88" MERGEABLE CLEAN "$OKCHECKS"
 OUT=$(cd "$TMP/clone" && SCRATCH="$TMP/scratch2" bash "$P" 6 --no-build 2>&1)
 echo "$OUT" | grep -q "review tier:       cross-family" || bad "a src/ PR is cross-family: $OUT"
