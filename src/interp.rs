@@ -374,6 +374,10 @@ pub(crate) enum PostOp {
     /// is reached, until every table is made. Holds no external state: the
     /// transfer is installed only when the last procedure has run.
     Transfer(Box<crate::transfer::Run>),
+    /// `setscreen`, `setcolorscreen` and `sethalftone` calling their spot
+    /// functions (#1268): stays on the execution stack, making the next call
+    /// each time it is reached. The screen is installed when the last has run.
+    Screen(Box<crate::screen::Run>),
 }
 
 /// A `PaintProc` running at a pattern's first use (#1341).
@@ -2088,6 +2092,14 @@ impl Interp {
             // An `execform` unwound: the form's operands and graphics state
             // come back (#1271).
             Frame::Form(run) => self.abort_form(*run),
+            // A `sethalftone` whose spot function failed or was stopped
+            // leaves just its dictionary, as gs does; a limit leaves the
+            // stack as it stood (#1268).
+            Frame::PostOp(PostOp::Screen(run)) if !limit => {
+                if let Some(base) = run.depth_after_error() {
+                    self.ostack.truncate(base);
+                }
+            }
             // `begin_eexec` pushes systemdict for the encrypted stream's
             // duration, popped on normal completion via
             // `Action::PopScannerAndDict`; a scanner dropped mid-flight
@@ -3247,9 +3259,20 @@ impl Interp {
                             Action::Pop
                         }
                     },
+                    Frame::PostOp(PostOp::Screen(run)) => match run.step(ostack)? {
+                        crate::screen::Step::Call(x, y, spot) => {
+                            Action::ExecWith(vec![Object::real(x), Object::real(y)], spot)
+                        }
+                        crate::screen::Step::Done(h) => {
+                            gfx.set_halftone(Some(h));
+                            Action::Pop
+                        }
+                    },
                     Frame::PostOp(op) => {
                         match op {
-                            PostOp::Transfer(_) => unreachable!("matched above"),
+                            PostOp::Transfer(_) | PostOp::Screen(_) => {
+                                unreachable!("matched above")
+                            }
                             PostOp::SeparationColor { alt_ncomp } => {
                                 let n = *alt_ncomp as usize;
                                 // Checked before anything is popped: a bad
@@ -3973,6 +3996,12 @@ impl Interp {
     /// ordinary machine as the procedures run.
     pub(crate) fn begin_transfer(&mut self, run: crate::transfer::Run) -> Result<(), PsError> {
         self.push_frame(Frame::PostOp(PostOp::Transfer(Box::new(run))))
+    }
+
+    /// Start sampling a screen's spot functions (#1268), parked on the
+    /// execution stack like a transfer run.
+    pub(crate) fn begin_screen(&mut self, run: crate::screen::Run) -> Result<(), PsError> {
+        self.push_frame(Frame::PostOp(PostOp::Screen(Box::new(run))))
     }
 
     fn push_frame(&mut self, frame: Frame) -> Result<(), PsError> {

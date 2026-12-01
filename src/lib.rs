@@ -247,6 +247,7 @@ pub(crate) mod srcpos;
 // Reads library files off disk to run their `%%SelfTest` blocks —
 // a developer/CI tool, not something the wasm playground can host.
 pub(crate) mod mesh;
+pub(crate) mod screen;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod selftest;

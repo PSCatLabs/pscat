@@ -1961,6 +1961,14 @@ pub struct GraphicsState {
     /// parameter, so `initgraphics` leaves it alone, as gs does; `gsave`,
     /// `grestore` and gstate objects carry it (an `Rc`, so a copy is free).
     transfer: Option<std::rc::Rc<crate::transfer::Transfer>>,
+    /// The screen or halftone `setscreen`, `setcolorscreen` and `sethalftone`
+    /// set (#1268). `None` is the device's default screen, which is read back
+    /// from the page resolution and costs nothing here. A device parameter,
+    /// so `initgraphics` leaves it alone, as gs does; `setpagedevice` resets
+    /// it (gs does), and `gsave`, `grestore` and gstate objects carry it (an
+    /// `Rc`, so a copy is free). Nothing paints through it: gs's `png16m`
+    /// draws the same pixels with any screen set.
+    halftone: Option<std::rc::Rc<crate::screen::Halftone>>,
     /// `setsmoothness` value (#1270), 0.0..=1.0 (the operand is clamped),
     /// initially 0.02 as in gs 10.07.1. Stored and read back only: the
     /// rasteriser does not shade by it. `initgraphics` (so `showpage` and
@@ -6437,6 +6445,7 @@ impl Gfx {
         let stroke_adjust = self.state.stroke_adjust;
         let overprint = self.state.overprint;
         let transfer = self.state.transfer.take();
+        let halftone = self.state.halftone.take();
         // The device is not part of what initgraphics resets (#739): under
         // `nulldevice` the default matrix is identity and stays so.
         let null_device = self.state.null_device;
@@ -6446,6 +6455,7 @@ impl Gfx {
             stroke_adjust,
             overprint,
             transfer,
+            halftone,
             null_device,
             ..Self::initial_state(self.base_ctm(), self.device.clone())
         };
@@ -6474,6 +6484,7 @@ impl Gfx {
             stroke_adjust: true,
             overprint: false,
             transfer: None,
+            halftone: None,
             smoothness: 0.02,
             alpha: 1.0,
             blend: BlendMode::Normal,
@@ -6599,6 +6610,28 @@ impl Gfx {
     /// The transfer function in force, `None` for the initial identity.
     pub(crate) fn transfer(&self) -> Option<&std::rc::Rc<crate::transfer::Transfer>> {
         self.state.transfer.as_ref()
+    }
+
+    /// The screen or halftone in force (#1268), `None` for the device default.
+    pub(crate) fn halftone(&self) -> Option<&std::rc::Rc<crate::screen::Halftone>> {
+        self.state.halftone.as_ref()
+    }
+
+    /// `setscreen`, `setcolorscreen` and `sethalftone` once their spot
+    /// functions have been sampled; `setpagedevice` passes `None`.
+    pub(crate) fn set_halftone(&mut self, h: Option<std::rc::Rc<crate::screen::Halftone>>) {
+        self.state.halftone = h;
+    }
+
+    /// The device resolution in dots per inch, read from the default matrix as
+    /// a program reads it (`72 0 matrix defaultmatrix dtransform`): the
+    /// default screen and the number of cells a spot function is sampled at
+    /// follow it (#1268).
+    pub(crate) fn device_dpi(&self) -> f64 {
+        let m = self.base_ctm();
+        // The matrix is f32: round off the noise, so 150 dpi is not 149.9999
+        // on the far side of a threshold.
+        (crate::fmath::hypot(f64::from(m.sx), f64::from(m.ky)) * 72.0 * 100.0).round() / 100.0
     }
 
     /// `settransfer`/`setcolortransfer` once their procedures are sampled.

@@ -31,6 +31,16 @@ pub fn install(dict: &mut Dict) {
     op(dict, "currenttransfer", currenttransfer);
     op(dict, "setcolortransfer", setcolortransfer);
     op(dict, "currentcolortransfer", currentcolortransfer);
+    op(dict, "setscreen", crate::screen::set_screen);
+    op(dict, "currentscreen", crate::screen::current_screen);
+    op(dict, "setcolorscreen", crate::screen::set_color_screen);
+    op(
+        dict,
+        "currentcolorscreen",
+        crate::screen::current_color_screen,
+    );
+    op(dict, "sethalftone", crate::screen::set_halftone);
+    op(dict, "currenthalftone", crate::screen::current_halftone);
 }
 
 /// Whether `o` is a procedure `settransfer` takes: an executable array

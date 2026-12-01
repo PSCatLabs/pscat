@@ -130,6 +130,9 @@ fn setpagedevice(it: &mut Interp) -> Result<(), PsError> {
     }
     it.gfx.leave_null_device(resized);
     it.gfx.init_graphics();
+    // A new device has its own default screen (gs resets it here, and leaves
+    // the transfer function alone).
+    it.gfx.set_halftone(None);
     it.after_device_change();
     Ok(())
 }
