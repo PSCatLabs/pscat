@@ -241,8 +241,8 @@ of general pitfalls.
   Read when overwriting an existing file.
 - **`in-review` used to stay on closed issues** (#151). Step 9 now
   removes it (and `in-progress`, in case it lingered) once the merge is
-  verified. `scripts/issue_summary.sh` only reads labels from *open*
-  issues, so this changes nothing in that dashboard.
+  verified. A dashboard that reads labels only from *open*
+  issues (pscat's `scripts/issue_summary.sh`) sees no change.
 - **The main checkout does not pick up a merged change to this skill
   until it is pulled.** Skills load from the checkout the session runs
   in; merging updates `origin/main` only.

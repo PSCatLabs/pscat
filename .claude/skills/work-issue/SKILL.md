@@ -43,11 +43,12 @@ the `sdlcify` skill; its `references/sdlc-doc-template.md` documents each field 
 ## 0. Read the repo's policy
 
 ```sh
-git fetch -q origin && git remote set-head origin --auto >/dev/null && \
-  DEFAULT=$(git symbolic-ref --short refs/remotes/origin/HEAD | sed 's|^origin/||') && \
-  git show "origin/$DEFAULT:SDLC.md" | awk 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {exit} f'
+git fetch -q origin && DEFAULT=$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null \
+  || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||') && \
+  git show "origin/${DEFAULT:?no default branch found}:SDLC.md" | awk 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {exit} f'
 ```
-(It prints the frontmatter of `SDLC.md` on the default branch.) Note these values for the whole run, from the policy on the
+(It prints the frontmatter of `SDLC.md` on the default branch. No `origin` at all, a local-only repo: read the
+checkout's own `SDLC.md`, and skip every step that needs GitHub.) Note these values for the whole run, from the policy on the
 development branch (re-read them from `git show origin/<DEV>:SDLC.md` at step 8, never from the PR's copy):
 
 | Value | Frontmatter field | Default when absent |
