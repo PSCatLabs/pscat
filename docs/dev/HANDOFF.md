@@ -928,6 +928,16 @@ exempt from the time limit).
   Type 3 `BuildChar` push one of their own, `endgroup` truncates to the group's
   start. It is the one stack across captures, so inside a `PaintProc` it includes
   the page's levels. Keep it a pure read on `&self`.
+  `Interp::set_clock_source(ClockSource)` (#1566, `src/clock.rs`, re-exported from
+  `host.rs`, `notes/1566-host-clock.md`) chooses what `usertime` and `realtime` read:
+  the wall clock (default), one fixed value, or an `Fn(ClockKind) -> i64` closure
+  (milliseconds). psanim replaced both operators with the movie's time; this is the
+  setting that makes that unnecessary. Only the two operators read it: the run's time
+  limit (`run_clock`), the profiler and `--spool` pacing stay on real time, and a
+  frozen source must never reach them. `ClockSource`'s representation is private;
+  the three constructors (`wall`, `fixed`, `host`) are the surface. `pscat --clock
+  wall|fixed:MS` sets it in `Options::new_interp`, which every plain, sweep and band
+  interpreter goes through.
 - `gstate .sameclip bool` (issue #488) is a third pscat extension, dot-named
   because it is non-standard (gs has no `.sameclip`): true when the clip in
   force is the very clip chain the gstate holds (both none, or the same

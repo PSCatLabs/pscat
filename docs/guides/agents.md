@@ -504,7 +504,8 @@ rows), and each band runs the whole program with `/BandIndex`, `/BandCount`
 and `/BandBBox` defined in `userdict`. Only a program that reads `/BandBBox`
 and skips work outside its band gets faster; any other pays for the whole
 program once per band, about 2 x `bands` times the work. The image is byte
-for byte the one `bands: 1` gives, unless the program reads the clock.
+for byte the one `bands: 1` gives, unless the program reads the clock (the
+server does not set `--clock`, so the hosted tools read the wall clock).
 
 - **Limits.** The server's `--max-time` (derived from `--timeout` or
   `--job-timeout`) and `--max-steps` apply to **each band**; `--max-memory`

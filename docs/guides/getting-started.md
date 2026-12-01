@@ -276,6 +276,15 @@ More on the less obvious ones:
   position (a decode filter cannot say how much is left, so it has already
   given up what it read). There is no offset form for a file: `setfileposition` is the
   offset.
+- **A fixed clock.** `--clock fixed:MS` makes `realtime` and `usertime` both
+  return MS milliseconds (a whole number, negative allowed) on every read, so a
+  program that seeds from the clock (`realtime srand`) renders the same page
+  every time with one build, and the same across `--bands` and `--sweep` frames.
+  `--clock wall` is the default. Time stands still under it: a program that
+  waits for the clock to move runs until `--max-time`, which still counts real
+  time. It does not combine with `--spool`, and the tool subcommands do not
+  take it. A Rust host sets the same thing with `Interp::set_clock_source`
+  ([the library guide](library.md)).
 - **Limits on every run.** `--max-steps N`, `--max-time SECS` and
   `--max-memory MIB` (0 = no limit, the default) apply to one program run, and
   `--spool` and the tool subcommands take them too (`pscat handwrite`,
@@ -354,7 +363,7 @@ More on the less obvious ones:
   printed once at the end; an error a program catches and reports itself in a lower band
   only is not heard. A piece seeded from
   `realtime` or `usertime` can tear at the seams, since the bands read
-  different clocks.
+  different clocks; `--clock fixed:MS` gives every band the same one (see "A fixed clock", above).
 - **Profile.** `pscat --profile prog.ps` runs the program headlessly, then
   prints to stderr one line per procedure bound to a name: the call count,
   the exclusive time (its own, without the named procedures it called) and

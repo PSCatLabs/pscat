@@ -83,15 +83,16 @@ fn currentpacking(it: &mut Interp) -> Result<(), PsError> {
 }
 
 /// Milliseconds of interpreter run time, per the PLRM. (On wasm32
-/// there is no clock; both timers read 0 — see `src/clock.rs`.)
+/// there is no clock; both timers read 0 — see `src/clock.rs`. A host can
+/// supply the value instead: `Interp::set_clock_source`, #1566.)
 fn usertime(it: &mut Interp) -> Result<(), PsError> {
-    it.push(Object::int(it.clock.elapsed_ms()));
+    it.push(Object::int(it.read_clock(crate::clock::ClockKind::User)));
     Ok(())
 }
 
 /// Milliseconds since an arbitrary epoch (we use the Unix epoch).
 fn realtime(it: &mut Interp) -> Result<(), PsError> {
-    it.push(Object::int(crate::clock::Clock::wall_ms()));
+    it.push(Object::int(it.read_clock(crate::clock::ClockKind::Real)));
     Ok(())
 }
 
