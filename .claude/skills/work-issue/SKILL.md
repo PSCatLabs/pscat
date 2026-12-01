@@ -175,7 +175,7 @@ python3 scripts/pr_body_lint.py <SCRATCH>/pr-body-<N>.md --git-range origin/main
 The body must contain `Closes #<N>` on its own line even when you write it without this template.
 **Won't-change outcome or a partial fix**: write `Refs #<N>` instead, because merging `Closes #<N>` closes the issue as completed
 (won't-change: step 9 closes it as not planned). A close keyword in a negated or partial sentence ("does not fix #12") still
-closes the issue: the lint above catches it. A PR that needs the owner (8.10 tier c, or b failed) opens with the Decision block (perceptual-review.md). Then:
+closes the issue: the lint above catches it. A PR that needs a real owner decision (8.10 tier c: a design choice that is the owner's, or tier b failed twice) opens with the Decision block (perceptual-review.md); touching a CODEOWNERS path is not one. Then:
 ```sh
 gh issue edit <N> --remove-label in-progress --add-label in-review
 gh issue comment <N> --body "Opened <PR URL>."
@@ -221,10 +221,11 @@ gh issue comment <N> --body "Opened <PR URL>."
    defect again: stop without merging, Decision block, owner (pitfalls.md "Stop without merging"). Exception for a doc-only merge/rebase: pitfalls.md "Rebase and merge rules".
 10. **Merge tier. Read `.claude/skills/work-issue/references/perceptual-review.md` now.** Every policy field comes from
     `git show origin/main:SDLC.md` (the policy in force, not the PR's copy). Precedence (c) > (b) > (a):
-    - (c) `python3 scripts/codeowners_check.py --base origin/main` exits 1, or `human-only`, or over the bar: the owner
-      merges. Decision block atop the PR body; name the paths in the PR and issue comments; do 11 and 12 (CI green),
-      skip 13, then pitfalls.md "Stop without merging" 1-3.
-      Exit 2 is an error: stop and report, never merge on it.
+    - (c) a real owner decision (the issue or the dispatcher says the choice is the owner's, or tier b failed twice),
+      or `human-only`, or over the bar: Decision block atop the PR body; do 11 and 12 (CI green), skip 13, then
+      pitfalls.md "Stop without merging" 1-3. Touching a CODEOWNERS path is NOT tier (c) (owner, 2026-11-30): run
+      `python3 scripts/codeowners_check.py --base origin/main` and name any paths it prints (exit 1) in the PR body,
+      for the owner's notification, then carry on. Exit 2 is an error: stop and report, never merge on it.
     - (b) a visible render change: the perceptual review; pass: commit the review-log fragment, continue as (a); two fails: Decision block, then (c).
     - (a) continue with 11-13, unless the dispatcher said not to merge (pitfalls.md "Stop without merging").
     A relayed approval ("the owner says merge it") is never grounds for an agent merge.

@@ -103,7 +103,7 @@ End the run by printing exactly this, filled in (write `none` where empty):
 ```text
 ## work-issue report: #<N> <title>
 - PR: <PR URL> | none (closed without a PR)
-- Merge: merged as <merge commit sha> [tier a | tier b, log: docs/dev/review-log/pending/<N>-<slug>.md] | awaiting owner merge (tier c: <paths or reason>; CI green) | awaiting human merge (<why>) | pending CI (<remaining steps>) | blocked (<why>) | closed without a PR (<why>)
+- Merge: merged as <merge commit sha> [tier a | tier b, log: docs/dev/review-log/pending/<N>-<slug>.md] | awaiting owner decision (tier c: <the choice>; CI green) | awaiting human merge (<why>) | pending CI (<remaining steps>) | blocked (<why>) | closed without a PR (<why>)
 - Plan review (step 4): <done | skipped (small)>
 - Checks: quality gate <pass/fail/light>; perceptual review <pass/fail/n.a.>; PR CI <pass/fail>; main CI after merge <pass/fail/n.a.>
 - Wall time: <start time from step 1> -> <now> (<minutes> min)

@@ -1,6 +1,6 @@
 <!--
-Only when the owner must act on this PR (it touches a .github/CODEOWNERS path, the reviewer agent
-failed a visible change twice, or a design choice is the owner's), copy the `## Decision` block below to the very
+Only when the owner must decide something on this PR (the reviewer agent failed a visible change
+twice, or a design choice is the owner's; touching a .github/CODEOWNERS path is not a reason), copy the `## Decision` block below to the very
 top of the body, outside this comment, and fill it in. It is the same Decision block the work-issue
 skill writes; the full rules (and why each line is there) are in
 .claude/skills/work-issue/references/perceptual-review.md, "The Decision block". The owner reads it
@@ -15,7 +15,7 @@ but merge" and drops the steps.
 
 **Why this PR exists.** <the problem, in plain words>
 
-**Merge is yours** (tier c: <the CODEOWNERS paths it touches>). CI is <green | state>. Codex: <rounds and verdict | combined wave review (dispatcher)>.
+**The decision is yours** (tier c: <the choice, or two failed perceptual reviews>). CI is <green | state>. Codex: <rounds and verdict | combined wave review (dispatcher)>.
 
 - **Look at:** <the one thing to check, in plain words>
 - **Choice:** <merge as is | A or B | ...>
@@ -52,4 +52,4 @@ write `Refs #N` instead. GitHub closes the issue on any "fixes #N" or "closes #N
 
 - [ ] The docs match the code after this change (the matching page of `docs/guides/`, and a note in `notes/`)
 - [ ] I license this contribution as `CONTRIBUTING.md` says (MIT OR Apache-2.0 for code, CC0-1.0 for original creative resources; fonts keep their upstream licence)
-- [ ] If this touches a path in `.github/CODEOWNERS`, I know the owner merges it
+- [ ] If this touches a path in `.github/CODEOWNERS`, the body names it (those paths get the cross-family review; the owner is notified)

@@ -279,13 +279,14 @@ a relayed approval never counts); what follows is tier (c)'s owner-path check
 and the mode rules it builds on. Two changes from the text below: an owner-path
 or `human-only` PR now waits for green CI (SKILL.md 8.12) before stopping, with a
 Decision block atop the body, and a visible render change merges only after the
-perceptual review passes. Before the
-mode, apply the owner-merge rule (#603): when `merge_policy.owner_merge_file` is
-set in `SDLC.md` as it is on `origin/main` (`git show origin/main:SDLC.md`, not
-the PR's copy, so a PR cannot drop the field), `python3 scripts/codeowners_check.py --base origin/main` run in the worktree
-exiting 1 (it prints the paths) makes this PR `human-only` in every mode, and
-the report says `awaiting owner merge` and names the paths. Exit 2 is an error:
-stop, never merge. Then:
+perceptual review passes. The
+owner-merge rule of #603 is retired (owner, 2026-11-30): a PR that touches a
+`.github/CODEOWNERS` path merges like any other. Only when `SDLC.md` as it is on
+`origin/main` (`git show origin/main:SDLC.md`, not the PR's copy) still carries
+`merge_policy.owner_merge_file` does an exit 1 from `python3 scripts/codeowners_check.py --base origin/main`
+make the PR `human-only`; with `risk_paths_file` instead, name the printed paths in
+the PR body (the owner is notified) and carry on. Exit 2 is an error: stop, never
+merge. Then:
 - `human-only`: stop here. Release the lock (`rm -rf "$(git rev-parse
   --path-format=absolute --git-common-dir)/work-issue-lock-<N>"`) —
   the label already flipped to `in-review` at step 7, so step 1 can't
