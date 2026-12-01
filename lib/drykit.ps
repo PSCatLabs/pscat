@@ -220,40 +220,58 @@
     } if
 } bind def
 
-% j -   (offer cell (dkci, j) to the catch from segment dkseg)
+% j d2 -   (offer cell (dkci, j), at squared distance d2 from segment
+% dkseg, to the catch)
 % Records the cell on first sight, and keeps the nearest segment's index for
 % its orientation (ties keep the lower index, since segments come in order).
+% The cell's key is dkkb + j: dkseg1 sets dkkb per column.
 % @internal
-/dkcell {
-    /dkcj exch def
-    /dkcyy dkcj 0.5 add dkW mul def
-    dkl2 0 gt {
-        dkx dkax sub dkdx mul dkcyy dkay sub dkdy mul add dkl2 div
-        dup 0 lt { pop 0 } if dup 1 gt { pop 1 } if
-        /dkt0 exch def
-        dkx dkax sub dkdx dkt0 mul sub dup mul
-        dkcyy dkay sub dkdy dkt0 mul sub dup mul add
-    } {
-        dkx dkax sub dup mul dkcyy dkay sub dup mul add
-    } ifelse
-    /dkd2 exch def
-    /dkkey dkci dki0 sub 32768 mul dkcj dkj0 sub add def
-    dkseen dkkey known {
-        dkseen dkkey get /dkslot exch def
-        dkdistbuf dkslot get dkd2 gt {
-            dkdistbuf dkslot dkd2 put
-            dksegbuf dkslot dkseg put
-        } if
+/dkcellput {
+    exch dkkb add
+    dkseen 1 index known {
+        dkseen exch get
+        dkdistbuf 1 index get 2 index gt {
+            dkdistbuf 1 index 3 index put
+            dksegbuf exch dkseg put pop
+        } { pop pop } ifelse
     } {
         % The flag tells dkZdraw this catch, not some other error, was too
         % big, so it can split the chunk and try again (#324).
-        dkn dkcap ge { userdict /dkOver true put dkcatch-area-exceeds-safety-limit } if
-        dkseen dkkey dkn put
-        dkkeybuf dkn dkkey put
-        dkdistbuf dkn dkd2 put
+        dkn dkcap ge { pop pop userdict /dkOver true put dkcatch-area-exceeds-safety-limit } if
+        dkseen 1 index dkn put
+        dkkeybuf dkn 3 -1 roll put
+        dkdistbuf dkn 3 -1 roll put
         dksegbuf dkn dkseg put
         /dkn dkn 1 add def
     } ifelse
+} bind def
+
+% The band walk's per-cell work, the hottest loop of a catch (#1604): `for`
+% runs one of these two bodies straight, once per cell a segment reaches.
+% The cell's values ride on the stack, and what is the same down a column
+% (dkxa = dkx - dkax, dkxd = dkxa dkdx, dkxq = dkxa^2, the key base dkkb) is
+% worked out once per column in dkseg1. The arithmetic is term for term what
+% it was, so the distances, and the catch, are bit for bit the same: a hoisted
+% term is the same value, and only the operands of a commutative add or mul
+% swap sides, which IEEE 754 makes exact.
+
+% j -   (cell (dkci, j) from segment dkseg, which has a length: the squared
+% distance from the cell's centre to the nearest point of the segment)
+% @internal
+/dkcell {
+    dup 0.5 add dkW mul dkay sub
+    dup dkdy mul dkxd exch add dkl2 div
+    dup 0 lt { pop 0 } if dup 1 gt { pop 1 } if
+    dkxa dkdx 2 index mul sub dup mul
+    3 1 roll dkdy mul sub dup mul add
+    //dkcellput exec
+} bind def
+
+% j -   (cell (dkci, j) from segment dkseg, a point)
+% @internal
+/dkcellpt {
+    dup 0.5 add dkW mul dkay sub dup mul dkxq exch add
+    //dkcellput exec
 } bind def
 
 % a b -   (one centerline segment between canvas stops [x y reach])
@@ -275,6 +293,7 @@
     } ifelse
     dkuxs dkseg dkux put
     dkuys dkseg dkuy put
+    /dkcp dkl2 0 gt { /dkcell load } { /dkcellpt load } ifelse def
     dkax dkbx dkmin dkR sub dkW div 0.5 sub ceiling cvi
     1
     dkax dkbx dkmax dkR add dkW div 0.5 sub floor cvi
@@ -289,10 +308,13 @@
             dkuy dkR mul dkux neg dkR mul dkside
         } if
         dklo dkhi le {
+            /dkxa dkx dkax sub def
+            dkl2 0 gt { /dkxd dkxa dkdx mul def } { /dkxq dkxa dup mul def } ifelse
+            /dkkb dkci dki0 sub 32768 mul dkj0 sub def
             dklo dkW div 0.5 sub ceiling cvi
             1
             dkhi dkW div 0.5 sub floor cvi
-            { dkcell } for
+            /dkcp load for
         } if
     } for
     /dkseg dkseg 1 add def
@@ -465,6 +487,9 @@
 % Under pscat the knuckles' operands are collected and appended by one
 % `.appendovals`, which builds the very path dkoval does (#1587);
 % Ghostscript and other interpreters run dkoval per knuckle.
+% A knuckle's values ride on the stack, with no `def` per knuckle (#1604):
+% q ci cj (and d, then s) under the six numbers a knuckle is, which a roll
+% lifts out. The arithmetic is term for term what the named form was.
 % @internal
 /dkemit {
     /dkPao systemdict /.appendovals known def
@@ -474,31 +499,41 @@
     /dkk 0 def
     dkPao { [ } if
     0 1 dkn 1 sub {
-        /dkq exch def
-        /dkkey dkkeybuf dkq get def
-        /dkci dkkey 32768 idiv dki0 add def
-        /dkcj dkkey 32768 mod dkj0 add def
-        /dkd dkci dkcj //pjheight exec dkct add 1 sub def
-        dkd 0 gt {
-            /dks dkd 0.3 div dup 1 gt { pop 1 } if 0.5 mul 0.6 add
-                dkgrow mul dkW mul def
-            /dkcx dkci 0.5 add dkci dkcj 2 //pjhash exec 0.5 sub 0.3 mul add dkW mul def
-            /dkcy dkcj 0.5 add dkci dkcj 3 //pjhash exec 0.5 sub 0.3 mul add dkW mul def
-            /dkea dks 0.8 mul dkcs mul def
-            /dkg dksegbuf dkq get def
-            dkg 0 ge {
-                /dkeb dks 0.42 mul def
-                /dkex dkuxs dkg get def /dkey dkuys dkg get def
+        dup dkkeybuf exch get
+        dup 32768 idiv dki0 add
+        exch 32768 mod dkj0 add
+        2 copy //pjheight exec dkct add 1 sub
+        dup 0 gt {
+            % q ci cj d -> q ci cj s
+            0.3 div dup 1 gt { pop 1 } if 0.5 mul 0.6 add dkgrow mul dkW mul
+            % cx and cy
+            2 index 0.5 add 3 index 3 index 2 //pjhash exec 0.5 sub 0.3 mul add dkW mul
+            2 index 0.5 add 4 index 4 index 3 //pjhash exec 0.5 sub 0.3 mul add dkW mul
+            % ea, then the nearest segment g
+            2 index 0.8 mul dkcs mul
+            dksegbuf 7 index get
+            dup 0 ge {
+                % ex ey along the segment, eb across it
+                dkuxs 1 index get exch dkuys exch get
+                3 -1 roll
+                5 index 0.42 mul
             } {
                 % whole-page test cells: a disc as long as the longest
                 % knuckle, so it reaches as far as any orientation could
-                /dkeb dkea def /dkex 1 def /dkey 0 def
+                pop 1 0 3 -1 roll dup
             } ifelse
-            dkPao { dkcx dkcy dkex dkey dkea dkeb } { dkoval } ifelse
-            /dkk dkk 1 add def
-        } if
+            % q ci cj s cx cy ex ey ea eb -> cx cy ex ey ea eb
+            10 6 roll pop pop pop pop
+            dkPao { } {
+                /dkeb exch def /dkea exch def /dkey exch def
+                /dkex exch def /dkcy exch def /dkcx exch def
+                dkoval
+                /dkk dkk 1 add def
+            } ifelse
+        } { pop pop pop pop } ifelse
     } for
-    dkPao { ] 6 0.5523 .appendovals } if
+    dkPao { ] dup length /dkk exch def 6 0.5523 .appendovals } if
+    % dkk is 0 when no knuckle passed (under pscat, it counts their numbers)
     dkk 0 eq { 0 0 moveto 0 0 lineto } if
     /.setfilladjust2 where { pop 0 0 .setfilladjust2 } if
     clip newpath
