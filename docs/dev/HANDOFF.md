@@ -987,7 +987,7 @@ exempt from the time limit).
   operators (#1573, #1574); `serialnumber` 0 is an operator, as in Ghostscript
   (#1048, `src/ops/level2.rs`). pscat's own release is `revision`; the exact
   string is `pscat --version`. The Level 3 switch (#1280) is the one constant
-  `LANGUAGE_LEVEL`, and `version` follows it. As PLRM names they are not in the
+  `LANGUAGE_LEVEL`, and `version` follows it (plus the two Level 2 assertions in `tests/level2.rs`). As PLRM names they are not in the
   capabilities catalog, which lists only pscat extensions.
 - `defineuserobject`, `execuserobject` and `undefineuserobject` (#1265,
   `src/ops/level2.rs`) keep objects in `userdict`'s `UserObjects` array,
