@@ -126,12 +126,26 @@ baseline with a slight descent, at the size of the text around it.
 font, the characters and the line, for any show, `stringwidth` or `charpath` of
 a string that is wholly well-formed UTF-8 with a non-ASCII character in a font
 without the key. It stays quiet for Latin-1 and binary strings (`(caf\351)`), a
-string that mixes UTF-8 with a stray Latin-1 byte, Symbol and ZapfDingbats, user
-Type 3 fonts, a font with `/PSCatUnicode false` (bytes on purpose), a font with
+string that mixes UTF-8 with a stray Latin-1 byte, Symbol and ZapfDingbats, a
+font with `/PSCatUnicode false` (bytes on purpose), a font with
 a custom Encoding (anything but StandardEncoding or ISOLatin1Encoding: its
 codes may be assigned on purpose), `kshow` (its proc may change the font),
 strings over 4096 bytes, and any program with a `%lint: allow utf8-in-byte-font`
 comment line.
+
+It also reports UTF-8 shown in a Type 3 font that has no glyph for it (#1556):
+the pixel faces (`/Phosphor` and the rest, which cover ASCII only), draw `.notdef`
+for each byte of `(café) show`, so a movie that shows a name or an emoji in
+`/Phosphor` gets a blank cell. The message says the font has no glyph, since
+`/PSCatUnicode` does not help a Type 3 font: show that text in a Unicode-mode
+face (`/Courier-Bold` in a copy with `/PSCatUnicode true`, say), or keep it to
+ASCII. A Type 3 font is reported only when its `Encoding` is a 256-entry array
+that maps every non-ASCII byte of the string to `.notdef`; one that names a
+glyph at those bytes, has no `Encoding` array or opted into UTF-8 with
+`/UnicodeBuildChar true` is left alone (its program may mean those codes). The
+check cannot see into `BuildChar`, so a font that ignores its `Encoding` and
+draws high codes itself would be reported wrongly (none in `lib/` does); put
+`/PSCatUnicode false` in that font, or use the comment line, to silence it.
 
 The key is a pscat extension: Ghostscript ignores it and shows the bytes. The
 four catalog faces for Korean, Japanese and Thai have always been

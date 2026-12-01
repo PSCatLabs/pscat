@@ -67,9 +67,9 @@ fn outline_unicode(fs: &FontState) -> bool {
 /// font's name and the text. A heuristic that errs toward silence:
 /// - the WHOLE string must be well-formed UTF-8 with a non-ASCII scalar, so
 ///   `(caf\351)`, other Latin-1 and binary strings are never reported;
-/// - an outline face only (`fid >= 0`): a user Type 3 or Type 1 dict is
-///   skipped, as is Symbol and ZapfDingbats, whose high bytes are symbol
-///   codes that can happen to form UTF-8;
+/// - an outline face (`fid >= 0`), not Symbol or ZapfDingbats, whose high
+///   bytes are symbol codes that can happen to form UTF-8; a Type 1 dict is
+///   skipped, and a Type 3 font is checked on its own terms (below);
 /// - a Unicode-mode font ([`UNICODE_KEY`], and so a copy made by
 ///   `scalefont`, `definefont` and the like), a font that says
 ///   `/PSCatUnicode false` (bytes on purpose) and a `/FontType 0` dict
@@ -81,12 +81,28 @@ fn outline_unicode(fs: &FontState) -> bool {
 ///   `/PSCatUnicode true` would change what it draws. A re-encoding to
 ///   ISOLatin1Encoding, the idiom for Latin-1 text, is still reported.
 ///
+/// A Type 3 font (`fid < 0`, `/FontType 3`) is reported too (issue #1556),
+/// on a narrower ground, as its glyph set is the program's: only when UTF-8
+/// text has no glyph there. Its `Encoding` must be an array of 256 entries
+/// that maps every non-ASCII byte of the text to `.notdef` (the pixel faces,
+/// `/Phosphor` and the rest, are ASCII only), and it must not have opted
+/// into UTF-8 with `/UnicodeBuildChar true`. A Type 3 font with no
+/// `Encoding` array, or one that names a glyph at any of those bytes, is
+/// left alone: its program may draw those codes on purpose. The check
+/// cannot see into `BuildChar`, so a font that ignores its `Encoding` and
+/// reads the code itself would be reported wrongly (none in `lib/` does);
+/// `/PSCatUnicode false` in the font, or `%lint: allow utf8-in-byte-font`,
+/// silences it.
+///
 /// A string longer than [`UTF8_SCAN_MAX`] bytes is not examined, so the cost
 /// of the check per show is bounded whatever the program shows, however
 /// often (a miss, never a false positive).
-pub(crate) fn utf8_in_byte_font<'a>(fs: &FontState, text: &'a [u8]) -> Option<(String, &'a str)> {
-    if fs.fid < 0 || text.len() > UTF8_SCAN_MAX || !text.iter().any(|&b| b >= 0x80) {
+pub(crate) fn utf8_in_byte_font<'a>(fs: &FontState, text: &'a [u8]) -> Option<Utf8Shown<'a>> {
+    if text.len() > UTF8_SCAN_MAX || !text.iter().any(|&b| b >= 0x80) {
         return None;
+    }
+    if fs.fid < 0 {
+        return utf8_in_glyphless_type3(fs, text);
     }
     if outline_unicode(fs) || symbolic_encoding(fs.fid).is_some() {
         return None;
@@ -108,7 +124,66 @@ pub(crate) fn utf8_in_byte_font<'a>(fs: &FontState, text: &'a [u8]) -> Option<(S
     if custom_encoding(fs) {
         return None;
     }
-    Some((font_name_up_to(fs, UTF8_FONT_NAME_MAX), text))
+    Some(Utf8Shown {
+        font: font_name_up_to(fs, UTF8_FONT_NAME_MAX),
+        text,
+        no_glyph: false,
+    })
+}
+
+/// What [`utf8_in_byte_font`] found: UTF-8 `text` shown in the font called
+/// `font`.
+pub(crate) struct Utf8Shown<'a> {
+    pub(crate) font: String,
+    pub(crate) text: &'a str,
+    /// The font is a Type 3 font with no glyph at the text's high bytes,
+    /// rather than an outline face that reads them as Latin-1 characters.
+    pub(crate) no_glyph: bool,
+}
+
+/// The Type 3 half of [`utf8_in_byte_font`] (#1556): well-formed UTF-8 text
+/// (with a high byte) shown in a Type 3 font whose `Encoding` maps every
+/// high byte of the text to `.notdef`, so each draws no glyph.
+fn utf8_in_glyphless_type3<'a>(fs: &FontState, text: &'a [u8]) -> Option<Utf8Shown<'a>> {
+    if fs.fid != FID_NONE || is_unicode_type3(&fs.dict) {
+        return None;
+    }
+    let enc = {
+        let dict = fs.dict.borrow();
+        if !matches!(
+            dict.get("FontType").map(|o| o.value),
+            Some(Value::Integer(3))
+        ) {
+            return None;
+        }
+        // `/PSCatUnicode false` is bytes on purpose, as for an outline face:
+        // the per-font way to silence a font the check cannot see into.
+        if dict
+            .get(UNICODE_KEY)
+            .is_some_and(|o| matches!(o.value, Value::Boolean(false)))
+        {
+            return None;
+        }
+        dict.get("Encoding")?
+    };
+    // An explicit full-size Encoding only: without one, StandardEncoding
+    // names glyphs at some of these bytes, and the program is in charge.
+    let Value::Array(a) = &enc.value else {
+        return None;
+    };
+    if a.len() != 256 {
+        return None;
+    }
+    let notdef = |b: u8| matches!(a.get(usize::from(b)).as_ref().map(|o| &o.value), Some(Value::Name(n)) if &**n == ".notdef");
+    if !text.iter().filter(|&&b| b >= 0x80).all(|&b| notdef(b)) {
+        return None;
+    }
+    let text = std::str::from_utf8(text).ok()?;
+    Some(Utf8Shown {
+        font: font_name_up_to(fs, UTF8_FONT_NAME_MAX),
+        text,
+        no_glyph: true,
+    })
 }
 
 /// The longest string [`utf8_in_byte_font`] examines (#1412).

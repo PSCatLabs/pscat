@@ -684,7 +684,10 @@ as UTF-8 (see [Fonts](fonts.md)). `pscat --lint` reports it as
 `[utf8-in-byte-font]`, and a host that builds its own `Interp` turns the same
 check on with `set_utf8_text_check(true)` and reads what it found with
 `utf8_text_findings()`, a `host::Utf8TextReport` of one `Utf8TextFinding` per
-font: the font's name, the characters (as `char`s), and the `line` and `file`.
+font: the font's name, the characters (as `char`s), the `line` and `file`, and
+`no_glyph`, true for a Type 3 font that has no glyph at the text's bytes (a
+pixel face such as `/Phosphor` shown `café`, #1556) and false for an outline
+face that reads them as Latin-1.
 It is the check psanim's `check` uses.
 
 ```rust

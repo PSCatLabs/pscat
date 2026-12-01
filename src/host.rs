@@ -1493,6 +1493,13 @@ pub struct Utf8TextFinding {
     pub characters: Vec<char>,
     /// More distinct characters were shown than `characters` holds.
     pub more_characters: bool,
+    /// The font is a Type 3 font with no glyph at the bytes of the text
+    /// (#1556): its `Encoding` maps each of them to `.notdef`, as the pixel
+    /// faces' (`/Phosphor` and the rest) do for anything but ASCII, so the
+    /// characters draw as its `.notdef`. `false` is the other finding: an
+    /// outline face that reads the bytes as Latin-1 characters, which a
+    /// `/PSCatUnicode true` copy of it would read as UTF-8 instead.
+    pub no_glyph: bool,
     /// The 1-based line of the most recent token scanned from program text
     /// when the first such show ran: where execution was, as for
     /// [`ErrorDetails::line`], which for a show inside a procedure is the
@@ -1534,7 +1541,9 @@ impl Interp {
     /// most [`MAX_UTF8_TEXT_NAME_BYTES`] bytes). It is deliberately narrow, as a false report is worse than
     /// a miss: it needs a string that is wholly well-formed UTF-8 with a
     /// non-ASCII character, an outline face that is not Symbol or
-    /// ZapfDingbats, and no custom `Encoding`; `kshow` is not checked, and a
+    /// ZapfDingbats, and no custom `Encoding` (or, for a Type 3 font, an
+    /// `Encoding` that maps every non-ASCII byte of the string to
+    /// `.notdef`, see [`Utf8TextFinding::no_glyph`]); `kshow` is not checked, and a
     /// font with `/PSCatUnicode false` is taken to want bytes. The
     /// findings it keeps are bounded by [`MAX_UTF8_TEXT_FONTS`] and
     /// [`MAX_UTF8_TEXT_CHARS`].

@@ -4448,19 +4448,21 @@ impl Interp {
         let Some(fs) = self.gfx.state().font.as_ref() else {
             return;
         };
-        let Some((font, text)) = crate::font::utf8_in_byte_font(fs, ctx.text()) else {
+        let Some(shown) = crate::font::utf8_in_byte_font(fs, ctx.text()) else {
             return;
         };
         let (line, last_file, main_file) = (self.last_line, &self.last_file, &self.main_file_name);
         if let Some(trace) = self.utf8_text_trace.as_mut() {
-            trace.note(&font, text, || crate::lint::Utf8Site {
-                line,
-                run_file: line.and(last_file.as_deref()).map(report_name),
-                // A line with no `run` file is the main program's.
-                main_file: line
-                    .filter(|_| last_file.is_none())
-                    .and(main_file.as_deref())
-                    .map(report_name),
+            trace.note(&shown.font, shown.text, shown.no_glyph, || {
+                crate::lint::Utf8Site {
+                    line,
+                    run_file: line.and(last_file.as_deref()).map(report_name),
+                    // A line with no `run` file is the main program's.
+                    main_file: line
+                        .filter(|_| last_file.is_none())
+                        .and(main_file.as_deref())
+                        .map(report_name),
+                }
             });
         }
     }

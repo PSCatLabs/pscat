@@ -1104,6 +1104,9 @@ pub(crate) struct Utf8TextTrace {
 
 struct Utf8Font {
     name: String,
+    /// A Type 3 font with no glyph at the text's bytes (#1556), not an
+    /// outline face that reads them as Latin-1.
+    no_glyph: bool,
     chars: Vec<char>,
     /// More distinct characters than are kept.
     more_chars: bool,
@@ -1153,6 +1156,7 @@ impl Utf8TextTrace {
                     font: f.name.clone(),
                     characters: f.chars.clone(),
                     more_characters: f.more_chars,
+                    no_glyph: f.no_glyph,
                     line: f.site.line,
                     file: f
                         .site
@@ -1167,12 +1171,23 @@ impl Utf8TextTrace {
     /// Record `text` (well-formed UTF-8 with a non-ASCII character) shown in
     /// the byte-mode font `font`. `site` runs only for a font not seen yet,
     /// so a loop of shows costs no allocation for where it was.
-    pub(crate) fn note(&mut self, font: &str, text: &str, site: impl FnOnce() -> Utf8Site) {
-        let idx = match self.fonts.iter().position(|f| f.name == font) {
+    pub(crate) fn note(
+        &mut self,
+        font: &str,
+        text: &str,
+        no_glyph: bool,
+        site: impl FnOnce() -> Utf8Site,
+    ) {
+        let idx = match self
+            .fonts
+            .iter()
+            .position(|f| f.name == font && f.no_glyph == no_glyph)
+        {
             Some(i) => i,
             None if self.fonts.len() < UTF8_FONTS_SHOWN => {
                 self.fonts.push(Utf8Font {
                     name: font.to_string(),
+                    no_glyph,
                     chars: Vec::new(),
                     more_chars: false,
                     site: site(),
@@ -1231,12 +1246,20 @@ fn check_utf8_in_byte_font(interp: &Interp, findings: &mut Vec<LintFinding>) {
             (Some(line), None) => format!(" when the program reached line {line}"),
             (None, _) => String::new(),
         };
-        findings.push(LintFinding {
-            check: "utf8-in-byte-font",
-            message: format!(
+        let message = if f.no_glyph {
+            format!(
+                "a string holding UTF-8 text ({chars}{more}) was shown in the font /{}{at}; that Type 3 font reads each byte as one character and has no glyph at the bytes of that text, so each draws as the font's .notdef (a blank or a box); show that text in a font that has the characters (a Unicode-mode face: docs/guides/fonts.md, \"Unicode text and emoji\"), or keep it to the characters the font has, or silence this with a `%lint: allow utf8-in-byte-font` comment line",
+                f.name
+            )
+        } else {
+            format!(
                 "a string holding UTF-8 text ({chars}{more}) was shown in the font /{}{at}; that font reads each byte as one character, so the text draws as stray accents or blanks; put /PSCatUnicode true in a copy of the font to read UTF-8 (docs/guides/fonts.md, \"Unicode text and emoji\"), or silence this with a `%lint: allow utf8-in-byte-font` comment line",
                 f.name
-            ),
+            )
+        };
+        findings.push(LintFinding {
+            check: "utf8-in-byte-font",
+            message,
         });
     }
     if !trace.more_fonts.is_empty() {
