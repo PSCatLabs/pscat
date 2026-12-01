@@ -3670,23 +3670,70 @@ fn pen_variants_of_one_context_write_one_image() {
 /// SVG as one of two states, whenever the clock stops it (Codex round 1,
 /// nitpick: no fixed budget): a ladder of clocks, each run either finishes or
 /// leaves everything as it was.
+///
+/// A third outcome is a stop at no operator (#1550): the slice's last look
+/// at the clock comes after the program's last operator has returned, and a
+/// program that passed the time limit there is reported, not let through as
+/// a clean run. Its page and SVG are then the finished ones. A marker the
+/// program sets after its fill tells the two stops apart, so a fill that
+/// commits and then fails its own final look (page and SVG finished, marker
+/// unset) still fails here. The program fits one limited slice (512
+/// objects, asserted below), so no slice ends between the fill and the
+/// marker.
 #[test]
 fn the_clock_leaves_a_foreign_use_all_or_nothing() {
     let tile = tile_using_grad("grad setpattern 0 0 600 600 rectfill");
     let (_, svg_before, px_before) = run_600("", pscat::Limits::none());
+    let (r, svg_done, px_done, marked) = run_600_marked(&tile, pscat::Limits::none());
+    assert_eq!(r, Ok(()));
+    assert!(marked, "an unlimited run reaches the marker");
+    // One limited slice (512 objects) runs the whole program, so the only
+    // slice-end look is after the marker.
+    let mut it = Interp::with_page(600, 600).expect("page");
+    it.gfx_mut().enable_svg();
+    it.run_source(grad_600().as_bytes()).expect("setup");
+    it.begin_source(format!("{tile}\nuserdict /ladder_done true put").as_bytes());
+    assert_eq!(
+        it.step_n(512),
+        Ok(false),
+        "the program fits one limited slice"
+    );
+    assert_eq!(svg_done[0].matches("<image ").count(), 1);
     let (mut stopped, mut finished) = (0, 0);
     for ms in [1u64, 2, 4, 8, 16, 32, 64, 128, 256, 512, 2048] {
         let limits = pscat::Limits::none().with_max_time(std::time::Duration::from_millis(ms));
-        let (r, svg, px) = run_600(&tile, limits);
+        let (r, svg, px, marked) = run_600_marked(&tile, limits);
         match r {
             Ok(()) => {
                 finished += 1;
-                assert_eq!(svg[0].matches("<image ").count(), 1, "{ms} ms");
+                assert!(marked, "{ms} ms: a finished run reaches the marker");
+                assert!(
+                    svg == svg_done,
+                    "{ms} ms: finished, the SVG is the finished one: {}",
+                    svg_diff(&svg_done, &svg)
+                );
+                assert!(
+                    px == px_done,
+                    "{ms} ms: finished, the page is the finished one"
+                );
             }
             Err(pscat::PsError::TimeExceeded) => {
                 stopped += 1;
-                assert_eq!(svg, svg_before, "{ms} ms: the SVG is as it was");
-                assert!(px == px_before, "{ms} ms: the page is as it was");
+                let (want_svg, want_px, state) = if marked {
+                    (
+                        &svg_done,
+                        &px_done,
+                        "finished (stopped after the last operator)",
+                    )
+                } else {
+                    (&svg_before, &px_before, "as it was")
+                };
+                assert!(
+                    svg == *want_svg,
+                    "{ms} ms: stopped, the SVG must be {state}: {}",
+                    svg_diff(want_svg, &svg)
+                );
+                assert!(px == *want_px, "{ms} ms: stopped, the page must be {state}");
             }
             Err(e) => panic!("{ms} ms: {e:?}"),
         }
@@ -3695,6 +3742,55 @@ fn the_clock_leaves_a_foreign_use_all_or_nothing() {
         stopped > 0 && finished > 0,
         "{stopped} stopped, {finished} finished"
     );
+}
+
+/// [`run_600`] with a marker the program sets after `src`'s last operator,
+/// and whether it was set: a limit that stops the run after that operator
+/// has returned leaves it set. The marker is read with the limits lifted.
+fn run_600_marked(
+    src: &str,
+    limits: pscat::Limits,
+) -> (Result<(), pscat::PsError>, Vec<String>, Vec<u8>, bool) {
+    let mut it = Interp::with_page(600, 600).expect("page");
+    it.gfx_mut().enable_svg();
+    it.run_source(format!("1 0 0 setrgbcolor 0 0 600 600 rectfill {}", grad_600()).as_bytes())
+        .expect("setup");
+    it.set_limits(limits).expect("limits");
+    let r = it.run_source(format!("{src}\nuserdict /ladder_done true put").as_bytes());
+    let svg = it.gfx().svg_pages().expect("svg on");
+    let px = it.gfx().pixmap.data().to_vec();
+    it.set_limits(pscat::Limits::none()).expect("limits");
+    it.run_source(b"userdict /ladder_done known")
+        .expect("read the marker");
+    let marked = it.pop_bool().expect("a boolean");
+    (r, svg, px, marked)
+}
+
+/// Where two SVG documents part, for an assertion's message: the page,
+/// both lengths and `<image>` counts, the first differing byte and a short
+/// excerpt of each from there, so a failure on CI says what changed.
+fn svg_diff(want: &[String], got: &[String]) -> String {
+    if want.len() != got.len() {
+        return format!("{} pages, want {}", got.len(), want.len());
+    }
+    let Some((page, (a, b))) = want.iter().zip(got).enumerate().find(|(_, (a, b))| a != b) else {
+        return "identical".into();
+    };
+    let at = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+    let excerpt = |s: &str| {
+        let bytes = s.as_bytes();
+        String::from_utf8_lossy(&bytes[at..bytes.len().min(at.saturating_add(120))]).into_owned()
+    };
+    format!(
+        "page {page}: {} bytes ({} <image>) want {} bytes ({} <image>); \
+         first difference at byte {at}: got {:?}, want {:?}",
+        b.len(),
+        b.matches("<image ").count(),
+        a.len(),
+        a.matches("<image ").count(),
+        excerpt(b),
+        excerpt(a)
+    )
 }
 
 /// `makepattern` of a Type 1 shading makes the SVG's image on the canvas it

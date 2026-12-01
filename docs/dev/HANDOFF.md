@@ -2019,6 +2019,15 @@ exempt from the time limit).
     costs the hot loop nothing (one store per slice). `DecodeBudget` still
     holds the figure from the slice's start; the end-of-slice check reports
     what that leaves. `notes/1213-step-limit-slice-overrun.md`.
+  - A test that sweeps `--max-time` budgets ("a ladder of clocks") has three
+    outcomes, not two (#1550): finished; stopped with everything as it was;
+    and stopped *after* the last operator returned, because `after_slice`
+    reads the clock once more when the program is done. The third leaves the
+    finished page and SVG. Tell it apart with a marker the program sets after
+    its last mark (`run_600_marked` in `tests/patterns.rs`), never by
+    accepting "before or finished" alone, which would let an operator that
+    commits and then fails its own last look pass.
+    `notes/1550-time-stop-after-the-last-operator.md`.
   - The scanner asks the cap before a token's buffer grows (#1209):
     `Lexer::put` / `room` compare length to capacity and, only then, call
     the interpreter's `DecodeBudget` (`Lexer::with_limits`: every scanner the
