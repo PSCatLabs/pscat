@@ -894,8 +894,9 @@
                 dkFoa 9 get {
                     /dkFo dkFoa def /dkFwa dkFa def /dkFwb dkFb dkFoa 13 get add 1 dkmin def dkFcut
                     /dkFo [ dkFoa 5 get dkFoa 6 get dkFoa 7 get dkFoa 8 get true 0 0 1 0 false
-                            dkFoa 10 get dkFoa 11 get dkFoa 12 get dkFoa 13 get true ] def
-                    % (the tip starts at a stop of the whole run, so the catch of
+                            dkFoa 10 get 4 add dkFoa 11 get dkFoa 12 get dkFoa 13 get true ] def
+                    % (the tip's exclusion reaches a pitch (4 at most) further, as it
+                    % starts at the stop before its window; it starts at a stop of the whole run, so the catch of
                     % the run it joins gets no stop of its own there)
                     /dkFsn dkFs 0 get 3 get def
                     dkFs { 3 get dup dkFb dkFoa 12 get sub le { /dkFsn exch def } { pop } ifelse } forall

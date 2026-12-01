@@ -2334,6 +2334,39 @@ fn a_growing_stroke_never_loses_ink_it_has_drawn() {
     }
 }
 
+/// Issue #1419 (review finding): a growing stroke's round tip starts a pitch
+/// before its window and must be taken out behind the pen as far as that, also
+/// when the stroke is narrow at a fine resolution (a low pressure, no halo, 6x):
+/// behind the pen every pixel is the whole stroke's, none inked twice.
+#[test]
+fn a_narrow_growing_stroke_is_the_whole_behind_the_pen() {
+    let line = "newpath 10 20 moveto 90 20 lineto";
+    let opts = "/Width 6 /Seed 2 /Pressure { pop 0.2 } /Halo 0";
+    let whole = data(&board(
+        100,
+        40,
+        6.0,
+        &format!("{line} << {opts} >> dkstroke"),
+    ));
+    for t in [0.3, 0.52, 0.77] {
+        let frame = data(&board(
+            100,
+            40,
+            6.0,
+            &format!("{line} << {opts} /From 0 /To {t} >> dkstroke"),
+        ));
+        let behind = ((10.0 + 80.0 * t - 2.0) * 6.0) as usize;
+        let off = (0..whole.len() / 4)
+            .filter(|i| i % 600 < behind)
+            .filter(|&i| (0..3).any(|c| whole[i * 4 + c].abs_diff(frame[i * 4 + c]) > 2))
+            .count();
+        assert_eq!(
+            off, 0,
+            "/To {t}: {off} pixels behind the pen differ from the whole"
+        );
+    }
+}
+
 /// The flat start of a piece takes away only what the piece before it
 /// already covers (its round end): a piece that starts just before a corner
 /// keeps the ink of the leg after the corner, and pieces cut at a sharp
