@@ -354,16 +354,12 @@ Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
 8. **Yank or deprecate, never delete.** The fix ships as a new version.
 
 <!-- sdlc:repo-local:start release-detail -->
-> **Not yet in force.** Until #1547's release change lands, `scripts/release.sh`
-> branches from `main` and `.github/workflows/release.yml` refuses a tag that is
-> not on `main`. Until then, cut releases from `main` exactly as
-> `docs/dev/RELEASING.md` says today, and do not cut a `release-X.Y` branch or
-> push a tag on one: the tag is immutable, and its release would not build.
-
 **pscat specifics.** The release branch is `release-X.Y`, not `release/X.Y`,
 so it does not clash with the `release/vX.Y.Z` PR branches that
 `scripts/release.sh` makes. The release PR is `scripts/release.sh X.Y.Z`; a
-final release prepends the `CHANGELOG.md` section (git-cliff). The pipeline
+final release prepends the `CHANGELOG.md` section (git-cliff). `scripts/release.sh cut
+X.Y` makes the release branch; after a final release, `scripts/release.sh
+forward-port X.Y.Z` brings its changelog section (and version) to `main`. The pipeline
 is `.github/workflows/release.yml`, publishing over OIDC trusted publishing;
 each publishing stage skips an identical artifact and halts on a different
 one. For a hotfix of the hosted MCP server, tell the pscat-mcp project the
