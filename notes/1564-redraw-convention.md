@@ -58,8 +58,10 @@ Example: `examples/gauge.ps`.
   `exec` program the call runs; the backtrace line below it (`in redraw, line 4 (file)`) is
   the real one. `pscat --call` prints both. A better first line needs `error_chain` to skip
   the host's own source (`interp.rs`); a proposed follow-up.
-- **A refused procedure lookup still leaves the inputs defined** (they are set first, so
-  the lookup sees them); only the page, the operand stack and the VM are untouched.
+- **A refused call changes nothing** (agent review round 1): inputs are converted, the procedure
+  found, and only then are the inputs defined, so `undefined`, `typecheck` and a refused input
+  set none. The dictionary stack is put back as it was at entry (a job that `end`s the host's
+  dictionary gets it back), not just popped down.
 - **`quit` in `/redraw` ends that call only** (`Ok`); the next call runs.
 - **A job that `restore`s a save older than its own** makes the helper's `restore`
   `invalidrestore`: returned as the error, interpreter still usable (tested).
@@ -111,6 +113,20 @@ call. The query is a pure read on `&Interp` like `gsave_depth`, built on the `in
 geometry. A recording must charge the limits (memory checked before it is allocated)
 and, being VM-independent state, is not undone by `restore`, so it must be cleared by the
 erase and not by the restore. The C ABI exposes the query as one more call on the handle.
+
+### Known limits, from the agent review (round 1), not fixed here
+
+- A refused call reports the previous run's error details (no program ran), and an error in the
+  procedure shows `Line: 1` first; both need `error_chain`/`last_name` reset in `interp.rs`.
+- `redraw*` part way through a `begin_source` program, or from inside a host operator, runs the rest of
+  that program inside the job: documented as unsupported, not refused.
+- `restore_with_mode` skips the allocation-mode update when `do_restore` returns `MemoryExceeded`
+  (pre-existing in the `restore` operator).
+- `--profile` omits `redraw` itself (it runs as an anonymous object); `--lint` cannot see a `gsave`
+  the restore closed; `--fonts` and `--capabilities` ignore `--call`; non-UTF-8 arguments panic in
+  `parse_args` (pre-existing).
+- Input conversion is not charged (as `define_value`): a host that exposes inputs to untrusted data
+  bounds them itself.
 
 ### Not done (proposed follow-ups)
 

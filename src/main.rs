@@ -2518,6 +2518,9 @@ fn parse_args() -> Result<Options, String> {
             }
             "--call" => {
                 let name = args.next().ok_or("missing procedure name after --call")?;
+                if options.call.is_some() {
+                    return Err("--call given twice (one procedure per run)".to_string());
+                }
                 if !is_identifier(&name) {
                     return Err(format!(
                         "invalid --call name: {name:?} (expected an identifier)"
@@ -2776,7 +2779,8 @@ fn print_usage() {
     println!("                      --define inputs, run its /init if it has one, then its");
     println!("                      procedure NAME (usually `redraw`) on a fresh page, save and");
     println!("                      restore around it (docs/guides/interactive-programs.md).");
-    println!("                      Needs --png, --svg, --pdf, --headless or -e");
+    println!("                      Needs --png, --svg, --pdf, --headless or -e. The program,");
+    println!("                      /init and the call each get the --max-* budget");
     println!("      --define NAME=VALUE  with --call, an input the program reads as /NAME: an");
     println!("                      integer or real if VALUE reads as one, else a string");
     println!("                      (repeatable; set after the program's own defaults)");

@@ -42,7 +42,10 @@ pscat --call redraw --define value=0.95 --define label=DISK --png high.png examp
 `--call NAME` runs the program, then draws one frame with its procedure `NAME`
 (usually `redraw`); `--define NAME=VALUE` sets an input, as many times as you
 like. A value is an integer or a real if it reads as one (`3`, `-3`, `0.5`,
-`1e3`) and a string otherwise (`DISK`; `nan` and `inf` are strings). The inputs
+`1e3`) and a string otherwise (`DISK`; `nan` and `inf` are strings). A text that looks like a number is a
+number, so `label=2024` is the integer 2024 (a Rust host sends the string it
+means). Text goes to the program as its UTF-8 bytes, which a Helvetica `show`
+draws one byte per character. The inputs
 are set after the program has run, so they replace its own defaults, and
 `/init` (below) runs between the two. The picture goes to `--png`, `--svg` or
 `--pdf` as for any run; `--call` needs one of them, `--headless` or `-e`, and
@@ -83,7 +86,7 @@ between calls, and the host may set only the ones that changed. A program
 reads them as ordinary names, so it can test one with `where` or give it a
 default with `/value where { pop } { /value 0 def } ifelse`. A value is a
 number, string, boolean, name, array or dictionary: whatever `Value` can hold.
-If any input is refused, none is set.
+If any input is refused, or the procedure is missing, none is set.
 
 **`/init`**, optional, runs once, after setup and the first inputs and before
 the first redraw. It is plain PostScript: what it defines stays and it paints
@@ -103,8 +106,9 @@ own.
    operand stack back to its depth before the call.
 
 So the procedure can assume **a fresh page** (the background, nothing painted),
-**a fresh graphics state** (default matrix, black, line width 1, no clip; the
-current font is the one setup left, so `setfont` in the procedure), and that
+**a fresh graphics state** (what `initgraphics` gives: default matrix, black,
+line width 1, no clip; the current font is the one setup left, so `setfont` in
+the procedure), and that
 **what it does to VM is undone**: a counter it increments, an array it fills, a
 name it defines, a `gsave` or `begin` it forgets to close. The picture is a
 function of the inputs and of the state `/init` left. That is what makes "the
@@ -133,12 +137,23 @@ the canvas keeps the partial picture. The one thing left is the operand stack:
 the operands the failed call left stay on it, so a host can show them. A host
 that retries calls `clear_operands()` first.
 
+**`--lint`** cannot see a forgotten `gsave` in `/redraw`, because the job's
+restore closes it; lint the program's own drawing code by running it without
+`--call`. **`--profile`** lists the procedures the program calls but not
+`/redraw` itself.
+
 **Limits and panics** are those of a run: each call has the step count and
 time of one `run_str` (`--max-steps` and `--max-time` restart for it), the
 memory limit applies, `set_interrupt` stops it, and a panic comes back as
 `PsError::Panicked` and poisons that interpreter (the `Panics` section of the
-`pscat::host` documentation). `redraw` is for the host between runs, not from
-inside a host operator.
+`pscat::host` documentation). `redraw` is for the host between completed runs: not part way through a
+`begin_source` program, and not from inside a host operator. Each call is a new
+program, so it replaces the diagnostics of the run before it (the last error's
+details, the lint traces). An error from a refused call (a missing procedure)
+reports the previous run's position, since no program ran; an error inside the
+procedure reports `Line: 1` first, the line of the one-word program that runs
+it, and the real line in the backtrace below it. On the command line, setup,
+`/init` and the call each get the `--max-steps` and `--max-time` budget.
 
 ## Writing one
 

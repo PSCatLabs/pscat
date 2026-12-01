@@ -513,3 +513,64 @@ fn a_library_loaded_inside_redraw_is_rolled_back_and_loaded_again_each_call() {
     interp.redraw(&[]).expect("two");
     assert_eq!(interp.captured_stdout(), b"loading\nloading\n");
 }
+
+#[test]
+fn a_job_that_ends_the_hosts_dictionary_gets_it_back() {
+    let mut interp = Interp::with_page(10, 10).expect("valid page size");
+    interp
+        .run_str("10 dict begin /redraw { end end } def")
+        .expect("setup leaves its dictionary open");
+    let dicts = interp.dict_stack_len();
+    assert_eq!(interp.redraw(&[]).unwrap_err(), PsError::DictStackUnderflow);
+    interp.clear_operands();
+    assert_eq!(interp.dict_stack_len(), dicts);
+    // `redraw` is still there to be called (and fails the same way).
+    assert_eq!(interp.redraw(&[]).unwrap_err(), PsError::DictStackUnderflow);
+}
+
+#[test]
+fn a_refused_call_sets_no_input() {
+    let mut interp = Interp::with_page(10, 10).expect("valid page size");
+    interp.run_str("/notproc 5 def").expect("setup");
+    let inputs = [("a", Value::Int(1))];
+    assert_eq!(
+        interp.redraw_named("missing", &inputs).unwrap_err(),
+        PsError::Undefined("missing".into())
+    );
+    assert_eq!(
+        interp.redraw_named("notproc", &inputs),
+        Err(PsError::Typecheck)
+    );
+    assert!(interp.lookup("a").is_none(), "no input is set by a refusal");
+    interp
+        .run_str("/init 5 def")
+        .expect("init that is no procedure");
+    assert_eq!(interp.redraw_init(&inputs), Err(PsError::Typecheck));
+    assert!(interp.lookup("a").is_none());
+    // No /init at all is not a refusal: the inputs are set.
+    let mut plain = Interp::new();
+    assert_eq!(plain.redraw_init(&inputs), Ok(false));
+    assert!(plain.lookup("a").is_some());
+}
+
+#[test]
+fn init_is_held_to_the_limits_and_the_interrupt_flag_too() {
+    let mut interp = Interp::with_page(10, 10).expect("valid page size");
+    interp
+        .run_str("/init { gsave 1 1 100000000 { pop } for grestore } def")
+        .expect("setup");
+    interp
+        .set_limits(Limits::none().with_max_steps(10_000))
+        .expect("limits");
+    assert_eq!(interp.redraw_init(&[]), Err(PsError::StepsExceeded));
+    assert!(interp.steps_used() > 0);
+    interp.clear_operands();
+    interp.set_limits(Limits::none()).expect("limits");
+    interp.run_str("/init { } def").expect("quick init");
+    let flag = Arc::new(AtomicBool::new(true));
+    interp.set_interrupt(Some(flag.clone()));
+    assert_eq!(interp.redraw_init(&[]), Err(PsError::Interrupted));
+    flag.store(false, Ordering::Relaxed);
+    assert_eq!(interp.operand_count(), 0, "no stranded procedure");
+    assert_eq!(interp.redraw_init(&[]), Ok(true));
+}

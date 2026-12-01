@@ -330,6 +330,17 @@ fn a_bad_flag_combination_is_refused_before_anything_runs() {
             "invalid --define name",
         ),
         (vec!["--call"], "missing procedure name after --call"),
+        (
+            vec![
+                "--call",
+                "redraw",
+                "--call",
+                "init",
+                "--headless",
+                &file[..],
+            ],
+            "--call given twice",
+        ),
         (vec!["--define"], "missing NAME=VALUE after --define"),
     ] {
         let (ok, _out, err) = pscat(&args);

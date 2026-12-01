@@ -118,8 +118,8 @@
 //!   it paints nothing. It is the place for work that does not depend on
 //!   the inputs (loading a library, a font, a table).
 //! - **One call is one job.** [`Interp::redraw`] sets the inputs, then
-//!   resets the graphics state (`initgraphics`) and the page (`erasepage`),
-//!   then runs `/redraw` between a `save` and a `restore`. So the program
+//!   resets the graphics state (`initgraphics`, which keeps the current font)
+//!   and the page (`erasepage`), then runs `/redraw` between a `save` and a `restore`. So the program
 //!   starts every call from the same page and graphics state, and what it
 //!   did to VM, to the graphics state and to the `gsave` and dictionary
 //!   stacks is undone afterwards: a counter it `def`s in `userdict`, an
@@ -140,9 +140,13 @@
 //! - **Errors.** The call returns the program's [`PsError`], with the
 //!   details from [`Interp::error_details`] as for any run. A missing
 //!   procedure is `Undefined(name)` and a name that is not a procedure is
-//!   `Typecheck`, both before the page is touched. After an error the
-//!   state is cleaned up as after a success (VM, graphics, `gsave` and
-//!   dictionary stacks; the page keeps the partial picture), with one
+//!   `Typecheck`; a refused call (these, or an input that cannot be
+//!   converted) changes nothing: no input is set and the page is not
+//!   touched. Their [`Interp::error_details`] are the previous run's, since
+//!   no program ran. After an error in the program the state is cleaned up
+//!   as after a success (VM, graphics, `gsave` and dictionary stacks, the
+//!   last put back as it was even if the program `end`ed more than it
+//!   `begin`ed; the page keeps the partial picture), with one
 //!   exception: the operands the failed job left stay on the operand
 //!   stack, so a host can show them (`pscat --pstack-on-error` does); a
 //!   host that retries calls [`Interp::clear_operands`] first. On success
@@ -150,8 +154,11 @@
 //! - **Limits and panics** are those of a run: each call has the step
 //!   count and time of one `run_str`, and a panic comes back as
 //!   [`PsError::Panicked`] and poisons the interpreter (see "Panics").
-//!   The call is for the host between runs, not from inside a host
-//!   operator.
+//!   The call is for the host between completed runs: not while a
+//!   [`begin_source`](Interp::begin_source) program is part way through, and
+//!   not from inside a host operator. Each call is a new program, so it
+//!   replaces the diagnostics of the run before it (the last error's
+//!   details, the lint traces).
 //!
 //! `pscat --call redraw --define value=0.7 --png out.png program.ps` is the
 //! same sequence from the command line.
@@ -1828,14 +1835,18 @@ impl Interp {
     /// ```
     pub fn redraw_init(&mut self, inputs: &[(&str, Value)]) -> Result<bool, PsError> {
         self.contained(|me| {
-            me.define_inputs(inputs)?;
-            if me.load(INIT_PROCEDURE).is_none() {
-                return Ok(false);
-            }
-            let procedure = me.procedure_named(INIT_PROCEDURE)?;
-            let (operands, dicts) = (me.ostack.len(), me.dict_stack_len());
+            let objects = me.input_objects(inputs)?;
+            let procedure = match me.load(INIT_PROCEDURE) {
+                None => {
+                    me.define_objects(objects);
+                    return Ok(false);
+                }
+                Some(_) => me.procedure_named(INIT_PROCEDURE)?,
+            };
+            me.define_objects(objects);
+            let (operands, dicts) = (me.ostack.len(), me.dict_stack().to_vec());
             let ran = me.run_procedure(procedure);
-            me.close_dicts_to(dicts);
+            me.restore_dicts(&dicts);
             ran?;
             me.ostack.truncate(operands);
             Ok(true)
@@ -1923,9 +1934,12 @@ impl Interp {
     /// One job of the convention; the public entries wrap it in
     /// [`contained`](Self::contained).
     fn redraw_job(&mut self, procedure: &str, inputs: &[(&str, Value)]) -> Result<(), PsError> {
-        self.define_inputs(inputs)?;
+        // Every refusal comes before anything is changed: the inputs are
+        // converted and the procedure found first, then the inputs set.
+        let objects = self.input_objects(inputs)?;
         let procedure = self.procedure_named(procedure)?;
-        let (operands, dicts) = (self.ostack.len(), self.dict_stack_len());
+        self.define_objects(objects);
+        let (operands, dicts) = (self.ostack.len(), self.dict_stack().to_vec());
         // A job starts from the same page and graphics state every time,
         // as a PostScript job does; the restore below puts the state back
         // to this one, so the next call finds it again.
@@ -1935,7 +1949,7 @@ impl Interp {
         let ran = self.run_procedure(procedure);
         // `restore` leaves the dictionary stack alone, and an uncaught
         // error does not unwind it either.
-        self.close_dicts_to(dicts);
+        self.restore_dicts(&dicts);
         let restored = crate::ops::vm::restore_with_mode(self, &saved);
         ran?;
         restored?;
@@ -1943,18 +1957,20 @@ impl Interp {
         Ok(())
     }
 
-    /// Convert every input, then define them all: one that cannot be
-    /// converted leaves the rest undefined.
-    fn define_inputs(&mut self, inputs: &[(&str, Value)]) -> Result<(), PsError> {
+    /// Convert every input: one that cannot be converted refuses the lot.
+    fn input_objects(&self, inputs: &[(&str, Value)]) -> Result<Vec<(String, Object)>, PsError> {
         let owner = self.host_id;
-        let objects = inputs
+        inputs
             .iter()
-            .map(|(name, value)| Ok((*name, value.to_object(owner)?)))
-            .collect::<Result<Vec<_>, PsError>>()?;
+            .map(|(name, value)| Ok((name.to_string(), value.to_object(owner)?)))
+            .collect()
+    }
+
+    /// Define converted inputs in the current dictionary.
+    fn define_objects(&mut self, objects: Vec<(String, Object)>) {
         for (name, object) in objects {
-            self.define(name, object);
+            self.define(&name, object);
         }
-        Ok(())
     }
 
     /// The procedure `name` is bound to: `undefined` if nothing is,
@@ -1989,9 +2005,24 @@ impl Interp {
         ran
     }
 
-    /// Close the dictionaries opened above `depth` (`end`, for each).
-    fn close_dicts_to(&mut self, depth: usize) {
-        while self.dict_stack_len() > depth && self.pop_dict().is_ok() {}
+    /// Put the dictionary stack back as it was at entry: close what the job
+    /// opened (`end`) and reopen what it closed, so a program that `end`s
+    /// more than it `begin`s cannot take the host's dictionary with it.
+    fn restore_dicts(&mut self, entry: &[Rc<std::cell::RefCell<Dict>>]) {
+        while self.dict_stack_len() > entry.len()
+            || self
+                .dict_stack()
+                .last()
+                .zip(entry.get(self.dict_stack_len().wrapping_sub(1)))
+                .is_some_and(|(now, then)| !Rc::ptr_eq(now, then))
+        {
+            if self.pop_dict().is_err() {
+                break;
+            }
+        }
+        for dict in entry.iter().skip(self.dict_stack_len()) {
+            self.push_dict(dict.clone());
+        }
     }
 }
 
