@@ -597,6 +597,10 @@ Before tagging:
 - [ ] `CHANGELOG.md` reads well. The release's GitHub notes and the
       `/announce-release` e-mail are drafted from its section (git-cliff
       writes it from merged PR titles).
+- [ ] Contributors are credited: the release's `CHANGELOG.md` entry has a
+      "Thanks to" line naming everyone outside the maintainers whose PRs it
+      carries, and [`CONTRIBUTORS.md`](../../CONTRIBUTORS.md) lists them
+      (#1545).
 - [ ] (0.7.0 only; delete this line after 0.7.0 ships.) The CHANGELOG section
       carries a "Use pscat in Muse" item linking
       [`docs/guides/muse.md`](../guides/muse.md) (#1260).

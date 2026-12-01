@@ -272,6 +272,37 @@ Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
 merge decision) — set by `.claude/skills/work-issue/`, which removes both
 once the merge is verified, so closed issues carry neither.
 
+## Resource limits (opt-in)
+
+pscat has a step, a time and a memory limit (`--max-steps`, `--max-time`,
+`--max-memory`; `docs/guides/getting-started.md`, "Limits on every run"). They
+grew out of review practice and are now a project rule (#1545).
+
+- **The limits are opt-in.** For the `pscat` command the default is 0, no
+  limit. A host that embeds the interpreter, such as the MCP server, may set
+  its own defaults; those are that host's choice. The rule is **not** a ceiling
+  on how heavy a program may be.
+- **The rule: when a user sets a limit, every operator honours it.** Memory is
+  checked before it is allocated, long loops poll the clock, every return path
+  (success, early return, error) makes the final budget check, and a refused
+  call leaves the operands and the interpreter state unchanged. A PR that adds
+  or changes an operator, or `src/` code that allocates or loops, is held to
+  it, and the reviewer checks it.
+- **The testable bar.** A limits test must fail if the check it covers is
+  deleted. A test that still passes with the check removed is not testing it.
+- **The checklist is linked, not copied.** The canonical list is the
+  "First-pass limits checklist" in `docs/dev/DISPATCH.md`, between the
+  `limits-checklist` markers. `scripts/test_codex_review_prompt.py` tracks its
+  copies; a copy anywhere else must be registered with that script.
+  `CONTRIBUTING.md` states the rule in prose and links the list.
+- **Hard caps are a separate thing.** A fixed cap that applies whatever flags
+  are set (for example a maximum size for one font or one image) is not part
+  of this rule. A PR that adds one states its reason in the PR.
+- **Revisit clause.** Heavy workloads such as ray tracing may want the limits
+  relaxed or rethought (coarser polling, a per-run opt-out, different defaults
+  for the hosted and WebAssembly paths). The rule may change for them: when one
+  comes up, open an issue.
+
 ## Regenerating this file
 
 Run the `sdlcify` skill again. It re-scans current repo state, diffs
