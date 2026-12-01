@@ -307,3 +307,36 @@ fn the_buttons_example_answers_as_documented() {
     assert_eq!(at(&it, 243.5, 48.0), ["status", "card"]);
     assert!(at(&it, 5.0, 5.0).is_empty());
 }
+
+/// A stroke is tagged by its outline, as the guide says.
+#[test]
+fn a_stroke_is_tagged_through_strokepath() {
+    let mut it = interp(100, 100);
+    it.run_str(
+        "newpath 10 50 moveto 90 50 lineto 10 setlinewidth
+         gsave strokepath /line hitregion grestore stroke",
+    )
+    .expect("paint");
+    assert_eq!(at(&it, 50.5, 50.5), ["line"]);
+    assert_eq!(at(&it, 50.5, 46.5), ["line"]);
+    assert!(at(&it, 50.5, 40.5).is_empty());
+}
+
+/// A Type 3 glyph run for its metrics only (`stringwidth`) paints nothing,
+/// and records nothing; shown, it is painted, and its tag is kept.
+#[test]
+fn a_glyph_measured_by_stringwidth_records_nothing() {
+    let mut it = interp(100, 100);
+    it.run_str(
+        "/T3 << /FontType 3 /FontMatrix [0.01 0 0 0.01 0 0] /FontBBox [0 0 100 100]
+               /Encoding 256 array dup 97 /a put
+               /BuildChar { pop pop 100 0 0 0 100 100 setcachedevice
+                            0 0 100 100 box /glyph hitregion fill } >> definefont pop
+         /T3 findfont 20 scalefont setfont
+         (a) stringwidth pop pop",
+    )
+    .expect("measure");
+    assert_eq!(it.hit_region_count(), 0);
+    it.run_str("10 10 moveto (a) show").expect("show");
+    assert_eq!(at(&it, 15.5, 84.5), ["glyph"]);
+}

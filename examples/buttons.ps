@@ -21,7 +21,7 @@
 
 % Inputs, with the defaults a host's values replace.
 /pressed () def     % the button that is down: (ok), (cancel) or none
-/status 0.62 def    % how far round the status ring is, 0 to 1 (clamped)
+/done 0.62 def      % how far round the status ring is, 0 to 1 (clamped)
 
 % A rounded rectangle as the current path: x y w h r -> -
 /roundbox {
@@ -42,7 +42,11 @@
 /button {
   6 dict begin
   /b exch def /g exch def /rr exch def /x exch def /label exch def /key exch def
-  /down pressed length 0 gt { pressed cvn key eq } { false } ifelse def
+  % A host sends what a person typed: anything but a non-empty string is
+  % no button down.
+  /down pressed type /stringtype eq
+    { pressed length 0 gt { pressed cvn key eq } { false } ifelse }
+    { false } ifelse def
   /y down { 32 } { 34 } ifelse def
   down not {   % its shadow
     0.06 0.07 0.10 setrgbcolor  x y 3 sub 104 36 8 roundbox fill
@@ -57,7 +61,8 @@
 } def
 
 /redraw {
-  /s status 0 max 1 min def
+  /s done dup type dup /integertype eq exch /realtype eq or
+    { 0 max 1 min } { pop 0 } ifelse def
 
   % Page, not a region: a click outside the card lands on nothing.
   0.10 0.11 0.15 setrgbcolor  0 0 280 160 rectfill

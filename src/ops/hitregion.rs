@@ -26,9 +26,10 @@
 //! Errors: `stackunderflow`; `typecheck` for a key that is neither a name nor
 //! a string; `invalidaccess` for a `noaccess` string. Limits
 //! (`docs/dev/DISPATCH.md`, the first-pass limits checklist): the copy is
-//! asked of the memory cap before it is made, a step is counted per
-//! [`SEGS_PER_STEP`] segments of the path, and the limits are looked at once
-//! more before the region is kept, on every return. A refused tag leaves the
+//! asked of the memory cap before it is made, a step is counted per 64
+//! segments of the path (and per KiB of a string key), and the limits are
+//! looked at once more on every return, the errors' included, before the
+//! region is kept. A refused tag leaves the
 //! operand on the stack (the operand ledger) and the page's regions and
 //! pixels as they were.
 
@@ -57,6 +58,21 @@ fn eohitregion(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn tag(it: &mut Interp, rule: FillRule) -> Result<(), PsError> {
+    let made = copy(it);
+    // The last look, on every return (checklist item 4): after the copy and
+    // before anything is changed, so a refusal drops the copy and leaves the
+    // page as it was, and a limit the call passed wins over its own error.
+    let looked = it.poll_limits(0);
+    if let Some((name, path)) = looked.and(made)? {
+        it.gfx.push_hit_region(name, path, rule);
+    }
+    Ok(())
+}
+
+/// The key's text and a copy of the current path, checked and charged, or
+/// `None` when a tag records nothing now. Changes nothing but the operand
+/// stack (which the ledger puts back on an error) and the step count.
+fn copy(it: &mut Interp) -> Result<Option<(String, crate::gfx::PsPath)>, PsError> {
     let key = it.pop()?;
     let name_len = match &key.value {
         Value::Name(n) => n.len(),
@@ -67,15 +83,9 @@ fn tag(it: &mut Interp, rule: FillRule) -> Result<(), PsError> {
         _ => return Err(PsError::Typecheck),
     };
     let Some((segs, bytes)) = it.gfx.hit_region_cost(name_len) else {
-        return it.poll_limits(0);
+        return Ok(None);
     };
     it.check_alloc(bytes)?;
     it.poll_limits((segs / SEGS_PER_STEP + name_len / 1024) as u64)?;
-    let name = key.text();
-    let path = it.gfx.hit_region_path();
-    // The last look, after the copy and before anything is changed: refused
-    // here, the copy is dropped and the page is as it was.
-    it.poll_limits(0)?;
-    it.gfx.push_hit_region(name, path, rule);
-    Ok(())
+    Ok(Some((key.text(), it.gfx.hit_region_path())))
 }
