@@ -24,12 +24,15 @@ before anything reaches crates.io, npm or the MCP Registry. See
 ## The pipeline
 
 `scripts/release.sh X.Y.Z` opens the release PR. Run it from a clean,
-up-to-date `main`. It refuses in these cases:
+up-to-date release branch `release-X.Y` ([Release branches](#release-branches)).
+It refuses in these cases:
 
 - the version is not newer than the current one (semver order:
   `0.6.3` < `0.7.0-rc.1` < `0.7.0-rc.2` < `0.7.0`);
 - the tag `vX.Y.Z` already exists;
-- `src/fontpacks/pinned.rs` has `PINNED_INDEX = None` (#616).
+- `src/fontpacks/pinned.rs` has `PINNED_INDEX = None` (#616);
+- the checked-out branch is not `release-X.Y` for the version's X.Y, or is
+  behind `origin/release-X.Y`.
 
 It creates `release/vX.Y.Z` and sets the version in `Cargo.toml`, in pscat's
 `Cargo.lock` entry, and in every plugin, npm and MCP Registry manifest that
@@ -45,7 +48,7 @@ run first:
 
 | Job | What it does | Credentials |
 |---|---|---|
-| `verify` | Checks that the tag matches `Cargo.toml` and is on `main`. Checks that `PINNED_INDEX` is set and that its `font-index.json` hashes to the pinned SHA-256. Runs the quality gate, the MCP Inspector check, the licence checks, `scripts/check_package.sh` (crate acceptance), the release-script tests, and `cargo semver-checks` against crates.io once pscat is published. Generates the `cargo-about` notices and packages the `.crate` from the clean commit, then builds and packs the npm package (`scripts/build_npm.sh --pack release-inputs`). | read |
+| `verify` | Checks that the tag matches `Cargo.toml` and is on its release branch `release-X.Y` (or on `main`, for releases cut before release branches). Checks that `PINNED_INDEX` is set and that its `font-index.json` hashes to the pinned SHA-256. Runs the quality gate, the MCP Inspector check, the licence checks, `scripts/check_package.sh` (crate acceptance), the release-script tests, and `cargo semver-checks` against crates.io once pscat is published. Generates the `cargo-about` notices and packages the `.crate` from the clean commit, then builds and packs the npm package (`scripts/build_npm.sh --pack release-inputs`). | read |
 | `binaries` | Builds and checks one archive per platform (below) with `scripts/package_release.sh`. | read |
 | `assemble` | Writes `SHA256SUMS` and `release-manifest.json` (version, tag, commit, every digest), over the archives and the npm tarball `verify` packed, which it copies in beside them (#1006; an error if `npm/package.json` exists and the tarball does not). Before that it builds the hosted ChatGPT plugin ZIP `pscat-cloud-chatgpt-plugin-X.Y.Z.zip` against the production pscat-mcp URL in the repository variable `PSCAT_MCP_PROD_URL` ([below](#the-hosted-chatgpt-plugin-zip-pscat_mcp_prod_url)) and lists it too (#1253). It also unpacks `pscat.global.js` from that tarball into `dist/` and lists it (#1108; an error if the tarball lacks it). Runs the rehearsal (below) on these exact artifacts. Runs a read-only plan against the real registries, which stops a real release on a mismatch before anything is created. | read |
 | `draft` | Creates a **draft** GitHub Release with the archives, the npm tarball `pscat-X.Y.Z.tgz`, the ChatGPT plugin ZIP, `pscat.global.js`, `SHA256SUMS` and `release-manifest.json`, uploading the manifest last. | `contents: write` |
@@ -189,8 +192,8 @@ dependency under any other licence fails the build.
 - **Actions are pinned to commit SHAs.** The tag each SHA stood for is
   written in a comment. Dependabot (`.github/dependabot.yml`, weekly, one
   grouped PR for actions and one for `Cargo.lock`) moves the SHA and the
-  comment together; its PRs touch CODEOWNERS paths, so the owner merges
-  them. To update a pin by hand, resolve the new tag with
+  comment together; agents merge its PRs once CI is green (`SDLC.md`,
+  "Who merges", "Dependabot PRs"). To update a pin by hand, resolve the new tag with
   `gh api repos/OWNER/REPO/commits/TAG --jq .sha`. Never type a SHA from
   memory.
 - **Signed provenance.** The `publish` job attests every archive, the npm
@@ -273,6 +276,41 @@ is a command for the owner, or a settings page where no API exists.
    `cross-platform (windows-latest)`, `crate (...)`, `docs` and `semver` stay
    informational.
 
+   **Release branches get the same protection** (#1547). Do this once, before
+   the first `release-X.Y` is cut (or re-run `sdlcify`, which reads
+   `release_branches` from `SDLC.md`). A repository ruleset covers every
+   `release-*` branch, present and future: a PR before merging (0 approvals),
+   the same required checks, no force-pushes, no deletions, and the admin
+   bypass `main` has:
+
+   ```sh
+   gh api -X POST repos/PSCatLabs/pscat/rulesets --input - <<'EOF'
+   {
+     "name": "release branches",
+     "target": "branch",
+     "enforcement": "active",
+     "conditions": {"ref_name": {"include": ["refs/heads/release-*"], "exclude": []}},
+     "bypass_actors": [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}],
+     "rules": [
+       {"type": "deletion"},
+       {"type": "non_fast_forward"},
+       {"type": "pull_request", "parameters": {"required_approving_review_count": 0,
+         "dismiss_stale_reviews_on_push": false, "require_code_owner_review": false,
+         "require_last_push_approval": false, "required_review_thread_resolution": false}},
+       {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": false,
+         "required_status_checks": [{"context": "test"}, {"context": "msrv"}, {"context": "packaging"},
+           {"context": "licences"}, {"context": "release-policy"},
+           {"context": "clean-install (macos-latest)"}, {"context": "clean-install (ubuntu-latest)"},
+           {"context": "clean-install (windows-latest)"}]}}
+     ]
+   }
+   EOF
+   ```
+
+   `actor_id` 5 is the repository admin role. Check it took with
+   `gh api repos/PSCatLabs/pscat/rulesets`. CI (`ci.yml`) must also run on
+   pull requests into `release-*` for those checks to report.
+
 4. **The first font release and its pin.** These are #616's prerequisites.
    Do them before the first interpreter release, as
    [`RELEASING-FONTS.md`](RELEASING-FONTS.md) describes:
@@ -351,25 +389,85 @@ is a command for the owner, or a settings page where no API exists.
 
 ## Cutting a release
 
+`main` is the development branch. A release is made on its own branch,
+`release-X.Y`, so `main` keeps moving while the release is stabilised
+(#1547, `SDLC.md` "Release lifecycle"). An agent may do every step below
+except two that are the owner's: approving the `release` environment
+(step 7) and approving the announcement email.
+
+### Release branches
+
+- **Name.** `release-X.Y` (one per minor series: `release-0.9` carries
+  `0.9.0-rc.N`, `0.9.0`, `0.9.1`, ...). Not `release/X.Y`, which would clash
+  with the `release/vX.Y.Z` PR branches `scripts/release.sh` makes.
+- **Cut** from an up-to-date `main` when the release is stabilised:
+
+  ```sh
+  git switch main && git pull
+  scripts/release.sh cut 0.9          # creates and pushes release-0.9 at main's head
+  ```
+
+  Give it the same protection as `main` (the owner, or a re-run of
+  `sdlcify`, sets the branch protection rule for `release-*`; see
+  [One-time setup](#one-time-setup-owner)).
+- **What lands on it.** Only release PRs (`scripts/release.sh`) and
+  cherry-picked fixes. A fix lands on `main` first, then is copied with
+  `git cherry-pick -x` (the `-x` records the original commit) in a
+  `fix/` PR against `release-X.Y`. If the pick does not apply, fix it on the
+  release branch and bring the fix forward to `main` in its own PR.
+- **Tags** (`vX.Y.Z-rc.N`, `vX.Y.Z`, later `vX.Y.Z+1`) all go on the release
+  PR's merge commit on `release-X.Y`. `verify` refuses a tag that is not on
+  `release-X.Y` (or on `main`, kept for older releases).
+- **Back to `main`.** After a final release is published, run
+  `scripts/release.sh forward-port X.Y.Z` from an up-to-date `main`. It opens
+  a PR that copies the `X.Y.Z` section of `CHANGELOG.md` from the tag into
+  `main`'s changelog, moves the review-log entries the release shipped from
+  `pending/` to `review-log/vX.Y.Z/`, and raises `main`'s manifest versions to
+  `X.Y.Z` if they are older (it never lowers them). Merge it like any PR.
+- **Changelog range.** For `X.Y.0`, `release.sh` lists the commits since the
+  point where the branch's history left the previous release's tag (that tag
+  sits on the previous release branch, not on `main`). For a patch it lists
+  the commits since the previous patch's tag. A fix that was cherry-picked
+  into an earlier patch also appears in the next minor release's section,
+  because its commit on `main` is new to that series.
+
+### When a release candidate is required
+
+- **Every `X.Y.0`** gets at least one `X.Y.0-rc.N` first. Before 1.0 a minor
+  bump is the "major" release in semver terms.
+- **Patch releases** (`X.Y.Z`, Z > 0) skip the candidate unless the patch is
+  risky (a change to the sandbox, the limits, the MCP server or the release
+  pipeline, or anything the dispatcher marks).
+- **The gate before the final tag:** pscat-mcp's bump PR for the last
+  candidate is green.
+
+### The steps
+
 1. **Prerequisites.** The one-time setup is done. `PINNED_INDEX` pins the
    font index this release ships with. The `release` issue template's
    checklist is open as an issue: "New issue" → "Release".
-2. `scripts/release.sh X.Y.Z` (install git-cliff first:
-   `cargo install git-cliff` or `brew install git-cliff`). Pick the version
-   with the `semver` CI summary in hand. Before 1.0, a minor version may break
-   the library API and a patch may not ([`docs/STABILITY.md`](../STABILITY.md)).
-3. Polish `CHANGELOG.md` in the PR if needed. When CI is green, the owner
-   merges it (`Cargo.toml` is a CODEOWNERS path).
-4. Tag the merge commit and push the tag:
+2. **Branch.** For `X.Y.0`, cut `release-X.Y` (above); for a patch, the
+   branch exists and the fixes are cherry-picked onto it.
+3. **Candidate** (`X.Y.0`, or a risky patch): [Release candidates](#release-candidates).
+4. On an up-to-date `release-X.Y`, `scripts/release.sh X.Y.Z` (install
+   git-cliff first: `cargo install git-cliff` or `brew install git-cliff`).
+   Pick the version with the `semver` CI summary in hand. Before 1.0, a minor
+   version may break the library API and a patch may not
+   ([`docs/STABILITY.md`](../STABILITY.md)). The PR targets `release-X.Y`.
+5. Polish `CHANGELOG.md` in the PR if needed. When CI is green and review is
+   clean, an agent merges it (`SDLC.md`, "Who merges").
+6. Tag the merge commit on the release branch and push the tag:
 
    ```sh
-   git switch main && git pull
+   git switch release-X.Y && git pull
    git tag -a vX.Y.Z -m "pscat X.Y.Z" && git push origin vX.Y.Z
    ```
 
-5. Watch the `release` run. When `draft` is done, review the draft release on
-   the Releases page, then approve the `release` environment.
-6. Run the post-release checks below.
+7. Watch the `release` run. When `draft` is done, review the draft release on
+   the Releases page. **The owner** approves the `release` environment; an
+   approval relayed by another agent never counts.
+8. Run the post-release checks below, then `scripts/release.sh forward-port
+   X.Y.Z` on `main` (above).
 
 ### Release candidates
 
@@ -399,11 +497,11 @@ bundle check requires `pscat --version` to print that version. A
 candidate built from a `0.7.0` `Cargo.toml` would ship binaries that call
 themselves 0.7.0, under the same file names as the real 0.7.0 but with
 different bytes. Testers' reports could not say which build they ran. The
-cost is that `main` carries `X.Y.Z-rc.N` (in `Cargo.toml` and in the
-plugin, npm and `server.json` manifests, and the plugin's release pin) until
-the release PR for `X.Y.Z`, which sets all of them to `X.Y.Z`. Plugin users who install from `main` see the rc version in that
-window. That is accurate, because the plugin's binary comes from the rc
-release.
+cost is that the release branch carries `X.Y.Z-rc.N` (in `Cargo.toml` and
+in the plugin, npm and `server.json` manifests, and the plugin's release pin)
+until the release PR for `X.Y.Z`, which sets all of them to `X.Y.Z`. `main`
+never carries an rc version: the candidate is made on `release-X.Y`, and
+only the final release's forward-port changes `main`'s version.
 
 **Why it still needs the approval.** It publishes public binaries,
 signed with the job's OIDC token, so it gets the same owner gate as a
@@ -426,9 +524,12 @@ three layers:
 Only `-rc.N` (N ≥ 1) is accepted. `-beta`, `-alpha` and other semver
 pre-releases are refused.
 
-#### Cutting a release candidate (owner)
+#### Cutting a release candidate
 
-1. On a clean, up-to-date `main`:
+An agent may do every step but the `release` environment approval, which is
+the owner's.
+
+1. On a clean, up-to-date `release-0.7` (cut from `main`: [Release branches](#release-branches)):
 
    ```sh
    scripts/release.sh 0.7.0-rc.1
@@ -439,11 +540,11 @@ pre-releases are refused.
    Registry manifests, and the plugin's release pin `plugin/pscat-release`
    to `v0.7.0-rc.1` (no hand edit). It does not touch `CHANGELOG.md`. git-cliff is not
    needed for a candidate.
-2. When CI is green, merge it.
-3. Tag the merge commit and push the tag:
+2. When CI is green and review is clean, merge it into `release-0.7`.
+3. Tag the merge commit on the release branch and push the tag:
 
    ```sh
-   git switch main && git pull
+   git switch release-0.7 && git pull
    git tag -a v0.7.0-rc.1 -m "pscat 0.7.0-rc.1" && git push origin v0.7.0-rc.1
    ```
 
@@ -527,9 +628,11 @@ the module from the release URL: it passes `createRenderer({ wasm })` a copy
 it hosts itself (`package/pscat.wasm` in the release's `.tgz`). A
 `pscat.wasm` asset of its own is a possible follow-up.
 
-A fix found in testing merges to `main` as usual, then
-`scripts/release.sh 0.7.0-rc.2` and the same steps. To release, run
-`scripts/release.sh 0.7.0` from `main`, which still says `0.7.0-rc.N`.
+A fix found in testing merges to `main` as usual and is cherry-picked
+(`git cherry-pick -x`) onto `release-0.7`, then
+`scripts/release.sh 0.7.0-rc.2` and the same steps. Before the final tag,
+pscat-mcp's bump PR for the last candidate must be green. To release, run
+`scripts/release.sh 0.7.0` from `release-0.7`, which still says `0.7.0-rc.N`.
 That is the normal release procedure above. Its `CHANGELOG.md` section
 covers everything since the last stable release, because `cliff.toml`'s
 `tag_pattern` ignores rc tags. A candidate's GitHub pre-release stays up
@@ -614,7 +717,10 @@ Before tagging:
 - [ ] The owner read the visible changes merged since the last release
       ([`review-log/pending/`](review-log/README.md), #674); each rejected
       entry has a revert PR or a fix ticket. The release PR moves
-      `pending/*` to `review-log/vX.Y.Z/` (`git mv`).
+      `pending/*` to `review-log/vX.Y.Z/` (`git mv`) on the release branch;
+      `scripts/release.sh forward-port X.Y.Z` does the same on `main`.
+- [ ] `X.Y.0` only: at least one release candidate shipped, and pscat-mcp's
+      bump PR for the last one is green.
 
 After publishing:
 
@@ -626,6 +732,8 @@ After publishing:
 - [ ] **Outsider install smoke test** (below) passes.
 - [ ] Stable releases only: the announcement is sent to the mailing list
       (`/announce-release`, [`ANNOUNCING.md`](ANNOUNCING.md)).
+- [ ] `scripts/release.sh forward-port X.Y.Z` on `main` opened the forward-port
+      PR (CHANGELOG section, review log, version), and it is merged.
 - [ ] The release issue is closed with a link to the run's release report.
 
 ### Post-publish install check
@@ -867,12 +975,21 @@ Registry) and the plugin's `plugin/pscat-release` pin when they exist.
 
 ## Hotfixes
 
-Releases are cut from `main` only. `verify` refuses a tag that is not on
-`main`. A hotfix is an ordinary `fix/` PR into `main`, followed by a patch
-release (`scripts/release.sh X.Y.Z+1`). If `main` holds work that must not
-ship yet, finish or revert it first. Supporting maintenance branches would
-mean relaxing `verify`'s ancestry check to `release/*` branches, so do that
-deliberately and update this section if it is ever needed.
+A hotfix is a patch release on the release branch of the version users have
+(#1547):
+
+1. **Fix on `main` first:** an ordinary `fix/` PR into `main`.
+2. **Cherry-pick** it onto `release-X.Y`: a branch from `origin/release-X.Y`,
+   `git cherry-pick -x <the fix's commit on main>`, and a PR against
+   `release-X.Y`. If it does not apply, fix it on the release branch and bring
+   that fix forward to `main` in its own PR.
+3. **Tag the patch** there: `scripts/release.sh X.Y.Z+1` on `release-X.Y`,
+   then the usual steps from [Cutting a release](#cutting-a-release) (a patch
+   skips the candidate unless it is risky). Then forward-port it.
+4. **The hosted MCP server.** While the patch ships, tell the pscat-mcp
+   project the last good tag, so it can re-pin its deployment to it.
+5. **Rollback** is never a deletion: yank or deprecate the bad release
+   ([below](#yanking-and-deprecating)), and the fix ships as a new version.
 
 For a security fix, follow [`SECURITY.md`](../../SECURITY.md): a private
 advisory first, the patch release, then publish the advisory (and a RustSec

@@ -1139,6 +1139,10 @@ class ReleaseScript(unittest.TestCase):
             shutil.copyfile(os.path.join(rs.ROOT, name), os.path.join(self.clone, name))
         subprocess.run(["git", "-C", self.clone, "-c", "user.name=t", "-c", "user.email=t@example.com",
                         "commit", "--quiet", "--allow-empty", "-am", "test: the tree under test"], check=True)
+        # Releases are made on release-X.Y (#1547): cut release-99.0 from main and work there.
+        p = self.release("cut", "99.0", "--no-push")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.git("checkout", "--quiet", "release-99.0")
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -1174,6 +1178,7 @@ class ReleaseScript(unittest.TestCase):
         branch = subprocess.run(["git", "-C", self.clone, "branch", "--show-current"], capture_output=True,
                                 text=True).stdout.strip()
         self.assertEqual(branch, "release/v99.0.0")
+        self.assertIn("PR base: release-99.0", p.stdout)
         msg = subprocess.run(["git", "-C", self.clone, "log", "-1", "--format=%s"], capture_output=True,
                              text=True).stdout.strip()
         self.assertEqual(msg, "release: 99.0.0")
@@ -1203,9 +1208,9 @@ class ReleaseScript(unittest.TestCase):
             self.assertEqual(self.git("show", "HEAD:CHANGELOG.md"), before)
         self.assertEqual(self.git("branch", "--show-current"), "release/v99.0.0-rc.1")
         self.assertEqual(self.git("log", "-1", "--format=%s"), "release: 99.0.0-rc.1")
-        # Merged: main now carries the rc. The same rc again is not newer;
-        # the release it is a candidate for is.
-        self.git("checkout", "--quiet", "main")
+        # Merged: release-99.0 now carries the rc. The same rc again is not
+        # newer; the release it is a candidate for is.
+        self.git("checkout", "--quiet", "release-99.0")
         self.git("merge", "--quiet", "--ff-only", "release/v99.0.0-rc.1")
         p = self.release("99.0.0-rc.1", "--no-push", "--allow-unpinned")
         self.assertNotEqual(p.returncode, 0)
@@ -1215,6 +1220,95 @@ class ReleaseScript(unittest.TestCase):
         self.assertEqual(rs.cargo_version(self.clone), "99.0.0")
         with open(os.path.join(self.clone, "CHANGELOG.md"), encoding="utf-8") as f:
             self.assertIn("## [99.0.0]", f.read())
+
+    def test_refuses_outside_its_release_branch(self):
+        self.git("checkout", "--quiet", "main")
+        p = self.release("99.0.0", "--no-push", "--allow-unpinned")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("run this from release-99.0", p.stderr)
+        self.git("checkout", "--quiet", "release-99.0")
+        p = self.release("99.1.0", "--no-push", "--allow-unpinned")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("run this from release-99.1", p.stderr)
+
+    def test_cut_refuses_a_bad_series_or_an_existing_branch(self):
+        self.git("checkout", "--quiet", "main")
+        for bad in ("99", "99.0.0", "v99.0", "99.x"):
+            p = self.release("cut", bad, "--no-push")
+            self.assertNotEqual(p.returncode, 0, bad)
+            self.assertIn("cut takes X.Y", p.stderr)
+        p = self.release("cut", "99.0", "--no-push")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("already exists", p.stderr)
+        self.git("checkout", "--quiet", "release-99.0")
+        p = self.release("cut", "99.1", "--no-push")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("run this from main", p.stderr)
+
+    def commit_on(self, branch, path, text, message):
+        self.git("checkout", "--quiet", branch)
+        os.makedirs(os.path.dirname(os.path.join(self.clone, path)), exist_ok=True)
+        with open(os.path.join(self.clone, path), "w", encoding="utf-8") as f:
+            f.write(text)
+        self.git("add", path)
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", message)
+
+    def test_next_minor_changelog_starts_where_the_last_release_branch_left_main(self):
+        # 99.0.0 is released on release-99.0 (its tag is not on main, as under squash merges).
+        p = self.release("99.0.0", "--no-push", "--allow-unpinned")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.git("tag", "-a", "v99.0.0", "-m", "t")
+        # main moves on; 99.1 is cut from it.
+        self.commit_on("main", "new-feature.txt", "x\n", "feature: a change after the 99.0 cut (#9001)")
+        p = self.release("cut", "99.1", "--no-push")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.git("checkout", "--quiet", "release-99.1")
+        p = self.release("99.1.0", "--no-push", "--allow-unpinned")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("commits since v99.0.0", p.stdout)
+        text = self.git("show", "HEAD:CHANGELOG.md")
+        section = text.split("## [99.1.0]", 1)[1].split("\n## [", 1)[0]
+        self.assertIn("a change after the 99.0 cut (#9001)", section)
+        self.assertNotIn("test: the tree under test", section)  # before the cut: 99.0.0's
+
+    def test_forward_port_copies_the_section_and_never_lowers_main(self):
+        # A review-log entry pending on both branches, so the move is exercised whatever the tree holds.
+        entry = "docs/dev/review-log/pending/9999-fixture/shot-after.png"
+        for branch in ("main", "release-99.0"):
+            self.commit_on(branch, entry, "png\n", "test: a pending review-log entry")
+        p = self.release("99.0.0", "--no-push", "--allow-unpinned")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.git("tag", "-a", "v99.0.0", "-m", "t")
+        tagged = self.git("show", "v99.0.0:CHANGELOG.md")
+        self.git("checkout", "--quiet", "main")
+        before = rs.cargo_version(self.clone)
+        p = self.release("forward-port", "99.0.0", "--no-push")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(self.git("branch", "--show-current"), "release/forward-port-v99.0.0")
+        self.assertEqual(self.git("log", "-1", "--format=%s"), "release: 99.0.0 (forward-port to main)")
+        text = self.git("show", "HEAD:CHANGELOG.md")
+        want = tagged.split("## [99.0.0]", 1)[1].split("\n## [", 1)[0]
+        self.assertIn("## [99.0.0]" + want, text)
+        self.assertEqual(rs.cargo_version(self.clone), "99.0.0")  # main was older: raised
+        # The review-log entries the release shipped leave main's pending/ (#674).
+        pending = self.git("ls-tree", "-r", "--name-only", "v99.0.0", "--", "docs/dev/review-log/pending/").split()
+        pending = [f for f in pending if not f.endswith("/.gitkeep")]
+        self.assertIn(entry, pending)
+        for f in pending:
+            moved = f.replace("/pending/", "/v99.0.0/", 1)
+            self.assertFalse(os.path.exists(os.path.join(self.clone, f)), f)
+            self.assertTrue(os.path.exists(os.path.join(self.clone, moved)), moved)
+        self.assertNotEqual(before, "99.0.0")
+        # A second forward-port of the same version refuses; an older one leaves the version alone.
+        self.git("checkout", "--quiet", "main")
+        self.git("merge", "--quiet", "--ff-only", "release/forward-port-v99.0.0")
+        self.git("branch", "--quiet", "-D", "release/forward-port-v99.0.0")
+        p = self.release("forward-port", "99.0.0", "--no-push")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("already has a 99.0.0 section", p.stderr)
+        p = self.release("forward-port", "99.0.0-rc.1", "--no-push")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("not a release candidate", p.stderr)
 
     def test_refuses_a_non_rc_prerelease(self):
         p = self.release("99.0.0-beta.1", "--no-push", "--allow-unpinned")

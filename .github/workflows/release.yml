@@ -142,11 +142,22 @@ jobs:
               echo "::error::tag $TAG does not match Cargo.toml's version $VERSION"
               exit 1
             fi
+            # The tag must be on its release branch release-X.Y (#1547), or on
+            # main (releases cut before release branches existed).
+            SERIES_BRANCH="release-$(printf '%s\n' "$VERSION" | sed -E 's/^([0-9]+\.[0-9]+)\..*$/\1/')"
             git fetch --no-tags origin main
-            if ! git merge-base --is-ancestor "$COMMIT" origin/main; then
-              echo "::error::$TAG ($COMMIT) is not on main; tag the merged release PR's commit"
+            ON=""
+            if git fetch --no-tags origin "refs/heads/$SERIES_BRANCH:refs/remotes/origin/$SERIES_BRANCH" 2>/dev/null \
+                && git merge-base --is-ancestor "$COMMIT" "origin/$SERIES_BRANCH"; then
+              ON="$SERIES_BRANCH"
+            elif git merge-base --is-ancestor "$COMMIT" origin/main; then
+              ON=main
+            fi
+            if [ -z "$ON" ]; then
+              echo "::error::$TAG ($COMMIT) is on neither $SERIES_BRANCH nor main; tag the merged release PR's commit"
               exit 1
             fi
+            echo "$TAG is on $ON"
           else
             REAL=false
             TAG="v$VERSION"
