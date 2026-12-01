@@ -201,9 +201,10 @@ newpath 40 60 moveto 300 80 lineto
     holds `/To 1`. Each subpath is cut by its own length; a dot belongs
     to the one piece that holds its middle (with `/Tilt`, only a
     zero-length stroke is a dot). `dctext` and `dcleader` pass the keys
-    on, so they cut every glyph stroke, not the line. With `/Tilt`, a
-    piece that starts past 0 draws its lanes' chance dropouts afresh, so
-    a few percent of the ink differs clearly from the whole stroke.
+    on, so they cut every glyph stroke, not the line. With `/Tilt`, every
+    lane is cut by the line across the stroke at that fraction, so a
+    piece ends in one straight edge across the mark, and a lane keeps the
+    whole lane's chance dropouts, so a join leaves no seam in them.
     `dkstroke`, `dycrayon` and `dhstroke` take the same two keys
     (below).
 - **`/name dcchalkcolor`** sets white or a soft yellow, pink, blue, green

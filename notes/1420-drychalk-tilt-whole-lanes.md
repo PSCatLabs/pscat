@@ -8,7 +8,7 @@ did not stay off in every piece). psanim grows strokes with `/From`/`/To`, and t
 showed as flicker.
 
 **Fix.** As #1419 did for tip strokes, `dcsidestroke` hands drykit each lane whole (after
-the lane's ragged-end `dctrim`, so a lane is still cut by its own length) with `/From` and
+the lane's ragged-end `dctrim`; each lane was still cut by its own length, until part 2) with `/From` and
 `/To`. drykit walks the whole lane and cuts it in `dkFrun`, so the lane's seed, its dropout
 chain, its stops and touch bands, its ink branch and thinning step are the whole lane's, and
 a cut start is flat (`dkZbehind`). The From-mixed seed and the `/Touch`/`/Pressure` remap
@@ -51,3 +51,5 @@ start under the earlier run, which may not hold for a band change the other way,
 clipping every run behind the cut is not obviously right. `/From 0 /To t` is unaffected.
 
 Default renders (no `/From`/`/To`) do not reach the changed code: identity-checked.
+
+**Update (part 2).** The lanes are now cut by the stroke's position (`notes/1420-drychalk-tilt-lanes-by-position.md`).

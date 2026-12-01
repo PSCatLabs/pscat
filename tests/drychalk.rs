@@ -958,6 +958,64 @@ fn adjacent_pieces_make_the_whole_stroke() {
     }
 }
 
+/// Issue #1420: a side stroke's lanes are cut where the stroke is cut, by
+/// the line across the path at that fraction (each lane's own arc length
+/// differs on a bend, and its ragged ends trim it), not at the same
+/// fraction of each lane's own length. On a curved mark, adjacent pieces
+/// then differ from the whole by little at the joins and keep the whole's
+/// weight, where the lanes used to be cut at places scattered along the mark.
+#[test]
+fn a_side_stroke_is_cut_across_the_path() {
+    let bare = data(&on_board(PART_W, PART_H, 2.0, ""));
+    let curve = "newpath 15 12 moveto 15 40 100 55 185 20 curveto";
+    for opts in ["/Tilt 75 /Side 8 /Seed 2", "/Tilt 75 /Side 8"] {
+        let whole = data(&part(curve, opts));
+        let cut = |ranges: &[(f64, f64)]| {
+            let calls: String = ranges
+                .iter()
+                .map(|(a, b)| {
+                    format!("{curve} << /Width 2.4 /Dust 1 {opts} /From {a} /To {b} >> dcchalk ")
+                })
+                .collect();
+            data(&on_board(PART_W, PART_H, 2.0, &calls))
+        };
+        for (name, ranges) in [
+            ("halves", vec![(0.0, 0.5), (0.5, 1.0)]),
+            ("thirds", vec![(0.0, 0.3), (0.3, 0.7), (0.7, 1.0)]),
+        ] {
+            let worst = diffs(&whole, &cut(&ranges), 0, PART_W * 2)
+                .into_iter()
+                .max()
+                .unwrap();
+            assert!(
+                worst <= 38,
+                "`{opts}` {name}: differ by {worst} from the whole stroke"
+            );
+        }
+        // the weight of the ink the whole stroke laid down, kept by 100 pieces
+        let mask: Vec<usize> = (0..whole.len() / 4)
+            .filter(|&i| (0..3).any(|c| whole[i * 4 + c].abs_diff(bare[i * 4 + c]) > 2))
+            .collect();
+        let weight = |img: &[u8]| {
+            mask.iter()
+                .map(|&i| {
+                    (0..3)
+                        .map(|c| f64::from(img[i * 4 + c].abs_diff(bare[i * 4 + c])))
+                        .sum::<f64>()
+                })
+                .sum::<f64>()
+        };
+        let hundred: Vec<(f64, f64)> = (0..100)
+            .map(|i| (f64::from(i) / 100.0, f64::from(i + 1) / 100.0))
+            .collect();
+        let ratio = weight(&cut(&hundred)) / weight(&whole);
+        assert!(
+            (0.97..1.03).contains(&ratio),
+            "`{opts}`: 100 pieces drew {ratio:.3} of the whole stroke's weight"
+        );
+    }
+}
+
 /// Every subpath is cut by its own length; a closed outline is cut round
 /// its perimeter; a dot belongs to the one piece that holds its middle; an
 /// empty range draws nothing.

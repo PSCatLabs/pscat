@@ -1451,6 +1451,12 @@ exempt from the time limit).
    pieces used to restart each lane's dropout chain (a seam up to ~110 levels); now
    drykit walks the whole lane, so halves/thirds differ by under ~60 on a few pixels and a
    growing `/Tilt` stroke keeps every drawn pixel (`notes/1420-drychalk-tilt-whole-lanes.md`).
+   #1420 part 2: lanes are cut by the stroke's position, not by each lane's trimmed length
+   (`dcpmcum`/`dcpmseg`/`dcpmat`: a cut at `f` is the lane's point across the path from `f * dcL`), so
+   one line cuts every lane and a growing tip is square across the mark; pixels over 32 from
+   the whole at halves/thirds fell about 8x on long strokes (about 2x on 10 to 40pt ones), a
+   dab shorter than its own width loses a little weight
+   (`notes/1420-drychalk-tilt-lanes-by-position.md`).
    #1444: at a touch-band change within one reach of a `/From` cut the new band's run
    keeps its round start (and the old one its round end), so `dkFrun` (`dkFover`) puts
    the old run's tail before it as an overlap run (flag 16, clipped by `dkZover` to the
