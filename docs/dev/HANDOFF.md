@@ -2360,6 +2360,19 @@ exempt from the time limit).
   `transferred_white`. A new place that makes a device colour must use one of these. Not
   transferred yet: shading patterns and the native PDF function-based and mesh shadings.
   `notes/1267-transfer-functions.md`, `tests/transfer.rs`.
+- **Screens and halftones (#1268).** `setscreen`, `setcolorscreen`, `sethalftone` and the three
+  readbacks, in `src/screen.rs` (operators registered in `src/ops/color.rs`). A screen is **stored,
+  validated and read back, and nothing paints through it**: gs `png16m` draws byte-identical pixels
+  under any screen, so pscat does too (`--halftone` is a separate post-pass with one fixed screen and
+  does not read them; honouring a screen there is a follow-up). It is `GraphicsState::halftone`
+  (`None` is the device default, computed from the page resolution; `initgraphics` keeps it,
+  `setpagedevice` resets it, as gs does). Each spot function is *called* when the screen is set, on a
+  grid of at most 32 x 32 points, by a `PostOp::Screen` continuation on the execution stack, so the
+  limits charge and poll the calls; nothing is installed until the last has run, and a `sethalftone`
+  that fails leaves just its dictionary on the stack (`cleanup_unwound_frame`). A type 6 or 16
+  `/Thresholds` file is read at set time, charged a step per KiB. `notes/1268-screens-and-halftones.md`
+  has every deviation from gs; `tests/screens.rs` pins the errors and readbacks against gs (a
+  parity test runs 55 programs through both).
 - **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs
   10.07.1 shows the same constructs (`frame_shape` / `frame_entries` at the end of `src/interp.rs`:
   a procedure as its read-only unexecuted rest, a loop as its control values, body and the loop
