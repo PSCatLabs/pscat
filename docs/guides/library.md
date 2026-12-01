@@ -324,6 +324,18 @@ procedure's name and leaves the picture on the canvas, for a host that reads
 the pixels in place. The command line takes `pscat --call redraw --define
 value=0.7 --png out.png program.ps`.
 
+A program names the shapes a click can land on while it paints (`/ok
+hitregion fill`), and the host asks which names hold a device point,
+topmost first:
+
+```rust
+let names = interp.hit_regions_at(200.0, 110.0)?;            // ["ok", "card"]
+```
+
+`hit_region_count` and `clear_hit_regions` go with it; the regions belong to
+the page, and each `redraw` call starts with none
+([Interactive programs](interactive-programs.md), "Hit regions").
+
 The interpreter looks at its limits (`--max-steps`, `--max-time`,
 `--max-memory`, as `Limits`) and the interrupt flag between objects, so an
 operator that does a lot of work in one call, such as a loop whose count comes

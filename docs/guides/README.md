@@ -31,7 +31,8 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
   `--bands` pay off.
 - [Interactive programs](interactive-programs.md): the `/redraw` convention, a
   program that a host draws again whenever an input changes, from `pscat --call`
-  and from Rust.
+  and from Rust, and hit regions (`hitregion`, `pscat --hit`): which named
+  shape a click landed on.
 - [pscat as a Rust library](library.md): the crate's API, its `window`
   feature, the supported builds and the stability policy.
 

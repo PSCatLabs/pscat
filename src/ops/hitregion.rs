@@ -70,7 +70,7 @@ fn tag(it: &mut Interp, rule: FillRule) -> Result<(), PsError> {
         return it.poll_limits(0);
     };
     it.check_alloc(bytes)?;
-    it.poll_limits((segs / SEGS_PER_STEP) as u64)?;
+    it.poll_limits((segs / SEGS_PER_STEP + name_len / 1024) as u64)?;
     let name = key.text();
     let path = it.gfx.hit_region_path();
     // The last look, after the copy and before anything is changed: refused

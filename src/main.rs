@@ -2887,7 +2887,9 @@ fn print_usage() {
     println!("      --hit X,Y       after the run (and --call), print `X,Y:` and the names of");
     println!("                      the hit regions (`/name hitregion`) that hold the device");
     println!("                      point X,Y: pixels from the left, down from the top; topmost");
-    println!("                      first. Repeatable; needs --png, --svg, --pdf, --headless or -e");
+    println!(
+        "                      first. Repeatable; needs --png, --svg, --pdf, --headless or -e"
+    );
     println!("      --max-pixels N  refuse a page of more than N device pixels, the first one");
     println!("                      or one the program's setpagedevice asks for (0 = no limit)");
     println!("      --max-memory MIB  stop a program that grows the heap by more than MIB");

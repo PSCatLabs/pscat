@@ -167,14 +167,73 @@ it, and the real line in the backtrace below it. On the command line, setup,
 - Set the font, line width and colour in `/redraw`; do not rely on a previous
   call.
 
+## Hit regions
+
+A host that shows a picture usually wants to know what a click landed on.
+The program knows its shapes while it paints, so it names them there, and
+the host asks afterwards. [`examples/buttons.ps`](../../examples/buttons.ps)
+is a dialog with a card, two buttons and a status ring:
+
+```postscript
+16 16 248 128 14 roundbox
+/card hitregion                      % name the current path...
+0.20 0.22 0.29 setrgbcolor fill      % ...which is still there to fill
+
+x y 104 36 8 roundbox
+/ok hitregion
+0.22 0.62 0.38 setrgbcolor fill
+```
+
+`key hitregion` keeps a copy of the current path, as it stands in device
+space (the CTM applied), under the name `key` (a name or a string). It
+leaves the path and the operand stack alone, so the `fill` that draws the
+shape follows it. `key eohitregion` is the same by the even-odd rule, as
+`eofill` paints: the hole of a ring is not part of the ring. A stroked line
+is tagged by its outline: `gsave strokepath /line hitregion grestore stroke`.
+
+The host asks which regions hold a point, in device pixels (x from the
+left edge, y down from the top, as a click on the canvas comes in):
+
+```sh
+pscat --call redraw --headless --hit 200,110 --hit 232,48 --hit 5,5 examples/buttons.ps
+```
+
+```text
+200,110: ok card
+232,48: card
+5,5:
+```
+
+The names come topmost first (the last tagged first), each once, so the
+first name is the shape a person sees under the pointer; `232,48` is the
+ring's hole, which is the card's alone, and `5,5` is the page outside the
+card. From Rust, `interp.hit_regions_at(200.0, 110.0)?` returns the same
+list. A region holds a point when `fill` of its path would paint the pixel
+the point is in: the answer `infill` gives for the same path. The clip is
+not part of a region.
+
+**The regions belong to the page.** `erasepage` clears them, so each
+`redraw` call starts with none and ends with the regions of the picture it
+drew; ask after the call. After a `showpage` they stay with the finished
+page until the next page starts, as its picture does, so a program that
+ends with `showpage` can still be asked. `restore` and `grestore` do not
+remove them. A tag with no current path, under `nulldevice` or inside a
+pattern's `PaintProc` records nothing. A host that draws frame after frame
+without erasing calls `clear_hit_regions()` itself.
+
+**Limits.** A tag copies the path, so it is charged for it: the copy is
+asked of `--max-memory` before it is made, and a step is counted for every
+64 segments. A refused tag leaves the page's regions, its picture and the
+operand stack as they were.
+
 ## What comes next
 
-Two planned pieces use this convention: a handle-based C interface that
-drives an interpreter from C, Swift, JavaScript or Python (#1562), and hit
-regions, which tell a host which named shape a point landed on (#1565). Neither
-is in pscat yet; the design note
+A handle-based C interface that drives an interpreter from C, Swift,
+JavaScript or Python (#1562) will use this convention, and expose the hit
+region query as one more call on the handle; the design note
 ([`notes/1564-redraw-convention.md`](../../notes/1564-redraw-convention.md)) says how
-they would build on it. A WebAssembly build does not export `redraw` yet.
+it builds on it. A WebAssembly build does not export `redraw` or the hit
+region query yet.
 
 psanim runs its movies by time and signals, not by this convention; a widget
 written against pscat alone, with no timeline, uses `redraw` directly.
