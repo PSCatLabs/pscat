@@ -5,8 +5,8 @@
 //! `.notdef`, so one that draws high codes on purpose stays silent. Only
 //! the findings are new: what the program draws does not change.
 
-use pscat::Interp;
 use pscat::host::Utf8TextReport;
+use pscat::{Interp, Limits};
 
 mod common;
 
@@ -157,6 +157,9 @@ fn the_check_does_not_change_what_is_drawn() {
     );
     let render = |check: bool| {
         let mut it = interp();
+        // A step limit makes `steps_used` count.
+        it.set_limits(Limits::none().with_max_steps(1_000_000))
+            .expect("limits");
         it.set_utf8_text_check(check);
         it.run_str(&src).expect("runs");
         (it.gfx().pixmap.data().to_vec(), it.steps_used())
@@ -164,6 +167,7 @@ fn the_check_does_not_change_what_is_drawn() {
     let (on, on_steps) = render(true);
     let (off, off_steps) = render(false);
     assert!(on == off, "pixels differ");
+    assert!(on_steps > 0);
     assert_eq!(on_steps, off_steps);
     // And the first one did find something.
     assert_eq!(findings(&src).fonts.len(), 1);
