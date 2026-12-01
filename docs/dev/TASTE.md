@@ -3,8 +3,9 @@
 The owner's taste, written down so an agent can judge a render without asking (#674). The
 perceptual reviewer in `SDLC.md`, "Who merges", tier (b), checks before/after images against this
 page and the issue's perceptual acceptance check. Keep it short and concrete: a rule goes in only
-when the owner has stated it or rejected a render for breaking it. This file is a CODEOWNERS path,
-so only the owner changes the bar.
+when the owner has stated it or rejected a render for breaking it. Changing the bar is the owner's decision
+(a tier (c) Decision block, `SDLC.md` "Who merges"), not an agent's, even though agents may merge
+CODEOWNERS paths since #1547.
 
 ## The purpose comes first
 

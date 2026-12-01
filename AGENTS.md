@@ -88,11 +88,16 @@ merge → cleanup, not straight onto `main`. The full lifecycle, and the
 current merge-authority policy (who/what may merge once CI is green
 and review is clean), is `SDLC.md` — read that, not this section, for
 the authoritative process; `.claude/skills/work-issue/` automates it
-end to end. A PR that touches a path in `.github/CODEOWNERS` is merged by the
-owner, never by an agent (`SDLC.md`, "Who merges"; check with
-`python3 scripts/codeowners_check.py --base origin/main`). The one exception is
-Dependabot PRs, which agents may merge once CI is green (same section). A
-visible render change is merged by the agent after an independent perceptual
+end to end. `main` is the development branch: every PR targets it, and
+there are no long-lived feature branches; shipped releases are patched on
+`release-X.Y` branches by cherry-picking from `main` (`SDLC.md`, "Release
+lifecycle"). Agents merge any PR once CI is green and independent review is
+clean, including PRs that touch `.github/CODEOWNERS` paths: those get the
+cross-family review and notify the owner, but do not wait for the owner's
+merge (`SDLC.md`, "Who merges"; `python3 scripts/codeowners_check.py --base
+origin/main` lists them). Only the owner approves the `release` environment
+(publishing) and announcement emails. Dependabot PRs merge once CI is green
+(same section). A visible render change is merged by the agent after an independent perceptual
 review, and logged for the owner's read before the release (same section,
 tier (b)). This applies going forward; it doesn't retroactively
 obligate rewriting the stage-by-stage direct-to-`main` history that

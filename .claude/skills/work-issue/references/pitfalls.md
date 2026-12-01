@@ -576,8 +576,8 @@ and `## Agent review, round` / `## Fallback review, round` comments, not from th
 ### Combined wave review (DISPATCH.md "Review")
 
 A cross-family PR in a dispatched wave whose prompt says "combined wave review" skips 8.3-8.9:
-the dispatcher reviews it with the rest of its batch. Still do 8.10's tier check (an owner path
-still gets its Decision block), 8.11 (the summary says the review is pending, from the dispatcher)
+the dispatcher reviews it with the rest of its batch. Still do 8.10's tier check (a tier (c) owner
+decision still gets its Decision block), 8.11 (the summary says the review is pending, from the dispatcher)
 and 8.12 (green CI). Then stop as in "Stop without merging" items 1-2 and report
 `Merge: awaiting combined wave review (CI green)`. The dispatcher posts a
 `## Codex review, round <R> (PR <URL>, reviewed head <sha>)` comment on each issue in the batch,
@@ -589,7 +589,7 @@ above and merges per tier as usual.
 Some dispatches say not to merge (a human who wants the last look). A render no
 longer waits on the maintainer's eye: since #674 a visible change goes through the
 perceptual review and merges as tier (b) (perceptual-review.md). The same stop is
-tier (c)'s (an owner path): green CI, then stop, with a Decision block atop the body. Run steps 1-8.9 as
+tier (c)'s (a real owner decision, never just a CODEOWNERS path): green CI, then stop, with a Decision block atop the body. Run steps 1-8.9 as
 usual, then at 8.10 do step 11 (the summary is posted so the issue carries
 the wrap-up), then step 12 (the `merge-tree` check, the "no checks reported" retry and the CI
 watch) until 8.12's query prints `true` (#331). Hand over a PR whose CI is green: a maintainer
@@ -611,7 +611,7 @@ who finds it red or still running has to babysit it. Stop **before** 8.13, the m
    step 9. If CI is red (a failed step, not infrastructure: "CI wait"), stop and report that
    instead; never hand over silently.
 3. Report `Merge: awaiting human merge (dispatcher said no merge; CI green)`, or for an owner
-   path `Merge: awaiting owner merge (tier c: <paths>; CI green)`, with the PR number, branch and
+   decision `Merge: awaiting owner decision (tier c: <the choice>; CI green)`, with the PR number, branch and
    worktree path.
 
 To merge later, `/work-issue <N>` again: the issue is `in-review` with an

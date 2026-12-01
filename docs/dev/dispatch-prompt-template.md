@@ -1,30 +1,29 @@
 # The standard dispatch prompt (#1527)
 
-What the dispatcher (`docs/dev/DISPATCH.md`) sends an issue agent for the **0.8.0 branch model**: PRs
-go into `feature/0.8.0`, never `main`. Copy the block below, fill the `<...>` blanks and send it as
-the whole message. Everything the agent needs beyond it is in `.claude/skills/work-issue/` and
-`docs/dev/DISPATCH.md`.
+What the dispatcher (`docs/dev/DISPATCH.md`) sends an issue agent. `main` is the development branch
+(#1547): every PR branches from `origin/main` and targets `main`, which is what the work-issue skill
+does unmodified. Copy the block below, fill the `<...>` blanks and send it as the whole message.
+Everything the agent needs beyond it is in `.claude/skills/work-issue/` and `docs/dev/DISPATCH.md`.
 
 ## The prompt
 
 ```text
 Work GitHub issue #<N> in the pscat repo (<main checkout path>, GitHub PSCatLabs/pscat) by following the
-work-issue skill (.claude/skills/work-issue/SKILL.md) on the 0.8.0 branch model: wherever the skill says
-origin/main, use origin/feature/0.8.0 (branch from it; rebase on it before the PR exists; merge
-origin/feature/0.8.0 into the branch after the PR exists; open the PR with --base feature/0.8.0; run
-review_tier.py and codeowners_check.py with --base origin/feature/0.8.0). Read docs/dev/DISPATCH.md, SDLC.md,
-AGENTS.md and .claude/skills/work-issue/ (SKILL.md and references/, especially pitfalls.md and finish.md)
-first, then the issue in full.
+work-issue skill (.claude/skills/work-issue/SKILL.md) as written: branch from origin/main, open the PR
+against main, run review_tier.py and codeowners_check.py with --base origin/main. Read docs/dev/DISPATCH.md,
+SDLC.md, AGENTS.md and .claude/skills/work-issue/ (SKILL.md and references/, especially pitfalls.md and
+finish.md) first, then the issue in full.
 
 Lane: <the files this agent owns; nobody else edits them meanwhile>.
-Expected tier: <agent | cross-family | owner (CODEOWNERS paths: <paths>)>.
+Expected tier: <agent | cross-family> <; owner decision: <the choice> (only for a real judgement call, never for CODEOWNERS paths alone)>.
 <Include one of these lines if it applies:>
 <Combined wave review: stop after green CI, the dispatcher runs Codex for the batch (pitfalls.md "Combined wave review").>
-<Merge line, keep one: "Do not merge: stop at green CI." (the default) | "You merge your own tier (a) or (b) PR into feature/0.8.0 after review, per SDLC.md.">
+<Merge line, keep one: "You merge your own PR into main after review, per SDLC.md." (the default) | "Do not merge: stop at green CI.">
 
-Hard rules: never merge into main; never touch main; merge nothing unless the Merge line above says you may; never run `gh issue create` (propose follow-ups in the
-final report); work only in your own worktree; build via the worktree's target symlink on
-/Volumes/T7/pscat-target; never pkill by pattern.
+Hard rules: merge nothing unless the Merge line above says you may; never approve the `release`
+environment, publish a release or send an announcement email (owner-only, SDLC.md "Who merges"); never
+run `gh issue create` (propose follow-ups in the final report); work only in your own worktree; link its
+target/ with scripts/worktree_target.sh (CLAUDE.md); never pkill by pattern.
 
 Follow-ups: propose one only for a crash or panic, wrong output on realistic input, or a repeatable
 slowdown above 2x. Put everything else in the feature's DEVIATIONS table or its notes file, not in the
@@ -32,8 +31,8 @@ backlog (docs/dev/DISPATCH.md "The issue-filing rule").
 
 <If the change touches src/, paste the first-pass limits checklist below.>
 
-Hand back (the work-issue skill's final report, plus): PR URL, head sha, review tier, evidence (what you ran
-and what it printed), proposed follow-ups.
+Hand back (the work-issue skill's final report, plus): PR URL, head sha (and merge sha if merged),
+review tier, evidence (what you ran and what it printed), proposed follow-ups.
 ```
 
 ## The first-pass limits checklist

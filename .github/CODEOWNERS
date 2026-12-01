@@ -1,17 +1,18 @@
 # Paths that change what gets built, shipped or trusted. A PR that touches any
-# of them is merged by the owner, not by an agent (SDLC.md, `merge_policy.
-# owner_merge_file`; scripts/codeowners_check.py is the check the work-issue
-# skill runs). GitHub does not enforce that on its own: with 0 required
-# approvals and PRs opened under the owner's account, "require review from
-# Code Owners" would deadlock merging, so the rule lives in the skill and this
-# file only requests the owner's review.
+# of them gets the cross-family (Codex) review, and GitHub requests the
+# owner's review as a notification (SDLC.md, `merge_policy.risk_paths_file`;
+# scripts/codeowners_check.py lists the paths a PR touches). Since #1547
+# (owner, 2026-11-30) this file no longer gates the merge: agents merge these
+# PRs once CI is green and review is clean. "Require review from Code Owners"
+# stays off: with 0 required approvals and PRs opened under the owner's
+# account it would deadlock merging.
 #
 # A line ending in `# forward: <issue>` names a path that issue will create.
 # The rule goes in first so the file is protected from its first commit.
 # `python3 scripts/codeowners_check.py --check-paths` fails on any other line
 # that matches no tracked file.
 
-# The rule itself: dropping a line here must not be a self-merge.
+# The list itself: dropping a line here lowers a PR's review tier.
 /.github/CODEOWNERS         @jeromebanks
 
 # CI and release automation
@@ -58,11 +59,11 @@
 /THIRD_PARTY_NOTICES.md     @jeromebanks   # forward: #563
 
 # The SDLC policy, the skills that enforce it, and agent permissions:
-# an agent must not be able to loosen the rule and self-merge that.
+# a change here gets the cross-family review and the owner's notification.
 /SDLC.md                    @jeromebanks
 /.claude/skills/work-issue/ @jeromebanks
 /.claude/skills/sdlcify/    @jeromebanks
 /.claude/settings.json      @jeromebanks
 # The taste the perceptual reviewer judges visible changes by (SDLC.md "Who merges",
-# tier b, #674): loosening it would loosen what an agent may self-merge.
+# tier b, #674): loosening it would loosen what an agent may merge.
 /docs/dev/TASTE.md          @jeromebanks
