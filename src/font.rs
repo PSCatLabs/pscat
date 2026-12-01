@@ -90,8 +90,9 @@ fn outline_unicode(fs: &FontState) -> bool {
 /// `Encoding` array, or one that names a glyph at any of those bytes, is
 /// left alone: its program may draw those codes on purpose. The check
 /// cannot see into `BuildChar`, so a font that ignores its `Encoding` and
-/// reads the code itself would be reported wrongly (a font built so is
-/// not known; `%lint: allow utf8-in-byte-font` silences it).
+/// reads the code itself would be reported wrongly (none in `lib/` does);
+/// `/PSCatUnicode false` in the font, or `%lint: allow utf8-in-byte-font`,
+/// silences it.
 ///
 /// A string longer than [`UTF8_SCAN_MAX`] bytes is not examined, so the cost
 /// of the check per show is bounded whatever the program shows, however
@@ -153,6 +154,14 @@ fn utf8_in_glyphless_type3<'a>(fs: &FontState, text: &'a [u8]) -> Option<Utf8Sho
             dict.get("FontType").map(|o| o.value),
             Some(Value::Integer(3))
         ) {
+            return None;
+        }
+        // `/PSCatUnicode false` is bytes on purpose, as for an outline face:
+        // the per-font way to silence a font the check cannot see into.
+        if dict
+            .get(UNICODE_KEY)
+            .is_some_and(|o| matches!(o.value, Value::Boolean(false)))
+        {
             return None;
         }
         dict.get("Encoding")?

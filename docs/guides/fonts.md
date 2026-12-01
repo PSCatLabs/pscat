@@ -144,8 +144,8 @@ that maps every non-ASCII byte of the string to `.notdef`; one that names a
 glyph at those bytes, has no `Encoding` array or opted into UTF-8 with
 `/UnicodeBuildChar true` is left alone (its program may mean those codes). The
 check cannot see into `BuildChar`, so a font that ignores its `Encoding` and
-draws high codes itself would be reported wrongly; silence it with the comment
-line.
+draws high codes itself would be reported wrongly (none in `lib/` does); put
+`/PSCatUnicode false` in that font, or use the comment line, to silence it.
 
 The key is a pscat extension: Ghostscript ignores it and shows the bytes. The
 four catalog faces for Korean, Japanese and Thai have always been

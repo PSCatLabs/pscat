@@ -115,6 +115,8 @@ fn a_type3_font_with_glyphs_at_those_bytes_is_silent() {
     );
     assert!(!none.contains("/Encoding"));
     assert!(findings(&format!("{none}{text}")).fonts.is_empty());
+    let bytes = type3("Bytes", "", "/PSCatUnicode false def");
+    assert!(findings(&format!("{bytes}{text}")).fonts.is_empty());
     let short = type3("Short", "", "")
         .replace("/Encoding 256 array", "/Encoding 200 array")
         .replace("0 1 255", "0 1 199");
