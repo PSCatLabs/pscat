@@ -113,7 +113,11 @@ any operand is taken.
 | frequency cut | resolution dependent | 0.1 everywhere |
 | operands left after a failing `setscreen` spot function | its own x and y (`-0.001 -0.003`) and a different count of leftovers | pscat's x and y; the count of values a function leaves is the same per call, the number of calls differs |
 | `sethalftonephase`, `currenthalftonephase` | not defined | not defined (the issue's title names them; neither is in the PLRM operator index or gs) |
-| `noaccess` dictionaries | `invalidaccess` | not looked at |
+| `noaccess` and `readonly` dictionaries | `invalidaccess` (also when `sethalftone` would fill `/ActualFrequency` into a read-only one) | not looked at: pscat does not model dictionary access anywhere |
+| `$error /command` of a failing spot function | `setscreen` / `setcolorscreen` / `sethalftone` | the last operator the function ran (the error name is right) |
+| `/Width` and `/Height` as reals | an integer-valued real is accepted, `2.5` a `rangecheck` | `typecheck` |
+| a huge frequency (1e12 and up) | `rangecheck` | accepted (one call) |
+| `/ActualFrequency` of a type 5's `/Default` | filled in | only a top-level type 1 is |
 | named spot functions (`/Round`, an array of names) | `typecheck` in this gs (no name resolver without a resource) | `typecheck` |
 
 ### Sweep

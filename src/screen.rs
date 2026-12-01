@@ -289,11 +289,13 @@ fn spot_entry(
     let freq = get(d, &format!("{prefix}Frequency"))?;
     let angle = get(d, &format!("{prefix}Angle"))?;
     let spot = get(d, &format!("{prefix}SpotFunction"))?;
-    let f = check_frequency(number(&freq)?)?;
+    // Every typecheck before the rangecheck, as gs orders them.
+    let f = number(&freq)?;
     number(&angle)?;
     if !is_spot_function(&spot) {
         return Err(PsError::Typecheck);
     }
+    let f = check_frequency(f)?;
     plan.jobs
         .push(Job::new(it.gfx.device_dpi(), f, spot.clone()));
     Ok(ScreenParams { freq, angle, spot })
@@ -384,7 +386,8 @@ fn check_dict(
             };
             drop(dict);
             check_dict(it, &inner, true, plan)?;
-            return check_transfer(d);
+            // gs ignores a type 5 dictionary's own /TransferFunction.
+            return Ok(());
         }
         6 => {
             let (w, h) = (dimension(&dict, "Width")?, dimension(&dict, "Height")?);
@@ -472,6 +475,20 @@ pub(crate) fn set_halftone(it: &mut Interp) -> Result<(), PsError> {
     it.begin_screen(Run::new(halftone, plan.jobs, Some(base)))
 }
 
+/// Take the operands above `keep` and start the run; if its frame cannot be
+/// pushed (`execstackoverflow`) they are put back, as `settransfer` leaves its
+/// operand.
+fn begin_taking(it: &mut Interp, keep: usize, run: Run) -> Result<(), PsError> {
+    let taken = it.ostack.split_off(keep);
+    match it.begin_screen(run) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            it.ostack.extend(taken);
+            Err(e)
+        }
+    }
+}
+
 /// `freq angle proc setscreen`, the operands checked and left on the stack.
 pub(crate) fn set_screen(it: &mut Interp) -> Result<(), PsError> {
     let len = it.ostack.len();
@@ -499,8 +516,7 @@ pub(crate) fn set_screen(it: &mut Interp) -> Result<(), PsError> {
         true,
         Some(std::array::from_fn(|_| params.clone())),
     );
-    it.ostack.truncate(len - 3);
-    it.begin_screen(Run::new(halftone, vec![job], None))
+    begin_taking(it, len - 3, Run::new(halftone, vec![job], None))
 }
 
 /// `rf ra rp gf ga gp bf ba bp yf ya yp setcolorscreen`.
@@ -509,18 +525,22 @@ pub(crate) fn set_color_screen(it: &mut Interp) -> Result<(), PsError> {
     if len < 12 {
         return Err(PsError::StackUnderflow);
     }
-    let mut screens = Vec::with_capacity(4);
-    let mut jobs = Vec::with_capacity(4);
-    for group in it.ostack[len - 12..].chunks(3) {
+    // Every typecheck, in all four groups, before any rangecheck (gs).
+    let mut numbers = [(0.0f64, 0.0f64); 4];
+    for (slot, group) in numbers.iter_mut().zip(it.ostack[len - 12..].chunks(3)) {
         let [f, a, p] = group else {
             return Err(PsError::StackUnderflow);
         };
-        let freq = number(f)?;
-        let angle = number(a)?;
+        *slot = (number(f)?, number(a)?);
         if !is_spot_function(p) {
             return Err(PsError::Typecheck);
         }
+    }
+    let mut screens = Vec::with_capacity(4);
+    let mut jobs = Vec::with_capacity(4);
+    for ((freq, angle), group) in numbers.into_iter().zip(it.ostack[len - 12..].chunks(3)) {
         let freq = check_frequency(freq)?;
+        let p = &group[2];
         jobs.push(Job::new(it.gfx.device_dpi(), freq, p.clone()));
         screens.push(ScreenParams {
             freq: Object::real(freq),
@@ -533,8 +553,7 @@ pub(crate) fn set_color_screen(it: &mut Interp) -> Result<(), PsError> {
     };
     it.check_alloc(std::mem::size_of::<Run>() + 4 * std::mem::size_of::<Job>())?;
     let halftone = Halftone::new(type2_dict(&four), true, Some(four));
-    it.ostack.truncate(len - 12);
-    it.begin_screen(Run::new(halftone, jobs, None))
+    begin_taking(it, len - 12, Run::new(halftone, jobs, None))
 }
 
 /// `- currentscreen freq angle proc`.
@@ -614,12 +633,19 @@ pub(crate) struct Run {
 }
 
 impl Run {
-    /// The depth a stopped `sethalftone` brings the operand stack back to: gs
-    /// leaves just the dictionary, whatever the spot function left. `None`
-    /// for `setscreen` and `setcolorscreen`, whose operands are already taken
-    /// and which leave what the function left.
-    pub(crate) fn depth_after_error(&self) -> Option<usize> {
-        self.strict
+    /// What a stopped `sethalftone` leaves on the operand stack: gs leaves
+    /// just the dictionary, whatever the spot function left. `setscreen` and
+    /// `setcolorscreen` have taken their operands and leave what the function
+    /// left (the cleanup does nothing for them).
+    pub(crate) fn settle_after_error(&self, ostack: &mut Vec<Object>) {
+        let Some(base) = self.strict else { return };
+        if ostack.len() < base {
+            // The function took the dictionary with it: put it back.
+            ostack.truncate(base.saturating_sub(1));
+            ostack.push(self.halftone.dict.clone());
+        } else {
+            ostack.truncate(base);
+        }
     }
 }
 

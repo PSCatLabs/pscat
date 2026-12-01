@@ -858,6 +858,10 @@ fn ghostscript_gives_the_same_errors_and_readbacks() {
         "<< /HalftoneType 5 /Default 3 >> sethalftone",
         "<< /HalftoneType 5 /Default << /HalftoneType 3 /Width 2 /Height 2 /Thresholds 4 string >> /Cyan 1 >> sethalftone",
         "<< /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} /TransferFunction 3 >> sethalftone",
+        "<< /HalftoneType 1 /Frequency 0 /Angle (a) /SpotFunction {pop} >> sethalftone",
+        "0 0 {pop} 60 0 {pop} 60 0 {pop} 60 0 5 setcolorscreen",
+        "<< /HalftoneType 5 /Default << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> /TransferFunction 5 >> sethalftone",
+        "7 << /HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction {pop pop pop stop} >> sethalftone",
         // Readbacks, each as the type and the count that follow.
         "7 3 {pop} setscreen currentscreen pop type exch type",
         "60 450 {pop} setscreen currentscreen pop pop =only",
@@ -918,4 +922,46 @@ fn ghostscript_gives_the_same_errors_and_readbacks() {
         let (gv, ov) = (&g[2 * i..2 * i + 2], &o[2 * i..2 * i + 2]);
         assert_eq!(gv, ov, "case {i}: {case}");
     }
+}
+
+// ------------------------------------------------- review round 1 (PR #1599)
+
+#[test]
+fn sethalftone_gives_the_dictionary_back_when_the_spot_function_ate_it() {
+    // gs: `7 <dict>` after a function that pops below its own operands and stops.
+    assert_eq!(
+        eval(
+            "/d << /HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction {pop pop pop stop} >> def \
+             7 d { sethalftone } stopped pop count"
+        ),
+        ["7", "-dict-", "2"]
+    );
+}
+
+#[test]
+fn every_typecheck_comes_before_a_rangecheck() {
+    // gs: typecheck, though the frequency is also out of range.
+    assert_eq!(
+        error_of("<< /HalftoneType 1 /Frequency 0 /Angle (a) /SpotFunction {pop} >> sethalftone"),
+        PsError::Typecheck
+    );
+    assert_eq!(
+        error_of("<< /HalftoneType 1 /Frequency 0 /Angle 0 /SpotFunction 5 >> sethalftone"),
+        PsError::Typecheck
+    );
+    assert_eq!(
+        error_of("0 0 {pop} 60 0 {pop} 60 0 {pop} 60 0 5 setcolorscreen"),
+        PsError::Typecheck
+    );
+}
+
+#[test]
+fn a_type_5_dictionarys_own_transfer_function_is_ignored() {
+    // gs 10.07.1: ok with /TransferFunction 5 on a type 5 dictionary.
+    assert_eq!(
+        eval(&format!(
+            "<< /HalftoneType 5 /Default {HT1} /TransferFunction 5 >> sethalftone count"
+        )),
+        ["0"]
+    );
 }

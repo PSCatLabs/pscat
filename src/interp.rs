@@ -2095,9 +2095,7 @@ impl Interp {
             // A `sethalftone` whose spot function failed or was stopped (by
             // a limit too) leaves just its dictionary, as gs does (#1268).
             Frame::PostOp(PostOp::Screen(run)) => {
-                if let Some(base) = run.depth_after_error() {
-                    self.ostack.truncate(base);
-                }
+                run.settle_after_error(&mut self.ostack);
             }
             // `begin_eexec` pushes systemdict for the encrypted stream's
             // duration, popped on normal completion via
