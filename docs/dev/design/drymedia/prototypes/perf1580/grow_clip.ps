@@ -1,0 +1,19 @@
+% perf1580: chalk-proof's way of growing a stroke. FRAMES frames of one
+% 400 pt curve; frame k draws the WHOLE stroke under a clip that lets
+% through only the k-th slice (the film clips to `trimpath strokepath` of
+% the part written in that frame; a vertical slice of the curve's x range
+% stands in for it here, since trimpath is psanim's). Page 720x480 at 72 dpi.
+/FRAMES where { pop } { /FRAMES 25 def } ifelse
+(lib/artkit.ps) run (lib/paintkit.ps) run (lib/drykit.ps) run
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/drychalk.ps) run
+0 0 720 480 << /Surface /greenboard >> dcboard
+/white dcchalkcolor
+/curve { newpath 120 160 moveto 220 380 420 60 600 300 curveto } def
+0 1 FRAMES 1 sub {
+  /k exch def
+  gsave
+    120 k 480 mul FRAMES div add 0 480 FRAMES div 480 rectclip
+    curve << /Width 2.6 /Hand 0.6 /Seed 7 >> dcchalk
+  grestore
+} for
+showpage

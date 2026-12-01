@@ -1,0 +1,7 @@
+% perf1580: pkpaper over a whole 720x480 page at the default grain.
+/REPEAT where { pop } { /REPEAT 1 def } ifelse  % >1 only to profile
+(lib/artkit.ps) run (lib/paintkit.ps) run
+REPEAT { gsave
+0 0 720 480 << /Seed 3 >> pkpaper
+grestore } repeat
+showpage

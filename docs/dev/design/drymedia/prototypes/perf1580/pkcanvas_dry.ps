@@ -1,0 +1,12 @@
+% perf1580: pkdry at /Touch 0.6 on a pkcanvas weave: the catch (a clip of
+% weave knuckles) under a paint stroke.
+/REPEAT where { pop } { /REPEAT 1 def } ifelse  % >1 only to profile
+(lib/artkit.ps) run (lib/paintkit.ps) run
+0.97 0.95 0.9 setrgbcolor clippath fill 0.2 0.3 0.6 setrgbcolor
+REPEAT { gsave
+<< /Seed 3 >> pkcanvas
+1 srand
+newpath 60 240 moveto 260 400 460 80 660 240 curveto
+<< /Width 24 /Touch 0.6 >> pkdry
+grestore } repeat
+showpage

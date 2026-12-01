@@ -1,0 +1,14 @@
+% perf1580: board_only.ps with the haze field built by compiled kernels
+% (dcfield_kernel.ps). /strict: a kernel that falls back is an error.
+(lib/artkit.ps) run (lib/paintkit.ps) run (lib/drykit.ps) run
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/drychalk.ps) run
+(lib/mathkit.ps) run
+/ghost {
+  (\\int_0^1 x^2 \\, dx = \\frac{1}{3}) 830 180 << /Size 40 /Seed 4 >> mkpath
+  (so the limit exists) 560 105 << /Size 30 >> sgpath
+  1090 250 moveto 970 250 120 0 300 arc
+} def
+(docs/dev/design/drymedia/prototypes/perf1580/dcfield_kernel.ps) run /strict .kernelmode
+0.20 0.13 0.08 setrgbcolor clippath fill
+28 40 1224 652 << /Surface /greenboard /Tray 14 /Ghost /ghost load >> dcboard
+showpage

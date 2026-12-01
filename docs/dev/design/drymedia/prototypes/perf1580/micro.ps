@@ -1,0 +1,36 @@
+% perf1580: what common operations cost in pscat, per call, from loops of
+% N calls (usertime, milliseconds; the empty loop is subtracted). Run:
+%   pscat --page 200x200 --png out.png micro.ps   (prints a table)
+/N 1000000 def
+/x 1.5 def
+/t { % name proc -> prints ns per iteration over the empty loop
+  /p exch def /nm exch def
+  usertime 1 1 N { pop p } for usertime exch sub
+  base sub 1e6 mul N div round cvi
+  nm print (\t) print == flush
+} def
+/base 0 def
+usertime 1 1 N { pop {} pop } for usertime exch sub /base exch def
+/sq { dup mul } def
+/sqb { dup mul } bind def
+/sqd { /v exch def v v mul } bind def
+/r { 2 3 } bind def
+(add on the stack)            { 1 2 add pop } t
+(name lookup of a number)     { x pop } t
+(call: unbound proc)          { 2 sq pop } t
+(call: bound proc)            { 2 sqb pop } t
+(call: bound, local via def)  { 2 sqd pop } t
+(rand)                        { rand pop } t
+(4 dict begin end)            { 4 dict begin end } t
+(<< /a 1 /b 2 >> literal)     { << /a 1 /b 2 >> pop } t
+(gsave grestore)              { gsave grestore } t
+(10 nested gsave grestore pairs)  { gsave gsave gsave gsave gsave gsave gsave gsave gsave gsave grestore grestore grestore grestore grestore grestore grestore grestore grestore grestore } t
+(moveto lineto newpath)       { 10 10 moveto 20 20 lineto newpath } t
+(1pt square fill)             { 10 10 1 1 rectfill } t
+(small disc: arc fill)        { 50 50 2 0 360 arc fill } t
+(small disc stroke)           { 50 50 2 0 360 arc stroke } t
+(rectclip + fill + restore)   { gsave 40 40 20 20 rectclip 45 45 5 5 rectfill grestore } t
+(circle clip + fill + restore) { gsave 50 50 10 0 360 arc clip newpath 45 45 5 5 rectfill grestore } t
+(setrgbcolor)                 { 0.2 0.3 0.4 setrgbcolor } t
+(0.5 setalpha)                { 0.5 setalpha } t
+showpage

@@ -1,0 +1,138 @@
+%!PS
+% perf1580: chalk-proof's poster (psanim gallery/chalk-proof, 2026-11-30, 71c8736),
+% every stroke drawn whole, once, seeded as the film seeds it: the whole
+% film's chalk without the per-frame clipping. Page 1280x720 at 72 dpi.
+% The film's `animation` dict, schedule, per-frame and stick are left out.
+%
+% PAD > 0 (the bands experiment, #1580 step 3): under --bands, a stroke
+% whose bounding box, grown by PAD points, misses /BandBBox is skipped. The
+% board is drawn in every band (it is also the chalk's surface).
+/PAD where { pop } { /PAD 0 def } ifelse
+(lib/artkit.ps) run (lib/paintkit.ps) run (lib/drykit.ps) run
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/drychalk.ps) run
+(lib/mathkit.ps) run
+
+% ------------------------------------------------------------ the board
+/ghost {
+  (\\int_0^1 x^2 \\, dx = \\frac{1}{3}) 830 180 << /Size 40 /Seed 4 >> mkpath
+  (so the limit exists) 560 105 << /Size 30 >> sgpath
+  1090 250 moveto 970 250 120 0 300 arc
+} def
+/board { 28 40 1224 652 << /Surface /greenboard /Tray 14 /Ghost /ghost load >> dcboard } def
+0.20 0.13 0.08 setrgbcolor clippath fill
+board
+
+% ------------------------------------------------------- strokes as data
+% The current path -> an array of procedures, one per subpath (one per
+% stroke of the chalk).
+/capture {
+  mark [
+  { /cp-y exch def /cp-x exch def ] cvx [ cp-x cp-y /moveto cvx }
+  { /lineto cvx } { /curveto cvx } { /closepath cvx } pathforall
+  ] cvx
+  counttomark array astore exch pop
+  dup length 1 sub 1 exch getinterval
+} def
+
+/items 200 array def /nitems 0 def
+/tcur 0.8 def                       % the time the next item starts
+/pause { /tcur exch tcur add def } def
+/liftgap 0.05 def                   % seconds the chalk is off the board between strokes
+
+% /colour opts speed item -    the current path becomes an item: written
+% at `speed` units a second, starting when the item before it ends.
+/item {
+  /it-speed exch def /it-opts exch def /it-col exch def
+  /it-subs capture def newpath
+  it-col dcchalkcolor
+  0 1 it-subs length 1 sub { /it-i exch def
+    /o it-opts dup length 1 add dict copy dup /Seed nitems 100 mul it-i add 1 add put def
+    newpath it-subs it-i get exec
+    PAD 0 gt /BandBBox where { pop true } { false } ifelse and {
+      pathbbox /by1 exch PAD add def /bx1 exch PAD add def
+      /by0 exch PAD sub def /bx0 exch PAD sub def
+      BandBBox aload pop /uy1 exch def /ux1 exch def /uy0 exch def /ux0 exch def
+      bx1 ux0 lt bx0 ux1 gt or by1 uy0 lt or by0 uy1 gt or
+    } { false } ifelse
+    { newpath } { o dcchalk } ifelse
+  } for
+  newpath /nitems nitems 1 add def
+} def
+/between { % u [a..] [b..] -> [lerp]
+  /bw-b exch def /bw-a exch def /bw-u exch def
+  [ 0 1 bw-a length 1 sub { /bw-k exch def
+    bw-a bw-k get 1 bw-u sub mul bw-b bw-k get bw-u mul add } for ]
+} def
+
+% ------------------------------------------------------------- the plan
+/x0 120 def /y0 170 def /sa 150 def /sb 250 def /S sa sb add def
+/x1 x0 S add def /y1 y0 S add def
+/pen  << /Width 2.6 /Hand 0.6 >> def
+/thin << /Width 2.0 /Hand 0.5 >> def
+/txt  << /Width 2.0 >> def
+/wr 340 def                         % writing speed
+/dr 700 def                         % drawing speed
+
+% heading
+newpath (Pythagoras) 120 610 << /Size 44 /Seed 2 >> sgpath /white txt wr item
+newpath 118 596 moveto 330 599 lineto /white << /Width 2.4 /Hand 0.7 >> dr item
+0.5 pause
+% the big square, side a + b
+newpath x0 y0 moveto x1 y0 lineto /white pen dr item
+newpath x1 y0 moveto x1 y1 lineto /white pen dr item
+newpath x1 y1 moveto x0 y1 lineto /white pen dr item
+newpath x0 y1 moveto x0 y0 lineto /white pen dr item
+0.4 pause
+% the tilted square inside it, side c
+/p1 [x0 sa add y0] def /p2 [x1 y0 sa add] def /p3 [x1 sa sub y1] def /p4 [x0 y1 sa sub] def
+[ [p1 p2] [p2 p3] [p3 p4] [p4 p1] ] {
+  aload pop exch newpath aload pop moveto aload pop lineto /yellow pen dr item
+} forall
+0.4 pause
+% the four corner triangles, shaded with the side of the stick
+/shade { % [pA] [pB] [pC] n ->  hatch strokes across a triangle (from A's side toward the hypotenuse)
+  /sh-n exch def /sh-c exch def /sh-b exch def /sh-a exch def
+  newpath
+  1 1 sh-n { 0.5 sub sh-n div 0.92 mul 0.06 add /sh-u exch def
+    sh-u sh-a sh-b between aload pop moveto
+    sh-u sh-a sh-c between aload pop lineto
+  } for
+  /blue << /Tilt 86 /Side 6 /Hand 0.5 /Strength 0.3 >> 800 item
+} def
+[x0 y0] p1 p4 5 shade
+[x1 y0] p2 p1 5 shade
+[x1 y1] p3 p2 5 shade
+[x0 y1] p4 p3 5 shade
+0.3 pause
+% labels
+/lab { << /Size 30 /Seed 7 /Irregular 0.6 >> mkpath } def
+newpath (a) x0 sa 2 div add 8 sub y0 34 sub lab /white txt wr item
+newpath (b) x0 sa add sb 2 div add 8 sub y0 36 sub lab /white txt wr item
+newpath (a) x1 14 add y0 sa 2 div add 8 sub lab /white txt wr item
+newpath (b) x1 14 add y0 sa add sb 2 div add 10 sub lab /white txt wr item
+newpath (c) x0 sa add sb 2 div add 34 sub y0 sa 2 div add 30 add lab /yellow txt wr item
+newpath (c^2) x0 S 2 div add 24 sub y0 S 2 div add 10 sub << /Size 44 /Seed 3 >> mkpath /yellow << /Width 2.6 >> wr item
+0.3 pause
+0.6 pause
+
+% the algebra
+/eqink { pop /white << /Width 2.3 >> wr item 0.7 pause } def
+newpath (area, two ways:) 640 610 << /Size 34 /Seed 5 >> sgpath /white txt wr item
+0.4 pause
+newpath [ ((a+b)^2 &= 4 \\cdot \\tfrac{1}{2} ab + c^2) (a^2 + 2ab + b^2 &= 2ab + c^2) ] 900 520
+  << /Size 36 /Seed 11 /Leading 2.3 /Ink /eqink load >> mkalign /recs exch def
+% cancel 2ab on both sides
+newpath 772 420 moveto 852 462 lineto /pink << /Width 2.6 /Hand 0.6 >> dr item
+newpath 928 420 moveto 1010 462 lineto /pink << /Width 2.6 /Hand 0.6 >> dr item
+0.6 pause
+newpath (a^2 + b^2 = c^2) 812 300 << /Size 54 /Seed 21 >> mkpath /white << /Width 3.2 /Strength 0.7 >> wr item
+0.4 pause
+newpath 735 262 moveto 1135 262 lineto 1135 372 lineto 735 372 lineto 735 262 lineto
+/yellow << /Width 3 /Hand 0.8 /Corners /separate >> dr item
+0.5 pause
+newpath 1168 268 moveto 1192 268 lineto 1192 292 lineto 1168 292 lineto 1168 268 lineto
+1170 274 moveto 1190 274 lineto 1170 280 moveto 1190 280 lineto 1170 286 moveto 1190 286 lineto
+/white << /Width 2.4 /Hand 0.4 >> 300 item
+/items items 0 nitems getinterval def
+
+showpage
