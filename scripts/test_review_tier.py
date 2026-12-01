@@ -229,12 +229,14 @@ class Timing(unittest.TestCase):
         self.assertEqual(review_tier.unmatched(pre, tracked), [])
         must = ["src/read_roots.rs", "src/limits.rs", "src/mcp_server.rs", "Cargo.lock", "Cargo.toml",
                 ".github/workflows/release.yml", "scripts/release.sh", "scripts/review_tier.py",
-                "SDLC.md", ".github/CODEOWNERS", ".claude/skills/work-issue/SKILL.md"]
+                "SDLC.md", ".github/CODEOWNERS", ".claude/skills/work-issue/SKILL.md", "src/interp.rs",
+                "plugin/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "plugin/plugin.json"]
         self.assertEqual(review_tier.matches([pre], must), must)
         regex = review_tier.pre_merge_regex(text)
         for call in ("self.check_alloc(n)?", "interp.charge_scan(len)", "poll_limits(interp)?",
                      "interp.set_read_roots(roots)", "clear_read_roots()", "interp.set_write_roots(w)",
-                     "let read_root_args = x;", "keep_operand_stack(n)"):
+                     "let read_root_args = x;", "keep_operand_stack(n)", "if self.limits.max_time < t {",
+                     "fn set_limits(&mut self)", "self.check_time_and_memory()?"):
             self.assertTrue(regex.search(call), call)
         # The root-call half matches inside any identifier on purpose (set_read_roots,
         # clear_read_roots): a false pre-merge costs one review, a miss costs a day unreviewed.
