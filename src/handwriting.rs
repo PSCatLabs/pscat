@@ -508,7 +508,13 @@ fn discover_glyphs(library_src: &str) -> Discovery {
                 }
             }
         }
-        Err(e) => found.cacheable = e.limit() != Some(crate::limits::Limit::Memory),
+        // A memory stop may be other threads' doing, and a panic is a pscat
+        // bug (#1560): neither says what the library draws, so neither is
+        // remembered for the process.
+        Err(e) => {
+            found.cacheable = e.limit() != Some(crate::limits::Limit::Memory)
+                && !matches!(e, crate::PsError::Panicked(_));
+        }
     }
     found
 }

@@ -659,8 +659,9 @@ nor an `Interrupted` a host operator returns.
 `run_str`, `run_source`, `begin_source` or `step_n` it does not unwind into
 your application: the call returns `PsError::Panicked` with the message, and
 that interpreter is poisoned (`poisoned()` says so). Every later run on it
-returns the same error, and its accessors read whatever the panic left, so
-drop it and make a new one. Other interpreters, on the same thread or not,
+returns the same error, and its accessors are memory-safe but read whatever
+the panic left (possibly half-updated, and not themselves contained), so drop
+it and make a new one. Other interpreters, on the same thread or not,
 keep working: the name table they share cannot be left half-updated, and
 pscat's process-wide locks recover from a panic. This needs a build that
 unwinds (`panic = "abort"` still ends the process), the panic hook still

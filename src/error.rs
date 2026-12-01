@@ -102,9 +102,12 @@ pub enum PsError {
     Interrupted,
     /// pscat itself panicked while running the program: a bug in pscat (or
     /// in a host operator), never in the program. Holds the panic's
-    /// message. The interpreter that ran it is poisoned
+    /// message. When it comes from the interpreter's own run, that
+    /// interpreter is poisoned
     /// ([`Interp::poisoned`](crate::Interp::poisoned)): every later run on
-    /// it returns this error again. Uncatchable, like a limit error; not a
+    /// it returns this error again. A host operator can also return one it
+    /// got from another interpreter; then only that other one is poisoned,
+    /// so look at `poisoned()`, not the error, to decide what to drop. Uncatchable, like a limit error; not a
     /// PLRM error, so its [`name`](Self::name) is pscat's own `panic`.
     /// Returned only by a build that unwinds on panic (see the `host`
     /// module's "Panics" section).

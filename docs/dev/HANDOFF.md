@@ -2797,7 +2797,8 @@ exempt from the time limit).
   `run_source`, `begin_source` and `step_n` catch a panic, poison that
   interpreter and return `PsError::Panicked` (uncatchable, name `panic`).
   Only the outermost entry catches (`contain_depth`), so a nested run from a
-  host operator cannot swallow one. Keep what interpreters share unwind-safe:
+  host operator cannot swallow one; a nested entry also poisons as the panic
+  passes through it, for an operator that catches the unwind itself. Keep what interpreters share unwind-safe:
   the name table writes only after everything that can panic (reserve
   first, `name.rs`), a process-wide lock recovers from poisoning
   (`unwrap_or_else(PoisonError::into_inner)`, never `.lock().unwrap()`), and

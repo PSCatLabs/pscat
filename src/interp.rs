@@ -1191,6 +1191,10 @@ impl Interp {
             if !self.step_n_unguarded(slice)? {
                 break;
             }
+            // A host operator caught a nested run's panic itself (#1560).
+            if self.poisoned.is_some() {
+                break;
+            }
         }
         if self.interrupted() {
             return Err(self.interrupt_run());

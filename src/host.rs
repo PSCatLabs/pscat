@@ -101,9 +101,11 @@
 //! - **That interpreter is poisoned.** [`Interp::poisoned`] says so, and
 //!   each of those entries returns the same error from then on, running no
 //!   PostScript. Its accessors (`captured_stdout`, `pages`,
-//!   `canvas_premultiplied_rgba8`, `operand_count` and the rest) are safe
-//!   to call and read whole values, but what they read is wherever the
-//!   panic left it: useful for a report, not as a result. Drop it to free
+//!   `canvas_premultiplied_rgba8`, `operand_count` and the rest) are
+//!   memory-safe and hold no borrow, but what they read is wherever the
+//!   panic left it, possibly half-updated across fields: useful for a
+//!   report, not as a result, and an accessor that trips over that state
+//!   panics into the host (accessors are not contained). Drop it to free
 //!   what it holds (dropping it after a panic is supported and tested); it
 //!   cannot be repaired.
 //! - **Other interpreters are not affected,** on the same thread or not,
@@ -130,7 +132,13 @@
 //! - **A nested run does not catch.** A host operator that runs a program
 //!   on its own interpreter from inside a run is inside the outer call: a
 //!   panic there stops the outer run too, and the operator's code after
-//!   the nested call does not run.
+//!   the nested call does not run. An operator that catches that unwind
+//!   itself still finds the interpreter poisoned, so the outer program
+//!   stops at its next slice.
+//! - **A relayed `Panicked` poisons nothing here.** A host operator may
+//!   return a [`PsError::Panicked`] it got from another interpreter; this
+//!   one returns it but is not poisoned. [`Interp::poisoned`] is the test
+//!   for which interpreter to drop.
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1789,18 +1797,37 @@ impl Interp {
             return Err(PsError::Panicked(message.clone()));
         }
         if self.contain_depth > 0 {
-            return f(self);
+            // Nested: let the panic unwind to the outer catch. Poison on the
+            // way through too, in case the host operator in between catches
+            // the unwind itself: the interpreter must not run on then.
+            struct PoisonIfUnwinding<'a>(&'a mut Interp);
+            impl Drop for PoisonIfUnwinding<'_> {
+                fn drop(&mut self) {
+                    if std::thread::panicking() && self.0.poisoned.is_none() {
+                        self.0.poisoned = Some("a panic in a nested run".to_string());
+                    }
+                }
+            }
+            let guard = PoisonIfUnwinding(self);
+            return f(guard.0);
         }
         self.contain_depth = 1;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.contain_depth = 0;
+        // A nested run's panic that a host operator caught itself poisoned
+        // this interpreter without unwinding to here: the run still fails.
+        if let (Ok(_), Some(message)) = (&outcome, &self.poisoned) {
+            return Err(PsError::Panicked(message.clone()));
+        }
         outcome.unwrap_or_else(|payload| {
             let message = panic_message(&*payload);
-            // Dropping the payload could itself panic (its own `Drop`);
-            // forget it rather than risk that here.
-            std::mem::forget(payload);
+            // Dropping the payload runs its `Drop`, which could panic in
+            // turn: contain that too, rather than leak the payload.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)));
             crate::mesh::reset_pending();
             CONTAINED_PANICS.fetch_add(1, Ordering::Relaxed);
+            // The outer catch names the panic itself, over a nested run's
+            // placeholder.
             self.poisoned = Some(message.clone());
             Err(PsError::Panicked(message))
         })
@@ -1938,6 +1965,36 @@ mod panic_tests {
             assert!(!after.get(), "the operator went on after the panic");
             assert!(interp.poisoned().is_some());
             assert_eq!(interp.captured_stdout(), b"");
+        });
+    }
+
+    /// A host operator that catches a nested run's unwind itself still
+    /// leaves the interpreter poisoned, and the outer run fails.
+    #[test]
+    fn an_operator_catching_the_unwind_still_poisons() {
+        on_fresh_thread(|| {
+            let _disarm = Disarm;
+            let mut interp = page();
+            interp
+                .register_operator("swallow", |i| {
+                    failpoint::arm(Some("dict-put"));
+                    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let _ = i.run_str("<< >> /k 1 put");
+                    }));
+                    assert!(caught.is_err(), "the nested panic unwinds to here");
+                    Ok(())
+                })
+                .expect("register");
+            let err = interp
+                .run_str("swallow 1 1 100000 { pop } for (unreached) print")
+                .unwrap_err();
+            assert!(matches!(err, PsError::Panicked(_)), "{err:?}");
+            assert!(interp.poisoned().is_some());
+            assert_eq!(interp.captured_stdout(), b"");
+            assert!(matches!(
+                interp.run_str("1 1 add").unwrap_err(),
+                PsError::Panicked(_)
+            ));
         });
     }
 

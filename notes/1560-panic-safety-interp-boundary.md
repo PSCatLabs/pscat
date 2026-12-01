@@ -65,7 +65,8 @@ after the reserve). `host::panic_tests`:
   and its accessors still answer. The bystander finishes, interns new
   names, and keeps working after the victim is dropped, as does a fresh
   interpreter. The name table passes `name::assert_consistent` throughout.
-- A nested run from a host operator cannot swallow a panic.
+- A nested run from a host operator cannot swallow a panic, even when the
+  operator catches the unwind itself.
 - `stopped` does not catch a `Panicked` a host operator relays.
 
 `name::tests::a_caught_panic_while_detached_leaves_the_table_whole` fills
@@ -95,3 +96,22 @@ panic there left a slot with no text entry). The intern test then fails in
   from pscat instead of an unwind for panics inside a run. Its tests that
   panic in a psanim operator (`test_panic`) will see a pscat error, not a
   caught unwind: a psanim follow-up.
+
+**Review round 1** (same-family fallback review, Codex unavailable):
+
+- A contained panic in handwriting's glyph discovery was cached for the
+  whole process as "no glyphs". It is now not cacheable, like a memory stop.
+- A nested entry now poisons the interpreter as a panic unwinds through
+  it. Before, an operator that caught the unwind itself let the outer
+  program run on. The run loop checks for poison after every slice, and the
+  outer entry fails if the run ended poisoned.
+- The panic payload is dropped inside its own `catch_unwind`, where before
+  it was leaked.
+- The docs are more careful: a poisoned interpreter's accessors are
+  memory-safe but may read half-updated state and are not contained. A
+  `Panicked` relayed from another interpreter poisons nothing, so the test
+  for what to drop is `poisoned()`.
+
+Left as follow-ups: the CLI still writes its PNG/PDF/SVG from a run that
+panicked (exit 101 flags it), and the in-repo MCP server reports such a run
+as a program error `panic`, not `internal`.
