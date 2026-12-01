@@ -159,3 +159,62 @@ fn indexed_lookup_procedures_are_a_documented_gap() {
         Err(PsError::Typecheck)
     );
 }
+
+/// The one-element array form of a device space is accepted wherever a space
+/// is read (#1575), with gs 10.07.1's answers: as `setcolorspace`'s operand,
+/// as the base of Indexed, Separation and Pattern, and under an `image`.
+#[test]
+fn a_device_space_as_an_array_is_read_everywhere() {
+    for (src, want) in [
+        (
+            "[/DeviceGray] setcolorspace currentcolorspace",
+            "[/DeviceGray]",
+        ),
+        (
+            "[/DeviceRGB] setcolorspace currentcolorspace",
+            "[/DeviceRGB]",
+        ),
+        (
+            "[/DeviceCMYK] setcolorspace currentcolorspace",
+            "[/DeviceCMYK]",
+        ),
+        (
+            "[/Pattern [/DeviceRGB]] setcolorspace currentcolorspace",
+            "[/Pattern [/DeviceRGB]]",
+        ),
+        // Elements after the first are ignored.
+        (
+            "[/Pattern [/DeviceRGB /x]] setcolorspace currentcolorspace",
+            "[/Pattern [/DeviceRGB]]",
+        ),
+    ] {
+        let mut it = run(src);
+        assert_eq!(top_repr(&mut it), want, "{src}");
+    }
+    // Indexed with an array base reads as the name does, drawing an image.
+    let image = |base: &str| {
+        run(&format!(
+            "[/Indexed {base} 1 <ff000000ff00>] setcolorspace 100 100 scale
+             2 1 1 [2 0 0 1 0 0] <40> image 0 setcolor 0 0 .05 .05 rectfill"
+        ))
+    };
+    assert_eq!(
+        image("[/DeviceRGB]").gfx().pixmap.data(),
+        image("/DeviceRGB").gfx().pixmap.data()
+    );
+    // A Separation with an array alternate.
+    let mut it = run(
+        "[/Separation /Ink [/DeviceRGB] {1 exch sub dup dup}] setcolorspace
+        0 setcolor currentrgbcolor",
+    );
+    assert_eq!(top_repr(&mut it), "1.0");
+    let it = run("[/DeviceGray] setcolorspace 0.5 setcolor 0 0 100 100 rectfill");
+    assert_eq!(pixel(&it, 50, 50), (128, 128, 128));
+    for (src, want) in [
+        ("[] setcolorspace", PsError::Rangecheck),
+        ("[1] setcolorspace", PsError::Typecheck),
+    ] {
+        let mut it = Interp::with_page(100, 100).expect("test page");
+        assert_eq!(it.run_str(src), Err(want), "{src}");
+    }
+}

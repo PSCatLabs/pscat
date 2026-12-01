@@ -209,8 +209,8 @@ fn function_arrays_and_other_colour_spaces() {
 }
 
 /// `/ColorSpace [/DeviceRGB]`, the array form of a device space, reads as the
-/// name does, in every shading type and in a pattern's `/Background` (#1575);
-/// the errors are gs 10.07.1's.
+/// name does, in types 1 to 3 and in a pattern's `/Background` (#1575; the
+/// meshes are in `tests/mesh_shading.rs`); the errors are gs 10.07.1's.
 #[test]
 fn a_device_space_may_be_an_array() {
     let axial = |cs: &str| {
