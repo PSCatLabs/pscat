@@ -2,7 +2,8 @@
 
 First bullet of #1280 only: a test that checks `systemdict` against the PLRM operator list and
 keeps a checked-in allowlist of the gaps. `languagelevel` still reports 2 (it moves to 3 when no
-`missing` line is left, and that waits on the owner), and the corpus sweep is a follow-up.
+`missing` line is left, and that waits on the owner). The corpus sweep is in
+`notes/1280-corpus-sweep.md`.
 
 **The list.** `tests/data/plrm_operators.txt` holds the 385 operator entries of the PLRM third
 edition, section 8.2 "Operator Details" (the 8.1 "Operator Summary" is a subset: it leaves out

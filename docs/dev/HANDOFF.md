@@ -988,6 +988,17 @@ exempt from the time limit).
   with a reason). Define an operator on that list and the test fails until you delete its
   line; a new gap fails it until it is listed. `languagelevel` stays 2 until no `missing`
   line is left (`notes/1280-plrm-operator-coverage-test.md`).
+- **Corpus sweep** (#1280, `tests/corpus.rs`, `tests/data/corpus_sweep.tsv`,
+  `scripts/corpus_sweep.sh`): real-world EPS and PS files from other projects, each pinned by
+  sha256 and a commit URL and tagged with its licence, rendered by the pscat CLI and by gs
+  and block-compared. A file whose licence lets us check it in is in `tests/corpus_sweep/`
+  (recorded in `licenses/assets.json`); the rest are fetched into the gitignored
+  `tests/corpus/sweep/`. Each file has the class it should land in (`pass`, `differs`,
+  `error`, `timeout`, `noref`), and the test fails when one moves: close a gap and the file
+  moves to `pass`, so edit its row. `scripts/corpus_sweep.sh` prints the pass rate;
+  `notes/1280-corpus-sweep.md` records it, the cause behind each failure and the gaps still
+  open. Add a file by adding its row (pinned URL, sha256, licence) and, if vendored, its
+  `assets.json` entry and licence text.
 
 - `execform` (#1271, `src/ops/graphics.rs`, `Frame::Form` in `src/interp.rs`)
   paints a `FormType 1` form as Ghostscript's `.execform1` does: `gsave`,
