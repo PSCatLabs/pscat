@@ -2792,6 +2792,20 @@ exempt from the time limit).
   destroyed, and a panic there aborts the process. `PsArray`/`Dict` teardown's
   placeholder store goes through `object::empty_store` (`try_with`, with a
   fresh store as fallback). Test: `tests/interp_thread_local_drop.rs`.
+- Panics are contained at the `Interp` run entries (#1560, `host.rs`
+  `Interp::contained`, `notes/1560-panic-safety-interp-boundary.md`):
+  `run_source`, `begin_source` and `step_n` catch a panic, poison that
+  interpreter and return `PsError::Panicked` (uncatchable, name `panic`).
+  Only the outermost entry catches (`contain_depth`), so a nested run from a
+  host operator cannot swallow one. Keep what interpreters share unwind-safe:
+  the name table writes only after everything that can panic (reserve
+  first, `name.rs`), a process-wide lock recovers from poisoning
+  (`unwrap_or_else(PoisonError::into_inner)`, never `.lock().unwrap()`), and
+  a per-run thread-local scope is reset by a drop guard or in `contained`
+  (the mesh pending work). `src/failpoint.rs` lets a unit test panic at a
+  named site (`dict-put`, `intern`); it is a no-op outside the crate's own
+  tests. The CLI exits 101 after a contained panic (`contained_panics`), and
+  `fuzzing.rs` panics again on one, so neither hides a pscat bug.
 - A deep dict chain frees iteratively: `impl Drop for Dict` (`object.rs`,
   next to `PsArray`'s) moves nested uniquely held dicts and arrays to a
   worklist, so a 100000-level chain neither overflows the stack at `Interp`

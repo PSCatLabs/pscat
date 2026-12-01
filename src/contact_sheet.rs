@@ -999,7 +999,11 @@ fn face_available(face: Face) -> bool {
     let Some(hint) = crate::font::uninstalled_pack_hint(name) else {
         return true;
     };
-    let mut warned = WARNED.get_or_init(Default::default).lock().unwrap();
+    // A panic elsewhere while it was held leaves a whole list (#1560).
+    let mut warned = WARNED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !warned.contains(&face) {
         warned.push(face);
         // The hint is already prefixed `pscat: `.

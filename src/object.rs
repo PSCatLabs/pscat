@@ -1113,6 +1113,8 @@ impl Dict {
     }
 
     pub fn put_name(&mut self, key: &PsName, value: Object) {
+        // A test's panic while the caller holds this dictionary's `RefMut`.
+        crate::failpoint::hit("dict-put");
         self.names.insert(key.id(), value);
     }
 
@@ -1125,6 +1127,8 @@ impl Dict {
     }
 
     pub fn put_obj(&mut self, key: &Object, value: Object) -> Result<(), PsError> {
+        // A test's panic while the caller holds this dictionary's `RefMut`.
+        crate::failpoint::hit("dict-put");
         if let Value::Name(n) = &key.value {
             self.names.insert(n.id(), value);
             return Ok(());

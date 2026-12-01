@@ -41,6 +41,10 @@ mod bands;
 /// sees the same as with any other Unix tool.
 const EXIT_STDOUT_CLOSED: u8 = 141;
 
+/// The exit status after pscat panicked inside an interpreter (#1560): what
+/// a Rust program that panics on its main thread exits with.
+const EXIT_PANIC: u8 = 101;
+
 /// Set once a `println!`/`print!` of this binary found its reader gone.
 static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -466,6 +470,12 @@ fn main() -> ExitCode {
     // Short text without a newline is still buffered here, and Rust's own
     // flush at exit would lose the failure; find it now.
     flush_stdout();
+    // A panic inside an interpreter came back as an error (#1560), which
+    // the run reported; the process still exits as the crash it is, so a
+    // script cannot mistake a pscat bug for a program's error.
+    if pscat::contained_panics() > 0 {
+        return ExitCode::from(EXIT_PANIC);
+    }
     if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
         return ExitCode::from(EXIT_STDOUT_CLOSED);
     }

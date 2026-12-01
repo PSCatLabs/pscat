@@ -588,6 +588,13 @@ pub struct Interp {
     pub(crate) host_steps_pending: std::cell::Cell<u64>,
     /// The host's stop flag ([`Interp::set_interrupt`]).
     pub(crate) interrupt: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The message of the panic that stopped a run, once one has: this
+    /// interpreter then runs nothing more ([`Interp::poisoned`], #1560).
+    pub(crate) poisoned: Option<String>,
+    /// How many contained entries (`run_source`, `begin_source`,
+    /// `step_n`) are running now: only the outermost catches a panic, so a
+    /// host operator that runs a nested program cannot swallow it.
+    pub(crate) contain_depth: u32,
     /// The procedures that were running when the last uncaught error left
     /// the machine, innermost first ([`Interp::error_details`]).
     pub(crate) error_trace: Vec<crate::host::TraceFrame>,
@@ -1051,6 +1058,8 @@ impl Interp {
             host_ops: Vec::new(),
             host_op_names: Vec::new(),
             host_id: crate::host::next_interp_id(),
+            poisoned: None,
+            contain_depth: 0,
             host_steps_pending: std::cell::Cell::new(0),
             interrupt: None,
             error_trace: Vec::new(),
@@ -1143,6 +1152,12 @@ impl Interp {
     /// and the error returned; the page and operand stack keep what it had
     /// done so far (see [`error_report`](Self::error_report)). Text that
     /// is not UTF-8 goes through [`run_source`](Self::run_source).
+    ///
+    /// A panic inside pscat (a bug) does not unwind out of this call: it
+    /// comes back as [`PsError::Panicked`], and the interpreter is
+    /// [poisoned](Self::poisoned), so every later run on it returns that
+    /// error again. Other interpreters are unaffected; see the
+    /// [`host`](crate::host) module's "Panics" section.
     pub fn run_str(&mut self, src: &str) -> Result<(), PsError> {
         self.run_source(src.as_bytes())
     }
@@ -1150,7 +1165,12 @@ impl Interp {
     /// [`run_str`](Self::run_str) for program text as bytes, which is what
     /// PostScript files are: binary data and Latin-1 strings are fine.
     pub fn run_source(&mut self, src: &[u8]) -> Result<(), PsError> {
-        self.begin_source(src);
+        self.contained(|me| me.run_source_unguarded(src))
+    }
+
+    /// [`run_source`](Self::run_source) without the panic containment.
+    fn run_source_unguarded(&mut self, src: &[u8]) -> Result<(), PsError> {
+        self.begin_source_unguarded(src);
         // Time and memory are looked at once per `step_n` call, so a run
         // with either limit takes smaller slices to notice sooner.
         let slice = if self.limits.max_time.is_some() || self.limits.max_memory.is_some() {
@@ -1168,7 +1188,7 @@ impl Interp {
             if self.interrupted() {
                 return Err(self.interrupt_run());
             }
-            if !self.step_n(slice)? {
+            if !self.step_n_unguarded(slice)? {
                 break;
             }
         }
@@ -1562,7 +1582,18 @@ impl Interp {
     /// Queue a program for execution without running it; drive it with
     /// [`step_n`](Self::step_n). This is the live-rendering entry point:
     /// run a slice, look at the page, run the next.
+    ///
+    /// On a [poisoned](Self::poisoned) interpreter it queues nothing: the
+    /// next [`step_n`](Self::step_n) returns the panic.
     pub fn begin_source(&mut self, src: &[u8]) {
+        let _ = self.contained(|me| {
+            me.begin_source_unguarded(src);
+            Ok(())
+        });
+    }
+
+    /// [`begin_source`](Self::begin_source) without the panic containment.
+    fn begin_source_unguarded(&mut self, src: &[u8]) {
         self.quit_requested = false;
         // A canvas the last program could not restore within the memory cap
         // stopped that program; it does not stop this one (#909).
@@ -1618,7 +1649,14 @@ impl Interp {
     /// `Ok(true)` means work remains. On
     /// error (or `quit`) the execution stack is cleared — the program is
     /// aborted — but the operand stack and canvas are left for inspection.
+    /// A panic inside pscat returns [`PsError::Panicked`] and poisons the
+    /// interpreter, as for [`run_str`](Self::run_str).
     pub fn step_n(&mut self, budget: usize) -> Result<bool, PsError> {
+        self.contained(|me| me.step_n_unguarded(budget))
+    }
+
+    /// [`step_n`](Self::step_n) without the panic containment.
+    fn step_n_unguarded(&mut self, budget: usize) -> Result<bool, PsError> {
         // One call site for `step_n_inner`, so the compiler inlines the hot
         // loop here as it always did; the limits are all in the cold
         // `limit_budget` and `after_slice` (issue #604).

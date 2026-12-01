@@ -100,6 +100,16 @@ pub enum PsError {
     /// limit error.
     #[error("interrupt")]
     Interrupted,
+    /// pscat itself panicked while running the program: a bug in pscat (or
+    /// in a host operator), never in the program. Holds the panic's
+    /// message. The interpreter that ran it is poisoned
+    /// ([`Interp::poisoned`](crate::Interp::poisoned)): every later run on
+    /// it returns this error again. Uncatchable, like a limit error; not a
+    /// PLRM error, so its [`name`](Self::name) is pscat's own `panic`.
+    /// Returned only by a build that unwinds on panic (see the `host`
+    /// module's "Panics" section).
+    #[error("panic: {0}")]
+    Panicked(String),
 }
 
 impl PsError {
@@ -130,8 +140,10 @@ impl PsError {
     /// [`Interrupted`](Self::Interrupted) however it arose (the flag, or a
     /// host operator returning it). Either stops the program from outside
     /// it, so catching one would let a program carry on past its stop.
+    /// [`Panicked`](Self::Panicked) too: a host operator that relays another
+    /// interpreter's panic with `?` must not let this program catch it.
     pub(crate) fn is_uncatchable(&self) -> bool {
-        self.limit().is_some() || matches!(self, PsError::Interrupted)
+        self.limit().is_some() || matches!(self, PsError::Interrupted | PsError::Panicked(_))
     }
 
     /// The bare PLRM error name, without any payload detail — what a real
@@ -162,6 +174,7 @@ impl PsError {
                 "limitexceeded"
             }
             PsError::Interrupted => "interrupt",
+            PsError::Panicked(_) => "panic",
         }
     }
 
@@ -198,7 +211,7 @@ impl PsError {
             "invalidrestore" => PsError::InvalidRestore,
             "undefinedresource" => PsError::UndefinedResource,
             "configurationerror" => PsError::ConfigurationError,
-            // Not here: `limitexceeded` and `interrupt` are never caught,
+            // Not here: `limitexceeded`, `interrupt` and `panic` are never caught,
             // so `$error` never holds them and there is nothing to rebuild.
             _ => return None,
         })
@@ -243,6 +256,7 @@ mod tests {
             // Like the limit errors, never caught, so never in `$error`
             // and not in the round trip below.
             PsError::Interrupted => PsError::Interrupted,
+            PsError::Panicked(m) => PsError::Panicked(m.clone()),
         }
     }
 
