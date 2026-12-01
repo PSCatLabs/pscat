@@ -2842,7 +2842,8 @@ impl Gfx {
 
     /// The bytes [`path_reserve`](Self::path_reserve)`(segs)` may allocate:
     /// nothing if the path has room, else the new store, which a `Vec`
-    /// makes at least twice its old capacity. Asked of the heap cap before
+    /// makes at least twice its old capacity, plus the old one, which is
+    /// live beside it while it is copied. Asked of the heap cap before
     /// a path grows by many segments at once (`.appendovals`, #1587).
     pub(crate) fn path_reserve_bytes(&self, segs: usize) -> usize {
         let v = &self.state.path.segs;
@@ -2851,6 +2852,7 @@ impl Gfx {
             0
         } else {
             need.max(v.capacity().saturating_mul(2))
+                .saturating_add(v.capacity())
                 .saturating_mul(std::mem::size_of::<Seg>())
         }
     }

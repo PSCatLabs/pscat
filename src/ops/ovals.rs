@@ -155,12 +155,13 @@ fn appendovals(it: &mut Interp) -> Result<(), PsError> {
     }
     let count = values.len() / stride;
     let mark = it.gfx.path_mark();
-    let mut done = 0usize;
-    let built = build(it, &values, stride, k, count, &mut done);
+    // Ellipses built, and those already charged by the loop's looks.
+    let (mut done, mut charged) = (0usize, 0usize);
+    let built = build(it, &values, stride, k, count, &mut done, &mut charged);
     // The last look, on every return: the ellipses built since the last
     // poll are charged, and a limit the call passed wins over the error
     // that ended it (checklist item 4).
-    let looked = it.poll_limits((done % POLL) as u64);
+    let looked = it.poll_limits(done.saturating_sub(charged) as u64);
     let result = looked.and(built);
     it.gfx.path_finish(mark, result.is_ok());
     result
@@ -173,6 +174,7 @@ fn build(
     k: Num,
     count: usize,
     done: &mut usize,
+    charged: &mut usize,
 ) -> Result<(), PsError> {
     // The whole growth is asked of the heap cap before the path grows, and
     // made in one allocation.
@@ -181,6 +183,9 @@ fn build(
     let mut row = [Num::Int(0); 6];
     for i in 0..count {
         if i > 0 && i % POLL == 0 {
+            // Counted as charged before the look: a look that stops the
+            // call has charged them all the same.
+            *charged = i;
             it.poll_limits(POLL as u64)?;
         }
         values.with_slice(|s| {

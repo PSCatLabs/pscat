@@ -196,9 +196,9 @@ fn charge_of(n: usize) -> u64 {
 #[test]
 fn every_ellipse_is_a_step() {
     // Charged in the loop (every 1024) and on the way out (the rest).
-    assert_eq!(charge_of(1), 1);
-    assert_eq!(charge_of(1023), 1023);
-    assert_eq!(charge_of(5000), 5000);
+    for n in [0, 1, 1023, 1024, 1025, 2048, 5000] {
+        assert_eq!(charge_of(n), n as u64, "{n} ellipses");
+    }
 }
 
 #[test]
