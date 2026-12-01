@@ -17,7 +17,7 @@ Mechanical first, judgement only for `src/`:
 - It touches anything under `lib/fonts/` or `lib/styles/` (faces, style packs, their `specimen*.png`):
   visible. `--loader` does not search those subdirectories.
 - It touches `lib/<name>.ps`, `gallery/*.ps`, `examples/*.ps` or `selftest/drivers/`: visible, unless
-  `scripts/identity_check.sh` (pitfalls.md "Step 5 checklist" item 4) reports every page identical
+  `scripts/identity_check.sh` (`docs/dev/work-issue/checklist.md`, "Step 5 checklist (pscat)" item 4) reports every page identical
   **without** `--expect-diff`, over a pick that covers every file the change can reach: `--loader` for
   each changed lib (the pick is transitive), `--files` for each changed `.ps` file. A pass that needed
   `--expect-diff` is visible by definition.

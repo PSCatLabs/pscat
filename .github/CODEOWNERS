@@ -63,6 +63,7 @@
 /SDLC.md                    @jeromebanks
 /.claude/skills/work-issue/ @jeromebanks
 /.claude/skills/sdlcify/    @jeromebanks
+/docs/dev/work-issue/       @jeromebanks   # the pscat-specific halves of the work-issue skill (#1547)
 /.claude/settings.json      @jeromebanks
 # The taste the perceptual reviewer judges visible changes by (SDLC.md "Who merges",
 # tier b, #674): loosening it would loosen what an agent may merge.

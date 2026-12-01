@@ -267,7 +267,9 @@ this repo's own and survives regeneration.
    merges").
    <!-- Always: -->
    The only steps an agent never takes are the owner's
-   (`merge_policy.owner_only`): <list them>.
+   (`merge_policy.owner_only`): <list them>. <!-- agent-full only: --> If
+   `agent-full` turns out to be too permissive, tighten `merge_policy.mode`
+   to `size-and-risk-bar` and re-run `sdlcify`.
 10. **Post-merge cleanup**: delete the remote branch, remove the local
     worktree if one was used, confirm the issue auto-closed, and check that
     CI on `<development_branch>` went green for the merge commit.

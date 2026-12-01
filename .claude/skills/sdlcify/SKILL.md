@@ -271,7 +271,9 @@ diff — don't print anything yet, don't mutate anything yet.
   `SDLC.md` (the authoritative source). Day-to-day issue work uses
   the `work-issue` skill.
   <!-- sdlcify:managed:end -->
-  ``` **If the file already has hand-authored SDLC content
+  ```
+
+  **If the file already has hand-authored SDLC content
   outside where the block would go** (e.g. an `AGENTS.md` with
   its own "Software development lifecycle" section) — don't let the
   managed block create a second, competing description. The block

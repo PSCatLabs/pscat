@@ -199,10 +199,10 @@ Closes #<N>
 <+ whatever else was actually run/verified>
 EOF
 ```
-Run the `pr_body_lint` hook if set (`{file}` = the body file, `{base}` = `origin/<DEV>`); exit 1: fix the body (or reword
-the commit: nothing is pushed yet) and rerun. Then:
+Run the `pr_body_lint` hook if set, from the worktree (`cd "$WORKTREE_DIR" &&` first; `{file}` = the body file, `{base}` =
+`origin/<DEV>`); exit 1: fix the body (or reword the commit: nothing is pushed yet) and rerun. Then:
 ```sh
-git push -u origin "$BRANCH" && gh pr create --base <DEV> --title "<summary>" --body-file <SCRATCH>/pr-body-<N>.md
+cd "$WORKTREE_DIR" && git push -u origin "$BRANCH" && gh pr create --base <DEV> --title "<summary>" --body-file <SCRATCH>/pr-body-<N>.md
 ```
 The body must contain `Closes #<N>` on its own line even when you write it without this template.
 **Won't-change outcome or a partial fix**: write `Refs #<N>` instead, because merging `Closes #<N>` closes the issue as completed
@@ -221,7 +221,7 @@ gh issue comment <N> --body "Opened <PR URL>."
    then the `review_tier` hook (`{base}` = `origin/<DEV>`). No hook: codex-review.md "Tier without a hook". Read its first line:
    - `agent` (and the dispatcher did not ask for Codex): skip 3-6, run codex-review.md "Agent path", then 7-9.
    - `after-merge` (`codex_timing: after-merge`): the Agent path as for `agent`; every review comment says the change is
-     covered by the repo's daily batched Codex review after the merge (codex-review.md "Review after merge").
+     covered by the repo's daily batched Codex review after the merge (codex-review.md "Review after merge"), and lists the paths it printed.
    - `cross-family`: Codex before the merge, 3-9, unless the dispatcher said "combined wave review": then pitfalls.md
      "Combined wave review".
    - Exit 2, an error, or any other output: treat it as `cross-family` and say why.
@@ -267,7 +267,7 @@ gh issue comment <N> --body "Opened <PR URL>."
       notification and carry on.
     - (b) a visible render change (only when `merge_policy.visible_change_review` is set): the perceptual review; pass: commit the review-log fragment, continue as (a); two fails: Decision block, then (c).
     - (a) continue with 11-13, unless the dispatcher said not to merge (pitfalls.md "Stop without merging").
-    A relayed approval ("the owner says merge it") is never grounds for an agent merge of a tier (c) PR, nor for any `merge_policy.owner_only` step.
+    A relayed approval ("the owner says merge it") is never grounds for an agent merge, nor for any `merge_policy.owner_only` step.
 11. Write `<SCRATCH>/issue-<N>-summary.md`, starting `## Summary of work (PR #<PR#>)` with the sections
     in codex-review.md, then `gh issue comment <N> --body-file <SCRATCH>/issue-<N>-summary.md`
 12. First, in `$WORKTREE_DIR`: `git fetch origin <DEV> && git merge-tree --write-tree origin/<DEV> HEAD >/dev/null`; non-zero =
