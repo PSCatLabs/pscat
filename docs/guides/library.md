@@ -267,7 +267,40 @@ interp.run_str("hand")?;
 ```
 
 Registering the name of a built-in replaces it, which is how a host takes over
-`showpage` or `realtime`. An interpreter holds up to 256 host operators.
+`showpage`. An interpreter holds up to 256 host operators.
+
+**A clock of the host's own.** `realtime` and `usertime` read the wall clock.
+To give programs another, `set_clock_source` takes a `ClockSource` from
+`pscat::host`, so the host does not replace the two operators:
+
+```rust
+use pscat::host::{ClockKind, ClockSource};
+use std::{cell::Cell, rc::Rc};
+
+let mut interp = pscat::Interp::new();
+
+// A reproducible run: both operators return 0 on every read.
+interp.set_clock_source(ClockSource::fixed(0));
+
+// The host's time, in integer milliseconds, asked for on each read.
+let movie_ms = Rc::new(Cell::new(0_i64));
+let t = movie_ms.clone();
+interp.set_clock_source(ClockSource::host(move |_kind: ClockKind| t.get()));
+movie_ms.set(1500);
+interp.run_str("realtime usertime")?; // 1500 1500
+
+// Back to the default.
+interp.set_clock_source(ClockSource::wall());
+```
+
+The closure gets which clock was read (`ClockKind::User` for `usertime`,
+`ClockKind::Real` for `realtime`), so a host can keep them apart. Only these
+two operators read the source. `--max-time` and the other limits count real
+time, so a frozen clock cannot hold a program past its limit, though a program
+that waits for the clock to move runs until the limit stops it. On wasm32 the
+wall clock reads 0, as before; a fixed or host source works there, since it
+reads no platform clock. The command line takes `pscat --clock fixed:MS` (or
+`--clock wall`) for the same thing.
 
 The interpreter looks at its limits (`--max-steps`, `--max-time`,
 `--max-memory`, as `Limits`) and the interrupt flag between objects, so an

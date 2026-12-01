@@ -28,7 +28,8 @@ requestAnimationFrame(frame);
 live canvas). Errors come back REPL-style via `ps.error` with the
 standard PostScript error names. The wasm build has no window, no
 filesystem, and no clock (`usertime`/`realtime` read 0 — the one
-documented deviation), so no time limit either; see
+documented deviation; that is a frozen clock, and `Interp::set_clock_source`
+in a Rust host would supply a real one, which the JS API does not expose yet), so no time limit either; see
 [Stopping a runaway program](#stopping-a-runaway-program). Works under node too — `tests/wasm.rs` drives
 the real module through the same JS library.
 

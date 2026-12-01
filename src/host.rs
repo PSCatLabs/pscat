@@ -4,7 +4,7 @@
 //! The rest of the supported API runs a program and reads its pages. This
 //! module is for a host that does more than that: an animation engine that
 //! calls one procedure per frame, an editor that feeds a program live input,
-//! a server that gives programs a few operators of its own. It has eleven
+//! a server that gives programs a few operators of its own. It has twelve
 //! parts, all methods on [`Interp`]:
 //!
 //! - **Operators.** [`Interp::register_operator`] adds an operator backed by
@@ -55,6 +55,10 @@
 //!   without the swap: no pixel changes, no limit is charged, and it acts on
 //!   the canvas `swap_canvas` would exchange (the page below the outermost
 //!   open group; nothing inside a `PaintProc` with no page group).
+//! - **The clock.** [`Interp::set_clock_source`] chooses what `usertime` and
+//!   `realtime` read: the wall clock (the default), one fixed value, or a
+//!   closure of the host's, so a host does not register operators of those
+//!   names to give a program its own time. See [`ClockSource`].
 //!
 //! Like the rest of the crate API, all of it is Experimental
 //! ([`docs/STABILITY.md`](https://github.com/PSCatLabs/pscat/blob/main/docs/STABILITY.md)):
@@ -101,6 +105,7 @@ use crate::object::{Dict, Object, OpFn, Operator, Value as Raw};
 /// [`Interp::register_operator`].
 pub const MAX_HOST_OPERATORS: usize = 256;
 
+pub use crate::clock::{ClockKind, ClockSource};
 pub use crate::virtual_files::{
     MAX_VIRTUAL_FILE_BYTES, MAX_VIRTUAL_FILES, MAX_VIRTUAL_NAME_BYTES, MAX_VIRTUAL_TOTAL_BYTES,
 };

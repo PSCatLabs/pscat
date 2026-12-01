@@ -755,6 +755,9 @@ pub struct Interp {
     pub(crate) object_format: u8,
     /// `usertime`'s zero point.
     pub(crate) clock: crate::clock::Clock,
+    /// What `usertime` and `realtime` read (#1566): the wall clock unless a
+    /// host chose otherwise. The run's own time limit does not read it.
+    pub(crate) clock_source: crate::clock::ClockSource,
     /// Non-Font resource categories (ops/level2.rs). Font shares
     /// FontDirectory instead.
     resources: crate::ops::level2::CategoryMap,
@@ -1096,6 +1099,7 @@ impl Interp {
             packing: false,
             object_format: 2,
             clock: crate::clock::Clock::start(),
+            clock_source: crate::clock::ClockSource::wall(),
             resources: Default::default(),
             patterns: Default::default(),
             form_depth: 0,

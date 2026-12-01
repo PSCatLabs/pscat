@@ -188,6 +188,10 @@ struct Options {
     /// `--max-steps`, `--max-time`, `--max-memory` (issue #604): none by
     /// default, so a bare run is unlimited exactly as before.
     limits: Limits,
+    /// `--clock fixed:MS` (#1566): `realtime` and `usertime` both read this
+    /// many milliseconds. `None` is the wall clock. A plain integer, not a
+    /// `ClockSource` (which holds an `Rc`), so the options cross threads.
+    clock_fixed: Option<i64>,
     /// `--allow-write DIR`, repeatable (issue #740): the directories a
     /// program may write files in. None by default.
     allow_write: Vec<String>,
@@ -269,6 +273,7 @@ impl Options {
             contact_sheet: None,
             grid: None,
             limits: Limits::none(),
+            clock_fixed: None,
             allow_write: Vec::new(),
             max_write_bytes: None,
             read_roots: None,
@@ -345,6 +350,11 @@ impl Options {
         gfx.set_page_origin(self.page_origin.0, self.page_origin.1);
         gfx.set_page_size_source(self.page_source);
         interp.set_max_page_pixels(self.max_pixels);
+        // Every interpreter a run builds (plain, sweep frame, band) comes
+        // through here, so `--clock fixed:N` holds for all of them.
+        if let Some(ms) = self.clock_fixed {
+            interp.set_clock_source(pscat::host::ClockSource::fixed(ms));
+        }
         if self.lint {
             interp.trace_operator_shadows();
             interp.trace_stack_leaks();
@@ -589,6 +599,12 @@ fn run_cli() -> ExitCode {
             || options.interactive)
     {
         eprintln!("pscat: --bbox doesn't combine with --page/--spool/--interactive");
+        return ExitCode::FAILURE;
+    }
+    // A spool job's interpreter is made by the window, which has no clock
+    // setting to pass it.
+    if options.clock_fixed.is_some() && options.spool.is_some() {
+        eprintln!("pscat: --clock doesn't combine with --spool");
         return ExitCode::FAILURE;
     }
     // A spool job's canvas is made per job by the window; it takes no cap.
@@ -958,6 +974,22 @@ pub(crate) fn limit_flag(limits: &mut Limits, flag: &str, value: &str) -> Result
 /// Whether `arg` is one of the three flags [`limit_flag`] takes.
 pub(crate) fn is_limit_flag(arg: &str) -> bool {
     matches!(arg, "--max-steps" | "--max-time" | "--max-memory")
+}
+
+/// `--clock`'s value (#1566): `wall` (the default, `None`) or `fixed:MS`, a
+/// whole number of milliseconds, negative allowed, that `realtime` and
+/// `usertime` both return on every read.
+fn parse_clock(value: &str) -> Result<Option<i64>, String> {
+    if value == "wall" {
+        return Ok(None);
+    }
+    value
+        .strip_prefix("fixed:")
+        .and_then(|ms| ms.parse::<i64>().ok())
+        .map(Some)
+        .ok_or_else(|| {
+            format!("invalid --clock value: {value} (expected wall, or fixed:MS with a whole number of milliseconds)")
+        })
 }
 
 /// `--exit-with-parent`'s value (also taken by `pscat handwrite`).
@@ -2326,6 +2358,10 @@ fn parse_args() -> Result<Options, String> {
                     .ok_or_else(|| format!("missing value after {flag}"))?;
                 limit_flag(&mut options.limits, flag, &n)?;
             }
+            "--clock" => {
+                let v = args.next().ok_or("missing value after --clock")?;
+                options.clock_fixed = parse_clock(&v)?;
+            }
             "--max-pixels" => {
                 let n = args.next().ok_or("missing value after --max-pixels")?;
                 let max: u64 = n.parse().map_err(|_| {
@@ -2565,6 +2601,12 @@ fn print_usage() {
     println!("      --max-steps N   stop a program after N interpreter steps (0 = no limit).");
     println!("                      Reading a whole file (`file`, `run`) charges one step per KiB");
     println!("      --max-time SECS stop a program after SECS of wall-clock time (0 = no limit)");
+    println!("      --clock MODE    what `realtime` and `usertime` read: `wall` (the default) or");
+    println!("                      `fixed:MS`, which makes both return MS milliseconds on every");
+    println!("                      read, so a render that seeds from the clock is reproducible");
+    println!("                      (also across --bands). Time stands still: a program that");
+    println!("                      waits for the clock to move runs until --max-time, which");
+    println!("                      still counts real time. Not with --spool");
     println!("      --max-pixels N  refuse a page of more than N device pixels, the first one");
     println!("                      or one the program's setpagedevice asks for (0 = no limit)");
     println!("      --max-memory MIB  stop a program that grows the heap by more than MIB");
@@ -2596,7 +2638,8 @@ fn print_usage() {
     println!("                      so a program that reads them skips work outside its rows;");
     println!("                      one that doesn't pays for the whole program per band. The");
     println!("                      result is identical to a plain --png render unless the");
-    println!("                      program reads the clock. Steps and time limits apply per");
+    println!("                      program reads the clock (--clock fixed:MS makes it so).");
+    println!("                      Steps and time limits apply per");
     println!("                      band, --max-memory and --max-write-bytes to all bands");
     println!("                      together; --allow-write works with --bands, but every band");
     println!("                      runs the whole program, so its file writes happen once per");
@@ -3068,5 +3111,30 @@ mod spool_tests {
         assert_ne!(path, again.1);
         drop((file, again));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod clock_flag_tests {
+    use super::parse_clock;
+
+    #[test]
+    fn clock_takes_wall_or_a_fixed_number_of_milliseconds() {
+        assert_eq!(parse_clock("wall"), Ok(None));
+        assert_eq!(parse_clock("fixed:0"), Ok(Some(0)));
+        assert_eq!(parse_clock("fixed:1500"), Ok(Some(1500)));
+        assert_eq!(parse_clock("fixed:-3"), Ok(Some(-3)));
+        for bad in [
+            "",
+            "fixed",
+            "fixed:",
+            "fixed:1.5",
+            "fixed:x",
+            "Wall",
+            "0",
+            "fixed:99999999999999999999",
+        ] {
+            assert!(parse_clock(bad).is_err(), "{bad:?} should be refused");
+        }
     }
 }
