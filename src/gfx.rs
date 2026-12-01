@@ -6575,8 +6575,8 @@ impl Gfx {
     }
 
     /// `settransfer`/`setcolortransfer` once their procedures are sampled.
-    pub(crate) fn set_transfer(&mut self, t: crate::transfer::Transfer) {
-        self.state.transfer = Some(std::rc::Rc::new(t));
+    pub(crate) fn set_transfer(&mut self, t: std::rc::Rc<crate::transfer::Transfer>) {
+        self.state.transfer = Some(t);
     }
 
     pub fn set_rgb(&mut self, r: f64, g: f64, b: f64) {
@@ -9557,10 +9557,10 @@ mod tests {
             *v = 1.0 - k as f32 / (crate::transfer::SAMPLES - 1) as f32;
         }
         let p = crate::object::Object::procedure(Vec::new());
-        gfx.set_transfer(crate::transfer::Transfer::new(
+        gfx.set_transfer(std::rc::Rc::new(crate::transfer::Transfer::new(
             [p.clone(), p.clone(), p.clone(), p],
             [map, map, map],
-        ));
+        )));
         gfx
     }
 

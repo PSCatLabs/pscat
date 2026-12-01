@@ -2325,6 +2325,17 @@ exempt from the time limit).
   pinned from gs in `tests/data/params_cases.txt` (`tests/params.rs`, with `DEVIATIONS`).
   A new parameter goes in the table with the kind gs checks it by. Details and every
   deviation: `notes/1270-parameter-operators.md`.
+- **Transfer functions (#1267).** `settransfer`, `setcolortransfer` and their readbacks, in
+  `src/transfer.rs` and `src/ops/color.rs`. As in gs, each procedure is sampled 256 times when it
+  is set (gray, blue, green, red for `setcolortransfer`), by a `PostOp::Transfer` continuation
+  on the execution stack, so the limits charge it; the three RGB tables are `GraphicsState::transfer`
+  (`None` is `{}` and does no arithmetic). The colour set stays in `state.rgb`: **anything that
+  paints or records a colour reads `Gfx::paint_rgb()`**, an image's samples go through
+  `ImageCtx::rgb_at`, an axial or radial shading's stops through `Transfer::apply_stops`, a
+  function-based or mesh layer through `Gfx::transfer_layer`, and the erase after `showpage` fills
+  `transferred_white`. A new place that makes a device colour must use one of these. Not
+  transferred yet: shading patterns and the native PDF function-based and mesh shadings.
+  `notes/1267-transfer-functions.md`, `tests/transfer.rs`.
 - **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs
   10.07.1 shows the same constructs (`frame_shape` / `frame_entries` at the end of `src/interp.rs`:
   a procedure as its read-only unexecuted rest, a loop as its control values, body and the loop

@@ -141,7 +141,7 @@ pub(crate) enum Step {
     /// Call `proc` with this one operand.
     Call(f64, Object),
     /// All procedures sampled: the transfer to install.
-    Done(Transfer),
+    Done(std::rc::Rc<Transfer>),
 }
 
 /// `settransfer` or `setcolortransfer` sampling its procedures: the state
@@ -254,7 +254,10 @@ impl Run {
             self.which += 1;
             self.k = 0;
             if self.which == self.count() {
-                return Ok(Step::Done(Transfer::new(self.given.clone(), self.tables)));
+                return Ok(Step::Done(std::rc::Rc::new(Transfer::new(
+                    self.given.clone(),
+                    self.tables,
+                ))));
             }
         }
     }
