@@ -787,6 +787,38 @@ gstate objects carry it, `initgraphics` and `showpage` leave it alone. A
 shading pattern and the native PDF forms of a function-based or mesh shading
 are not transferred yet.
 
+## Screens and halftone dictionaries
+
+Print prologs set a halftone screen with `setscreen` (frequency, angle, spot
+function), `setcolorscreen` (one for each of red, green, blue and gray) or
+`sethalftone` (a dictionary: a spot function, four of them, a threshold array
+and more), and read it back with `currentscreen`, `currentcolorscreen` and
+`currenthalftone`. They run, and check what they are given as Ghostscript
+does, but **a screen changes no pixel**: pscat's output is contone RGB, and on
+Ghostscript's `png16m` a ramp is byte-identical under any screen.
+
+```postscript
+60 45 { dup mul exch dup mul add 1 exch sub } setscreen
+currentscreen          % 60.0 45.0 { ... }: the numbers come back as reals
+<< /HalftoneType 3 /Width 2 /Height 2 /Thresholds <00 80 40 c0> >> sethalftone
+currenthalftone /HalftoneType get =     % 3
+```
+
+`sethalftone` takes types 1 (a spot function), 2 (four), 3 and 6 (a threshold
+array), 4 (four arrays), 5 (a `/Default` and colorants), 10 and 16, with gs's
+errors: a missing entry is `undefined`, one of the wrong type `typecheck`, an
+out of range one (a frequency below 0.1, a threshold array of the wrong size)
+`rangecheck`. Each spot function is called when the screen is set, as gs
+calls it, with x and y inside -1 to 1 and one result from -1 to 1 to leave;
+pscat calls it on a grid of at most 32 by 32 points (gs: once per pixel of its
+cell), keeps nothing, and `--max-steps` and `--max-time` count the calls. The
+initial screen is the device's default, read from the page resolution (4.4997
+lines at 0 degrees at 72 dpi, 60 at 45 at 300). It is part of the graphics
+state, so `gsave`, `grestore` and gstate objects carry it; `initgraphics` and
+`showpage` leave it alone and `setpagedevice` puts the default back, as in gs.
+The `--halftone` render mode is its own look and does not read these.
+`sethalftonephase` and `currenthalftonephase` are not defined, as in gs.
+
 ## Drawing a form more than once
 
 A form is a dictionary with a `/FormType 1`, a `/BBox`, a `/Matrix` and a

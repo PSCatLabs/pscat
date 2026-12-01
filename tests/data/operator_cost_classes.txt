@@ -87,6 +87,7 @@ currentblendmode	O1	-	-
 currentcacheparams	O1	-	-
 currentcmykcolor	O1	-	-
 currentcolor	O1	-	-
+currentcolorscreen	O1	-	-
 currentcolorspace	O1	-	-
 currentcolortransfer	O1	-	-
 currentdash	O1	-	-
@@ -99,6 +100,7 @@ currentfont	O1	-	-
 currentglobal	O1	-	-
 currentgray	O1	-	-
 currentgstate	O1	-	-
+currenthalftone	O1	-	-
 currenthsbcolor	O1	-	-
 currentlinecap	O1	-	-
 currentlinejoin	O1	-	-
@@ -111,6 +113,7 @@ currentpacking	O1	-	-
 currentpagedevice	O1	-	-
 currentpoint	O1	-	-
 currentrgbcolor	O1	-	-
+currentscreen	O1	-	-
 currentshared	O1	-	-
 currentsmoothness	O1	-	-
 currentstrokeadjust	O1	-	-
@@ -292,6 +295,7 @@ setcacheparams	linear	K,Km	-
 setcharwidth	O1	-	-
 setcmykcolor	O1	-	-
 setcolor	O1	-	-
+setcolorscreen	O1	-	-
 setcolorspace	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
 setcolortransfer	O1	-	-
 setdash	exempt (known gap)	A@1	the dash array is copied uncharged, about 5 ms for 1M elements
@@ -302,6 +306,7 @@ setfont	O1	-	-
 setglobal	O1	-	-
 setgray	O1	-	-
 setgstate	O1	-	-
+sethalftone	O1	-	-
 sethsbcolor	O1	-	-
 setlinecap	O1	-	-
 setlinejoin	O1	-	-
@@ -314,6 +319,7 @@ setpacking	O1	-	-
 setpagedevice	exempt	*	not probed: replaces the page device: covered by tests/pagedevice.rs
 setpattern	O1	-	-
 setrgbcolor	O1	-	-
+setscreen	O1	-	-
 setshared	O1	-	-
 setsmoothness	O1	-	-
 setstrokeadjust	O1	-	-

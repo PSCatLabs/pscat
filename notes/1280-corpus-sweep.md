@@ -33,6 +33,20 @@ pscat, the plain formula, and 239,65,35 in gs, which converts through its own pr
 `imagemagick_logo` stops at `currenthalftone` and the four Illustrator 10/CS6 files at
 `currentscreen` (both #1268). `languagelevel` is still 2, and `version` is `(2017)`.
 
+**After #1267 and #1268** (`settransfer` and the screen operators; pscat at the #1268 branch, on top of #1267):
+
+| set | files | pass | differs | error | no gs reference |
+|---|---|---|---|---|---|
+| sweep | 44 | 26 | 8 | 8 | 2 |
+
+The sweep's rate is 26 of 42 (62%), up from 22 of 42 (52%) after #1572, and with round 2's seven files 31 of 49
+(63%). #1267 moved three Photoshop files to `pass` (the fourth, `pillow_binary_preview_map`, runs and is
+`differs`). #1268 moved `ghostpdl_ridt91` to `pass` (its `setscreen` with a custom spot function; gs paints the same
+pixels with or without it). The other five files that stopped at `currentscreen` or `currenthalftone` now run on to
+their next gap and stay `error`: the four Illustrator 10 and CS6 files at `/Generic /Category findresource`
+(`undefinedresource`: pscat has no `Category` resource category, gs has it with `Generic` in it), and
+`imagemagick_logo` at `shfill` with a `/ColorSpace` given as an array (the `matplotlib_pcolormesh` cause).
+
 ### How it works
 
 - **One engine.** `tests/corpus.rs` owns fetching, checksums, rendering, comparing and the report.
@@ -74,13 +88,14 @@ pscat, the plain formula, and 239,65,35 in gs, which converts through its own pr
 | Cause | Files | Where it is tracked |
 |---|---|---|
 | ~~DOS EPS binary header (`C5D0D3C6`, a TIFF or WMF preview) is run as PostScript: `undefined`~~ fixed in #1572 (`src/dos_eps.rs`): each file now meets the next cause, in its own row | xmlgraphics_tiff_preview (now `differs`: the CMYK conversion, #1276), pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map (now `undefined settransfer`, #1267), pillow_illu10_preview, pillow_illuCS6_preview (now the `version` cause, next row) | #1572 |
-| `settransfer` undefined (a Photoshop prolog calls it): the four Photoshop EPS files above | pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map | #1267 |
+| ~~`settransfer` undefined (a Photoshop prolog calls it)~~ fixed in #1267: three files `pass`; pillow_binary_preview_map runs and is `differs` (`statusdict /processcolors`) | pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map | #1267 |
 | ~~`systemdict /languagelevel get` leaves an operator~~ fixed in #1573: an integer, as in gs. tk_logo and tk_pwrdlogo now differ on colour only (DeviceCMYK conversion, see #1276); imagemagick_logo stops at `currenthalftone` (#1268) | tk_logo, tk_pwrdlogo, imagemagick_logo | #1573, then #1276 and #1268 |
 | ~~`version` returns `(0.7.1)`~~ fixed in #1574: `(2017)`, a string `cvr` reads (gs: `(3010)`); the four Illustrator 10 and CS6 files now stop at `currentscreen` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | #1574, then #1268 |
 | `shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`; `/DeviceRGB` works | matplotlib_pcolormesh | proposed follow-up (4) |
 | `colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code | fop_logo (GIMP's PostScript plug-in) | proposed follow-up (5) |
 | `currentblackgeneration` undefined | matplotlib_usetex_rotation | #1269 |
-| `setscreen` undefined | ghostpdl_ridt91 | #1268 |
+| ~~`setscreen` undefined~~ fixed in #1268: `pass` | ghostpdl_ridt91 | #1268 |
+| ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files now stop at `/Generic /Category findresource` (`undefinedresource`; pscat has no `Category` category), imagemagick_logo at `shfill` with a `/ColorSpace` array | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
 | `%%BoundingBox` edge cases: a blank line before the first comment (pscat misses the box), `(atend)` (neither follows the trailer) | pillow_zero_bb_emptyline, pillow_zero_bb_eof_before_boundingbox, pillow_zero_bb_trailer | `differs`, here only |
 | Palatino-Italic stands in as TeX Gyre Pagella here and URW P052 in gs: the glyphs match, the punctuation spacing differs | ghostpdl_alphabet | `differs`, here only |
 | gs draws no page (no `showpage`; a DOS header whose section runs past the end of the file, so pscat stops with a clear error too) | pillow_reqd_showpage, pillow_timeout | `noref` |
@@ -101,15 +116,15 @@ shading dictionary's `ColorSpace`, in its name or its array form.
 
 ### What is left for #1280
 
-Live state of the issue's list (the checkboxes in the issue body are stale). 22 PLRM operators are
-still `missing` in `tests/data/plrm_operator_gaps.txt`.
+Live state of the issue's list (the checkboxes in the issue body are stale). 12 PLRM operators are
+still `missing` (22 before #1267 and #1268) in `tests/data/plrm_operator_gaps.txt`.
 
 Operators and resources:
 - [x] #1264 hit-testing and user-path operators (closed 2026-11-30)
 - [x] #1265 user objects (closed 2026-11-30)
 - [x] #1266 `reversepath`
-- [ ] #1267 transfer functions (4 operators)
-- [ ] #1268 screens and halftones (6 operators)
+- [x] #1267 transfer functions (4 operators, 2026-12-01)
+- [x] #1268 screens and halftones (6 operators, 2026-12-01)
 - [ ] #1269 black generation, undercolor removal, colour rendering (7 operators)
 - [x] #1270 parameter, cache, job-control, overprint and smoothness operators (closed 2026-11-30)
 - [x] #1271 `execform`
