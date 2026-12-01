@@ -98,15 +98,63 @@ which are interpreted. So the issue's 1.5 to 2x, which counted the knuckles' par
 `kernelarray` as well, is not reached by the operator alone. PR 2 measures the final switch and the
 per-preset numbers.
 
-### PR 2 (after #1419)
+### PR 2: the switch (after #1419)
 
-- **`dkemit`.** At its start, `/dkPovals systemdict /.appendovals known def`. Put `[` before the loop
-  over cells. Push `dkcx dkcy dkex dkey dkea dkeb` in place of `dkoval`, then
-  `] 6 0.5523 .appendovals` after the loop.
-- **`pjcatch`.** The same, with `] 4 0.5523 .appendovals`, its four operands left on the stack in
-  place of `//pjoval exec`.
-- **Ghostscript and the kernel shim.** They take the old loop unchanged.
-- **The probe's def.** A def at depth 1 inside the procedure, since `build.rs` panics on a depth-0
-  `/name systemdict /x known def`.
-- **Identity.** `scripts/identity_check.sh` with `--loader lib/drykit.ps --loader lib/drychalk.ps
-  --loader lib/paintkit.ps`.
+- **`dkemit`** (`lib/drykit.ps`) checks once per catch for `.appendovals`
+  (`/dkPao systemdict /.appendovals known def`, a def at depth 1, since `build.rs` cannot read a
+  depth-0 one).
+  - Under pscat it opens `[` before the loop over cells, pushes `dkcx dkcy dkex dkey dkea dkeb`
+    where it called `dkoval`, and ends with `] 6 0.5523 .appendovals`.
+  - Ghostscript, and any interpreter without the operator, runs the old loop unchanged.
+- **`pjcatch`** (`lib/paintkit.ps`) does the same with `] 4 0.5523 .appendovals`. The four operands
+  it already pushed for `//pjoval exec` stay on the stack.
+- **The rows go on the operand stack.**
+  - The worst case is drykit's 150,000-cell budget, 900,000 numbers, plus the array `]` makes of
+    them.
+  - The test-only whole-page catch (`userdict /pjWholePage`) has its own cap of 4,000,000 cells,
+    up to 24 million numbers. This is transient memory the old loop never used, and `--max-memory`
+    counts it.
+  - pscat's operand stack has no fixed limit, and the fallback never builds the rows.
+
+**Identity.** `scripts/identity_check.sh` was run with PR 1's tree as the base, one binary (PR 1's)
+for both trees, and `--loader lib/drykit.ps --loader lib/drychalk.ps --loader lib/paintkit.ps`. 56 of
+56 pages were identical across 47 files. The control, whose rectangle's width is `/dkemit load
+length`, differed. The renders of `drystrokes.ps` (dkstroke) and `pkcanvas_dry.ps` under Ghostscript
+10.07.1 were checked by eye: the fallback runs.
+
+**Speed-up against main** (`dbc1f1d7`, with #1419), on the `perf1580` workloads at 72 dpi.
+- **Instructions retired** (`/usr/bin/time -l`) do not depend on the machine's load, which ran from
+  10 to 150 during these runs.
+- **CPU time** is best of 5, run in A/B pairs, at a load average around 10 to 47.
+
+| workload | instructions, main | instructions, PR 2 | speed-up (instructions) | CPU, main | CPU, PR 2 | speed-up (CPU) |
+|---|---:|---:|---:|---:|---:|---:|
+| chalk-proof's poster (board + 149 `dcchalk` strokes) | 99.22 G | 84.00 G | 1.18x | 6.69 s | 5.93 s | 1.13x |
+| `dkstroke`, one 400 pt stroke | 3.06 G | 2.64 G | 1.16x | 0.19 s | 0.17 s | 1.12x |
+| `dycrayon` | 4.90 G | 4.08 G | 1.20x | 0.32 s | 0.28 s | 1.14x |
+| `dhstroke /Medium /compressed` | 4.32 G | 3.76 G | 1.15x | 0.29 s | 0.25 s | 1.16x |
+| `dcchalk` (with its board) | 6.80 G | 6.39 G | 1.06x | 0.44 s | 0.41 s | 1.07x |
+| 25 growing frames (`grow_frame.ps`) | 36.37 G | 30.88 G | 1.18x | 2.17 s | 1.93 s | 1.12x |
+| 25 clipped whole-stroke frames (`grow_clip.ps`, psanim's way) | 61.85 G | 51.78 G | 1.19x |  |  |  |
+| `pkcanvas` + `pkdry /Touch 0.6`, x10 | 25.92 G | 24.11 G | 1.08x | 1.73 s | 1.58 s | 1.09x |
+| `pkdry /Bristles 100` (no catch) | 4.35 G | 4.35 G | 1.00x | 0.26 s | 0.25 s | 1.04x |
+| the drawing surface alone | 0.43 G | 0.43 G | 1.01x |  |  |  |
+
+The ellipse paths were the cheap part of the catch. What remains is:
+- in `dkemit`, the per-cell height, hash and size arithmetic and its `def`s;
+- in `dkband`/`dkcell`, the swept-band walk, a dict write per cell visited;
+- in `pjcatch`, `pjheight`, `pjhash` and `pjwander`.
+
+So the issue's 1.5 to 2x is not reached. paintkit gains least: its knuckles are fewer and its
+per-cell work heavier. Strokes that build no catch (`pkdry` without `/Touch`) are unchanged.
+
+### Follow-ups
+
+1. **`dkemit` without the `def`s.** Compute each knuckle's six numbers straight onto the stack:
+   about 8 `def`s per knuckle. It must keep the arithmetic order, and stays byte-identical.
+2. **The knuckles' parameters as a `kernelarray`** (#1580 follow-up 2). This needs `pjheight`'s memo
+   and the permutation table in the kernel subset. The row layout `.appendovals` takes is
+   `kernelarray`'s.
+3. **The band walk (`dkcell`)**, the other large share: a dict write per cell visited.
+4. **Reuse the arithmetic in `noise.rs`.** Its own `n_op` copies of add/sub/mul could call
+   `ops::arith::num_add`, `num_sub` and `num_mul` (a review nitpick).

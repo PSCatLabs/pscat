@@ -32,7 +32,8 @@ are in [`notes/1580-perf-measure-kernel-texture.md`](../../notes/1580-perf-measu
 - **Chalk.** 94% of a chalk stroke is `dkcatch`:
   - the swept-band walk (`dkcell`, a dict write per cell visited);
   - the per-cell arithmetic in `dkemit`;
-  - one interpreted ellipse path per knuckle (`dkoval`).
+  - one ellipse path per knuckle (`dkoval`; under pscat one `.appendovals` call per catch since
+    #1587).
 - **Paint.** `pjcatch` is the same cost in paintkit: 70% of a `/Touch` stroke on a `pkcanvas`.
 
 A change that does not touch those paths will not move a chalk render. The notes list the
@@ -44,8 +45,9 @@ bit for bit the path paintkit's `pjoval` (stride 4: `cx cy rx ry`) or drykit's `
 `cx cy ux uy a b`) builds with the same kappa. Collect the rows between `[` and `]` in the loop that
 used to call the procedure, then make one call. It is pscat-only: probe for it with
 `systemdict /.appendovals known` and keep the procedure as the fallback for Ghostscript and the
-kernel shim. On chalk-proof's poster it takes the interpreted ellipses (about a sixth of the render)
-out; the per-cell arithmetic around it stays (`notes/1587-native-multi-ellipse-path-builder.md`).
+kernel shim. `dkcatch` and `pjcatch` do this: chalk-proof's poster runs 1.18x fewer instructions
+(1.13x CPU), drykit strokes 1.06 to 1.20x, a `pkcanvas` catch 1.08x. The per-cell arithmetic and
+the band walk around it stay (`notes/1587-native-multi-ellipse-path-builder.md`).
 
 ## Measuring a library change
 

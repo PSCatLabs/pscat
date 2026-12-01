@@ -462,12 +462,17 @@
 % hash order. Raster output matches either way; Ghostscript's pdfwrite
 % output does not, and the order would stop being the algorithm's own
 % (notes/287-dkcatch-first-seen-list-kept.md).
+% Under pscat the knuckles' operands are collected and appended by one
+% `.appendovals`, which builds the very path dkoval does (#1587);
+% Ghostscript and other interpreters run dkoval per knuckle.
 % @internal
 /dkemit {
+    /dkPao systemdict /.appendovals known def
     /dksaved matrix currentmatrix def
     dkcm setmatrix
     newpath
     /dkk 0 def
+    dkPao { [ } if
     0 1 dkn 1 sub {
         /dkq exch def
         /dkkey dkkeybuf dkq get def
@@ -489,10 +494,11 @@
                 % knuckle, so it reaches as far as any orientation could
                 /dkeb dkea def /dkex 1 def /dkey 0 def
             } ifelse
-            dkoval
+            dkPao { dkcx dkcy dkex dkey dkea dkeb } { dkoval } ifelse
             /dkk dkk 1 add def
         } if
     } for
+    dkPao { ] 6 0.5523 .appendovals } if
     dkk 0 eq { 0 0 moveto 0 0 lineto } if
     /.setfilladjust2 where { pop 0 0 .setfilladjust2 } if
     clip newpath
