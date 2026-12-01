@@ -532,7 +532,9 @@ fn first_page(stem: &Path) -> Option<PathBuf> {
 
 fn is_blank(pm: &Pixmap) -> bool {
     pm.data()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .all(|p| p[0] > 250 && p[1] > 250 && p[2] > 250)
 }
 
