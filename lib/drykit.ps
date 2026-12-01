@@ -792,7 +792,9 @@
         /dkFprev null def
         dkFt0 dkFa ge dkFt0 dkFb lt dkFb 1 ge or and {
             dkFk [ 0 1 dkFn 1 sub { dkFat 3 array astore } for ] 2 array astore
-        } if
+        } {
+            dkFk [ ] dkFs 0 0 5 array astore
+        } ifelse
     } {
         dkFt0 dkFb lt dkFt1 dkFa gt and dkFa 0 gt and
         dkFprev null ne { dkFs 0 get dkFprev 0 get eq } { false } ifelse and { dkFover } if
@@ -803,6 +805,7 @@
             dkFs dkFstats /dkFcl exch def /dkFhm exch def /dkFvar exch def
             /dkFref [ dkFvar dkFhm dkFcl dkFn ] def
             /dkFopen false def
+            /dkFb0 0 def /dkFb1 0 def
             [
                 0 1 dkFn 2 sub {
                     /dkFi exch def
@@ -811,11 +814,15 @@
                     dkFhi dkFlo sub 1e-9 gt {
                         dkFopen not {
                             /dkFopen true def
-                            dkFlo dkFs dkFi get 3 get gt { dkFlo dkFcutat } { dkFi dkFat } ifelse
+                            dkFlo dkFs dkFi get 3 get gt
+                                { dkFlo dkFcutat /dkFb0 dkFi 0.5 add def }
+                                { dkFi dkFat /dkFb0 dkFi def } ifelse
                             dkFa dkFt0 1e-9 add gt { [ dkFvar 1 add dkFhm dkFcl dkFn dkFi ] } { dkFref } ifelse
                             4 array astore
                         } if
-                        dkFhi dkFs dkFi 1 add get 3 get lt { dkFhi dkFcutat } { dkFi 1 add dkFat } ifelse
+                        dkFhi dkFs dkFi 1 add get 3 get lt
+                            { dkFhi dkFcutat /dkFb1 dkFi 0.5 add def }
+                            { dkFi 1 add dkFat /dkFb1 dkFi 1 add def } ifelse
                         dkFref 4 array astore
                     } {
                         % #1482: a segment of no length, which walkpath's
@@ -829,11 +836,13 @@
                         dkFopen
                         dkFs dkFi 1 add get 3 get dkFs dkFi get 3 get sub abs 1e-9 le and
                         dkFs dkFi get 3 get dup dkFa ge exch dkFb lt dkFb 1 ge or and and
-                        { dkFi 1 add dkFat dkFref 4 array astore } if
+                        { dkFi 1 add dkFat dkFref 4 array astore /dkFb1 dkFi 1 add def } if
                     } ifelse
                 } for
-            ] dup length 1 gt { dkFk exch 2 array astore } { pop } ifelse
-        } if
+            ] dup length 1 gt { dkFk exch dkFs dkFb0 dkFb1 5 array astore } { pop dkFk [ ] dkFs 0 0 5 array astore } ifelse
+        } {
+            dkFk [ ] dkFs 0 0 5 array astore
+        } ifelse
     } ifelse
 } bind def
 
@@ -1188,7 +1197,9 @@
         /dkSW userdict /pjW get def
         /dkSrm 0 def
         dkSrec /runs get {
-            aload pop exch dup 1 lt {
+            % (a part's run may be one the part leaves out, with no stops)
+            dup 1 get exch 0 get 1 index length 0 eq { pop 2 } if
+            dup 1 lt {
                 0.8 sub 0.2 div dup 0 lt { pop 0 } if 0.25 mul 1 add
                 dkSstreak mul 0.88 mul 0.22 add 0.7072 sub dkSW mul
                 exch 0 exch { 2 get dkmax } forall dkSrec /sv get mul add
@@ -1398,8 +1409,22 @@ systemdict /.sameclip known /dkPsameok exch def
     userdict /pjW get dkZsvE div dup mul div
 } bind def
 
+% stop -> canvas stop   (a run's stop [x y hw ...] as dkcatch takes it: the
+% point in canvas space, the half-width plus the halo dkZha, stretched by dkZsv)
+% @internal
+/dkZcv {
+    % a part's stops carry dkFrun's flags (#1419): x y hw only
+    dup length 3 gt { 0 3 getinterval } if
+    aload pop dkZha add dkZsv mul
+    3 1 roll dkZm transform userdict /pjCTM get itransform 3 -1 roll
+    3 array astore
+} bind def
+
 % entries -   (one catch over the entries' runs, then their ink through it)
-% Entry: [touch streak r g b rec run hwadd].
+% Entry: [touch streak r g b rec run hwadd], and for a slice of a part's
+% run (dkZGslice, #1419) three more: the whole stroke's piece of the run the
+% slice lies in, the index in that piece of the slice's first stop (of the
+% stop at or before it, for a /From cut), and whether the piece's width varies.
 % @internal
 /dkZdraw {
     /dkZg exch def
@@ -1415,14 +1440,11 @@ systemdict /.sameclip known /dkPsameok exch def
                 /dkZm dkZde 5 get /ctm get def
                 /dkZsv dkZde 5 get /sv get def
                 /dkZha dkZde 7 get def
-                [ dkZde 6 get {
-                    % a part's stops carry dkFrun's flags (#1419): x y hw only
-                    dup length 3 gt { 0 3 getinterval } if
-                    aload pop dkZha add dkZsv mul
-                    3 1 roll dkZm transform userdict /pjCTM get itransform 3 -1 roll
-                    3 array astore
-                } forall ]
+                [ dkZde 6 get { dkZcv } forall ]
                 /dkZtref dkZde 6 get 0 get dup length 3 gt { 3 get } { pop null } ifelse def
+                dkZde length 8 gt
+                    { /dkZtW dkZde 8 get def /dkZtoff dkZde 9 get def }
+                    { /dkZtW null def } ifelse
                 dkZthin
             } forall
         ]
@@ -1448,6 +1470,7 @@ systemdict /.sameclip known /dkPsameok exch def
                 /dkZde exch def
                 dkZde 5 get /ctm get setmatrix
                 /dkZha dkZde 7 get def
+                /dkZpv dkZde length 10 gt { dkZde 10 get } { null } ifelse def
                 dkZde 6 get dkZink
             } forall
             grestore
@@ -1471,8 +1494,8 @@ systemdict /.sameclip known /dkPsameok exch def
             /dkZse exch def
             /dkZsr dkZse 6 get def
             /dkZsm dkZsr length 1 sub 2 idiv def
-            [ [ dkZse aload pop pop pop dkZsr 0 dkZsm 1 add getinterval dkZse 7 get ] ]
-            [ [ dkZse aload pop pop pop dkZsr dkZsm dkZsr length dkZsm sub getinterval dkZse 7 get ] ]
+            [ [ dkZse 0 6 getinterval aload pop dkZsr 0 dkZsm 1 add getinterval dkZse 7 get ] ]
+            [ [ dkZse 0 6 getinterval aload pop dkZsr dkZsm dkZsr length dkZsm sub getinterval dkZse 7 get ] ]
             true
         } {
             dup 6 get length 2 eq {
@@ -1485,8 +1508,8 @@ systemdict /.sameclip known /dkPsameok exch def
                     /dkZsm [ 0 1 2 { dup dkZsa exch get exch dkZsb exch get add 2 div } for
                         % a part's stop keeps its whole run's ref (#1419)
                         dkZsb length 3 gt { dkZsb 3 get } if ] def
-                    [ [ dkZse aload pop pop pop [ dkZsa dkZsm ] dkZse 7 get ] ]
-                    [ [ dkZse aload pop pop pop [ dkZsm dkZsb ] dkZse 7 get ] ]
+                    [ [ dkZse 0 6 getinterval aload pop [ dkZsa dkZsm ] dkZse 7 get ] ]
+                    [ [ dkZse 0 6 getinterval aload pop [ dkZsm dkZsb ] dkZse 7 get ] ]
                     true
                 } { false } ifelse
             } { pop false } ifelse
@@ -1509,18 +1532,24 @@ systemdict /.sameclip known /dkPsameok exch def
     dkZtn 3 lt {
         dkZtr
     } {
+        % a slice of a part's run (#1419): the step is worked out from the
+        % whole stroke's piece it lies in, exactly as the whole stroke's
+        % catch works it out, so a growing part keeps the stops its catch
+        % was thinned to, at /To 1 too
+        dkZtW null ne { [ dkZtW { dkZcv } forall ] } { dkZtr } ifelse /dkZtv exch def
+        /dkZtn dkZtv length def
         /dkZtl 0 def /dkZth 0 def
         0 1 dkZtn 2 sub {
             /dkZq exch def
             /dkZtl dkZtl
-                dkZtr dkZq 1 add get 0 get dkZtr dkZq get 0 get sub dup mul
-                dkZtr dkZq 1 add get 1 get dkZtr dkZq get 1 get sub dup mul add sqrt
+                dkZtv dkZq 1 add get 0 get dkZtv dkZq get 0 get sub dup mul
+                dkZtv dkZq 1 add get 1 get dkZtv dkZq get 1 get sub dup mul add sqrt
                 add def
         } for
-        dkZtr { 2 get dup dkZth gt { /dkZth exch def } { pop } ifelse } forall
-        % a part's run (#1419): the step is its whole run's, so a growing
-        % part keeps the stops its catch was thinned to
-        dkZtref null ne {
+        dkZtv { 2 get dup dkZth gt { /dkZth exch def } { pop } ifelse } forall
+        % a part's run that is not a slice (#1419: an overlap run, or a
+        % half of a split chunk): the step is its whole run's
+        dkZtref null ne dkZtW null eq and {
             /dkZth dkZtref 1 get dkZha add dkZsv mul def
             /dkZtl dkZtref 2 get def /dkZtn dkZtref 3 get def
         } if
@@ -1539,9 +1568,16 @@ systemdict /.sameclip known /dkPsameok exch def
             % (for a cut part, of the whole run's stop at or before the cut).
             % Thinned from the cut instead, a part's catch keeps other stops
             % whenever i is not a multiple of k, and on a curve every knuckle
-            % of the part turns a little, a seam as long as the part.
-            /dkZti dkZtref null ne { dkZtref length 4 gt } { false } ifelse {
-                /dkZts dkZtk dkZtref dup length 1 sub get dkZtk mod sub dkZtk mod def
+            % of the part turns a little, a seam as long as the part. A slice
+            % (#1419) counts from the start of its whole piece instead.
+            dkZtW null ne {
+                dkZtoff
+            } {
+                dkZtref null ne { dkZtref length 4 gt } { false } ifelse
+                    { dkZtref dup length 1 sub get } { null } ifelse
+            } ifelse /dkZto exch def
+            /dkZti dkZto null ne {
+                /dkZts dkZtk dkZto dkZtk mod sub dkZtk mod def
                 dkZts 0 eq { /dkZts dkZtk def } if
                 [ 0 dkZts dkZtk dkZtn 2 sub { } for dkZtn 1 sub ]
             } {
@@ -1684,6 +1720,8 @@ systemdict /.sameclip known /dkPsameok exch def
         % dkZover's region (dkrender leaves it out at the levels it lacks)
         dkZir 0 get 3 get dup 0 get cvi 16 and 0 ne { /dkZov exch def } { pop } ifelse
         /dkZir [ dkZir { 0 3 getinterval } forall ] def
+        % a slice (#1419): the branch of the whole stroke's piece it lies in
+        dkZpv null ne { /dkZvar dkZpv def } if
     } { /dkZvar false def } ifelse
     /dkZconst dkZvar not def
     dkZir { 2 get dkZir 0 get 2 get ne { /dkZconst false def } if } forall
@@ -1727,7 +1765,104 @@ systemdict /.sameclip known /dkPsameok exch def
     dkZflat { grestore } if
 } bind def
 
+% pc -   (before a piece whose estimate is pc: if it would take the chunk
+% so far past dkZcut, draws that chunk, if anything is in it, and starts a new
+% sum; then counts the piece. A piece of a part's run that the part leaves
+% out (#1419) is counted with nothing drawn, so the chunks of a growing part
+% are the whole stroke's.)
+% @internal
+/dkZflush {
+    /dkZfc exch def
+    dkZsum dkZfc add dkZcut gt {
+        counttomark 0 gt { dktomark dkZdraw mark } if
+        /dkZsum 0 def
+    } if
+    /dkZsum dkZsum dkZfc add def
+} bind def
+
+% -   (the run dkZrr of the entry dkZe in pieces whose estimates fit dkZcut,
+% each counted by dkZflush and put on the stack: the piece, or for a part's
+% run (dkZGr not null, #1419) the part's slice of it, dkZGslice)
+% @internal
+/dkZpieces {
+    /dkZmaxh 0 def
+    dkZrr { 2 get dkZhr add dup dkZmaxh gt { /dkZmaxh exch def } { pop } ifelse } forall
+    /dkZRr dkZmaxh dkZK dkZsvE div add def
+    dkZrr dkZRr dkZest
+    dup dkZcut gt dkZrr length 2 gt and {
+        % one long run: split it into pieces that share an end stop
+        pop
+        /dkZpe dkZrr length 1 sub def
+        /dkZp0 0 def
+        {
+            dkZp0 dkZpe ge { exit } if
+            /dkZp1 dkZp0 1 add def
+            {
+                dkZp1 dkZpe ge { exit } if
+                dkZrr dkZp0 dkZp1 dkZp0 sub 2 add getinterval dkZRr dkZest
+                dkZcut gt { exit } if
+                /dkZp1 dkZp1 1 add def
+            } loop
+            /dkZpiece dkZrr dkZp0 dkZp1 dkZp0 sub 1 add getinterval def
+            dkZpiece dkZRr dkZest dkZflush
+            dkZGr null eq
+                { [ dkZe aload pop pop pop dkZpiece dkZhr ] }
+                { dkZp0 dkZp1 dkZGslice } ifelse
+            /dkZp0 dkZp1 def
+        } loop
+    } {
+        dkZflush
+        dkZGr null eq { dkZe } { 0 dkZrr length 1 sub dkZGslice } ifelse
+    } ifelse
+} bind def
+
+% q0 q1 -> entry | nothing   (#1419: the part's slice of its whole run's
+% piece from stop q0 to q1, with that piece, the index in it of the slice's
+% first stop (of the whole stop at or before a /From cut) and whether the
+% piece's width varies, so dkZthin and dkZink treat the slice as the whole
+% stroke treats the piece. The part's stop m lies at dkZGb0 in the whole run
+% for m = 0, at dkZGb1 for the last, and at dkZGB + m between (a .5 is a cut
+% inside a segment). A slice of one stop is the piece's end the next piece
+% also holds, and nothing is drawn for it.)
+% @internal
+/dkZGslice {
+    /dkZGq1 exch def /dkZGq0 exch def
+    /dkZGn dkZGr length def
+    dkZGn 2 ge {
+        % the part's first stop in the piece
+        dkZGb0 dkZGq0 ge {
+            0
+        } {
+            dkZGq0 dkZGB sub dup dkZGn 2 sub gt
+                { pop dkZGb1 dkZGq0 ge { dkZGn 1 sub } { dkZGn } ifelse } if
+        } ifelse /dkZGlo exch def
+        % and its last
+        dkZGb1 dkZGq1 le {
+            dkZGn 1 sub
+        } {
+            dkZGq1 dkZGB sub dkZGn 2 sub dkmin
+            dup 1 lt { pop dkZGb0 dkZGq1 le { 0 } { -1 } ifelse } if
+        } ifelse /dkZGhi exch def
+        dkZGhi dkZGlo sub 1 ge {
+            /dkZGvar false def
+            dkZrr dkZGq0 dkZGq1 dkZGq0 sub 1 add getinterval dup {
+                2 get 1 index 0 get 2 get ne { /dkZGvar true def } if
+            } forall
+            /dkZGw exch def
+            [ dkZe 0 6 getinterval aload pop
+              dkZGr dkZGlo dkZGhi dkZGlo sub 1 add getinterval dkZhr
+              dkZGw dkZGB dkZGlo add dkZGq0 sub dkZGvar ]
+        } if
+    } if
+} bind def
+
 % entries -   (dkZdraw in chunks whose estimated cells fit dkbudget)
+% A part's run (#1419, an entry with dkFrun's whole run) is chunked and
+% counted as its whole run is, and the part draws its slice of each piece,
+% so a growing /From 0 /To t keeps the whole stroke's chunks (where each
+% catch's cells are, and how their knuckles lie) from frame to frame and at
+% /To 1; a run the part leaves out is counted and not drawn. An overlap run
+% (#1444) is drawn in the chunk it falls in and not counted.
 % @internal
 /dkZgroup {
     /dkZgs exch def
@@ -1737,46 +1872,23 @@ systemdict /.sameclip known /dkPsameok exch def
     mark
     dkZgs {
         /dkZe exch def
-        /dkZrr dkZe 6 get def
         /dkZhr dkZe 7 get def
-        /dkZmaxh 0 def
-        dkZrr { 2 get dkZhr add dup dkZmaxh gt { /dkZmaxh exch def } { pop } ifelse } forall
-        % a part's run (#1419): its whole run's widest stop, so the chunks
-        % of a growing part are the whole run's
-        dkZrr 0 get length 3 gt { /dkZmaxh dkZrr 0 get 3 get 1 get dkZhr add def } if
         /dkZsvE dkZe 5 get /sv get def
-        /dkZRr dkZmaxh dkZK dkZsvE div add def
-        dkZrr dkZRr dkZest
-        dup dkZcut gt dkZrr length 2 gt and {
-            % one long run: split it into pieces that share an end stop
-            pop
-            /dkZpe dkZrr length 1 sub def
-            /dkZp0 0 def
-            {
-                dkZp0 dkZpe ge { exit } if
-                /dkZp1 dkZp0 1 add def
-                {
-                    dkZp1 dkZpe ge { exit } if
-                    dkZrr dkZp0 dkZp1 dkZp0 sub 2 add getinterval dkZRr dkZest
-                    dkZcut gt { exit } if
-                    /dkZp1 dkZp1 1 add def
-                } loop
-                /dkZpiece dkZrr dkZp0 dkZp1 dkZp0 sub 1 add getinterval def
-                /dkZpc dkZpiece dkZRr dkZest def
-                counttomark 0 gt dkZsum dkZpc add dkZcut gt and {
-                    dktomark dkZdraw mark /dkZsum 0 def
-                } if
-                [ dkZe aload pop pop pop dkZpiece dkZhr ]
-                /dkZsum dkZsum dkZpc add def
-                /dkZp0 dkZp1 def
-            } loop
+        dkZe length 8 gt {
+            /dkZGr dkZe 6 get def
+            /dkZrr dkZe 8 get def
+            /dkZGb0 dkZe 9 get def /dkZGb1 dkZe 10 get def
+            /dkZGB dkZGb0 floor cvi def
+            dkZpieces
         } {
-            /dkZc exch def
-            counttomark 0 gt dkZsum dkZc add dkZcut gt and {
-                dktomark dkZdraw mark /dkZsum 0 def
-            } if
-            dkZe
-            /dkZsum dkZsum dkZc add def
+            dkZe 6 get 0 get dup length 3 gt
+                { 3 get 0 get cvi 16 and 0 ne } { pop false } ifelse {
+                dkZe
+            } {
+                /dkZrr dkZe 6 get def
+                /dkZGr null def
+                dkZpieces
+            } ifelse
         } ifelse
     } forall
     counttomark 0 gt { dktomark dkZdraw } { pop } ifelse
@@ -1801,16 +1913,25 @@ systemdict /.sameclip known /dkPsameok exch def
                         dkZr /strength get dkZj mul dkZL div dklerp3 def
                     /dkZha dkZj 1 eq dkZL 2 ge and { dkZr /halo get } { 0 } ifelse def
                     dkZr /runs get {
-                        aload pop /dkZrun exch def
+                        /dkZrx exch def
+                        /dkZrun dkZrx 1 get def
+                        dkZrx 0 get
                         % #1444: an overlap run (dkFover's 16) only at its levels
-                        dkZrun 0 get dup length 3 gt {
-                            3 get dup 0 get cvi 16 and 0 ne
-                                { 12 get dkZmax dkZp sub lt } { pop false } ifelse
-                        } { pop false } ifelse {
+                        dkZrun length 0 gt {
+                            dkZrun 0 get dup length 3 gt {
+                                3 get dup 0 get cvi 16 and 0 ne
+                                    { 12 get dkZmax dkZp sub lt } { pop false } ifelse
+                            } { pop false } ifelse
+                        } { false } ifelse {
                             pop
                         } {
                             dkZoff add dkZr /streak get dkZcol aload pop
-                            dkZr dkZrun dkZha 8 array astore
+                            dkZr dkZrun dkZha
+                            % a part's run (#1419) also carries its whole run's
+                            % stops and where the part lies in them, for dkZgroup
+                            dkZrx length 2 gt {
+                                dkZrx 2 get dkZrx 3 get dkZrx 4 get 11 array astore
+                            } { 8 array astore } ifelse
                         } ifelse
                     } forall
                 } if

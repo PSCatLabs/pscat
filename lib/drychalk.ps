@@ -370,7 +370,11 @@
         % a piece of the stroke (#1409): the profile above is the whole
         % stroke's, read at the piece's place in it
         dcdot {
-            dcPfrom 0.5 le dcPto 0.5 gt and { dcpts dcpolypath dcSo dkstroke } if
+            dcPfrom 0.5 le dcPto 0.5 gt and { dcpts dcpolypath dcSo dkstroke } {
+                % a dot the piece leaves out still counts in drykit's chunks
+                % (#1419), so a growing stroke's chunks are the whole's
+                dcpts dcpolypath dcSo dcnone
+            } ifelse
         } {
             % drykit cuts the whole stroke (#1419): its stops, widths and
             % ink branch are the whole stroke's, so a growing /To keeps
@@ -386,6 +390,17 @@
         dcpts dcpolypath
         dcSo dkstroke
     } ifelse
+} bind def
+
+% opts -   (#1419: the current path as a stroke a piece leaves out, /From 0
+% /To 0: drykit draws nothing of it but counts its runs in its chunks, as the
+% whole stroke's batch does, so the strokes around it are chunked the same
+% in every frame of a growing piece)
+% @internal
+/dcnone {
+    dup /From 0 put dup /To 0 put
+    dup dkstroke
+    dup /From undef /To undef
 } bind def
 
 % a b -> max, min
@@ -526,7 +541,7 @@
         dcPart dclp dcplen 1e-6 le and {
             % a dot (a zero-length stroke) is whole or nothing, drawn as the
             % whole stroke draws it: its own seed, its own profile
-            dcPfrom 0.5 le dcPto 0.5 gt and { dclp dcpolypath dcSo dkstroke } if
+            dcPfrom 0.5 le dcPto 0.5 gt and { dclp dcpolypath dcSo dkstroke } { dclp dcpolypath dcSo dcnone } ifelse
         } {
         dcPart {
             % a piece of the lane: drykit walks the whole lane and cuts it
@@ -549,7 +564,7 @@
                 dcSo dkstroke
                 dcSo /From undef
                 dcSo /To undef
-            } if
+            } { dclp dcpolypath dcSo dcnone } ifelse
         } {
             dclp dcpolypath
             dcSo dkstroke

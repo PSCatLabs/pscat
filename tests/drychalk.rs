@@ -906,6 +906,56 @@ fn a_growing_stroke_keeps_what_it_has_drawn() {
     }
 }
 
+/// Issue #1419: a growing stroke keeps drykit's chunks, the catches it draws
+/// runs through under `dkbudget`, from frame to frame and at `/To 1` (the
+/// whole stroke, which an animation keeps once the stroke is done). With a
+/// low budget the side stroke's lanes fill several catches; the last part
+/// before `/To 1` thinned its last catch by its own stops and the whole
+/// stroke by the whole chunk's, so 1399 pixels moved by up to 10 levels in
+/// that one frame. And a dot that a growing piece leaves out (drawn whole,
+/// by the piece that holds its middle) is still counted in the chunks, as
+/// is a lane the cut has not reached, so the strokes after it keep theirs
+/// when it appears: the dot here, ahead of the pen, used to regroup the two
+/// crossing strokes and turn knuckles behind the pen where they cross.
+#[test]
+fn a_growing_stroke_keeps_its_chunks() {
+    for (path, opts) in [
+        ("newpath 10 30 moveto 190 30 lineto", "/Tilt 75 /Side 8 /Seed 2"),
+        ("newpath 10 30 moveto 190 30 lineto", "/Seed 4"),
+        (
+            "newpath 185 55 moveto 186 55 lineto \
+             10 10 moveto 190 50 lineto 10 30 moveto 190 10 lineto",
+            "/Seed 4",
+        ),
+    ] {
+        let tos: Vec<f64> = (0..=15)
+            .map(|i| (0.25 + 0.05 * f64::from(i)).min(1.0))
+            .collect();
+        let frames: Vec<Vec<u8>> = tos
+            .iter()
+            .map(|t| {
+                data(&part(
+                    &format!("/dkbudget 3000 def {path}"),
+                    &format!("/From 0 /To {t} {opts}"),
+                ))
+            })
+            .collect();
+        for k in 0..tos.len() - 1 {
+            // the pen was at 10 + 180 To: all but its last 12 points agree
+            let behind = ((10.0 + 180.0 * tos[k] - 12.0) * 2.0) as u32;
+            let d = diffs(&frames[k], &frames[k + 1], 0, behind);
+            let moved = d.iter().filter(|&&v| v > 0).count();
+            let worst = d.iter().copied().max().unwrap();
+            assert!(
+                moved == 0,
+                "`{path}` `{opts}`: /To {} -> {} moved {moved} pixels of the drawn part, by up to {worst}",
+                tos[k],
+                tos[k + 1]
+            );
+        }
+    }
+}
+
 /// Two adjacent pieces are the whole stroke, apart from the seam and the
 /// edge pixels where a band of touch changes a pitch earlier or later. A side
 /// stroke's lanes keep the whole lane's dropouts across the joins (#1420:
