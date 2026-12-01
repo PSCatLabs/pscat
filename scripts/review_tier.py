@@ -8,6 +8,8 @@ SDLC.md's `independent_review` block says it:
   decide what runs on users' machines, the release scripts and workflows, and
   every `.github/CODEOWNERS` path). A PR that touches one gets a cross-family
   review (Codex).
+- `all_paths` (#1590): `true` sends every PR to the cross-family review, as if
+  every path were listed; `cross_family_paths` may then be left out.
 - `codex_timing` (#1547): when that review happens. `before-merge` (the
   default when absent) and `wave-batch` review before the merge.
   `after-merge` lets most cross-family PRs merge on green CI and the agent
@@ -59,6 +61,8 @@ from codeowners_check import changed_files, git, to_regex  # noqa: E402
 SDLC = "SDLC.md"
 BLOCK = "independent_review:"
 KEY = "cross_family_paths:"
+ALL_KEY = "all_paths:"
+EVERY_PATH = "**"  # the pattern all_paths stands for: it matches every path
 PRE_KEY = "pre_merge_paths:"
 REGEX_KEY = "pre_merge_diff_regex:"
 TIMING_KEY = "codex_timing:"
@@ -119,13 +123,29 @@ def _list(text, key, required):
     return None
 
 
+def all_paths(text):
+    """`independent_review.all_paths`: True, or False when absent. Anything but
+    `true`/`false` is a ValueError, so a typo fails closed."""
+    found, _ = _block_lines(text)
+    for k, rest in found:
+        if k == ALL_KEY:
+            value = rest.split("#", 1)[0].strip().lower()
+            if value not in ("true", "false"):
+                raise ValueError(f"{SDLC}: {ALL_KEY} must be true or false (got {value!r})")
+            return value == "true"
+    return False
+
+
 def patterns(text):
     """The `independent_review.cross_family_paths` list from SDLC.md's text.
 
     Returns None when the frontmatter has no `independent_review` block. Raises
     ValueError when the block is there but has no usable list. The list is one
     line, a JSON array of strings (a trailing `# comment` is allowed), so no
-    YAML parser is needed."""
+    YAML parser is needed. With `all_paths: true` the list may be absent, and
+    the result ends with EVERY_PATH."""
+    if all_paths(text):
+        return (_list(text, KEY, required=False) or []) + [EVERY_PATH]
     return _list(text, KEY, required=True)
 
 
@@ -213,7 +233,8 @@ def decide(sources, paths, base=None):
     """(answer, hit paths) for the SDLC.md texts in `sources` and the changed paths."""
     sets = [s for s in (patterns(t) for t in sources) if s]
     if not sets:
-        raise ValueError(f"no {SDLC} copy has independent_review.{KEY}; refusing to pick a tier")
+        raise ValueError(f"no {SDLC} copy has independent_review.{KEY} or {ALL_KEY} true; "
+                         "refusing to pick a tier")
     when = strictest([timing(t) for t in sources])
     hits = matches(sets, paths)
     if when != "after-merge":

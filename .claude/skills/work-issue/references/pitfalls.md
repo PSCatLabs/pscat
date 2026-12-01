@@ -170,7 +170,7 @@ of general pitfalls.
   the `mkdir` branch of the pasted claim block. Run `scripts/claim.sh <N>` as one command and
   never retype its lines; `scripts/heartbeat.sh <N>` is the refresh. After editing
   `claim.sh`, run `bash .claude/skills/work-issue/scripts/test-claim.sh` (race tests in a
-  throwaway repo). A worktree cut before #276 has no `scripts/`: use the main checkout's
+  throwaway repo; set `OLD_REF` for the compatibility tests, pscat: `OLD_REF=6a4cd71`). A worktree cut before #276 has no `scripts/`: use the main checkout's
   copy of the script, or merge `origin/main` into the worktree.
 - **The lock lives in the main repo's shared git dir
   (`work-issue-lock-<N>`), not the worktree's** — this is deliberate
@@ -453,7 +453,8 @@ task, or the user cut the run short), the PR is open but not merged. Do
    step 8.11's `## Summary of work` comment is already posted (do not post
    it twice); then `gh pr checks <PR#> --watch --fail-fast` (recipe
    above), SKILL.md 8.12's pass/fail query (not `DIRTY`, non-empty, every check
-   passing by the rule in "CI wait"), `gh pr merge <PR#> --squash`, step 9, and "Main CI after merge".
+   passing by the rule in "CI wait"), `gh pr merge <PR#> --squash`, the merge checklist's after-merge items (SKILL.md 8.13; none
+   when `work_issue.references.merge_checklist` is unset), step 9, and "Main CI after merge".
 3. Resuming: the same session just continues from step 8.12 with no
    re-claim. A fresh `/work-issue <N>` after the lock is stale takes the
    "Resume paths" route below (issue is `in-review` with an open PR, so it
@@ -489,7 +490,7 @@ file are gone). First match wins:
 | What GitHub shows | Re-enter at |
 |---|---|
 | PR `CLOSED` unmerged | Stop and report. |
-| PR `MERGED` | Step 9 only, then "Main CI after merge". |
+| PR `MERGED` | The merge checklist's after-merge items (SKILL.md 8.13) if the repo sets one and they did not run yet (an owner merge, or a run that died after 8.13), then step 9, then "Main CI after merge". |
 | The PR head equals the `reviewed head` in the last `## Codex review, round` / `## Agent review, round` / `## Fallback review, round` issue comment, every row of its table has a response, and a `## Summary of work (PR #<PR#>)` comment exists | 8.10 (re-read `merge_policy` and whether the dispatcher still says no merge), then 8.12. |
 | Same, but no summary comment yet | 8.10, 8.11. |
 | The dispatcher said "combined wave review" and no review comment exists yet | "Combined wave review" below. |
@@ -589,8 +590,8 @@ What to redo after a rebase that pulled in changes (#303):
 | anything else | (1) redo every step of the repo checklist that compares against a base tree (re-create the base from the new merge-base and remove the old one; pscat: the identity check), (2) re-run the full gate, (3) re-render any committed render the change affects |
 
 **Notes conflicts** should be rare: new notes go in
-`<work_issue.notes_dir>/<issue>-<slug>.md` (default `notes/`), one file per issue, so two PRs never
-touch the same file. If you still conflict in a shared notes file, keep both sides; never drop
+`<work_issue.notes_dir>/<issue>-<slug>.md` (default `notes/`; `null` means no notes file at all), one
+file per issue, so two PRs never touch the same file. If you still conflict in a shared notes file, keep both sides; never drop
 either. Move your own new section into your per-issue notes file rather than resolving it in place.
 
 **Doc-only conflicts skip the re-review.** If every conflicted file in

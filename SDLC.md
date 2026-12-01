@@ -54,6 +54,11 @@ release:
   tag_pattern: "v*"
   rc_policy: major-only
   rc_gate: "pscat-mcp's bump PR for the candidate is green"
+  tag_ruleset: true
+  registries: ["crates.io", "npm", "the MCP Registry"]
+  site:
+    workflow: .github/workflows/pages.yml
+    deploys_on: release-tag
 work_issue:
   branch_prefixes: {feature: feature, bug: fix}
   notes_dir: notes/
@@ -90,7 +95,9 @@ this repo's own and survives regeneration.
    for bugs). There are no long-lived feature branches. A large epic may use
    a short-lived branch: bring `main` into it with a plain
    `git merge` pushed directly (never a squash PR, which loses the shared
-   history), and land it on `main` once.
+   history), and land it on `main` once. The `work-issue`
+   skill names the branch `feature/<N>-<slug>` and its worktree
+   `../<repo folder>-issue-<N>`, and resumes a run by that suffix.
    A fix for a shipped release lands on `main` first and is
    cherry-picked to its release branch ("Release lifecycle").
 3. **Plan, reviewed before implementation starts.** Write the approach
@@ -142,10 +149,11 @@ this repo's own and survives regeneration.
    run on users' machines, the workflows and release scripts, dependencies,
    and this policy machinery) or a line matches `pre_merge_diff_regex` (the
    limits and read/write-root calls wherever they are), and on any PR the
-   dispatcher marks. A full cross-family pass over each release branch's
-   diff against the previous release runs before every release candidate.
-   A finding category that appears a third time gets a lint, a test or a
-   checklist entry.
+   dispatcher marks.
+   **Under every timing**: a full cross-family pass over each release
+   branch's diff against the previous release runs before every release
+   candidate. A finding category that appears a third time gets a lint, a
+   test or a checklist entry.
    **When the cross-family reviewer is unavailable** (a quota or usage
    limit, an auth failure, or its runtime down after the stale-runtime
    checks), its review is **deferred**, never a reason to stop: the PR gets
@@ -160,8 +168,10 @@ this repo's own and survives regeneration.
    merged PR in its range still carries the label.
 
    **At most `max_rounds` (2) review rounds**, counting from 1.
-   After the last round, only a finding that is a real correctness,
-   security or data-loss defect blocks the merge. Every other open finding
+   After the last round, only a **blocking defect** blocks the merge: wrong
+   output on realistic input, a crash or panic, an exploitable security or
+   data-loss defect, or a regression of behaviour that worked before for
+   realistic input. Every other open finding
    is answered in the round's table and listed as a proposed follow-up. A
    fix for a blocking finding made after the last round is pushed, and gets
    one confirmation review limited to that fix; if that one still finds a
@@ -176,16 +186,14 @@ this repo's own and survives regeneration.
    **Nitpicks don't block (owner, 2026-11-14).** From round 2 on, a finding
    the agent doing the work judges a nitpick does not block, even if it is
    technically a correctness defect the PR introduced: this definition
-   wins over "correctness" above. A nitpick is an edge case that only
+   wins over the blocking-defect list above. A nitpick is an edge case that only
    crafted input reaches, and does no harm beyond a small, bounded
    difference: a sub-pixel geometry difference from gs (under one device
    pixel), a coordinate exactly on a rounding boundary, a limit overshoot
    under 2x the memory cap or under a second past the clock, or an embedder
-   API sequence nothing uses. What still blocks: wrong output on realistic
-   input, a crash or panic, a security or data-loss defect (an exploitable
-   one, not a bounded overshoot), an unbounded limit bypass, or a
-   regression of behaviour that worked on main for
-   realistic input. The agent proposes each
+   API sequence nothing uses. What still blocks is the blocking-defect
+   list above; in pscat an exploitable security defect includes an
+   unbounded limit bypass, but not a bounded overshoot. The agent proposes each
    nitpick as a follow-up marked `codex-nitpick` with the reviewer's repro.
    The dispatcher files it as its own issue (label `codex-nitpick`,
    milestone `Backlog`) only when it meets the issue-filing rule in
@@ -352,6 +360,9 @@ Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
    it onto the release branch and tag the patch there. If the pick does not
    apply, fix it on the release branch and bring the fix forward.
 8. **Yank or deprecate, never delete.** The fix ships as a new version.
+9. **The site.** `.github/workflows/pages.yml` deploys the site on a final
+   release tag (and on a manual run), not on every push to
+   `main`, so the public site shows the released version.
 
 <!-- sdlc:repo-local:start release-detail -->
 **pscat specifics.** The release branch is `release-X.Y`, not `release/X.Y`,

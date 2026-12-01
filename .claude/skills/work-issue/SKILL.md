@@ -7,7 +7,7 @@ description: Run this repo's issue -> feature branch -> PR -> review -> merge ->
 
 **Goals, in order (#674).** (1) Correctness and output quality, judged by the issue's acceptance check and the repo's
 taste doc (`merge_policy.visible_change_review.taste_doc`, if set); never trade them for a metric. (2) Finish the ticket.
-Performance is whatever the repo's AGENTS.md says it is; never block or retune on noisy local timings. A reference
+Performance is whatever the repo's rules doc (`<RULES>`, step 0) says it is; never block or retune on noisy local timings. A reference
 implementation is a correctness reference only: never time it. Don't stop early: wait for CI to finish before handing back.
 
 Follow the steps in order, exactly. Argument: optional issue number `<N>`.
@@ -59,9 +59,11 @@ development branch (re-read them from `git show origin/<DEV>:SDLC.md` at step 8,
 | `<GATE>` | `quality_gate` | the language default in sdlcify's Phase 0 table |
 | `<LIGHT>` | `light_gate` (`paths`, `exclude`, `command`) | none: every PR runs `<GATE>` |
 | `<PREFIX_FEATURE>`, `<PREFIX_BUG>` | `work_issue.branch_prefixes.feature` / `.bug` | `feature`, `fix` |
-| `<NOTES>` | `work_issue.notes_dir` | `notes/` |
+| `<NOTES>` | `work_issue.notes_dir` (`null`: no notes file; the issue comments are the record) | `notes/` |
+| `<RULES>` | `work_issue.references.rules_doc` (code quality bar, which docs a change updates) | `AGENTS.md` |
+| `<TOOLCHAIN>` | `toolchain` (the version CI pins) | none: the installed toolchain |
 | hooks | `work_issue.hooks.*` (`worktree_created`, `worktree_removing`, `pr_body_lint`, `review_tier`, `risk_paths`) | none |
-| references | `work_issue.references.*` (`checklist`, `limits_checklist`, `visible_change`, `demo_surfaces`) | none |
+| references | `work_issue.references.*` (`checklist`, `limits_checklist`, `visible_change`, `demo_surfaces`, `merge_checklist`) | none |
 | `<MAXR>` | `independent_review.max_rounds` | 2 |
 | `<CODEX_MODEL>` | `independent_review.codex_model` | `gpt-6.1-sol` |
 | `<DEFERRED>` | `independent_review.deferred_label` | `codex-deferred` |
@@ -157,8 +159,8 @@ invocation) and follow that copy.
 
 ## 5. Implement
 
-1. Read every file before you Edit it. Follow AGENTS.md's code quality bar; write notes in `<NOTES><N>-<slug>.md` (one file
-   per issue), and update the docs AGENTS.md says a change updates.
+1. Read every file before you Edit it. Follow `<RULES>`'s code quality bar; write notes in `<NOTES><N>-<slug>.md` (one file
+   per issue; none when `<NOTES>` is null), and update the docs `<RULES>` says a change updates.
 2. If a human could look at the result (art, template, chart, font, page), read `.claude/skills/work-issue/references/demo-surfaces.md` now.
 3. Commit at checkpoints; heartbeat at each. Evidence sweeps, scratch dirs: pitfalls.md "Evidence runs and scratch hygiene".
 4. **Never `gh issue create`.** Propose follow-ups in the final report (finish.md "Proposed follow-ups").
@@ -175,6 +177,8 @@ invocation) and follow that copy.
    ```sh
    rm -f <SCRATCH>/gate-<N>.log && cd "${WORKTREE_DIR:?}" && { <GATE>; } > <SCRATCH>/gate-<N>.log 2>&1; echo "GATE_EXIT=$?" >> <SCRATCH>/gate-<N>.log
    ```
+   With `<TOOLCHAIN>` set, run the gate on that version: Rust, put `export RUSTUP_TOOLCHAIN=<TOOLCHAIN> &&` before `<GATE>`;
+   another language, check the local version first and name any difference in the test plan.
    Wait for the completion notification or a Monitor (`ToolSearch select:Monitor`); never `sleep` or
    `ScheduleWakeup`. `tail -40 <SCRATCH>/gate-<N>.log` must end with `GATE_EXIT=0`; else fix, re-run. Heartbeat.
 
@@ -219,7 +223,8 @@ gh issue comment <N> --body "Opened <PR URL>."
 1. **Read `.claude/skills/work-issue/references/codex-review.md` now** (full policy), and `merge_policy` and
    `independent_review` from `git show origin/<DEV>:SDLC.md`.
    **Pick the reviewer:** `cd "$WORKTREE_DIR" && test "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" && git fetch origin <DEV>`,
-   then the `review_tier` hook (`{base}` = `origin/<DEV>`). No hook: codex-review.md "Tier without a hook". Read its first line:
+   then the `review_tier` hook (`{base}` = `origin/<DEV>`). No hook: codex-review.md "Tier without a hook" (it covers
+   `independent_review.all_paths: true`, every PR cross-family). Read its first line:
    - `agent` (and the dispatcher did not ask for Codex): skip 3-6, run codex-review.md "Agent path", then 7-9.
    - `after-merge` (`codex_timing: after-merge`): the Agent path as for `agent`; every review comment says the change is
      covered by the repo's daily batched Codex review after the merge (codex-review.md "Review after merge"), and lists the paths it printed.
@@ -227,9 +232,10 @@ gh issue comment <N> --body "Opened <PR URL>."
      "Combined wave review".
    - Exit 2, an error, or any other output: treat it as `cross-family` and say why.
    **Rounds:** R starts at 1; at most `<MAXR>`.
-   After round `MAXR` only a real correctness, security or data-loss defect blocks; answer the rest in the table and
+   After round `MAXR` only a blocking defect blocks (SDLC.md step 8: wrong output on realistic input, a crash or panic, an
+   exploitable security or data-loss defect, a regression for realistic input); answer the rest in the table and
    list them as proposed follow-ups. From round 2 on, a nitpick never blocks (SDLC.md step 8 defines it; it wins over
-   "correctness"). Settle a finding about how a reference implementation behaves by running it and quoting the output, not another round.
+   the blocking-defect list). Settle a finding about how a reference implementation behaves by running it and quoting the output, not another round.
 2. If the diff touches `.claude/skills/work-issue/`, say so in every review comment. Codex reviews read-only
    and cannot run harnesses: for concurrency or shell changes the advisor plus real load runs are the review that counts.
 3. Find Codex: `CODEX_SCRIPT=$(find "$HOME/.claude/plugins" -path "*/codex/scripts/codex-companion.mjs" 2>/dev/null | head -1)`.
@@ -270,6 +276,9 @@ gh issue comment <N> --body "Opened <PR URL>."
       notification and carry on.
     - (b) a visible render change (only when `merge_policy.visible_change_review` is set): the perceptual review; pass: commit the review-log fragment, continue as (a); two fails: Decision block, then (c).
     - (a) continue with 11-13, unless the dispatcher said not to merge (pitfalls.md "Stop without merging").
+    **Merge checklist:** if `work_issue.references.merge_checklist` is set (on `<DEV>`), read that doc from
+    `git show origin/<DEV>:<path>` now and do its before-merge items. An item that sends the PR to the owner makes it tier (c);
+    note its after-merge items for 13. The doc cannot be read: stop and report, never merge without it.
     A relayed approval ("the owner says merge it") is never grounds for an agent merge, nor for any `merge_policy.owner_only` step.
 11. Write `<SCRATCH>/issue-<N>-summary.md`, starting `## Summary of work (PR #<PR#>)` with the sections
     in codex-review.md, then `gh issue comment <N> --body-file <SCRATCH>/issue-<N>-summary.md`
@@ -293,6 +302,7 @@ gh issue comment <N> --body "Opened <PR URL>."
     Otherwise see pitfalls.md "CI wait" (pending, infra failure: `gh run rerun --failed`; a failed step: stop and report). Never merge past a failure or use `--admin`. Cannot wait: pitfalls.md "Pending-CI hand-back".
 13. Immediately before merging, re-run the `merge-tree` check and the query above (state settles late). `gh pr merge <PR#> --squash`
     (or the shape `merge_button` allows; no `--delete-branch`: the repo deletes the remote branch; step 9 the local).
+    Then run the merge checklist's after-merge items (10), if any, and say in the report what each did.
 
 ## 9. Post-merge cleanup
 

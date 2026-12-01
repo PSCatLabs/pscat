@@ -174,6 +174,51 @@ AFTER = FRONT.replace(
     '  pre_merge_diff_regex: "\\\\b(check_alloc|charge_[a-z_]+|poll_limits)\\\\b"\n  max_rounds: 2\n')
 
 
+class AllPaths(unittest.TestCase):
+    """independent_review.all_paths: every PR is cross-family (#1590)."""
+
+    ALL = FRONT.replace(f"  cross_family_paths: {LIST}\n", "  all_paths: true   # Codex on every PR\n")
+
+    def test_absent_or_false_changes_nothing(self):
+        self.assertFalse(review_tier.all_paths(FRONT))
+        self.assertFalse(review_tier.all_paths("# none\n"))
+        off = FRONT.replace("  max_rounds: 2", "  all_paths: false\n  max_rounds: 2")
+        self.assertEqual(review_tier.patterns(off), ["/src/", "/npm/*.js", "/Cargo.lock"])
+        self.assertEqual(review_tier.decide([off], ["docs/x.md"]), ("agent", []))
+
+    def test_true_needs_no_list_and_matches_every_path(self):
+        self.assertTrue(review_tier.all_paths(self.ALL))
+        paths = ["README.md", "docs/a/b.md", "src/x.rs", ".github/workflows/ci.yml"]
+        self.assertEqual(review_tier.decide([self.ALL], paths), ("cross-family", paths))
+
+    def test_true_keeps_a_list_that_is_there(self):
+        both = FRONT.replace("  max_rounds: 2", "  all_paths: true\n  max_rounds: 2")
+        self.assertEqual(review_tier.patterns(both), ["/src/", "/npm/*.js", "/Cargo.lock", "**"])
+
+    def test_either_copy_turns_it_on(self):
+        self.assertEqual(review_tier.decide([FRONT, self.ALL], ["docs/x.md"]), ("cross-family", ["docs/x.md"]))
+        self.assertEqual(review_tier.decide([self.ALL, FRONT], ["docs/x.md"]), ("cross-family", ["docs/x.md"]))
+
+    def test_after_merge_still_honours_pre_merge_paths(self):
+        text = AFTER.replace("  max_rounds: 2", "  all_paths: true\n  max_rounds: 2")
+        self.assertEqual(review_tier.decide([text], ["docs/x.md"]), ("after-merge", ["docs/x.md"]))
+        self.assertEqual(review_tier.decide([text], ["src/limits.rs"]), ("cross-family", ["src/limits.rs"]))
+
+    def test_a_bare_star_is_unanchored_and_matches_every_path_too(self):
+        # codex-review.md's by-hand rule says so: `*` stays inside one name, but a pattern also matches
+        # everything under a directory it names, so `*` (and `/*`) cover every path
+        paths = ["README.md", "docs/a/b.md", ".github/workflows/ci.yml"]
+        self.assertEqual(review_tier.matches([["*"]], paths), paths)
+        self.assertEqual(review_tier.matches([["/*"]], paths), paths)
+        self.assertEqual(review_tier.matches([["/*.md"]], paths), ["README.md"])
+        self.assertEqual(review_tier.matches([["*.md"]], paths), ["README.md", "docs/a/b.md"])
+
+    def test_bad_values_fail_closed(self):
+        for bad in ["yes", "1", '"true"', ""]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                review_tier.patterns(self.ALL.replace("all_paths: true", f"all_paths: {bad}"))
+
+
 class Timing(unittest.TestCase):
     """codex_timing, pre_merge_paths and pre_merge_diff_regex (#1547)."""
 

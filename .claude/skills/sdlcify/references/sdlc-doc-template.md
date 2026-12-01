@@ -42,12 +42,15 @@ read by the skills and written into the prose only.
 | `repo` | `owner/name` on GitHub | from `gh repo view`; a local-only repo writes `local/<folder name>` until it has a remote |
 | `default_branch` | GitHub's default branch | from `gh repo view` |
 | `generated` | date of the last apply | today |
+| `skills_source.repo` / `.commit` | adoption lineage: the repo and commit the `sdlcify` and `work-issue` skill folders were copied from, so a later sync knows its base | none: the skills are maintained here (or the lineage is not recorded) |
 | `development_branch` | the branch every PR targets | `default_branch` |
 | `release_branches.pattern` | release branch name, `release-X.Y` (not `release/X.Y`, which clashes with `release/vX.Y.Z` PR branches) | no release branches: releases are tagged on `development_branch` |
 | `release_branches.glob` | the branch-name pattern protection covers (GitHub) | `release-*` when `pattern` is set |
 | `release_branches.cut_from` | where a release branch starts | `development_branch` |
 | `release_branches.backport` | how a fix reaches a release branch: `cherry-pick-x` (fix on `development_branch` first, then `git cherry-pick -x`) | `cherry-pick-x` |
+| `release_branches.ruleset` | who applies the release-branch ruleset: `sdlcify` (Phase 4 item 8) or `owner` (sdlcify only reports it; `release.process_doc` lists it as an owner step) | `sdlcify` |
 | `quality_gate` | the local gate, exactly as CI runs it | the language default (SKILL.md Phase 0) |
+| `toolchain` | the toolchain version CI pins (e.g. `"1.96.1"` for Rust); the work-issue skill runs the gate with it (Rust: `RUSTUP_TOOLCHAIN`; another language: it checks the local version and says so when it differs) | none: the gate runs with whatever toolchain is installed |
 | `light_gate.paths` / `.exclude` / `.command` | globs (`*` matches `/` too) whose PRs run `command` locally instead of the gate; CI still runs everything | none: every PR runs `quality_gate` |
 | `required_status_checks` | CI job names protection requires (GitHub) | the gate workflow's job |
 | `branch_protection.*` | `required_approving_review_count`, `require_up_to_date`, `enforce_admins`, `allow_force_pushes`, `allow_deletions` (GitHub) | `0`, `true`, `true`, `false`, `false` |
@@ -59,20 +62,24 @@ read by the skills and written into the prose only.
 | `merge_policy.bot_merge_authors` | bot PR authors (as `gh` reports them, e.g. `app/dependabot`) whose own unmodified PRs merge on green CI, CI being their review | none |
 | `merge_policy.owner_only` | the steps only the owner takes, as plain sentences | `["approve the release environment (publishing)", "approve sending any announcement email"]` |
 | `merge_policy.visible_change_review.taste_doc` / `.review_log` | turns on tier (b): a visible change merges after an independent perceptual review against `taste_doc`, logged under `review_log` for the owner's read before a release | none: visible changes merge like any other |
-| `independent_review.cross_family_paths` | one-line JSON list, CODEOWNERS syntax: PRs touching these get a cross-family (another model family) review | none: every PR gets the agent review (also when the `independent_review` block exists without this key) |
+| `independent_review.cross_family_paths` | one-line JSON list, CODEOWNERS syntax: PRs touching these get a cross-family (another model family) review | none: every PR gets the agent review (also when the `independent_review` block exists without this key and without `all_paths`) |
+| `independent_review.all_paths` | `true`: every PR gets the cross-family review, whatever it touches; `cross_family_paths` may then be left out. No `review_tier` hook is needed for it | `false` |
 | `independent_review.codex_model` | the model the cross-family review pins (`--model`) | `gpt-6.1-sol` (the work-issue skill's pin) |
 | `independent_review.deferred_label` | the label on a PR merged with an agent review because the cross-family reviewer was unavailable; the dispatcher batch-reviews those later | `codex-deferred` |
-| `independent_review.codex_timing` | when that review happens: `before-merge`, `wave-batch` (batched per dispatched wave, before merge) or `after-merge` (a daily batch over the development branch plus a full pass before each RC) | `before-merge` |
+| `independent_review.codex_timing` | when that review happens: `before-merge`, `wave-batch` (PRs that are ready together share one combined review over an integration branch, before any of them merges; step 8's wave-batch paragraph) or `after-merge` (a daily batch over the development branch) | `before-merge` |
 | `independent_review.pre_merge_paths` | one-line JSON list: under `after-merge`, these still get the cross-family review before the merge (required with `after-merge`) | none |
 | `independent_review.pre_merge_diff_regex` | one JSON string: a diff line (added or removed) matching it makes the PR pre-merge too | none |
-| `independent_review.max_rounds` | review rounds before only real defects block | `2` |
+| `independent_review.max_rounds` | review rounds before only blocking defects block | `2` |
 | `independent_review.wave_batch_max_prs`, `.wave_batch_max_changed_lines`, `.stale_pr_days` | dispatcher batching | `5`, `2000`, `7` |
 | `dispatch_doc` | how a dispatcher runs many issues with agents (its "Review" section names the daily batch for `after-merge`) | none |
 | `release.process_doc` / `.environment` / `.tag_pattern` | the release procedure, the protected environment that publishes, the release tag pattern | none: no release section. A repo that wants the release model but has no release procedure or environment yet sets `release_branches` and `release.rc_policy` only; the Release lifecycle section then says the procedure doc and the publishing environment are still to be written, instead of naming them |
 | `release.rc_policy` | `major-only` (every `X.Y.0` gets at least one `-rc.N`; before 1.0 a minor bump is "major"; patches skip unless risky), `always`, `never` | `major-only` |
 | `release.rc_gate` | what must be green before the final tag after a candidate | none |
+| `release.tag_ruleset` | `true` when a tag ruleset makes release tags immutable (an owner step; sdlcify never creates it) | `false`: the Release lifecycle says nothing about tag protection |
+| `release.registries` | one-line JSON list of the package registries a release publishes to (e.g. `["crates.io", "npm"]`), whose trusted publishers are owner steps | `[]`: no registry; GitHub Releases only |
+| `release.site.workflow` / `.deploys_on` | the workflow that deploys the project site, and when: `release-tag` (a final release tag and manual runs, so the site shows the released version) or `push` (every push to `development_branch`) | none: no site sentence |
 | `work_issue.branch_prefixes.feature` / `.bug` | feature branch prefixes | `feature`, `fix` |
-| `work_issue.notes_dir` | one notes file per issue goes here | `notes/` |
+| `work_issue.notes_dir` | one notes file per issue goes here; `null` means no notes file (the issue comments are the record) | `notes/` |
 | `work_issue.hooks.worktree_created` | shell command run after a worktree is made; `{worktree}`, `{name}` | none |
 | `work_issue.hooks.worktree_removing` | shell command run before a worktree is removed; `{worktree}` | none |
 | `work_issue.hooks.pr_body_lint` | checks a PR body file; `{file}`, `{base}`; exit 1 = fix the body | none |
@@ -82,6 +89,13 @@ read by the skills and written into the prose only.
 | `work_issue.references.limits_checklist` | repo-local list of defects reviews keep finding, read before opening a PR that touches the code it covers | none |
 | `work_issue.references.visible_change` | repo-local: which changes are visible and how to render before/after images | none |
 | `work_issue.references.demo_surfaces` | repo-local: where demos of a visible feature go | none |
+| `work_issue.references.merge_checklist` | repo-local merge rules the skill reads at step 8.10 (before every merge: items it must do first, any that send the PR to the owner as tier (c)) and runs right after the merge (its after-merge items) | none |
+| `work_issue.references.rules_doc` | the repo's rules doc: code quality bar, which docs a change updates, the performance stance | `AGENTS.md` |
+
+**Fixed names, not fields.** The work-issue skill names a branch
+`<branch_prefixes.feature or .bug>/<N>-<slug>` and its worktree
+`../<repo folder>-issue-<N>`, beside the checkout. It finds a run to resume
+by that `-issue-<N>` suffix, so a repo's docs use the same names.
 
 A new repo's defaults (Phase 1's recommendations): `development_branch` =
 the default branch, `release_branches.pattern: "release-X.Y"`,
@@ -97,13 +111,18 @@ sdlcify_version: 1
 repo: <owner>/<name>
 default_branch: <branch>
 generated: <ISO date of last apply>
+skills_source:                        # optional: where the skill folders were copied from
+  repo: <owner>/<name>
+  commit: <sha>
 quality_gate: <optional; the gate command, exactly as CI runs it>
+toolchain: <optional; the version CI pins>
 development_branch: <branch>          # every PR targets it
 release_branches:                     # optional
   pattern: "release-X.Y"
   glob: "release-*"
   cut_from: <development_branch>
   backport: cherry-pick-x
+  ruleset: sdlcify                    # or: owner
 merge_policy:
   mode: agent-full                    # or: size-and-risk-bar | human-only
   risk_paths_file: .github/CODEOWNERS # optional, informational: marks high-risk paths
@@ -133,6 +152,7 @@ light_gate:                           # optional
   command: <a fast check>
 independent_review:                   # optional
   cross_family_paths: ["/src/"]
+  all_paths: false                    # true: every PR gets the cross-family review
   codex_timing: before-merge          # or: wave-batch | after-merge
   max_rounds: 2
   wave_batch_max_prs: 5
@@ -144,9 +164,17 @@ release:                              # optional
   environment: <protected environment that publishes>
   tag_pattern: "v*"
   rc_policy: major-only
+  tag_ruleset: false
+  registries: []
+  site:                               # optional
+    workflow: <path>
+    deploys_on: release-tag           # or: push
 work_issue:                           # optional: the work-issue skill's repo specifics
   branch_prefixes: {feature: feature, bug: fix}
-  notes_dir: notes/
+  notes_dir: notes/                   # or: null (no notes file)
+  references:                         # optional
+    rules_doc: AGENTS.md
+    merge_checklist: <path>
 ---
 
 # SDLC — <repo name>
@@ -157,6 +185,10 @@ lifecycle works *and* the config `sdlcify` and the `work-issue` skill read
 on every run — edit the frontmatter above to change policy, then re-run
 `sdlcify` to apply it to GitHub. Prose between `sdlc:repo-local` markers is
 this repo's own and survives regeneration.
+<!-- Include this sentence only when skills_source is set. -->
+The `sdlcify` and `work-issue` skills here are copies of
+`<skills_source.repo>` at `<skills_source.commit>` (`skills_source`); a later
+sync starts from that commit.
 
 ## Lifecycle
 
@@ -169,7 +201,12 @@ this repo's own and survives regeneration.
    for bugs). There are no long-lived feature branches. A large epic may use
    a short-lived branch: bring `<development_branch>` into it with a plain
    `git merge` pushed directly (never a squash PR, which loses the shared
-   history), and land it on `<development_branch>` once.
+   history), and land it on `<development_branch>` once. The `work-issue`
+   skill names the branch `<feature prefix>/<N>-<slug>` (`<bug prefix>/...` for a
+   bug) and its worktree
+   `../<repo folder>-issue-<N>`, and resumes a run by that suffix.
+   <!-- Keep `<repo folder>` literal: it is the checkout's folder name on
+   each machine. -->
    <!-- Include this sentence only when release_branches is set. -->
    A fix for a shipped release lands on `<development_branch>` first and is
    cherry-picked to its release branch ("Release lifecycle").
@@ -182,6 +219,9 @@ this repo's own and survives regeneration.
    language default>` — the same checks CI runs, so the PR isn't the first
    place a break shows up. The string is `quality_gate` in the frontmatter
    above.
+   <!-- Include this sentence only when toolchain is set. -->
+   CI pins the toolchain to `<toolchain>` (`toolchain`); the gate runs with
+   the same version.
    <!-- Include this sentence only when light_gate is set; drop the "and none
    matches" clause when exclude is absent. -->
    **Light gate:** a PR whose every changed path matches `light_gate.paths`
@@ -196,7 +236,8 @@ this repo's own and survives regeneration.
    implementation checks the diff cold. Must come back clean to proceed:
    **clean** means no open blocking finding, and every other finding has a
    written response.
-   <!-- Include the rest of this step only when independent_review is set. -->
+   <!-- Include the rest of this step only when independent_review is set.
+   all_paths false or absent: this lead-in and the two bullets after it. -->
    Which reviewer depends on risk, not size (`independent_review` in the
    frontmatter; the work-issue skill's `review_tier` hook, or its by-hand
    rule, decides, and an error means cross-family):
@@ -207,25 +248,43 @@ this repo's own and survives regeneration.
    - **Agent** (a same-family, blank-context reviewer) for everything else.
      A visible change still gets the perceptual review when
      `visible_change_review` is set.
+   <!-- all_paths: true: this lead-in and bullet instead. -->
+   Every PR gets the same reviewer, whatever it touches
+   (`independent_review.all_paths: true`):
+   - **Cross-family** (a reviewer from another model family, e.g. Codex)
+     on every PR. <bot_merge_authors set: A `bot_merge_authors` PR is
+     exempt: green CI is its review.> A visible change still gets the perceptual review when
+     `visible_change_review` is set.
    <!-- Write the one paragraph for codex_timing (before-merge when absent). -->
    **Before the merge** (`codex_timing: before-merge`): the cross-family
    review runs on the PR and must be clean before it merges.
-   **Batched per wave** (`codex_timing: wave-batch`): the dispatcher runs one
-   cross-family review for a batch of PRs, before any of them merges.
+   **Batched per wave** (`codex_timing: wave-batch`): when several PRs are
+   ready together, the session that dispatched them merges them into one
+   local integration branch off `<development_branch>`, runs the full gate
+   on it, and runs **one** combined cross-family review over it, before any
+   of them merges. A batch holds up to `wave_batch_max_prs`
+   (<wave_batch_max_prs>) PRs or `wave_batch_max_changed_lines`
+   (<wave_batch_max_changed_lines>) changed lines, whichever comes first,
+   grouped by area so the reviewer has context. Each round is recorded on
+   every PR in the batch (the findings that concern it and what was done),
+   fixes go on the PRs' own branches, and then the PRs merge one by one. A
+   PR that is ready alone is reviewed on its own, as under `before-merge`.
    **After the merge** (`codex_timing: after-merge`): a cross-family PR may
    merge on green CI plus the agent review. A daily batched cross-family
    review covers the new commits on `<development_branch>`, and its findings
    become fix PRs. The review still runs **before** the merge when the diff
    touches `pre_merge_paths` (<summarise>) or a line matches
-   `pre_merge_diff_regex`, and on any PR the dispatcher marks. A full
-   cross-family pass over each release branch's diff against the previous
-   release runs before every release candidate. A finding category that
-   appears a third time gets a lint, a test or a checklist entry.
+   `pre_merge_diff_regex`, and on any PR the dispatcher marks.
+   <!-- Always, whatever the timing; the first sentence only when release is set. -->
+   **Under every timing**: a full cross-family pass over each release
+   branch's diff against the previous release runs before every release
+   candidate. A finding category that appears a third time gets a lint, a
+   test or a checklist entry.
    **When the cross-family reviewer is unavailable** (a quota or usage
    limit, an auth failure, or its runtime down after the stale-runtime
    checks), its review is **deferred**, never a reason to stop: the PR gets
-   an independent blank-context agent review instead (for limits code,
-   checked against the repo's limits checklist), merges on green CI plus
+   an independent blank-context agent review instead<limits_checklist set: (for
+   limits code, checked against the repo's limits checklist)>, merges on green CI plus
    that review, says "Codex review deferred (unavailable), batch review
    pending" in its body, and is labelled `<deferred_label>`
    (`independent_review.deferred_label`). When the reviewer is back, the
@@ -235,8 +294,10 @@ this repo's own and survives regeneration.
    merged PR in its range still carries the label.
 
    **At most `max_rounds` (<max_rounds>) review rounds**, counting from 1.
-   After the last round, only a finding that is a real correctness,
-   security or data-loss defect blocks the merge. Every other open finding
+   After the last round, only a **blocking defect** blocks the merge: wrong
+   output on realistic input, a crash or panic, an exploitable security or
+   data-loss defect, or a regression of behaviour that worked before for
+   realistic input. Every other open finding
    is answered in the round's table and listed as a proposed follow-up. A
    fix for a blocking finding made after the last round is pushed, and gets
    one confirmation review limited to that fix; if that one still finds a
@@ -248,9 +309,8 @@ this repo's own and survives regeneration.
    work judges a nitpick does not block, even if it is technically a
    correctness defect the PR introduced. A nitpick is an edge case that only
    crafted input reaches and does no harm beyond a small, bounded
-   difference. What still blocks: wrong output on realistic input, a crash
-   or panic, an exploitable security or data-loss defect, or a regression of
-   behaviour that worked before for realistic input. The agent proposes each
+   difference. What still blocks is a blocking defect, the list above. The
+   agent proposes each
    nitpick as a follow-up marked `codex-nitpick` with the reviewer's repro,
    and may instead fix one whose fix is one line and pinned by a test.
    <!-- Include this sentence only when dispatch_doc is also set. -->
@@ -278,6 +338,11 @@ this repo's own and survives regeneration.
    A visible change merges only after an independent perceptual review
    passes, and is logged for the owner's read before the release ("Who
    merges").
+   <!-- work_issue.references.merge_checklist set: -->
+   Every merge also follows `<merge_checklist>`
+   (`work_issue.references.merge_checklist`): its items are done before the
+   merge, an item it says goes to the owner makes the PR tier (c), and its
+   after-merge items run right after the merge.
    <!-- Always: -->
    The only steps an agent never takes are the owner's
    (`merge_policy.owner_only`): <list them>. <!-- agent-full only: --> If
@@ -292,9 +357,11 @@ this repo's own and survives regeneration.
 `<default_branch>` requires: a PR before merging, the `<ci job names>`
 check(s) passing, `<N>` approving review(s), no force-pushes, no
 deletions. Admin bypass is `<on/off>`.
-<!-- Include this sentence only when release_branches is set. -->
+<!-- Include this sentence only when release_branches is set; the last clause
+per release_branches.ruleset (sdlcify when absent). -->
 Release branches (`<release_branches.glob>`) get the same protection, as a
-ruleset sdlcify applies (Phase 4).
+ruleset <sdlcify: sdlcify applies (Phase 4)> <owner: the owner applies
+(`<process_doc>`)>.
 See the frontmatter above for the exact values currently applied; this
 prose is a summary, not the source of truth.
 
@@ -323,6 +390,8 @@ Every PR falls in one of tiers (a) to (c) below, checked in the order (c),
 is on `<development_branch>`, never from the PR's copy, so a PR cannot
 change the rule it is judged by.
 
+<!-- (a) as written when visible_change_review is set; otherwise its title is
+"(a) Everything else." and its first sentence "Any PR not in tier (c):". -->
 - **(a) No visible change.** A change that cannot alter what a user sees,
   or one a mechanical check proves does not: the agent merges it per
   `merge_policy.mode`, once CI is green and the independent review is clean.
@@ -339,7 +408,8 @@ change the rule it is judged by.
   **Decision** block at the top of its body, only for a real judgement call:
   a visible change that failed the perceptual review twice, a confirmation
   review that still blocks, or a design choice the owner has to make (hard
-  to reverse, or the issue says so). The agent waits for CI to go green,
+  to reverse, or the issue says so). <merge_checklist set: So does a PR that
+  an item of `<merge_checklist>` sends to the owner.> The agent waits for CI to go green,
   writes the block (what to look at, the choice, a recommendation, any
   images pinned to the commit SHA), and stops. A PR is never sent here just
   because of the paths it touches (unless the legacy `owner_merge_file` is
@@ -407,7 +477,8 @@ it, drop 1, and say in 7 that the patch is tagged on the development branch. -->
    the changelog, and opens the PR against the release branch. It goes
    through the lifecycle above like any PR, and an agent may merge it.
 4. **Tag.** An agent or the owner pushes a `<tag_pattern>` tag on the
-   release PR's merge commit. A tag ruleset makes release tags immutable.
+   release PR's merge commit. <tag_ruleset true: A tag ruleset makes release
+   tags immutable.>
 5. **Pipeline.** The release workflow verifies and builds, then creates a
    draft release. Publishing waits in the protected `<environment>`
    environment (`release.environment`) for the owner's approval, the only
@@ -419,9 +490,21 @@ it, drop 1, and say in 7 that the patch is tagged on the development branch. -->
    it onto the release branch and tag the patch there. If the pick does not
    apply, fix it on the release branch and bring the fix forward.
 8. **Yank or deprecate, never delete.** The fix ships as a new version.
+<!-- Include this item only when release.site is set; the sentence for its
+deploys_on. -->
+9. **The site.** <release-tag: `<site.workflow>` deploys the site on a final
+   release tag (and on a manual run), not on every push to
+   `<development_branch>`, so the public site shows the released version.>
+   <push: `<site.workflow>` deploys the site on every push to
+   `<development_branch>`, so it runs ahead of the last release.>
 
 <!-- sdlc:repo-local:slot release-detail -->
 
+<!-- Name only what applies: "the tag ruleset" when release.tag_ruleset is
+true, "the registry trusted publishers" when release.registries is not empty,
+"the release-branch ruleset" when release_branches.ruleset is owner. With
+nothing but the environment, say "It does not create the environment;
+`<process_doc>` lists it as an owner step." -->
 sdlcify only documents this. It does not create the environment, the tag
 ruleset or the registry trusted publishers; `<process_doc>` lists those as
 owner steps.

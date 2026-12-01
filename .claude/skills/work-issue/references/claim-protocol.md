@@ -343,7 +343,8 @@ of erroring (#29).
 ## Race tests (`../scripts/test-claim.sh`)
 
 Run `bash .claude/skills/work-issue/scripts/test-claim.sh` after any edit to `claim.sh` or
-`heartbeat.sh` (about 45 s). It builds a throwaway git repo (no real lock is touched) and races
+`heartbeat.sh` (about 45 s); set `OLD_REF` (pscat: `OLD_REF=6a4cd71`) to run the compatibility tests below, and
+`scripts/test-old-ref.sh` checks how an unset or unknown `OLD_REF` skips them. It builds a throwaway git repo (no real lock is touched) and races
 `RACERS` (4) copies of the script behind a start barrier so they genuinely overlap. Delays are
 injected with `sed` into *copies* of the script.
 
@@ -372,7 +373,8 @@ On the generation lock only:
   sees the new inode and reports `lost`;
 - reclaimed past us (a `gen.2` appears while B is stalled): B reports `lost`;
 - `gen.10` beats `gen.9`, non-generation entries are ignored, a young newest generation is live;
-- compatibility, against `OLD_REF` (default `6a4cd71`, the #281 scripts): an old-format stale lock
+- compatibility, against `OLD_REF` (default empty, which skips these tests; pscat sets `6a4cd71`, the
+  #281 scripts, #1590): an old-format stale lock
   shaped like `work-issue-lock-113` is reclaimed once, as `gen.1`; an old `heartbeat.sh` keeps a
   generation lock live for old and new `claim.sh`; the new `heartbeat.sh` keeps an old-format lock
   live for the old `claim.sh`; an old `claim.sh` reclaiming a stale generation lock leaves an

@@ -42,20 +42,26 @@ verbatim-report and disposition table, as policy, not as a fallback. Its
 blind spots matter less there: those diffs are cheap to fix after the fact
 (or Codex sees them within a day), and the perceptual review covers visible
 changes. In a dispatched wave the dispatcher runs the Codex review for
-cross-family PRs as one combined review (the repo's `dispatch_doc`,
-"Review").
+cross-family PRs as one combined review (`SDLC.md` step 8's wave-batch
+paragraph, and the repo's `dispatch_doc`, "Review", when it has one).
 
 **Tier without a hook.** When `work_issue.hooks.review_tier` is absent, decide
 by hand and fail closed: list the changed paths
 (`git diff --name-only --no-renames origin/main...HEAD`) and match each
-against `independent_review.cross_family_paths` (CODEOWNERS syntax: a
-leading `/` anchors at the root, a trailing `/` means a directory, `*` does
-not cross `/`), from BOTH `git show origin/main:SDLC.md` and the PR's copy.
-No match: `agent`. A match: `cross-family`, unless the stricter of the two
+against `independent_review.cross_family_paths`, from BOTH `git show
+origin/main:SDLC.md` and the PR's copy. The patterns are CODEOWNERS syntax,
+as pscat's `scripts/codeowners_check.py` (`to_regex`) reads them: a pattern
+with a leading `/` or a `/` inside it is anchored at the root, any other
+pattern matches at every depth; a trailing `/` means a directory; `*` and
+`?` stay within one path segment, `**` crosses them; and a pattern also
+matches everything under a directory it names. So a bare `"*"` matches
+every path. `independent_review.all_paths: true` in either copy: every path
+matches, whatever the list says (and the list may be absent). No match: `agent`. A match: `cross-family`, unless the stricter of the two
 copies' `codex_timing` is `after-merge` and no path matches
 `pre_merge_paths` and no added or removed line matches
 `pre_merge_diff_regex` (then `after-merge`). No `independent_review` block
-at all: `agent`. When unsure, `cross-family`. Say in the review comment that
+at all, or one with neither a `cross_family_paths` list nor `all_paths: true`: `agent`.
+When unsure, `cross-family`. Say in the review comment that
 the tier was decided by hand.
 
 **Review after merge** (`codex_timing: after-merge`). The PR merges on green
@@ -68,7 +74,10 @@ merge whatever `pre_merge_paths` / `pre_merge_diff_regex` catch, and any PR
 the dispatcher marks.
 
 **Round cap: `independent_review.max_rounds` (2), counting from round 1.**
-Past it, only a real correctness, security or data-loss defect blocks; the
+Past it, only a blocking defect blocks (SDLC.md step 8: wrong output on
+realistic input, a crash or panic, an exploitable security or data-loss
+defect, or a regression of behaviour that worked before for realistic
+input); the
 rest get an "Our response" row saying so and go in the summary's
 follow-ups. From round 2 on a nitpick (SDLC.md step 8) never blocks: its
 row says "nitpick" and why, and it goes in the follow-ups marked

@@ -153,3 +153,7 @@ When the operator cost-conformance test and the Ghostscript grid pages exist, li
   tolerating a poisoned lock with `unwrap_or_else(|e| e.into_inner())`). The flake may show only
   on the push-to-main CI run, so a new test in such a binary without the lock can pass the PR and
   break `main`.
+- **The claim race tests run with `OLD_REF=6a4cd71`** (#1590). The skill's
+  `scripts/test-claim.sh` defaults `OLD_REF` to empty, so a repo that copied the skill skips the
+  compatibility tests. pscat still has the #281 scripts at `6a4cd71`: after an edit to `claim.sh` or
+  `heartbeat.sh`, run `OLD_REF=6a4cd71 bash .claude/skills/work-issue/scripts/test-claim.sh`.
