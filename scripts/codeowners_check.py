@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Which changed files fall under .github/CODEOWNERS? (issue #603)
 
-SDLC.md's owner-merge rule says an agent never merges a PR that touches a
-path listed in CODEOWNERS; the owner merges it. This script answers "does
-this PR touch one?" so the work-issue skill does not have to eyeball glob
-patterns:
+CODEOWNERS lists the paths that change what gets built, shipped or trusted.
+Since #1547 (SDLC.md `merge_policy.risk_paths_file`) a PR that touches one is
+not owner-merged: it gets the cross-family review and GitHub notifies the
+owner. A repo whose SDLC.md still sets the legacy `owner_merge_file` keeps the
+old rule (the owner merges). This script answers "does this PR touch one?" so
+the work-issue skill does not have to eyeball glob patterns:
 
     python3 scripts/codeowners_check.py --base origin/main   # PR vs main
     python3 scripts/codeowners_check.py path/a path/b        # explicit paths
@@ -17,7 +19,7 @@ and the working tree's copy of the file, each judged on its own, and a path is
 owned if EITHER copy owns it. So a PR cannot get out of the rule by deleting
 its own line from CODEOWNERS, nor by adding an ownerless line that un-owns a
 path. Exit status 1 when anything matched
-(the PR is owner-merged), 0 when nothing did, 2 on a usage or git error.
+(the PR touches a CODEOWNERS path), 0 when nothing did, 2 on a usage or git error.
 
 `--check-paths` is the "CODEOWNERS paths exist" check: every rule must match a
 tracked file, unless its line ends in a `# forward: ...` comment, which marks
