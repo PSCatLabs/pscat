@@ -1898,14 +1898,15 @@ impl Interp {
     /// or [`page`](Self::page)) instead of copying a page out. The CLI's
     /// `--call NAME` is this.
     ///
-    /// The steps, in order: every input is converted before any is
-    /// defined, so a refused one (`invalidaccess` for a [`Value::Other`] of
-    /// another interpreter) defines nothing; the inputs are defined in the
-    /// current dictionary; `procedure` is looked up (`undefined` if there is
-    /// no such name, `typecheck` if it is not a procedure), still before
-    /// the page is touched; the graphics state and page are reset; the job
-    /// runs between a `save` and a `restore`; and the dictionaries it left
-    /// open are closed. Each of these is also done after an error, which
+    /// The steps, in order: every input is converted (a refused one,
+    /// `invalidaccess` for a [`Value::Other`] of another interpreter, stops
+    /// the call here); `procedure` is looked up (`undefined` if there is no
+    /// such name, `typecheck` if it is not a procedure; so an input cannot
+    /// supply the procedure); only then are the inputs defined in the
+    /// current dictionary, so a refused call has set none; the graphics
+    /// state and page are reset; the job runs between a `save` and a
+    /// `restore`; and the dictionary stack is put back as it was. The last
+    /// three are also done after an error, which
     /// is returned in preference to a failure of the cleanup (an
     /// `invalidrestore` when the program restored a `save` older than the
     /// job's, which leaves that older state in force).
@@ -2009,17 +2010,15 @@ impl Interp {
     /// opened (`end`) and reopen what it closed, so a program that `end`s
     /// more than it `begin`s cannot take the host's dictionary with it.
     fn restore_dicts(&mut self, entry: &[Rc<std::cell::RefCell<Dict>>]) {
-        while self.dict_stack_len() > entry.len()
-            || self
-                .dict_stack()
-                .last()
-                .zip(entry.get(self.dict_stack_len().wrapping_sub(1)))
-                .is_some_and(|(now, then)| !Rc::ptr_eq(now, then))
-        {
-            if self.pop_dict().is_err() {
-                break;
-            }
-        }
+        // The longest prefix the stack still shares with the entry's: what is
+        // above it is the job's (or replaced), what is missing is put back.
+        let common = self
+            .dict_stack()
+            .iter()
+            .zip(entry)
+            .take_while(|(now, then)| Rc::ptr_eq(now, then))
+            .count();
+        while self.dict_stack_len() > common && self.pop_dict().is_ok() {}
         for dict in entry.iter().skip(self.dict_stack_len()) {
             self.push_dict(dict.clone());
         }

@@ -574,3 +574,36 @@ fn init_is_held_to_the_limits_and_the_interrupt_flag_too() {
     assert_eq!(interp.operand_count(), 0, "no stranded procedure");
     assert_eq!(interp.redraw_init(&[]), Ok(true));
 }
+
+/// The stack is compared element by element, not by its top: a job that
+/// replaces a lower dictionary and puts the original top back is undone too.
+#[test]
+fn a_job_that_swaps_a_lower_dictionary_gets_the_original_back() {
+    let mut interp = Interp::with_page(10, 10).expect("valid page size");
+    interp
+        .run_str(
+            "/A 5 dict def A /m 1 put  /X 5 dict def X /m 2 put  /B 5 dict def
+             A begin B begin  /redraw { end end X begin B begin } def",
+        )
+        .expect("setup");
+    let dicts = interp.dict_stack_len();
+    interp.redraw(&[]).expect("redraw");
+    assert_eq!(interp.dict_stack_len(), dicts);
+    interp.run_str("m").expect("m");
+    assert_eq!(interp.pop_int(), Ok(1), "A is below B again, not X");
+}
+
+#[test]
+fn a_refused_input_sets_none_of_them_even_with_a_good_procedure() {
+    let mut other = Interp::new();
+    other.run_str("/foreign { 1 } def").expect("setup");
+    let foreign = other.lookup("foreign").expect("a procedure");
+    let mut interp = bar();
+    assert_eq!(
+        interp
+            .redraw_named("redraw", &[("good", Value::Int(1)), ("bad", foreign)])
+            .unwrap_err(),
+        PsError::InvalidAccess
+    );
+    assert!(interp.lookup("good").is_none());
+}

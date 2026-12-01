@@ -129,7 +129,7 @@ that call only.
 stands. A page a call emits is kept by the interpreter (`pages()`), so a host
 that redraws forever would collect one per call.
 
-**Errors.** `redraw` returns the program's `PsError`; `Interp::error_details`
+**Errors.** (For `redraw`; `/init` is not a job, so after an error in it whatever it did stays.) `redraw` returns the program's `PsError`; `Interp::error_details`
 gives the name, the offending command, the line and a backtrace of the
 procedures that were running. After an error the VM, the graphics state, the
 `gsave` stack and the dictionary stack are cleaned up as after a success, and
