@@ -2,7 +2,12 @@
 
 Read the section for whichever marker file Phase 0 found. Each profile
 gives the `.gitignore` lines to ensure present and a CI job skeleton to
-use *only* when no CI workflow exists yet.
+use *only* when no CI workflow exists yet. Two substitutions apply to every
+skeleton: `branches: ["main"]` becomes the frontmatter's
+`development_branch` plus the `release_branches.glob` when that is set
+(e.g. `["main", "release-*"]`), and when `quality_gate` is set the `run:`
+steps are replaced by one `run: <quality_gate>` step (keep the setup steps),
+so CI and the local gate never drift.
 
 Universal lines, added regardless of language (OS/editor cruft that has
 nothing to do with the toolchain):

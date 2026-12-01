@@ -2,7 +2,7 @@
 """Tests for codex_review_prompt.py: python3 scripts/test_codex_review_prompt.py
 
 No network and no repo state: gh and git are a fake runner. Also checks that the three copies of the
-first-pass limits checklist (docs/dev/DISPATCH.md, the work-issue pitfalls.md, the dispatch prompt
+first-pass limits checklist (docs/dev/DISPATCH.md, docs/dev/work-issue/checklist.md, the dispatch prompt
 template) are identical, so they cannot drift apart.
 """
 import io
@@ -19,7 +19,7 @@ import codex_review_prompt as crp  # noqa: E402
 
 COPIES = [
     "docs/dev/DISPATCH.md",
-    ".claude/skills/work-issue/references/pitfalls.md",
+    "docs/dev/work-issue/checklist.md",
     "docs/dev/dispatch-prompt-template.md",
 ]
 SHA = "1be06b15676466c82c5edd7f9e4ae79e41b3fae9"

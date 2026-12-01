@@ -195,7 +195,8 @@ then re-created with `mkdir`. That arbitrates *names*, not objects, which cost t
 
 ### Ages, thresholds and the grace window
 
-`stat -f %i` / `stat -f %m` are BSD/macOS syntax (this repo's environment). If
+The script tries GNU `stat -c %i` / `stat -c %Y` first and falls back to BSD/macOS
+`stat -f %i` / `stat -f %m` (on Linux `stat -f` is a filesystem stat, so GNU goes first). If
 the age stat of the newest generation fails, its mtime is taken as "now", so
 it reads as in flight (live). If the container's inode stat fails, the script
 reports `lost` and touches nothing. That's deliberate: when the age can't be
@@ -258,8 +259,8 @@ or a diff. Refresh it at the end of steps 4, 5, 6, and around each
 Codex review round in step 8 — and, since "commit checkpoints" or
 "step boundaries" can themselves be 45+ minutes apart during a long
 compile or a lengthy single edit, also refresh it before starting any
-single operation you expect to take a while (a big `cargo build`/
-`cargo test`, an `advisor` call, the Codex review) rather than only
+single operation you expect to take a while (a big build/
+test run, an `advisor` call, the Codex review) rather than only
 after it finishes — so step 1's claim check can tell a session still
 working from one that crashed. Each Bash tool call is a fresh shell —
 a `$LOCKDIR` variable set here won't survive to a later step's tool

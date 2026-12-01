@@ -725,6 +725,10 @@ Before tagging:
       `scripts/release.sh forward-port X.Y.Z` does the same on `main`.
 - [ ] `X.Y.0` only: at least one release candidate shipped, and pscat-mcp's
       bump PR for the last one is green.
+- [ ] No merged PR in this release's range still carries `codex-deferred`
+      (a Codex review deferred while Codex was unavailable, #1571;
+      `docs/dev/DISPATCH.md` "When Codex is unavailable"). The same holds
+      before tagging any release candidate.
 
 After publishing:
 

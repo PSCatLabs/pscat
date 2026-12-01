@@ -2,7 +2,7 @@
 
 Read by `SKILL.md` before step 1 (skim) and whenever a step says so.
 
-Step numbers ("step 1" ... "step 9") refer to the numbered steps in `../SKILL.md`, which keep their original numbering. "Pitfalls" / "the ... pitfall below" means `pitfalls.md` in this directory; "Claim the issue" means `claim-protocol.md`.
+`main` and `origin/main` below mean the repo's development branch (`development_branch` in `SDLC.md`; SKILL.md step 0 `<DEV>`). Step numbers ("step 1" ... "step 9") refer to the numbered steps in `../SKILL.md`, which keep their original numbering. "Pitfalls" / "the ... pitfall below" means `pitfalls.md` in this directory; "Claim the issue" means `claim-protocol.md`.
 
 <!-- TOC -->
 This file is long enough that one `cat` truncates. Find a section with `grep -n '^#' .claude/skills/work-issue/references/pitfalls.md` and read it
@@ -38,9 +38,8 @@ of general pitfalls.
   (confirmed in the first real run of this skill — it happened twice
   in one session). Don't rely on an earlier `cd` into `$WORKTREE_DIR`
   still holding; either prefix every shell command with `cd
-  "$WORKTREE_DIR" &&` or use absolute paths throughout, for cargo
-  invocations *and* for any PostScript that does `(lib/artkit.ps) run`
-  or similar relative-path loads. A cwd reset there fails silently —
+  "$WORKTREE_DIR" &&` or use absolute paths throughout, for build
+  commands *and* for any program that loads a file by a relative path. A cwd reset there fails silently —
   it just quietly loads `main`'s copy of the file instead of the
   worktree's — which is a much worse failure mode than an error.
 - **An issue with no clear implementer scope is normal, not a bug.**
@@ -53,12 +52,13 @@ of general pitfalls.
   into words, there's nothing substantive for it to react to.
 - **Label creation is idempotent by construction** (`|| true`) — don't
   let "label already exists" abort the run.
-- **If `cargo fmt --all -- --check` or clippy fails**, fix it before
+- **If the gate's formatter or linter check fails**, fix it before
   opening the PR — don't open a PR you know CI will reject.
-- **`BEHIND` is not a blocker and not a reason to `update-branch`** (#257).
-  `main` no longer requires branches to be up to date (`require_up_to_date:
-  false` in SDLC.md, `strict: false` on GitHub), so a PR behind `main`
-  merges on its last green CI run. The old update-and-rerun loop cost one
+- **When `require_up_to_date` is `false`, `BEHIND` is not a blocker and not a reason to `update-branch`** (#257).
+  Such a repo does not require branches to be up to date (`strict: false` on
+  GitHub), so a PR behind the development branch merges on its last green CI
+  run. (With `true`, the default, GitHub blocks a `BEHIND` PR: update the
+  branch and wait for CI again.) The old update-and-rerun loop cost one
   full CI run per PR when several agents merged in parallel. The safety
   net is "Main CI after merge" below. Only `DIRTY` (real conflicts) needs a
   branch update, done by merging locally ("Rebase and merge rules").
@@ -72,7 +72,7 @@ of general pitfalls.
   remove` first, then the branch delete, then `fetch --prune` to clear
   the now-dead remote-tracking ref.
 - **A Codex review at step 8 legitimately takes several minutes** — it
-  reads around the diff (docs/archive/NOTES.md, docs/dev/HANDOFF.md, prior commits) rather
+  reads around the diff (notes, handoff docs, prior commits) rather
   than just pattern-matching the patch. Don't mistake a long-running
   `--wait` call for a hang. If the harness auto-backgrounds the Bash
   call itself (it may, past its own timeout), don't treat that as
@@ -114,7 +114,7 @@ of general pitfalls.
   one operation in the whole flow that can genuinely run past the
   45-minute staleness threshold in a single blocking stretch, and a
   pre-refresh alone doesn't cover that. Other single blocking calls in
-  this skill (a `cargo build`/`test` cycle, an `advisor` call) aren't
+  this skill (a build/test cycle, an `advisor` call) aren't
   separately covered this way — they're not backgrounded/polled, so
   there's no natural point to refresh mid-call; in practice they run
   well under the threshold for this repo's size, but that's an
@@ -225,8 +225,7 @@ of general pitfalls.
   delete. Step 9 uses `-D`, but only after `gh pr view <PR#> --json
   state --jq .state` returned `MERGED` (step 9's first line aborts the block otherwise); that check is what makes `-D`
   safe, so never run `-D` without it.
-- **The full quality gate (`PSCAT_PROFILE=ci ./scripts/selftest.sh &&
-  cargo test --profile ci && clippy -D warnings && fmt`, the #204 shape,
+- **The full quality gate (`quality_gate` in `SDLC.md`'s frontmatter,
   identical to what CI runs) can exceed the Bash tool's 120s default
   foreground timeout.** Run it
   with `run_in_background: true`, redirecting output to a log file, and
@@ -234,7 +233,7 @@ of general pitfalls.
   `Monitor` on the log file — `Monitor` is a deferred tool: load it with
   `ToolSearch` query `select:Monitor` first). Do not use foreground
   `sleep` (blocked) and do not use `ScheduleWakeup`. This applies to the
-  cargo gate only: the step-8 Codex review is the opposite case and must
+  quality gate only: the step-8 Codex review is the opposite case and must
   stay a foreground blocking call (see the `ScheduleWakeup` pitfalls
   above).
 - **The Edit tool refuses to edit a file you have not Read in this
@@ -243,13 +242,13 @@ of general pitfalls.
   Read when overwriting an existing file.
 - **`in-review` used to stay on closed issues** (#151). Step 9 now
   removes it (and `in-progress`, in case it lingered) once the merge is
-  verified. `scripts/issue_summary.sh` only reads labels from *open*
-  issues, so this changes nothing in that dashboard.
+  verified. A dashboard that reads labels only from *open*
+  issues (pscat's `scripts/issue_summary.sh`) sees no change.
 - **The main checkout does not pick up a merged change to this skill
   until it is pulled.** Skills load from the checkout the session runs
   in; merging updates `origin/main` only.
 - **Quote globs in shell examples** (`grep -r --include='*.md' ...`).
-  zsh, this repo's shell, aborts an unquoted `*.md` that matches nothing
+  zsh (macOS's default shell) aborts an unquoted `*.md` that matches nothing
   with "no matches found" (#208).
 - **`gh pr merge --delete-branch` always printed a harmless local-branch
   error** while the branch was checked out in a worktree (it tries to
@@ -262,8 +261,8 @@ of general pitfalls.
 
 - macOS has no `timeout`. Use `perl -e 'alarm N; exec @ARGV' cmd args`.
 - **Long foreground commands (#303).** A foreground Bash call is capped at 600 s (`timeout`
-  600000) and is moved to the background past ~120 s by default. A gallery-piece timing loop,
-  an `identity_check.sh` over a big corpus, a sweep or a stress loop must run with
+  600000) and is moved to the background past ~120 s by default. A timing loop over many inputs,
+  a base-comparison check over a big corpus, a sweep or a stress loop must run with
   `run_in_background: true`, writing to a `<SCRATCH>` log, so the cap never kills it halfway
   and leaves a half-written log.
 - Foreground `sleep` may be blocked. Wait with a background Bash task
@@ -282,98 +281,30 @@ of general pitfalls.
 
 Cheapest first, before the long gate:
 
-1. `cargo fmt --all -- --check` (seconds) before everything else.
-2. A new library's first `%%SelfTest` block needs a line in
-   `selftest/libraries.txt`. A new top-level artkit name needs an entry in
-   `ARTKIT_INTERNAL` in `src/capabilities.rs`. Check with
-   `PSCAT_PROFILE=ci ./scripts/selftest.sh` and
-   `cargo test --profile ci --test capabilities` (about 30 s together).
-3. In a `lib/` file that opts into the `% @kind` catalog, `build.rs` (`find_top_level_defs`)
-   only understands `/key value def` at depth 0 where `value` is ONE object (a number, a
-   name, a string, or a balanced `{}`/`[]`/`<< >>` group). It panics on `/name N dict def`
-   ("`def` with no `/name` two positions back on the depth-0 stack"), which fails every build,
-   not just your test (untagged `LEGACY_FILES` such as `lib/etching.ps` still use that
-   shape). Use a `<< >>` literal (`/name << /k v >> def`), or a probe-first def whose `def`
-   sits at depth 1, as `lib/lettering.ps` and `lib/drykit.ps` do with `where`:
-   `/name where { pop } { /name N dict def } ifelse`. Run `cargo build` before the long gate to
-   see a panic in seconds.
-4. Any `lib/` change that must render byte-identically (a paintkit slice, but equally an artkit,
-   hatchkit or other library change, or a refactor): `scripts/identity_check.sh BASE_WORKTREE
-   --control FILE` (see its header: one shared binary, one negative control). Default files: those
-   that load `lib/paintkit.ps`. For any other lib add `--loader lib/<name>.ps` (repeatable; it also
-   picks files that reach the lib through another lib, so `lib/artkit.ps` covers about 63 files in
-   ~70 s) or `--files LIST` (tracked paths, one per line). Multi-page output (`page-001.png`, ...)
-   is compared page by page. Order matters: rebase LAST (step 5.5), then create the base worktree
-   from the rebased branch's base, `git worktree add --detach <path> "$(git -C "$WORKTREE_DIR"
-   merge-base HEAD origin/main)"`, then run the check. Pick `<path>` outside the repo and NOT ending
-   `-issue-<N>` (step 3 resumes on that suffix); write the exact path down for step 9. Right after
-   `git worktree add` run `bash "$WORKTREE_DIR/scripts/worktree_target.sh" link <path> idbase-<N>`
-   so the base build lands on the external drive too (#1281); step 9 unlinks it. A rebase after
-   the check leaves a stale base: re-create the base and re-run (matrix in "Rebase and merge
-   rules"). The control driver may live in `<SCRATCH>`: pass it by absolute path. A pure
-   refactor has no new key to use as the control: append a marker (`printf '\n/probe true def\n' >>
-   BASE/lib/<name>.ps`, uncommitted, in the base) and let the control draw by `/probe where`. That
-   proves each tree loads its own lib; keep the marker out of the branch. The corpus can take
-   minutes at gallery resolution: run the check with `run_in_background: true` and a log
-   (pitfalls "Long foreground commands"). A `SKIPPED` line (and the closing WARNING) is a file that
-   fails identically in both trees (#504: `tw_proto.ps` needs an untracked `twglyphs.ps`): not a
-   difference, so do not chase it; an `ERROR` still means a failure that differs between the trees.
-   **A change under `src/` (interpreter, operators, rasteriser) is the standard case for the two-binary
-   form (#335):** `scripts/identity_check.sh BASE_WORKTREE --base-bin BASE_BIN --head-bin HEAD_BIN
-   --control FILE --loader lib/artkit.ps` (or `--files LIST`). The base tree renders with the base
-   binary, the head tree with the head binary, so no wrapper that picks a binary by cwd is needed.
-   Build the base binary FROM the base worktree, in the background (a cold release build takes
-   minutes): `scripts/build_base_bin.sh BASE_WORKTREE "<SCRATCH>/base-pscat-<N>"`; it copies the
-   binary out because a shared target dir would let the head build overwrite it. The head binary is
-   `cargo build --release --bin pscat` in `$WORKTREE_DIR`. Give both flags or neither, and not with
-   a positional BIN. The control must use behaviour only the head binary has (for an operator fix,
-   the call that used to raise the error): it must render differently, which proves each tree ran
-   its own binary; exit 2 otherwise. Use a lib corpus wide enough to reach the operator
-   (`--loader lib/artkit.ps`, about 63 files), since the default paintkit pick is narrow. If the
-   change touches both `src/` and `lib/`, the base tree is still the merge-base worktree. List the
-   base worktree for step 9's `EXTRA_WORKTREES` (the binary in `<SCRATCH>` dies with the session).
-   **An intended visible change (#674):** `--expect-diff LIST` (tracked paths, one per line) lets the listed
-   files differ (`EXPECTED` lines) and fails if one of them comes out identical (`UNCHANGED`: the change did
-   not take effect). A listed file is compared even if the pick leaves it out; one new in the branch exits 64. Every other file must still be identical. A run
-   that needed it is a tier (b) visible change (perceptual-review.md); without it, identical means tier (a).
-   Timing guard (not a goal): `scripts/bench_compare.sh BASE_BIN HEAD_BIN FILE [N]` prints CPU
-   min/median for base, head and an identical-binary control. It is fine to stop a running bench
-   and report a partial sample when the coordinator narrows the scope, or just use a small N.
-5. Every pscat probe you run by hand needs `--headless`, or `-e`/`--png`. Without one of
-   them pscat opens a window and the call blocks until it is closed:
-   `pscat --headless -e '3 4 add ='`, `pscat --png <SCRATCH>/probe-<N>.png file.ps`.
-6. Then the full gate in step 5.5.
-7. **Light path for a docs-only diff (#674).** The gate choice only: a specimen PNG under `docs/` takes the light
-   gate here and is still a visible change at step 8.10. Gallery renders and fonts are outside `docs/`: full gate. Read `light_gate` from `git show origin/main:SDLC.md`
-   (the policy in force). If every changed path is in its `paths` and none in its `exclude` (for today's
-   values, `docs/*` and `notes/*` excluding `docs/guides/*`, the check is: `git -C "$WORKTREE_DIR" diff --name-only origin/main...HEAD | grep -Ev '^(docs|notes)/' ; git -C "$WORKTREE_DIR" diff --name-only origin/main...HEAD | grep '^docs/guides/'`
-   both print nothing), run `light_gate.command` from `SDLC.md` instead of the full gate, and write `quality gate light`
-   in the report. CI still runs everything. `docs/guides/` is excluded because tests run its samples
-   (`tests/landscape_cookbook.rs`, `tests/headline.rs`). Root Markdown, skills, test data and fonts are not on the
-   list either: tests and checkers read some of them (`plugin_check.py`, `check_licences.py`, `tests/data/`).
+1. The fastest check in the quality gate first (a formatter or linter check takes seconds), before
+   everything else.
+2. **The repo's own step-5 checklist**: if `SDLC.md`'s frontmatter names
+   `work_issue.references.checklist`, read that file now and do every item it lists (pscat's has its
+   own build, self-test, identity-check, binary-probe and timing items). An item
+   there that needs an extra worktree (an identity base, a comparison tree) follows the rules in
+   "Rebase and merge rules" below: create it after the rebase, outside the repo, with a path that does
+   not end `-issue-<N>`, and list it for step 9's `EXTRA_WORKTREES`. If `work_issue.hooks.worktree_created`
+   is set, run it for that tree too.
+3. Then the full gate in step 5.5.
+4. **Light path for a docs-only diff (#674).** The gate choice only. Read `light_gate` from
+   `git show origin/<development_branch>:SDLC.md` (the policy in force). If every changed path
+   (`git -C "$WORKTREE_DIR" diff --name-only origin/<development_branch>...HEAD`) matches one of its
+   `paths` globs (`*` also matches `/`) and none of its `exclude` globs, run `light_gate.command`
+   instead of the full gate and write `quality gate light` in the report. CI still runs everything.
+   A file that tests, linters or the build read is never on the light list, even if it is Markdown;
+   the repo's checklist says which. A light-gated file can still be a visible change at step 8.10.
 
 ## First-pass limits checklist (#1527)
 
-Codex rounds on `src/` PRs keep finding the same defects in code that spends the interpreter's step,
-time or memory budget. Before you open the PR, check each item below against your diff; each one was
-a review finding more than once. Hard rule on a PR that adds or changes an operator, a filter or a
-loop in `src/`: the answer to every item is in the PR, not in the next review round. The canonical
-copy is in `docs/dev/DISPATCH.md` ("First-pass limits checklist"); `python3 scripts/test_codex_review_prompt.py`
-fails when the copies differ.
-
-<!-- limits-checklist:start -->
-1. Every allocation goes through the central allocation check (`Interp::check_alloc`) BEFORE it happens, never after the memory is taken.
-2. Work is charged in proportion to its size (bytes copied or scanned, items visited: `charge_steps`, `charge_copy`, `charge_scan`), not a flat one step per call.
-3. Every loop that can run long polls the clock and the step limit (`poll_limits`), including a loop inside one operator.
-4. A final cumulative budget look comes before EVERY return of a limited operation: the successful return, each early return and each error return.
-5. A refused or stopped call leaves its operands and the interpreter state unchanged (the operand ledger: take operands through `pop`, `pop_num` and `pop_int`; check before changing `ostack` directly; call `keep_operand_stack` where the code sets the stack by hand).
-6. Each test of a limit sets one and asserts `steps_used()` is nonzero, so a charge that went missing fails the test.
-7. Mutation-check each new charge: delete it, run its test, see the test fail, put it back.
-8. A heap-peak test uses names and strings that are not already interned (a name is stored once: reuse one and the heap grows by nothing, so the test passes for the wrong reason).
-9. The repro snippet from each review finding goes into a test (a `tests/*.rs` case or a `%%SelfTest` block) in the same commit as its fix.
-<!-- limits-checklist:end -->
-
-When the operator cost-conformance test and the Ghostscript grid pages exist, link them here.
+A repo that keeps a checklist of defects its reviews keep finding (pscat's is the first-pass limits
+checklist for code that spends the interpreter's step, time and memory budgets) names it in
+`work_issue.references.limits_checklist`. When the diff touches the code it covers, read it before you
+open the PR and answer every item in the PR, not in the next review round.
 
 ## CI wait (#199, from the #178 / PR #198 run; timings and pass/fail rule updated in #208)
 
@@ -476,11 +407,12 @@ cleanup, in a fresh Bash call, with `SHA` from `gh pr view <PR#> --json
 mergeCommit --jq .mergeCommit.oid`, wait for that run. **Run it with
 `run_in_background: true`** (#709): the loop below can last up to 20 minutes, past the
 600 s cap on a foreground Bash call, which would kill it halfway (~3 min for
-`test`; `perf-regression` is `pull_request` only):
+the required check; a pull-request-only job never runs here). `<CI>` is the workflow that
+runs the `required_status_checks` jobs (its file name, e.g. `ci`):
 
 ```sh
 SHA=<SHA>; for i in $(seq 1 60); do
-  R=$(gh run list --workflow ci --branch main --commit "$SHA" --json databaseId,status,conclusion --jq '.[0] // empty | "\(.databaseId) \(.status) \(.conclusion)"')
+  R=$(gh run list --workflow <CI> --branch <DEV> --commit "$SHA" --json databaseId,status,conclusion --jq '.[0] // empty | "\(.databaseId) \(.status) \(.conclusion)"')
   case "$R" in *" completed "*) break;; esac
   python3 -c 'import time; time.sleep(20)'
 done; echo "run=$R"
@@ -538,8 +470,8 @@ refuse). Then restore the worktree: if `git worktree list` shows one ending
 `-issue-<N>`, take step 3's reuse branch. If it is gone, **do not** take
 step 3's "Otherwise" route (it cuts a new branch from `origin/main` and
 would lose the PR's work, or fail on the existing branch); make one on
-the PR branch: `git fetch origin "$BRANCH" && git worktree add "$WORKTREE_DIR" "$BRANCH" && bash "$WORKTREE_DIR/scripts/worktree_target.sh" link "$WORKTREE_DIR" issue-<N>`
-(#1281: the link puts `target/` on the external drive, as step 3 does; a no-op when it is not configured)
+the PR branch: `git fetch origin "$BRANCH" && git worktree add "$WORKTREE_DIR" "$BRANCH"`, then the
+`worktree_created` hook if the repo sets one, as step 3 does
 (find `$BRANCH` with `gh pr list --state open --json number,headRefName --jq '.[] | select(.headRefName | test("/<N>-"))'`).
 Find the PR with `gh pr list --state open --head "$BRANCH" --json number,url`.
 **Then sync the worktree with the PR head before choosing a row** (Codex
@@ -561,7 +493,7 @@ file are gone). First match wins:
 | The PR head equals the `reviewed head` in the last `## Codex review, round` / `## Agent review, round` / `## Fallback review, round` issue comment, every row of its table has a response, and a `## Summary of work (PR #<PR#>)` comment exists | 8.10 (re-read `merge_policy` and whether the dispatcher still says no merge), then 8.12. |
 | Same, but no summary comment yet | 8.10, 8.11. |
 | The dispatcher said "combined wave review" and no review comment exists yet | "Combined wave review" below. |
-| Anything else or ambiguous: no review comment, no recorded `reviewed head`, a finding without a response, or non-merge commits since the reviewed head | 8.1 (re-run `review_tier.py`), then that tier's review with R+1, within the cap (SKILL.md 8.9: past it, only the confirmation round). |
+| Anything else or ambiguous: no review comment, no recorded `reviewed head`, a finding without a response, or non-merge commits since the reviewed head | 8.1 (re-run the `review_tier` hook), then that tier's review with R+1, within the cap (SKILL.md 8.9: past it, only the confirmation round). |
 
 A head that only differs by clean merges of `origin/main` (no conflict
 resolutions: `git show --remerge-diff --format= --stat <merge>` empty, and
@@ -623,7 +555,7 @@ then removes the worktree.
 ### Rebase and merge rules (#208)
 
 Rebase onto `origin/main` exactly once, as late as possible (#303): at step 5.5,
-right before the identity check and the full gate, and before the **first
+right before any base-comparison step of the repo checklist and the full gate, and before the **first
 push** (commit first: a rebase refuses a dirty tree), so a break already on `main` (as #189's clippy failure was) does
 not fail an unrelated issue, and no check goes stale behind a later rebase. Finish the
 implementation, notes and renders first; rebase only when the branch is otherwise done. After the PR exists, history is published:
@@ -637,34 +569,32 @@ conflict-free merge; if you do use it, `git -C "$WORKTREE_DIR" pull
 **Gate after a clean rebase or merge (#276).** If a gate already passed and the
 rebase or merge then brought in only documentation, skill or CI files, that gate result
 stands; do not re-run it. Decide with an allowlist, not a denylist, before the rebase:
-`git -C "$WORKTREE_DIR" fetch origin main && git -C "$WORKTREE_DIR" diff --name-only HEAD...origin/main`
-lists what `main` gained. If every path is `*.md`, under `docs/`, `notes/`, `.claude/` or
-`.github/`, the gate stands. Anything else (`lib/`, `src/`, `tests/`, `selftest/`,
-`examples/`, `gallery/`, `scripts/`, `build.rs`, `Cargo.*`, `site/`) means re-run it.
+`git -C "$WORKTREE_DIR" fetch origin <development_branch> && git -C "$WORKTREE_DIR" diff --name-only HEAD...origin/<development_branch>`
+lists what the development branch gained. If every path matches `light_gate.paths` (and no
+`light_gate.exclude`), or is under `.claude/` or `.github/`, the gate stands. Anything else
+(code, tests, scripts, build files, generated outputs) means re-run it.
 Either way, re-read the worktree's `SKILL.md` after a rebase that moved `HEAD`.
 
 **A merge of `main` after the gate has passed (#331)** (the local merge for a `DIRTY` PR in 8.12;
-8.9's re-push of review fixes always re-runs the gate) follows the same allowlist. If it brought in `src/`, `lib/` or tests, either
-re-run the gate, or state in the PR comment that CI covers it: CI runs the identical four commands on
+8.9's re-push of review fixes always re-runs the gate) follows the same allowlist. If it brought in code or tests, either
+re-run the gate, or state in the PR comment that CI covers it: CI runs the identical gate on
 the merge result, so for a code-only merge with no conflicts the second is legitimate and saves a
-local gate. Re-run locally when you resolved a conflict in code, or changed the identity-checked output.
+local gate. Re-run locally when you resolved a conflict in code, or changed an output the repo checklist compares.
 
 What to redo after a rebase that pulled in changes (#303):
 
 | the rebase pulled in | redo |
 |---|---|
-| only `*.md`, `docs/`, `notes/`, `.claude/`, `.github/` | nothing (re-read SKILL.md) |
-| anything in `lib/`, `src/`, tests, `selftest/`, `examples/`, `gallery/`, `scripts/`, `build.rs`, `Cargo.*`, `site/` | (1) re-create the identity base from the new merge-base and remove the old one, (2) re-run `identity_check.sh`, (3) re-run the full gate, (4) re-render any committed specimen or still |
+| only `light_gate.paths` files, `.claude/`, `.github/` | nothing (re-read SKILL.md) |
+| anything else | (1) redo every step of the repo checklist that compares against a base tree (re-create the base from the new merge-base and remove the old one; pscat: the identity check), (2) re-run the full gate, (3) re-render any committed render the change affects |
 
-**docs/archive/NOTES.md conflicts** should be rare since #273: new notes go in
-`notes/<issue>-<slug>.md`, one file per issue, so two PRs never touch the
-same file. If you still conflict in `docs/archive/NOTES.md` (someone edited it, or an old
-PR predates #273), keep both sides; never drop either. Move your own new
-section out of `docs/archive/NOTES.md` into your `notes/` fragment rather than resolving
-it in place.
+**Notes conflicts** should be rare: new notes go in
+`<work_issue.notes_dir>/<issue>-<slug>.md` (default `notes/`), one file per issue, so two PRs never
+touch the same file. If you still conflict in a shared notes file, keep both sides; never drop
+either. Move your own new section into your per-issue notes file rather than resolving it in place.
 
 **Doc-only conflicts skip the re-review.** If every conflicted file in
-such a rebase or merge was plain documentation (`docs/archive/NOTES.md`, `docs/dev/HANDOFF.md`,
+such a rebase or merge was plain documentation (notes, handoff docs,
 `README.md`, other `*.md`) and your resolution changed no other file
 (check, while still conflicted: `git diff --name-only --diff-filter=U`
 lists only `*.md` files), re-run the quality gate (5.5) but not
@@ -672,7 +602,7 @@ the Codex review, and say so in the PR/issue comment. Markdown that steers
 agents is not documentation for this rule: anything under `.claude/` (skills
 and their references, which define executable workflow), `AGENTS.md`,
 `CLAUDE.md`, `SDLC.md` (Codex review, #208 round 1). Any conflict in those,
-code, `lib/`, tests or scripts means the review is stale: re-review (8.3, R+1).
+code, tests or scripts means the review is stale: re-review (8.3, R+1).
 A merge of `main` with no conflicts at all never needs a re-review.
 
 ### Step 4 is a hard gate
@@ -702,14 +632,14 @@ earlier run's files; resume decisions are made from GitHub state
 ### Evidence runs and scratch hygiene (#273)
 
 - **Run long evidence sweeps in the background, in parallel.** Old-binary
-  vs new-binary comparisons across many inputs (a gallery sweep, every
+  vs new-binary comparisons across many inputs (a sweep over every
   example, a perf A/B) belong in `run_in_background: true` Bash tasks,
   one per binary or per slice, writing to `<SCRATCH>` files, with a heartbeat
   before launching. Wait for the notifications; do not run them back to back
   in the foreground.
 - **When a fix corrects previously wrong output, compare against ground
   truth, not the old output.** "New equals old" proves nothing, and "new
-  differs from old" is expected. Compare with the raster (or gs, or the
+  differs from old" is expected. Compare with the reference implementation (or the
   specification) instead; a diff against the old output only shows what
   moved.
 - **Use fresh scratch subdirectories, not `rm` globs.** Make
@@ -726,7 +656,7 @@ earlier run's files; resume decisions are made from GitHub state
 
 ### Added in #303 (round 7: friction from the #110, #271, #279, #281, #285, #293 runs)
 
-- **Never kill by a pattern.** `pkill -f release/pscat`, `killall pscat` and
+- **Never kill by a pattern.** `pkill -f <binary>`, `killall <binary>` and
   `kill $(pgrep ...)` match every agent's processes on this machine, not yours: two
   agents' pattern kills hit other agents' renders on 2026-10-13 (#259's run killed #110's).
   Start the process, record `$!` (`cmd & PID=$!`, write the number in your reply since
@@ -738,30 +668,18 @@ earlier run's files; resume decisions are made from GitHub state
   will run inside `gh ... --jq` through `gh` itself (`gh pr list --json body --jq '...'`
   against real or fixture data), not through `echo ... | jq`. `.claude/skills/work-issue/scripts/test-scan.sh` is the model.
   A plain `| jq` after `gh` is system jq; know which one a line uses.
-- **PostScript probe harnesses (executed names, `$error`).** In a hand-written probe, hold each
-  callable you want to run later in a 1-element array (`[ { ... } ]`, run it with `0 get exec`),
-  so storing and fetching it never executes it by accident; and stringify `$error /command` the
-  moment you read it (`$error /command get 64 string cvs`): it is an executable name, and left
-  as an object it executes (or errors) the next time it passes through the program flow. This
-  is the auto-execution trap.
-- **A new `xcheck`-array guard must accept `packedarraytype`** (from #271 / PR #300). Ghostscript's
-  `true setpacking` turns `{ ... }` procedures into packed arrays, and `type` then says
-  `packedarraytype`, not `arraytype`; a guard that tests `type /arraytype eq` rejects a valid
-  procedure there. Accept both (`dup type /arraytype eq 1 index type /packedarraytype eq or`),
-  and add a test that runs under a real Ghostscript with `true setpacking`, not only pscat's own
-  suite (a guard that has never seen gs's packed arrays passes every pscat test).
 - **zsh does not word-split `$FILES`.** A string holding several paths stays one word, so
   `for f in $FILES` and `cmd $FILES` pass one broken argument (it works in bash, which is why
   scripts pass). In an interactive Bash call use an array (`FILES=(a b c); for f in "${FILES[@]}"`),
   `while read -r` over a file or heredoc, or `bash -c '...'`. The repo's scripts have a bash
   shebang; the Bash tool's own shell is zsh.
-- **"Max value fed to X across all pieces" sweeps.** Questions such as "what is the
-  largest segment count `walkpath` sees across every gallery piece" go through
-  `bash .claude/skills/work-issue/scripts/sweep-max.sh --glob 'gallery/*.ps' -- <SCRATCH>/probe.sh`: it runs your per-file hook (any
+- **"Max value fed to X across all inputs" sweeps.** Questions such as "what is the
+  largest count a function sees across every example file" go through
+  `bash .claude/skills/work-issue/scripts/sweep-max.sh --glob '<tracked pathspec>' -- <SCRATCH>/probe.sh`: it runs your per-file hook (any
   command whose last stdout line is a number) over the tracked files in parallel and prints
-  `MAX <value> <file>`. Write the hook once (a pscat run with a counting probe), keep it in
+  `MAX <value> <file>`. Write the hook once (a run of the program with a counting probe), keep it in
   `<SCRATCH>`, and run the sweep with `run_in_background: true`. `bash .claude/skills/work-issue/scripts/test-sweep.sh` tests it.
-- **Extra worktrees you create are yours to remove, by exact path.** An identity base or a
+- **Extra worktrees you create are yours to remove, by exact path.** A comparison base or a
   before/after tree from step 5 is cleaned in step 9 (finish.md) from the list of paths you
   wrote down, never by matching `git worktree list`. Name them so the path does not end
   `-issue-<N>` (step 3 resumes on that suffix) and keep them outside the repo.
@@ -785,34 +703,15 @@ earlier run's files; resume decisions are made from GitHub state
   repo whose path does not end `-issue-<N>` (step 3 resumes on that suffix), never commit or push it,
   and write the path down: it goes in step 9's `EXTRA_WORKTREES` or in finish.md's "Close without a
   PR" block. The measurement itself belongs on the issue (step 5.4); the prototype does not.
-- **Timing a change** is advisory: performance is a guard, not a goal. Use it to show a `src/` change
-  did not slow a render, not to tune. `scripts/bench_compare.sh BASE_BIN HEAD_BIN FILE [N]` (checklist
-  item 4) already does it right: CPU time (user+sys) of the child, interleaved arms, best of N, and an
-  identical-binary control whose gap to the base is the noise floor. By hand, the same recipe:
+- **Timing a change** is advisory unless the repo says otherwise: use it to show a change did not slow
+  things down, not to tune. A repo's checklist may name a benchmark script (pscat:
+  `scripts/bench_compare.sh`); the recipe is CPU time (user+sys) of the child, interleaved arms, best of
+  N, and an identical-binary control whose gap to the base is the noise floor. By hand:
   `/usr/bin/time -l` and read user+sys, never real. Suite wall time is unreliable when other agents
   push the load average above 30: do not quote it, and do not chase a wall-time "regression" without
   re-measuring in CPU time. To see whether a change survives a busy machine, run it under
   `bash .claude/skills/work-issue/scripts/load-run.sh -n 8 -- <command>`: it starts the CPU hogs,
   records their PIDs, and kills only those on exit (test: `scripts/test-load-run.sh`).
-- **Timing assertions in tests** measure CPU time, never wall time. The convention and helpers
-  are in AGENTS.md ("Code quality bar") and `tests/common/mod.rs`; do not restate the numbers here.
-  Pick the shape by the question:
-  - An **absolute budget** (a fixed cost with a documented cap, DRYMEDIA.md 6.2: a CI test render takes
-    2 s or less): `within_cpu_budget(what, budget, 3, || ...)`, best of 3. It catches a large regression
-    (3-8x), not 2x, so use it only where the cap is a requirement, not a tuned guess.
-  - A **self-relative bound** (a guard must not walk the path first; no fixed cap exists): time both
-    sides with `cpu_time_of` / `thread_cpu_time` in the same run and assert `guarded <= k * baseline`
-    (k a few). Best of N for both, N >= 5, so one slow sample cannot fail the suite.
-  - Never `Instant` in a test. Add a negative check so the test can fail: the identical assertion with
-    the guard disabled (a flag, an env var, the old build) must fail, and for a budget test
-    `PSCAT_TEST_BUDGET_SCALE=0.001 cargo test --profile ci --test <file> <name>` must fail (apply
-    `scale_budget` to a hand-rolled bound). If the unguarded run passes, the test does not measure the guard.
-- **A `src/` change to an operator runs `tests/operator_cost_conformance.rs`** (#1524): work on a
-  large operand must be charged against the limits, and a new operator needs a row in
-  `tests/data/operator_cost_classes.txt`. Run it alone before the gate (about 15 s:
-  `cargo test --profile ci --test operator_cost_conformance`); `docs/dev/OPERATOR_COSTS.md` says how
-  to read a failure and classify an operator. Codex's commonest finding on limit PRs is a charge this
-  test would have caught.
 
 ### Papercuts (#674, from the dispatcher retrospective)
 
@@ -821,33 +720,12 @@ earlier run's files; resume decisions are made from GitHub state
   an `&&` chain that failure silently skips every later step (a commit, a push), and the call's
   output may not make it obvious. Prefer the Edit tool, or `python3` for a scripted replacement;
   after any chain, check the last step's effect (`git log -1`, `git status`), not just "no error shown".
-- **The `@param` unit vocabulary is closed.** A `lib/` `@param` description starts with a unit from
-  the list in `tests/capabilities.rs` (`unit_is_known`: `points`, `degrees`, `count`, `0..1`, `ratio`,
-  ... and the `fraction of`/`per`/`array of`/`U or V` forms). Check a new parameter's unit against it
-  before the gate: `cargo test --profile ci --test capabilities` takes seconds, and the full gate
-  fails on it minutes later (`notes/195-units-on-every-param.md`).
-- **Tests in a binary that uses `TrackingAllocator` must hold a shared mutex** (#773, from PR
-  #813/#820). `TrackingAllocator` is the process-wide memory limit (e.g. `tests/realsio_memory.rs`);
-  the tests of one binary run in parallel threads of one process, so one test's limit trips another's
-  allocation. Every test there takes the file's lock first (`serial()` in `realsio_memory.rs`,
-  tolerating a poisoned lock with `unwrap_or_else(|e| e.into_inner())`). The flake may show only
-  on the push-to-main CI run, so a new test in such a binary without the lock can pass the PR and
-  break `main`.
 - Already covered above, and still the most common slips: zsh does not word-split `$FILES`
   ("Added in #303"), and a foreground call past about 115 s is moved to the background ("Waiting and
   timeouts"): write poll loops to finish under that, or run them with `run_in_background: true`.
 
 ### Render DPIs
 
-Render at the resolution the output is judged at, or a before/after comparison and an identity check
-disagree with what the owner sees. Where each number comes from:
-
-| Output | DPI and page | Source |
-|---|---|---|
-| `gallery/*.ps` stills (`gallery/renders/*.png`) | 2x supersampled: 144 effective; page from the file's `%%BoundingBox: 0 0 W H` (the manifest's `page` matches) | `gallery/README.md` "Re-rendering the stills"; `identity_check.sh --gallery-dpi` (default 144) |
-| `examples/*.ps` | 72; page from the file's `%%BoundingBox: 0 0 W H` | `identity_check.sh --dpi` (default 72) |
-| `selftest/drivers/*.ps` | 72; page from `%%SelfTestPage: WxH` | `docs/dev/SELFTEST.md`; `identity_check.sh` |
-| Site "Learn" examples | 144 | `scripts/build_site.sh` |
-| A test's own render | whatever the test passes (`--dpi` in `tests/*.rs`) | the test |
-
-A file with none of these headers renders on pscat's default page; `identity_check.sh` warns about it.
+Render at the resolution the output is judged at, or a before/after comparison disagrees with what the
+owner sees. The repo's `work_issue.references.visible_change` doc lists where each output's resolution
+and page size come from (pscat: gallery stills, examples, selftest drivers, site examples).

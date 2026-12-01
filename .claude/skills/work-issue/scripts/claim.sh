@@ -41,7 +41,9 @@ HB="$LOCKDIR/heartbeat"
 # A per-process temp name: two writers sharing one temp file could rename the
 # other's half-written file into place.
 write_hb() { date +%s > "$HB.tmp.$$" && mv "$HB.tmp.$$" "$HB"; }
-inode() { stat -f %i "$LOCKDIR" 2>/dev/null; }
+# GNU stat (-c) first, then BSD/macOS stat (-f): on Linux `stat -f` is a filesystem stat and would
+# return the wrong number, so the order matters.
+inode() { stat -c %i "$LOCKDIR" 2>/dev/null || stat -f %i "$LOCKDIR" 2>/dev/null; }
 
 claim() {
   if mkdir "$LOCKDIR" 2>/dev/null && write_hb; then
@@ -67,7 +69,7 @@ claim() {
   if [ "$K" = 0 ]; then NEWEST="$LOCKDIR"; else NEWEST="$LOCKDIR/gen.$K"; fi
   NOW=$(date +%s)
   # If the stat fails, the age is 0: fail toward live, never toward stale.
-  M=$(stat -f %m "$NEWEST" 2>/dev/null); [ -n "$M" ] || M="$NOW"
+  M=$(stat -c %Y "$NEWEST" 2>/dev/null || stat -f %m "$NEWEST" 2>/dev/null); [ -n "$M" ] || M="$NOW"
   HB_CONTENT=$(cat "$HB" 2>/dev/null)
 
   # The newest generation under 10 s old is a claim in flight: its owner may not

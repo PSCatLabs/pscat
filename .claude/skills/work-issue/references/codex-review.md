@@ -9,7 +9,7 @@ PR that split this skill (#194) and in #208 (no `--delete-branch`, the
 `statusCheckRollup` pass/fail rule, `<SCRATCH>` paths, the no-merge stop);
 every guard below still applies.
 
-Step numbers ("step 1" ... "step 9") refer to the numbered steps in `../SKILL.md`, which keep their original numbering. "Pitfalls" / "the ... pitfall below" means `pitfalls.md` in this directory; "Claim the issue" means `claim-protocol.md`.
+`main` below means the repo's development branch (`development_branch` in `SDLC.md`). Step numbers ("step 1" ... "step 9") refer to the numbered steps in `../SKILL.md`, which keep their original numbering. "Pitfalls" / "the ... pitfall below" means `pitfalls.md` in this directory; "Claim the issue" means `claim-protocol.md`.
 
 ## 8. Independent review, then merge per `SDLC.md`'s policy
 
@@ -30,18 +30,42 @@ re-check step 8's behavior against what actually merged, rather than
 trusting this run's self-report of "clean."
 
 **Which reviewer: by risk, not size** (`SDLC.md` step 8,
-`independent_review`). `python3 scripts/review_tier.py --base origin/main`
-prints `cross-family` when the diff touches the engine, library, npm
-runtime, dependencies, user-machine launchers or release scripts, and
-`agent` otherwise. An `agent` PR (docs, skills, PostScript libraries,
-gallery, tests, CI) takes the **Agent path**: the blank-context `Agent`
-review described under "Fallback path" below, posted under the heading
-`## Agent review, round <R>` with the same verbatim-report and
-disposition table, as policy, not as a fallback. Its blind spots matter
-less there: those diffs are cheap to fix after the fact, and the
-perceptual review covers visible changes. In a dispatched wave the
-dispatcher runs the Codex review for cross-family PRs as one combined
-review (`docs/dev/DISPATCH.md`, "Review").
+`independent_review`). The `review_tier` hook (pscat:
+`python3 scripts/review_tier.py --base origin/main`) prints `cross-family`
+when the diff touches `independent_review.cross_family_paths` and Codex
+reviews before the merge, `after-merge` when it does but
+`codex_timing: after-merge` defers Codex to the daily batch, and `agent`
+otherwise. An `agent` or `after-merge` PR takes the **Agent path**: the
+blank-context `Agent` review described under "Fallback path" below, posted
+under the heading `## Agent review, round <R>` with the same
+verbatim-report and disposition table, as policy, not as a fallback. Its
+blind spots matter less there: those diffs are cheap to fix after the fact
+(or Codex sees them within a day), and the perceptual review covers visible
+changes. In a dispatched wave the dispatcher runs the Codex review for
+cross-family PRs as one combined review (the repo's `dispatch_doc`,
+"Review").
+
+**Tier without a hook.** When `work_issue.hooks.review_tier` is absent, decide
+by hand and fail closed: list the changed paths
+(`git diff --name-only --no-renames origin/main...HEAD`) and match each
+against `independent_review.cross_family_paths` (CODEOWNERS syntax: a
+leading `/` anchors at the root, a trailing `/` means a directory, `*` does
+not cross `/`), from BOTH `git show origin/main:SDLC.md` and the PR's copy.
+No match: `agent`. A match: `cross-family`, unless the stricter of the two
+copies' `codex_timing` is `after-merge` and no path matches
+`pre_merge_paths` and no added or removed line matches
+`pre_merge_diff_regex` (then `after-merge`). No `independent_review` block
+at all: `agent`. When unsure, `cross-family`. Say in the review comment that
+the tier was decided by hand.
+
+**Review after merge** (`codex_timing: after-merge`). The PR merges on green
+CI plus the agent review. A scheduled job (the repo's `dispatch_doc` says
+which) runs one Codex review a day over the commits that landed on the
+development branch since the last batch, and its findings become fix PRs.
+Every review comment on such a PR says: "Cross-family paths, reviewed after
+merge: covered by the daily Codex batch." Codex still reviews before the
+merge whatever `pre_merge_paths` / `pre_merge_diff_regex` catch, and any PR
+the dispatcher marks.
 
 **Round cap: `independent_review.max_rounds` (2), counting from round 1.**
 Past it, only a real correctness, security or data-loss defect blocks; the
@@ -51,9 +75,10 @@ row says "nitpick" and why, and it goes in the follow-ups marked
 `codex-nitpick`. A blocking fix made at the cap is pushed and gets one
 confirmation round limited to it (SKILL.md 8.9); a second blocking result
 there stops the run for the owner. When a
-finding turns on PostScript semantics, run Ghostscript and quote its
-output in the response: one `gs` run ends an argument that otherwise
-takes several rounds (eight on the #980 `arcto` review).
+finding turns on how a reference implementation behaves (pscat: PostScript
+semantics, settled by Ghostscript), run it and quote its output in the
+response: one run ends an argument that otherwise takes several rounds
+(eight on pscat's #980 `arcto` review).
 
 **A cross-family PR's review must come from a different model family than whichever one
 implemented the change.** This skill only ever runs as Claude, so its
@@ -115,7 +140,7 @@ rm -f <SCRATCH>/codex-review-<N>.json && \
   bash "$WORKTREE_DIR/.claude/skills/work-issue/scripts/heartbeat.sh" <N> && \
   cd "$WORKTREE_DIR" && git fetch origin main && \
   test "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" && \
-  node "$CODEX_SCRIPT" review --wait --json --model gpt-6.1-sol \
+  node "$CODEX_SCRIPT" review --wait --json --model <CODEX_MODEL> \
   --scope branch --base origin/main \
   > <SCRATCH>/codex-review-<N>.json
 ```
@@ -135,7 +160,8 @@ cwd/variable reset — see Pitfalls) leaves *no* file behind rather than
 leaving a prior round's stale review sitting at that path where the
 posting step below would read and post it as if it were current.
 
-The review model is pinned explicitly with `--model gpt-6.1-sol` rather
+The review model is pinned explicitly with `--model <CODEX_MODEL>` (`independent_review.codex_model`,
+default `gpt-6.1-sol`; SKILL.md step 0) rather
 than inherited from `~/.codex/config.toml`, which can be stale or differ
 per machine. The companion's `review` subcommand accepts no `--effort`
 flag (only `task` does), so reasoning effort (`high`) still comes from
@@ -272,6 +298,23 @@ the same per-finding format as above, headed `## Fallback review, round <R>` (ve
 table). Same rule as above: fix or explicitly disposition everything it
 raises, commit and push before any re-review, before continuing.
 
+**Unavailable means deferred, not stopped (#1571).** When Codex is
+unavailable for a reason that will pass (a quota or usage limit such as
+"You've hit your usage limit", an auth failure, or the broker still down after
+the stale-broker checks), the fallback agent review above is the review the PR
+merges on: it is not a reason to stop for the owner. For limits code, give the
+reviewer the repo's limits checklist (`work_issue.references.limits_checklist`).
+Then:
+- write "Codex review deferred (unavailable), batch review pending" in the PR
+  body;
+- label the PR: `gh label create <DEFERRED> --color D4C5F9 --description "Merged
+  with an agent review while Codex was unavailable; batch review pending"
+  2>/dev/null || true; gh pr edit <PR#> --add-label <DEFERRED>`;
+- merge per the tiers as usual (green CI, the review clean).
+The dispatcher batch-reviews every merged PR with the label once Codex is back
+(`dispatch_doc`, "Review"); its findings become fix PRs, and it removes the
+label from each PR it reviewed.
+
 With the review clean (nothing left unfixed without a stated reason,
 via whichever path ran), decide merge eligibility from the policy. Since #674
 this is the merge tiers in `perceptual-review.md` (precedence (c), (b), (a);
@@ -283,7 +326,7 @@ perceptual review passes. The
 owner-merge rule of #603 is retired (owner, 2026-11-30): a PR that touches a
 `.github/CODEOWNERS` path merges like any other. Only when `SDLC.md` as it is on
 `origin/main` (`git show origin/main:SDLC.md`, not the PR's copy) still carries
-`merge_policy.owner_merge_file` does an exit 1 from `python3 scripts/codeowners_check.py --base origin/main`
+`merge_policy.owner_merge_file` does an exit 1 from the `risk_paths` hook (pscat: `python3 scripts/codeowners_check.py --base origin/main`)
 make the PR `human-only`; with `risk_paths_file` instead, name the printed paths in
 the PR body (the owner is notified) and carry on. Exit 2 is an error: stop, never
 merge. Then:
@@ -339,17 +382,18 @@ If eligible, merge:
 gh pr view <PR#> --json mergeable,mergeStateStatus,statusCheckRollup
 ```
 
-`BEHIND` does not block merging: `SDLC.md` sets `require_up_to_date: false`
-(`strict: false` on GitHub, #257), so a PR behind `main` merges on its last
-green CI run and you do not update the branch or re-run CI for it. Only
+When `SDLC.md` sets `require_up_to_date: false` (`strict: false` on GitHub,
+#257), `BEHIND` does not block merging: a PR behind the development branch
+merges on its last green CI run and you do not update the branch or re-run CI
+for it. With `true` (the default), update the branch and wait for CI again. Only
 `DIRTY` (real conflicts) needs a local merge of `main` (pitfalls.md "Rebase
 and merge rules"), then a fresh CI wait. The merge decision is SKILL.md step
 8.12's query, which also requires `mergeable == "MERGEABLE"` (so `UNKNOWN` does
 not pass).
 
 Then merge using the shape recorded in `SDLC.md`'s `merge_button`
-block (this repo: squash; `delete_branch_on_merge: true` makes GitHub
-delete the remote branch itself):
+block (`squash_merge: true` is `--squash`; with `delete_branch_on_merge: true`
+GitHub deletes the remote branch itself):
 
 ```sh
 gh pr merge <PR#> --squash

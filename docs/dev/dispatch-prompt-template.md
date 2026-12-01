@@ -38,7 +38,7 @@ review tier, evidence (what you ran and what it printed), proposed follow-ups.
 ## The first-pass limits checklist
 
 Paste this into the prompt of any agent that edits `src/`. It is the same list as in
-[`DISPATCH.md`](DISPATCH.md) (canonical) and the work-issue skill's `pitfalls.md`; the test
+[`DISPATCH.md`](DISPATCH.md) (canonical) and [`work-issue/checklist.md`](work-issue/checklist.md) (the work-issue skill's repo-local checklist); the test
 `scripts/test_codex_review_prompt.py` fails if the copies differ.
 
 <!-- limits-checklist:start -->
