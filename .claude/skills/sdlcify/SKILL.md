@@ -268,7 +268,7 @@ diff — don't print anything yet, don't mutate anything yet.
 
   This repo's lifecycle (issue → branch from `<development_branch>` → PR →
   review → merge → cleanup), who may merge, and the release process are in
-  [`SDLC.md`](SDLC.md), the authoritative source. Day-to-day issue work uses
+  `SDLC.md` (the authoritative source). Day-to-day issue work uses
   the `work-issue` skill.
   <!-- sdlcify:managed:end -->
   ``` **If the file already has hand-authored SDLC content
