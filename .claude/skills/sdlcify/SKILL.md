@@ -259,7 +259,8 @@ diff — don't print anything yet, don't mutate anything yet.
   If it exists and its run steps differ from the gate in use (the
   `quality_gate` field, else the Phase 0 table default), report the
   drift and tell the user to set `quality_gate` to the sequence CI
-  actually runs. Do not parse the workflow into a command: CI steps
+  actually runs. Likewise, when `toolchain` is set and the workflow's
+  toolchain setup names another version (or none), report it. Do not parse the workflow into a command: CI steps
   carry env blocks, `| tee` pipes and `continue-on-error`.
 - **Linters**: for Rust this is satisfied by the CI quality-gate command
   already including `clippy --all-targets -- -D warnings` and
@@ -324,8 +325,12 @@ diff — don't print anything yet, don't mutate anything yet.
 - **Repo-local blocks**: list every `sdlc:repo-local` block in the existing
   `SDLC.md` by NAME; Phase 4 must carry each one through.
 - **Docs the policy names**: if `merge_policy.visible_change_review` is set,
-  do `taste_doc` and the `review_log` directory exist? If `dispatch_doc` is
-  set, does it exist? Report a gap; do not write them (they are hand-authored).
+  do `taste_doc` and the `review_log` directory exist? Does each set
+  `dispatch_doc`, `release.process_doc`, `release.site.workflow`,
+  `work_issue.references.*` (`rules_doc` defaults to `AGENTS.md`) and
+  `work_issue.notes_dir` path exist? Report a gap; do not write them (they are
+  hand-authored). A missing `merge_checklist` matters most: work-issue stops
+  rather than merge without it.
 - **Execution skill**: does a `.claude/skills/<something>/SKILL.md`
   exist that looks like the issue→branch→PR loop (grep skill
   descriptions for "issue" + "branch" + "PR")? Record present/absent

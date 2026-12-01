@@ -97,7 +97,7 @@ this repo's own and survives regeneration.
    `git merge` pushed directly (never a squash PR, which loses the shared
    history), and land it on `main` once. The `work-issue`
    skill names the branch `feature/<N>-<slug>` and its worktree
-   `../postscript_interpreter-issue-<N>`, and resumes a run by that suffix.
+   `../<repo folder>-issue-<N>`, and resumes a run by that suffix.
    A fix for a shipped release lands on `main` first and is
    cherry-picked to its release branch ("Release lifecycle").
 3. **Plan, reviewed before implementation starts.** Write the approach
@@ -186,7 +186,7 @@ this repo's own and survives regeneration.
    **Nitpicks don't block (owner, 2026-11-14).** From round 2 on, a finding
    the agent doing the work judges a nitpick does not block, even if it is
    technically a correctness defect the PR introduced: this definition
-   wins over "correctness" above. A nitpick is an edge case that only
+   wins over the blocking-defect list above. A nitpick is an edge case that only
    crafted input reaches, and does no harm beyond a small, bounded
    difference: a sub-pixel geometry difference from gs (under one device
    pixel), a coordinate exactly on a rounding boundary, a limit overshoot

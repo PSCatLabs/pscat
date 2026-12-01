@@ -7,7 +7,10 @@ skeleton: `branches: ["main"]` becomes the frontmatter's
 `development_branch` plus the `release_branches.glob` when that is set
 (e.g. `["main", "release-*"]`), and when `quality_gate` is set the `run:`
 steps are replaced by one `run: <quality_gate>` step (keep the setup steps),
-so CI and the local gate never drift.
+so CI and the local gate never drift. When `toolchain` is set, the setup step
+pins it instead of the latest stable (Rust: `dtolnay/rust-toolchain@stable`
+becomes `dtolnay/rust-toolchain@master` with `toolchain: <toolchain>`; Node:
+`node-version: <toolchain>`; Python: `python-version: <toolchain>`).
 
 Universal lines, added regardless of language (OS/editor cruft that has
 nothing to do with the toolchain):

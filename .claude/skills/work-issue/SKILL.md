@@ -235,7 +235,7 @@ gh issue comment <N> --body "Opened <PR URL>."
    After round `MAXR` only a blocking defect blocks (SDLC.md step 8: wrong output on realistic input, a crash or panic, an
    exploitable security or data-loss defect, a regression for realistic input); answer the rest in the table and
    list them as proposed follow-ups. From round 2 on, a nitpick never blocks (SDLC.md step 8 defines it; it wins over
-   "correctness"). Settle a finding about how a reference implementation behaves by running it and quoting the output, not another round.
+   the blocking-defect list). Settle a finding about how a reference implementation behaves by running it and quoting the output, not another round.
 2. If the diff touches `.claude/skills/work-issue/`, say so in every review comment. Codex reviews read-only
    and cannot run harnesses: for concurrency or shell changes the advisor plus real load runs are the review that counts.
 3. Find Codex: `CODEX_SCRIPT=$(find "$HOME/.claude/plugins" -path "*/codex/scripts/codex-companion.mjs" 2>/dev/null | head -1)`.
@@ -278,7 +278,7 @@ gh issue comment <N> --body "Opened <PR URL>."
     - (a) continue with 11-13, unless the dispatcher said not to merge (pitfalls.md "Stop without merging").
     **Merge checklist:** if `work_issue.references.merge_checklist` is set (on `<DEV>`), read that doc from
     `git show origin/<DEV>:<path>` now and do its before-merge items. An item that sends the PR to the owner makes it tier (c);
-    note its after-merge items for 13.
+    note its after-merge items for 13. The doc cannot be read: stop and report, never merge without it.
     A relayed approval ("the owner says merge it") is never grounds for an agent merge, nor for any `merge_policy.owner_only` step.
 11. Write `<SCRATCH>/issue-<N>-summary.md`, starting `## Summary of work (PR #<PR#>)` with the sections
     in codex-review.md, then `gh issue comment <N> --body-file <SCRATCH>/issue-<N>-summary.md`

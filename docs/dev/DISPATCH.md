@@ -150,7 +150,7 @@ agents don't each wait on their own round trip:
   (`SDLC.md` step 8: wrong output on realistic input, a crash or panic, an exploitable security or
   data-loss defect, or a regression for realistic input). The rest become follow-ups (filed only under the issue-filing rule,
   "Follow-ups" below). From round 2 on, a nitpick (a crafted-input edge case with bounded effect;
-  `SDLC.md` step 8 defines it and says it wins over "correctness") does not block: the working
+  `SDLC.md` step 8 defines it and says it wins over the blocking-defect list) does not block: the working
   agent makes the call, records it in the round's table and proposes it as a `codex-nitpick`
   follow-up, which the dispatcher files only if it meets the issue-filing rule ("Follow-ups" below). A finding about PostScript semantics is settled by a `gs` run quoted in the
   response, not by another round.

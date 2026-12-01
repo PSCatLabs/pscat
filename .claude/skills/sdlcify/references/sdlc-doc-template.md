@@ -204,6 +204,8 @@ sync starts from that commit.
    history), and land it on `<development_branch>` once. The `work-issue`
    skill names the branch `<feature prefix>/<N>-<slug>` and its worktree
    `../<repo folder>-issue-<N>`, and resumes a run by that suffix.
+   <!-- Keep `<repo folder>` literal: it is the checkout's folder name on
+   each machine. -->
    <!-- Include this sentence only when release_branches is set. -->
    A fix for a shipped release lands on `<development_branch>` first and is
    cherry-picked to its release branch ("Release lifecycle").
@@ -233,11 +235,11 @@ sync starts from that commit.
    implementation checks the diff cold. Must come back clean to proceed:
    **clean** means no open blocking finding, and every other finding has a
    written response.
-   <!-- Include the rest of this step only when independent_review is set. -->
+   <!-- Include the rest of this step only when independent_review is set.
+   all_paths false or absent: this lead-in and the two bullets after it. -->
    Which reviewer depends on risk, not size (`independent_review` in the
    frontmatter; the work-issue skill's `review_tier` hook, or its by-hand
    rule, decides, and an error means cross-family):
-   <!-- all_paths false or absent: these two bullets. -->
    - **Cross-family** (a reviewer from another model family, e.g. Codex)
      when the diff touches a `cross_family_paths` entry (<summarise the
      list>). The dispatcher may also ask for it on any PR. A
@@ -245,10 +247,13 @@ sync starts from that commit.
    - **Agent** (a same-family, blank-context reviewer) for everything else.
      A visible change still gets the perceptual review when
      `visible_change_review` is set.
-   <!-- all_paths: true: this bullet instead. -->
+   <!-- all_paths: true: this lead-in and bullet instead. -->
+   Every PR gets the same reviewer, whatever it touches
+   (`independent_review.all_paths: true`):
    - **Cross-family** (a reviewer from another model family, e.g. Codex)
-     on every PR, whatever it touches (`independent_review.all_paths`). A
-     `bot_merge_authors` PR is exempt: green CI is its review.
+     on every PR. A `bot_merge_authors` PR is exempt: green CI is its
+     review. A visible change still gets the perceptual review when
+     `visible_change_review` is set.
    <!-- Write the one paragraph for codex_timing (before-merge when absent). -->
    **Before the merge** (`codex_timing: before-merge`): the cross-family
    review runs on the PR and must be clean before it merges.
@@ -400,7 +405,8 @@ change the rule it is judged by.
   **Decision** block at the top of its body, only for a real judgement call:
   a visible change that failed the perceptual review twice, a confirmation
   review that still blocks, or a design choice the owner has to make (hard
-  to reverse, or the issue says so). The agent waits for CI to go green,
+  to reverse, or the issue says so). <merge_checklist set: So does a PR that
+  an item of `<merge_checklist>` sends to the owner.> The agent waits for CI to go green,
   writes the block (what to look at, the choice, a recommendation, any
   images pinned to the commit SHA), and stops. A PR is never sent here just
   because of the paths it touches (unless the legacy `owner_merge_file` is
