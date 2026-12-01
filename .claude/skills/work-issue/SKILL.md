@@ -221,7 +221,7 @@ gh issue comment <N> --body "Opened <PR URL>."
    defect again: stop without merging, Decision block, owner (pitfalls.md "Stop without merging"). Exception for a doc-only merge/rebase: pitfalls.md "Rebase and merge rules".
 10. **Merge tier. Read `.claude/skills/work-issue/references/perceptual-review.md` now.** Every policy field comes from
     `git show origin/main:SDLC.md` (the policy in force, not the PR's copy). Precedence (c) > (b) > (a):
-    - (c) a real owner decision (the issue or the dispatcher says the choice is the owner's, or tier b failed twice),
+    - (c) a real owner decision (the issue or the dispatcher says the choice is the owner's, tier b failed twice, or 8.9's confirmation round still blocks),
       or `human-only`, or over the bar: Decision block atop the PR body; do 11 and 12 (CI green), skip 13, then
       pitfalls.md "Stop without merging" 1-3. Touching a CODEOWNERS path is NOT tier (c) (owner, 2026-11-30): run
       `python3 scripts/codeowners_check.py --base origin/main` and name any paths it prints (exit 1) in the PR body,

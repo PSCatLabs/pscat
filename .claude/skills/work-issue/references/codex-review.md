@@ -275,8 +275,8 @@ raises, commit and push before any re-review, before continuing.
 With the review clean (nothing left unfixed without a stated reason,
 via whichever path ran), decide merge eligibility from the policy. Since #674
 this is the merge tiers in `perceptual-review.md` (precedence (c), (b), (a);
-a relayed approval never counts); what follows is tier (c)'s owner-path check
-and the mode rules it builds on. Two changes from the text below: an owner-path
+a relayed approval never counts); what follows is the mode rules tier (c)
+builds on. Two changes from the text below: a tier (c)
 or `human-only` PR now waits for green CI (SKILL.md 8.12) before stopping, with a
 Decision block atop the body, and a visible render change merges only after the
 perceptual review passes. The

@@ -38,7 +38,7 @@ light_gate:
   exclude: ["docs/guides/*"]
   command: "python3 scripts/check_md_links.py && python3 scripts/gallery.py check && python3 scripts/check_licences.py all"
 independent_review:
-  cross_family_paths: ["/src/", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/npm/*.js", "/npm/*.d.ts", "/npm/package.json", "/scripts/build_npm.sh", "/scripts/build_npm_global.mjs", "/scripts/build_wasm.sh", "/web/pscat.js", "/plugin/scripts/", "/plugin/hooks/", "/plugin/pscat-release", "/plugin/mcp.json", "/server.json", "/scripts/release.sh", "/scripts/release_stages.py", "/scripts/package_release.sh", "/.github/workflows/release.yml", "/.github/workflows/release-fonts.yml", "/.github/workflows/pages.yml", "/scripts/review_tier.py", "/scripts/codeowners_check.py"]
+  cross_family_paths: ["/src/", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/npm/*.js", "/npm/*.d.ts", "/npm/package.json", "/scripts/build_npm.sh", "/scripts/build_npm_global.mjs", "/scripts/build_wasm.sh", "/web/pscat.js", "/plugin/scripts/", "/plugin/hooks/", "/plugin/pscat-release", "/plugin/mcp.json", "/server.json", "/scripts/release.sh", "/scripts/release_stages.py", "/scripts/package_release.sh", "/.github/workflows/release.yml", "/.github/workflows/release-fonts.yml", "/.github/workflows/pages.yml", "/scripts/review_tier.py", "/scripts/codeowners_check.py", "/.github/CODEOWNERS", "/.github/workflows/", "/.github/dependabot.yml", "/scripts/check_workflows.py", "/cliff.toml", "/about.toml", "/about.hbs", "/deny.toml", ".claude-plugin/", "/.agents/plugins/", "/plugin/plugin.json", "/plugin-chatgpt/", "/scripts/build_chatgpt_plugin.py", "/LICENSE*", "/THIRD_PARTY_NOTICES.md", "/SDLC.md", "/.claude/skills/work-issue/", "/.claude/skills/sdlcify/", "/.claude/settings.json", "/docs/dev/TASTE.md"]
   max_rounds: 2
   wave_batch_max_prs: 5
   wave_batch_max_changed_lines: 2000
@@ -158,7 +158,10 @@ policy, then re-run `sdlcify` to apply it to GitHub.
    release (`merge_policy.visible_change_review`; "Who merges"). The only
    steps an agent never takes are the owner's (`merge_policy.owner_only`):
    approving the `release` environment, and approving an announcement
-   email. If agent-full turns out to be too permissive, tighten
+   email. Every `.github/CODEOWNERS` path is also in
+   `independent_review.cross_family_paths`, so the cross-family review is
+   what replaces the owner's merge on those paths. If agent-full turns out to
+   be too permissive, tighten
    `merge_policy.mode` to `size-and-risk-bar` in the frontmatter above and
    re-run `sdlcify`.
 10. **Post-merge cleanup**: delete the remote branch, remove the local
@@ -283,7 +286,8 @@ Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
    skips the candidate unless the patch is risky. Gate before the final tag
    (`release.rc_gate`): pscat-mcp's bump PR for the candidate is green.
 3. **Release PR.** `scripts/release.sh X.Y.Z` opens a `release/vX.Y.Z` PR
-   against `release-X.Y` that bumps every manifest version and, for a final
+   against `release-X.Y` (until #1547's release-script change lands it still
+   targets `main`: follow `docs/dev/RELEASING.md` as it stands) that bumps every manifest version and, for a final
    release, prepends the `CHANGELOG.md` section (git-cliff). It goes through
    the lifecycle above like any PR, and an agent may merge it.
 4. **Tag.** An agent or the owner pushes `vX.Y.Z` (`release.tag_pattern`) on
@@ -312,6 +316,11 @@ merge decision) — set by `.claude/skills/work-issue/`, which removes both
 once the merge is verified, so closed issues carry neither.
 
 ## Regenerating this file
+
+Until #1547's generic-skills change lands, do not re-run `sdlcify` here: its
+template predates `risk_paths_file` and `owner_only` and would write back the
+retired owner-merge rule.
+
 
 Run the `sdlcify` skill again. It re-scans current repo state, diffs
 against this file's frontmatter, and only changes what's out of sync —

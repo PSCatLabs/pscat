@@ -1013,7 +1013,7 @@ exempt from the time limit).
   owner paths, head binary), `scripts/codex_review_prompt.py` (the Codex prompt; wording avoids the
   words OpenAI's content filter refuses, and the script exits 2 rather than print one),
   `scripts/post_round.py` (the round comment on the PR and the issue), `scripts/pr_merge.sh` (merge
-  with checks, never `--admin`, exact-path cleanup), and `docs/dev/dispatch-prompt-template.md`.
+  with checks, never `--admin`, exact-path cleanup; base `feature/*` only until #1547's script change lands), and `docs/dev/dispatch-prompt-template.md`.
   The first-pass limits checklist lives in three places, `DISPATCH.md` canonical; the test
   `scripts/test_codex_review_prompt.py` fails when they differ. A follow-up is filed as an issue only
   for a crash or panic, wrong output on realistic input, or a repeatable slowdown above 2x; the rest
