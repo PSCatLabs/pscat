@@ -213,15 +213,21 @@ fn foreign_layouts_obey_the_limits() {
     // Time: 50x50 cells on 1.1 px steps over the same capture, some 47
     // million pixels, the copies polled against the clock. A ladder of
     // clocks, no fixed budget (Codex round 1 on PR #1480, nitpick C): each
-    // run either finishes with the whole page or stops with it blank.
+    // run either finishes with the whole page or stops with it blank. A
+    // stop the slice's last look finds after the last fill has returned
+    // (#1550) leaves the whole page and the marker set after the fill: the
+    // marker tells it from a fill that paints and then fails its own look.
     let inner = program(50, 50, "1.1", "1.1", &[]);
-    let src = foreign(&inner, 1000, 1000, "0 0 1 1", "0 0 1 1");
+    let src = format!(
+        "{}userdict /ladder_done true put\n",
+        foreign(&inner, 1000, 1000, "0 0 1 1", "0 0 1 1")
+    );
     let (whole, r) = run(1000, 1000, Limits::none(), &src);
     assert_eq!(r, Ok(()));
     let (mut stopped, mut finished) = (0, 0);
     for ms in [1u64, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096] {
         let limits = Limits::none().with_max_time(std::time::Duration::from_millis(ms));
-        let (it, r) = run(1000, 1000, limits, &src);
+        let (mut it, r) = run(1000, 1000, limits, &src);
         match r {
             Ok(()) => {
                 finished += 1;
@@ -232,7 +238,18 @@ fn foreign_layouts_obey_the_limits() {
             }
             Err(PsError::TimeExceeded) => {
                 stopped += 1;
-                assert!(blank(&it), "{ms} ms: a stop at the clock paints nothing");
+                let page = it.gfx().pixmap.data().to_vec();
+                it.set_limits(Limits::none()).expect("limits");
+                it.run_source(b"userdict /ladder_done known")
+                    .expect("read the marker");
+                if it.pop_bool().expect("a boolean") {
+                    assert!(
+                        page == whole.gfx().pixmap.data(),
+                        "{ms} ms: a stop after the last fill leaves the whole page"
+                    );
+                } else {
+                    assert!(blank(&it), "{ms} ms: a stop at the clock paints nothing");
+                }
             }
             Err(e) => panic!("{ms} ms: {e:?}"),
         }
