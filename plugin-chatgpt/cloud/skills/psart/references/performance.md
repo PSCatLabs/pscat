@@ -9,14 +9,18 @@ one with thousands of marks, a per-pixel picture, or an animation. Back to
 
 The hosted server has no profiler and no `bands` option: each render runs on
 one thread under the time limit `get_renderer_info` reports. Find the slow part
-by running `validate_postscript` on the program with sections removed.
-Typically 85-96% of the time is the interpreter running PostScript and 2-7% is
-painting, so: run less PostScript per mark, or compile per-pixel work.
+by running `validate_postscript` on the program with sections removed, or by
+bracketing a section with `usertime` and printing the difference (the tool
+returns what the program prints).
+In the art libraries 69-96% of the time is the interpreter running PostScript
+(86-96% for strokes) and 2-23% is painting, so: run less PostScript per mark,
+or compile per-pixel work. Glow- and blend-heavy pieces (particles, groups) are
+the exception: there compositing dominates.
 
 ## Cheaper forms
 
 - **`} bind def`** every procedure you call in a loop (a bound call is about
-  half the cost of an unbound one). Don't name variables after operators.
+  a third cheaper than an unbound one). Don't name variables after operators.
 - **Fewer, larger marks.** A small fill costs as much as 20-50 operators; a
   stroke about twice a fill. Put several shapes in one path and fill once.
 - **Clip per group, never per mark.** A clip costs several fills.
@@ -33,7 +37,8 @@ pieces. `kernelarray` does the same for a grid of numbers. It pays when the
 work is per pixel, numeric, and has no state carried between pixels (seed
 randomness from position: `i j hash srand`). It cannot help with geometry:
 paths, strokes, clips, text, scatters drawn from one `rand` stream.
-`{ ... } 3 kernelcompile` says whether a procedure compiles and why not.
+`{ ... } 3 kernelcompile` leaves a bool and a string: whether a procedure
+compiles, and why not.
 
 ## What the media cost (72 dpi)
 
@@ -48,4 +53,4 @@ paths, strokes, clips, text, scatters drawn from one `rand` stream.
 
 Chalk, crayon and charcoal are the expensive media: almost all of a stroke is
 its catch (a clip of many small ellipses), and the cost follows stroke length,
-not pixels. Paint is cheap unless it catches on a canvas weave.
+mostly not pixels. Paint is cheap unless it catches on a canvas weave.

@@ -22,12 +22,13 @@ are in [`notes/1580-perf-measure-kernel-texture.md`](../../notes/1580-perf-measu
   move without a rewrite.
 - **Avoid `getinterval`, strings and dicts inside a per-cell function** you may want to compile. They
   are not in the kernel subset ([kernels guide](../guides/kernels.md#what-compiles)). `aload pop pop`
-  gives the same numbers as `0 n getinterval aload pop`.
+  gives the same numbers as `0 n getinterval aload pop` when the array's length m is known: `aload`
+  then m - n `pop`s.
 
 ## Where library time goes
 
-- **The interpreter.** Interpreting library PostScript is 85 to 96% of every drykit and paintkit
-  workload measured. Rasterising is 2 to 7%.
+- **The interpreter.** Interpreting library PostScript is 69 to 96% of every drykit and paintkit
+  workload measured (86 to 96% for strokes). Rasterising is 2 to 23%.
 - **Chalk.** 94% of a chalk stroke is `dkcatch`:
   - the swept-band walk (`dkcell`, a dict write per cell visited);
   - the per-cell arithmetic in `dkemit`;
@@ -41,7 +42,7 @@ follow-ups that would: a native multi-ellipse path builder, and a kernel-built c
 
 1. **Workloads.** Use
    [`docs/dev/design/drymedia/prototypes/perf1580/`](design/drymedia/prototypes/perf1580/): a full
-   board, a growing stroke, one stroke per paintkit preset, and the #283 proxy
+   board, a growing stroke, one stroke per paintkit preset, and, one directory up, the #283 proxy
    (`surface_cost.ps`). Add your own beside them if none exercises the path you changed.
 2. **CPU time, best of N, interleaved.** For two library trees, `perf1580/bench.py` gives the best of
    N CPU times per workload. For two binaries, use `scripts/bench_compare.sh` (it adds an

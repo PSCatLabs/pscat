@@ -7,7 +7,7 @@ Apple M4 laptop with a release build. The method and the raw numbers are in
 
 ## Measure before you change anything
 
-- **Time the CPU, not the clock.** `/usr/bin/time -l pscat --png out.png f.ps`: read `user` plus
+- **Time the CPU, not the clock.** `/usr/bin/time -p pscat --png out.png f.ps`: read `user` plus
   `sys`. Wall time moves with whatever else the machine is running. Take the best of three runs.
 - **`--profile`** prints each named procedure's call count and its exclusive and inclusive time:
   `pscat --profile --png out.png f.ps`. `--profile-ops` adds time per built-in operator. That makes
@@ -20,8 +20,10 @@ Apple M4 laptop with a release build. The method and the raw numbers are in
 - **Subtract the baseline.** Loading every art library takes about 20 ms, so a 30 ms render is
   mostly setup. Time the same page with nothing drawn and subtract it.
 
-In almost every art program, 85 to 96% of the time is the interpreter running library PostScript.
-Painting (fill, stroke, clip) is 2 to 7%. So the levers are: run less PostScript, or move pure
+In the drykit and paintkit workloads measured, 69 to 96% of the time is the interpreter running
+library PostScript (86 to 96% for chalk and strokes), and painting (fill, stroke, clip) is 2 to 23%.
+Pieces built on glow, blur or transparency groups are different: in a particle film the
+interpreter was 4%, compositing 28% and PNG output 46%. So the levers are: run less PostScript, or move pure
 per-pixel work into a compiled kernel.
 
 ## What things cost
@@ -88,7 +90,7 @@ A kernel does not help when the work is:
 - **already cheap.** In the issue's measurements, `pkpaper` over a whole page took 10 ms. A kernel
   layer saves nothing there.
 
-Check what compiles with `{ ... } 3 kernelcompile` (it answers `true`, or `false` and the reason).
+Check what compiles with `{ ... } 3 kernelcompile` (it leaves a bool and a string: the reason, or the kernel's size).
 Run once with `/strict .kernelmode`, which makes any fallback to the interpreter an error.
 
 Example: drychalk's board haze is a field sampled on a grid. Rewritten as two `kernelarray`s and a
@@ -97,11 +99,11 @@ Example: drychalk's board haze is a field sampled on a grid. Rewritten as two `k
 
 ## `--bands N`
 
-`pscat --bands N --png out.png f.ps` renders N bands of the page on separate threads and stitches
-the result. The PNG is byte-identical to a plain render.
+`pscat --bands N --png out.png f.ps` renders the page on N threads, as horizontal bands (by default
+two per thread, so 2N bands; `--band-rows` picks the height), and stitches the result. The PNG is byte-identical to a plain render.
 
 - **It pays only for a program that reads `/BandBBox` and skips the work outside it.** Each band runs
-  the whole program, so a program that doesn't skip does N times the work.
+  the whole program, so a program that doesn't skip does about K times the work, K the number of bands.
 - **It pays most for per-row image work:** a `colorimage` or `image` procedure that computes only the
   rows in its band, or `kernelimage`, which skips the other bands' rows natively.
 - **It pays little for vector art.** Setup and any stroke that crosses a band edge are repeated in
@@ -114,7 +116,8 @@ The skeleton of a band-aware image procedure is in the psart skill ("Heavy noise
 
 ## The art libraries' costs
 
-CPU time on a 72 dpi page, from the issue's measurements (subtract about 10 to 20 ms of loading):
+CPU time on a 72 dpi page, from the issue's measurements (rows for a single mark already have the loading and page subtracted; the board rows include
+everything):
 
 | what | time |
 |---|---:|
@@ -148,7 +151,7 @@ A film pays for its pictures once per frame, so what is cheap in a poster can be
 - **Grow a stroke with `/From 0 /To t`.** It redraws the part drawn so far in each frame. It is exact
   and cheaper than clipping the whole stroke, but over 25 frames it still costs about 11 times the whole
   stroke. Drawing only the new piece each frame (`/From prev /To now`) is cheaper still, but pieces
-  that small come out 2 to 15% lighter than the whole stroke (#1419), so it is not the supported way.
+  that small come out 2 to 15% lighter than the whole stroke (crayon heavier; #1419), so it is not the supported way.
 - **Compute what does not change in setup:** layouts, scatters, L-system strings, tables, a kernel's
   lookup arrays.
 - **Encoding is part of the bill.** Writing PNG frames was 37 to 46% of the two psanim films

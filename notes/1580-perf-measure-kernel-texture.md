@@ -86,8 +86,8 @@ psanim `main` source does today.
 
 ### Where the time goes
 
-- **Everything chalk is interpreter time.** Interpretation is 86 to 96% of every drykit and paintkit
-  workload, and rasterising is 2 to 7%. That is what #283 found, after #323 and #307. The
+- **Everything chalk is interpreter time.** Interpretation is 86 to 96% of every chalk and stroke
+  workload (69% and 82% for the 10 ms `pkpaper` and `pkwash`), and rasterising is 2 to 7% (13 to 23% for those two). That is what #283 found, after #323 and #307. The
   interpreter time is the libraries' own PostScript, not a slow operator.
 - **In a chalk stroke, the catch is almost everything.** In the poster, `dcchalk` takes 5.74 s and
   `dkcatch` 5.39 s of it (94%). Within the catch:
@@ -177,7 +177,7 @@ the catch), grain specks and streaks. One thread is as fast as ten here, since t
 (about 15,000 coarse points and 22,000 to 89,000 samples).
 
 **What it is worth.** About 0.2 s once per board. chalk-proof draws its board once, on frame 0, so
-the gain is 0.2% of the film. Adopting it in drychalk is a small change: write out the getinterval
+the gain is about 0.35% of the film. Adopting it in drychalk is a small change: write out the getinterval
 in `dcfield`, and add the two kernel passes. It should wait for #1419 to land in `lib/drykit.ps` and
 `lib/drychalk.ps`, and it needs a guard for interpreters without kernels (`lib/kernel.ps`'s shim,
 or the current code when `kernelarray` is not defined). That is follow-up 4.

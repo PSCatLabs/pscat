@@ -79,3 +79,5 @@ so check `describe_art_capabilities`.
 render just that region, with a smaller `width` and `height`.
 <!-- cloud: sub "`pscat --lint` reports it as `[shadowed-operator]`." -->
 `validate_postscript` reports it as `[shadowed-operator]`.
+<!-- cloud: sub "what costs, `bind`, `kernelimage`, `--bands`, measuring" -->
+what costs, `bind`, `kernelimage`, finding the slow part

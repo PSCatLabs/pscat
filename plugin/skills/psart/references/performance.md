@@ -7,20 +7,22 @@ guide, with the measurements, is `docs/guides/performance.md` in the
 
 ## Measure first
 
-- Time CPU, not the clock: `/usr/bin/time -l pscat --png out.png piece.ps`,
+- Time CPU, not the clock: `/usr/bin/time -p pscat --png out.png piece.ps`,
   read `user` + `sys`, best of three. Subtract the same page drawn empty (loading
   every art library is about 20 ms).
 - `pscat --profile --png out.png piece.ps` lists the slowest named procedures;
   `--profile-ops` adds built-in operators (about 3x slower: read proportions).
 - Change one thing, render again, and check that the picture did not change.
 
-Typically 85-96% of the time is the interpreter running PostScript and 2-7% is
-painting, so: run less PostScript per mark, or compile per-pixel work.
+In the art libraries 69-96% of the time is the interpreter running PostScript
+(86-96% for strokes) and 2-23% is painting, so: run less PostScript per mark,
+or compile per-pixel work. Glow- and blend-heavy pieces (particles, groups) are
+the exception: there compositing dominates.
 
 ## Cheaper forms
 
 - **`} bind def`** every procedure you call in a loop (a bound call is about
-  half the cost of an unbound one). Don't name variables after operators.
+  a third cheaper than an unbound one). Don't name variables after operators.
 - **Fewer, larger marks.** A small fill costs 0.4-1 µs, as much as 20-50
   operators; a stroke about twice a fill. Put several shapes in one path and
   fill once.
@@ -39,7 +41,8 @@ gallery's pieces. `kernelarray` does the same for a grid of numbers. It pays
 when the work is per pixel, numeric, and has no state carried between pixels
 (seed randomness from position: `i j hash srand`). It cannot help with
 geometry: paths, strokes, clips, text, scatters drawn from one `rand` stream.
-`{ ... } 3 kernelcompile` says whether a procedure compiles and why not.
+`{ ... } 3 kernelcompile` leaves a bool and a string: whether a procedure
+compiles, and why not.
 Details: `docs/guides/kernels.md`.
 
 ## `--bands N`
@@ -65,7 +68,7 @@ chalkboard that skipped off-band strokes was only 1.2x faster on the clock, for
 
 Chalk, crayon and charcoal are the expensive media: almost all of a stroke is
 its catch (a clip of many small ellipses), and the cost follows stroke length,
-not pixels or dpi. Paint is cheap unless it catches on a canvas weave.
+mostly not pixels (doubling the dpi added about 30% to a board). Paint is cheap unless it catches on a canvas weave.
 
 ## Animation
 
@@ -73,5 +76,5 @@ A film pays per frame. Draw an expensive mark once: on a persistent canvas,
 only the stroke being written needs drawing each frame. Redrawing every stroke
 whole each frame, clipped to the new part, made a chalk film pay for its chalk
 about 10 times. Grow a stroke with `/From 0 /To t` (exact; it redraws the part so
-far, about about 11 times the whole stroke over 25 frames). Tiny
-`/From prev /To now` pieces are cheaper but come out 2-15% lighter.
+far, about 11 times the whole stroke over 25 frames). Tiny
+`/From prev /To now` pieces are cheaper but come out 2-15% lighter (crayon heavier).
