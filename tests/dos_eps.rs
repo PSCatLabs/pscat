@@ -136,7 +136,7 @@ fn a_bad_header_is_reported_under_limits_too() {
 #[test]
 fn the_run_operator_strips_the_header_and_file_does_not() {
     let mut it = Interp::new();
-    it.add_virtual_file("good.eps", &good()).unwrap();
+    it.add_virtual_file("good.eps", good()).unwrap();
     it.run_str("(good.eps) run").expect("run strips the header");
     assert_ran_the_section(&mut it);
     // `file` reads the bytes as they are: the first is the magic's 0xC5.
