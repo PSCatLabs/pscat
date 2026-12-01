@@ -20,6 +20,10 @@ are in [`notes/1580-perf-measure-kernel-texture.md`](../../notes/1580-perf-measu
 - **Keep pure per-cell work pure.** A height, hash or field that depends only on the cell can later
   move into a `kernelarray`. A function that reads a running `rand` stream or a memo dict cannot
   move without a rewrite.
+- **Count objects executed, not `def`s.** In pscat a `def` costs about one operator (#1604). What
+  costs is every name, number and operator the loop runs, so a stack-carried rewrite pays only when
+  it also drops the pushes and lookups around the `def`s, and terms hoisted out of an inner loop
+  pay most. `roll` and `index` cost too: a stack-carried `pjheight` memo hit gained nothing.
 - **Avoid `getinterval`, strings and dicts inside a per-cell function** you may want to compile. They
   are not in the kernel subset ([kernels guide](../guides/kernels.md#what-compiles)). `aload pop pop`
   gives the same numbers as `0 n getinterval aload pop` when the array's length m is known: `aload`
@@ -48,6 +52,10 @@ used to call the procedure, then make one call. It is pscat-only: probe for it w
 kernel shim. `dkcatch` and `pjcatch` do this: chalk-proof's poster runs 1.18x fewer instructions
 (1.13x CPU), drykit strokes 1.06 to 1.20x, a `pkcanvas` catch 1.08x. The per-cell arithmetic and
 the band walk around it stay (`notes/1587-native-multi-ellipse-path-builder.md`).
+#1604 then put `dkemit`'s knuckle values and `dkcell`'s per-cell values on the stack and hoisted the
+band walk's column terms: 1.11x more on the poster and drykit strokes, byte-identical. More than half
+of what `dkemit` spends is now paintkit's `pjheight`, `pjmottle` and `pjhash`
+(`notes/1604-dkemit-dkcell-stack-carried.md`).
 
 ## Measuring a library change
 
