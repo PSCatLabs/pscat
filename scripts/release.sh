@@ -123,7 +123,7 @@ if [[ "$MODE" == cut ]]; then
     echo "Not pushed (--no-push)."
     exit 0
   fi
-  git push origin "$SERIES_BRANCH"
+  git push -u origin "$SERIES_BRANCH"
   echo "Next: git switch $SERIES_BRANCH && scripts/release.sh $VERSION.0-rc.1 (docs/dev/RELEASING.md)"
   exit 0
 fi
@@ -181,14 +181,16 @@ with open(main_path, "w", encoding="utf-8") as f:
 PY
   CHANGED=(CHANGELOG.md)
   # The review-log entries this release shipped (#674): those still pending on main move to
-  # review-log/vX.Y.Z/, as the release PR did on the release branch.
+  # review-log/vX.Y.Z/, as the release PR did on the release branch. The tag has them under
+  # vX.Y.Z/ (the checklist's move) or, if that move was skipped, still under pending/.
   LOG=docs/dev/review-log
   while IFS= read -r f; do
-    [[ -n "$f" && -e "$f" ]] || continue
+    f="$LOG/pending/${f#"$LOG/v$VERSION/"}"
+    [[ "$f" != "$LOG/pending/.gitkeep" && -e "$f" ]] || continue
     DEST="$LOG/v$VERSION/${f#"$LOG/pending/"}"
     mkdir -p "$(dirname "$DEST")"
     git mv "$f" "$DEST"   # staged by git mv itself
-  done < <(git ls-tree -r --name-only "$TAG" -- "$LOG/pending/" | grep -v '/\.gitkeep$' || true)
+  done < <(git ls-tree -r --name-only "$TAG" -- "$LOG/v$VERSION/" "$LOG/pending/" | sed "s|^$LOG/pending/|$LOG/v$VERSION/|" | sort -u)
   MAIN_VERSION=$(cargo_version)
   if newer "$VERSION" "$MAIN_VERSION"; then
     echo "==> Setting main's version to $VERSION (was $MAIN_VERSION)"

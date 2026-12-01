@@ -1278,6 +1278,10 @@ class ReleaseScript(unittest.TestCase):
             self.commit_on(branch, entry, "png\n", "test: a pending review-log entry")
         p = self.release("99.0.0", "--no-push", "--allow-unpinned")
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        # The checklist's release-time move, on the release PR: pending/ -> v99.0.0/.
+        os.makedirs(os.path.join(self.clone, "docs/dev/review-log/v99.0.0"), exist_ok=True)
+        self.git("mv", "docs/dev/review-log/pending/9999-fixture", "docs/dev/review-log/v99.0.0/9999-fixture")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "review log")
         self.git("tag", "-a", "v99.0.0", "-m", "t")
         tagged = self.git("show", "v99.0.0:CHANGELOG.md")
         self.git("checkout", "--quiet", "main")
@@ -1291,8 +1295,9 @@ class ReleaseScript(unittest.TestCase):
         self.assertIn("## [99.0.0]" + want, text)
         self.assertEqual(rs.cargo_version(self.clone), "99.0.0")  # main was older: raised
         # The review-log entries the release shipped leave main's pending/ (#674).
-        pending = self.git("ls-tree", "-r", "--name-only", "v99.0.0", "--", "docs/dev/review-log/pending/").split()
-        pending = [f for f in pending if not f.endswith("/.gitkeep")]
+        shipped = self.git("ls-tree", "-r", "--name-only", "v99.0.0", "--", "docs/dev/review-log/pending/",
+                           "docs/dev/review-log/v99.0.0/").split()
+        pending = sorted({f.replace("/v99.0.0/", "/pending/", 1) for f in shipped if not f.endswith("/.gitkeep")})
         self.assertIn(entry, pending)
         for f in pending:
             moved = f.replace("/pending/", "/v99.0.0/", 1)
