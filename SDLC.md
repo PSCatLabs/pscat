@@ -274,12 +274,6 @@ themselves; they list proposed follow-ups in their final report.
 
 Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
 
-> **Not yet in force.** Until #1547's release change lands, `scripts/release.sh`
-> branches from `main` and `.github/workflows/release.yml` refuses a tag that is
-> not on `main`. Until then, cut releases from `main` exactly as
-> `docs/dev/RELEASING.md` says today, and do not cut a `release-X.Y` branch or
-> push a tag on one: the tag is immutable, and its release would not build.
-
 1. **Release branch.** When a release is stabilised, cut `release-X.Y`
    (`release_branches.pattern`) from `main`. It is `release-X.Y`, not
    `release/X.Y`, so it does not clash with the `release/vX.Y.Z` PR branches
@@ -294,7 +288,9 @@ Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
 3. **Release PR.** `scripts/release.sh X.Y.Z` opens a `release/vX.Y.Z` PR
    against `release-X.Y` that bumps every manifest version and, for a final
    release, prepends the `CHANGELOG.md` section (git-cliff). It goes through
-   the lifecycle above like any PR, and an agent may merge it.
+   the lifecycle above like any PR, and an agent may merge it. `release.sh cut
+   X.Y` makes the release branch; after a final release, `release.sh
+   forward-port X.Y.Z` brings its changelog section (and version) to `main`.
 4. **Tag.** An agent or the owner pushes `vX.Y.Z` (`release.tag_pattern`) on
    the release PR's merge commit on `release-X.Y`. A tag ruleset makes
    release tags immutable.
