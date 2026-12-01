@@ -1414,6 +1414,25 @@ systemdict /.sameclip known /dkPsameok exch def
     userdict /pjW get dkZsvE div dup mul div
 } bind def
 
+% s R -> estimated cells   (dkZest's last step, for a run whose centerline
+% length s is summed already, segment by segment from its first stop, in
+% dkZest's order, so the estimate is dkZest's to the bit)
+% @internal
+/dkZestS {
+    /dkZR exch def
+    dkZR 2 mul mul dkZR dup mul 3.1416 mul add
+    userdict /pjW get dkZsvE div dup mul div
+} bind def
+
+% q -> length   (the canvas-scaled run dkZrr's segment from stop q to q + 1,
+% as dkZest measures it)
+% @internal
+/dkZseg {
+    /dkZq exch def
+    dkZrr dkZq 1 add get 0 get dkZrr dkZq get 0 get sub dup mul
+    dkZrr dkZq 1 add get 1 get dkZrr dkZq get 1 get sub dup mul add sqrt
+} bind def
+
 % stop -> canvas stop   (a run's stop [x y hw ...] as dkcatch takes it: the
 % point in canvas space, the half-width plus the halo dkZha, stretched by dkZsv)
 % @internal
@@ -1802,14 +1821,18 @@ systemdict /.sameclip known /dkPsameok exch def
         {
             dkZp0 dkZpe ge { exit } if
             /dkZp1 dkZp0 1 add def
+            % the piece's length so far, stops p0..p1, summed as dkZest sums
+            % it, so each step costs one segment, not the piece (#1419)
+            /dkZs 0 dkZp0 dkZseg add def
             {
                 dkZp1 dkZpe ge { exit } if
-                dkZrr dkZp0 dkZp1 dkZp0 sub 2 add getinterval dkZRr dkZest
-                dkZcut gt { exit } if
+                dkZs dkZp1 dkZseg add
+                dup dkZRr dkZestS dkZcut gt { pop exit } if
+                /dkZs exch def
                 /dkZp1 dkZp1 1 add def
             } loop
             /dkZpiece dkZrr dkZp0 dkZp1 dkZp0 sub 1 add getinterval def
-            dkZpiece dkZRr dkZest dkZflush
+            dkZs dkZRr dkZestS dkZflush
             dkZGr null eq
                 { [ dkZe aload pop pop pop dkZpiece dkZhr ] }
                 { dkZp0 dkZp1 dkZGslice } ifelse

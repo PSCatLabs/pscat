@@ -920,7 +920,10 @@ fn a_growing_stroke_keeps_what_it_has_drawn() {
 #[test]
 fn a_growing_stroke_keeps_its_chunks() {
     for (path, opts) in [
-        ("newpath 10 30 moveto 190 30 lineto", "/Tilt 75 /Side 8 /Seed 2"),
+        (
+            "newpath 10 30 moveto 190 30 lineto",
+            "/Tilt 75 /Side 8 /Seed 2",
+        ),
         ("newpath 10 30 moveto 190 30 lineto", "/Seed 4"),
         (
             "newpath 185 55 moveto 186 55 lineto \

@@ -80,9 +80,9 @@ the stick's contact patch meets raised tooth.
   thinned for its catch and chunked as its whole run is: a part draws its
   slice of each of the whole stroke's catches, so the catches stay put as
   the stroke grows, however many there are. One exception is in pscat's
-  rasteriser: a single catch big enough that its clip passes pscat's
-  polled-clip threshold, which takes a stroke of several thousand points,
-  is anti-aliased a shade differently from the frame it passes it.) A
+  rasteriser: a catch whose knuckles first reach past the edge of the
+  page is anti-aliased a shade differently from that frame on, so keep a
+  growing stroke a few widths inside the page.) A
   piece ends round at `/To` and starts flat at a `/From` cut, so two
   adjacent pieces drawn on one canvas make the whole to within about 20
   levels at the seam (about 30 with a `/Touch` procedure, also where its

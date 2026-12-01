@@ -61,23 +61,48 @@ the nearest segment in its catch.
 - Every growth frame and the `/To 1` frame match behind the pen, on all the cases above, including
   lanes and `/Tilt` chalk.
 - **Renders that do not change:**
-  - The default path is byte-identical (`scripts/identity_check.sh` with `--loader` for drykit and
-    drychalk).
+  - The default path (no `/From` or `/To`) is byte-identical:
+    - `scripts/identity_check.sh --loader lib/drykit.ps --loader lib/drychalk.ps`: 13 of 13 pages,
+      and a part-mode control differs.
+    - 24 whole strokes at `dkbudget` 800, 1500, 3000 and 13000, which do chunk and split: the X,
+      a 4-lane curve, a curve whose width steps, `/Tilt` chalk, chalk X, and a batch of two strokes.
+    - The 9,000 pt spiral at the shipped budget.
   - 112 of 117 part renders are byte-identical to main: unchunked growth and pieces, on the curve,
     a line and a zigzag, for dkstroke, chalk, crayon and charcoal.
-- **The 5 that differ** are `/Tilt` pieces with `/From` above 0 (overlap runs no longer counted).
-  They differ by 1 level on 1 to 20 pixels, and are no further from the whole stroke than before.
+- **The 5 parts that differ** are `/Tilt` pieces: 30 pieces of a dkstroke, and chalk `/From 0.2
+  /To 0.9`. They differ by 1 level on 1 to 20 pixels and are no further from the whole stroke than
+  before. The cause is the order of catches:
+  - The runs a piece leaves out now stay in the record with no stops, so a pass makes its
+    same-touch groups in the whole stroke's order. The catches draw in that order and overlap by a
+    level.
+  - `dkZgroup`'s first keys per call, main against branch, differ from the first call.
+- **30 cut pieces at `/dkbudget 1500`** run without error, with slices crossing piece boundaries.
+  The table gives ink weight against the whole stroke, and pixels over 32 levels, main then branch:
+
+  | case | main | branch |
+  |---|---|---|
+  | curve with a width step | 1.021, 94 | 0.991, 51 |
+  | `/Tilt` dkstroke | 0.997, 10 | 0.997, 10 |
+  | `/Tilt` chalk | 0.914, 516 | 0.971, 62 |
+  | chalk curve | 1.014, 1 | 0.997, 0 |
+
+- Ghostscript renders a file of chunked parts (the X at budget 13000, `/Tilt` chalk at 3000, a
+  4-lane cut piece, and a chalk dot left out) without error.
 
 **Limits left:**
-- **The renderer's clip threshold** (`src/gfx.rs`, outside this lane). pscat clips with tiny-skia's
-  4x4 sampler below `POLLED_CLIP_WORK` (2^25 work units) and with its analytic rasteriser above
-  it, and the two differ by a shade on edges. A catch whose clip crosses the threshold as the part
-  grows shifts every edge of that chunk once.
-  - Found on the 9,000 pt spiral at 72 dpi: the last chunk's clip paths were identical apart from
-    the pen's cells, yet the frame from `/To 0.995` to `0.99999` moved 210 pixels by up to 9 all
-    along the arm.
-  - Making the clip's rasteriser choice not depend on the path's size would remove it.
-  - No film-sized stroke comes near it.
+- **tiny-skia's clip off the canvas** (`src/gfx.rs`, outside this lane). Below `POLLED_CLIP_WORK`,
+  pscat makes a clip's mask with tiny-skia's `fill_path`. Once any part of the clip path lies off
+  the canvas, that fill anti-aliases the whole path a shade differently.
+  - A growing catch whose knuckles first reach past the page edge shifts every edge pixel of that
+    chunk once.
+  - Found on the 9,000 pt spiral at 72 dpi. The last chunk's clip paths at `/To 0.995` and
+    `0.99999` were identical apart from the cells at the pen, yet 210 pixels moved by up to 9 all
+    along the arm. The new cells reached 0.47 pt past the page.
+  - A one-pixel sliver added below the page to the earlier path reproduces the whole difference
+    (2279 pixels as a clip). The same sliver inside the page changes nothing.
+  - With the clip forced onto pscat's own rasteriser (padding past the work threshold), the two
+    paths agree.
+  - A film stroke's catch stays well inside the board.
 - **`dkZsplit` on a slice.** When a catch overflows its cells, `dkZdraw` splits the chunk in two
   (`dkZsplit`), and a slice is split at its own middle rather than its piece's.
   - It shows only at budgets far below the shipped one: `/dkbudget 800` moved 228 pixels at `/To
@@ -86,8 +111,14 @@ the nearest segment in its catch.
 - **A run that loops back.** A run that comes back near what it drew can still turn knuckles there,
   as before: those pixels get new ink anyway.
 
-**Cost.** CPU seconds, median of 3, main and branch interleaved, on a loaded machine. The branch
-over main, by workload:
+**Cost.** CPU seconds, median of 3, main and branch interleaved, on a loaded machine.
+- **The piece search.** The greedy search used to estimate each candidate piece from its start, so
+  it was quadratic. That made the first frames of a very long stroke slow: `/To 0.01` of the
+  spiral took 3.8x, since a part splits its whole run.
+- **The fix is a running sum.** It adds the segment lengths in `dkZest`'s order, so every estimate
+  is the same to the bit (the whole-stroke checks above were rerun after it).
+
+The branch over main, by workload:
 
 | workload | ratio |
 |---|---|
@@ -99,10 +130,13 @@ over main, by workload:
 | 24 frames of chalk X plus a dot | 0.98 |
 | 24 frames of the X at budget 13000 | 1.04 |
 | 12 frames of width-24 chalk at 432 dpi | 0.99 |
-| 9,000 pt spiral, `/To 0.1` | 1.48 |
-| 9,000 pt spiral, `/To 0.5` | 1.14 |
-| 9,000 pt spiral, whole | 0.83 (noise) |
+| 9,000 pt spiral, `/To 0.01` | 1.05 |
+| 9,000 pt spiral, `/To 0.035` | 1.02 |
+| 9,000 pt spiral, `/To 0.1` | 0.98 |
+| 9,000 pt spiral, `/To 0.5` | 0.95 |
+| 9,000 pt spiral, whole | 1.02 |
 
-The spiral's early frame pays for splitting the whole run into pieces: the greedy loop
-re-estimates each candidate piece from its start, the default path's own cost. A running sum would
-give the same estimates bit for bit, and is the next step if it ever matters.
+The spiral rows are after the running sum, the others before it (no other code changed).
+
+**psanim.** psanim builds against pscat `main` at ef600eeb, the 0.8.0 merge, which already has
+#1441's fix. Chalk Lecture rendered with this repo's main was already clean (above).
