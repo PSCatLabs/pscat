@@ -341,7 +341,7 @@ change now gets an independent, vision-capable reviewer with no implementation c
 the issue, `docs/dev/TASTE.md` and the images), and the owner reads one review log before the release.
 The reviewer is deliberately cold: an implementer judging their own render sees what they meant to draw.
 
-Owner-path PRs (tier c) now wait for green CI before stopping: the owner merges in one batched
+Tier (c) PRs (owner paths until #1547; owner decisions since) wait for green CI before stopping: the owner merges in one batched
 sitting, and a PR still running CI at that sitting wastes it. A relayed approval is never a basis
 for an agent merge (tier d): the auto-mode classifier already refused those merges, and an approval
 should come from the owner, not through a chain of agents.
@@ -375,3 +375,19 @@ and several earlier runs optimised a timing or a byte count at the expense of th
 - **Non-render `src/` changes have a route.** A `tools/list` or `--help` change cannot meet the
   PostScript-control rule, and agents were arguing tier (a) by hand (#686). The route is an out-of-band
   control plus a reduced identity run, written down so it is a rule, not an argument.
+
+## Added in #1547: `main` is the development branch; CODEOWNERS paths no longer stop a run
+
+The owner retired the long-lived `feature/0.8.0` branch on 2026-11-30. Squash merges stacked on squash
+merges lost the shared history (62 spurious conflicts at the final merge), outside PRs and Dependabot
+targeted the wrong branch, and delivered issues stayed open for days. Batching Codex reviews never needed
+the branch: `docs/dev/DISPATCH.md` builds the integration tree locally. So every PR targets `main`, and
+patching a shipped release is what `release-X.Y` branches are for (`SDLC.md`, "Release lifecycle").
+
+The same decision moved merge authority: "The only time you need a maintainers permission is to actually
+[do] the public release (publish cargo crate and npm) and sending out email." So the #603 owner-merge rule
+is retired. `.github/CODEOWNERS` still marks the high-risk paths: they get the cross-family review and
+GitHub still requests the owner's review as a notification, but step 8.10 no longer stops on them. Tier (c)
+is now only a real judgement call (a design choice the owner has to make, or a visible change that failed
+its perceptual review twice), and a Decision block is written only for that. Rule (d) still holds, and now
+also covers the two owner-only steps: the `release` environment approval and announcement emails.

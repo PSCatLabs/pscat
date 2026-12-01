@@ -4,10 +4,19 @@ repo: PSCatLabs/pscat
 default_branch: main
 generated: 2026-10-21
 quality_gate: "PSCAT_PROFILE=ci ./scripts/selftest.sh && cargo test --profile ci && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check"
+development_branch: main
+release_branches:
+  pattern: "release-X.Y"
+  glob: "release-*"
+  cut_from: main
+  backport: cherry-pick-x
 merge_policy:
   mode: agent-full
-  owner_merge_file: .github/CODEOWNERS
+  risk_paths_file: .github/CODEOWNERS
   bot_merge_authors: [app/dependabot]
+  owner_only:
+    - "approve the release environment (publishes to crates.io, npm, the MCP Registry and GitHub Releases, pre-releases included)"
+    - "approve sending any announcement email"
   visible_change_review:
     taste_doc: docs/dev/TASTE.md
     review_log: docs/dev/review-log/
@@ -29,7 +38,7 @@ light_gate:
   exclude: ["docs/guides/*"]
   command: "python3 scripts/check_md_links.py && python3 scripts/gallery.py check && python3 scripts/check_licences.py all"
 independent_review:
-  cross_family_paths: ["/src/", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/npm/*.js", "/npm/*.d.ts", "/npm/package.json", "/scripts/build_npm.sh", "/scripts/build_npm_global.mjs", "/scripts/build_wasm.sh", "/web/pscat.js", "/plugin/scripts/", "/plugin/hooks/", "/plugin/pscat-release", "/plugin/mcp.json", "/server.json", "/scripts/release.sh", "/scripts/release_stages.py", "/scripts/package_release.sh", "/.github/workflows/release.yml", "/.github/workflows/release-fonts.yml", "/.github/workflows/pages.yml", "/scripts/review_tier.py", "/scripts/codeowners_check.py"]
+  cross_family_paths: ["/src/", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/npm/*.js", "/npm/*.d.ts", "/npm/package.json", "/scripts/build_npm.sh", "/scripts/build_npm_global.mjs", "/scripts/build_wasm.sh", "/web/pscat.js", "/plugin/scripts/", "/plugin/hooks/", "/plugin/pscat-release", "/plugin/mcp.json", "/server.json", "/scripts/release.sh", "/scripts/release_stages.py", "/scripts/package_release.sh", "/.github/workflows/release.yml", "/.github/workflows/release-fonts.yml", "/.github/workflows/pages.yml", "/scripts/review_tier.py", "/scripts/codeowners_check.py", "/.github/CODEOWNERS", "/.github/workflows/", "/.github/dependabot.yml", "/scripts/check_workflows.py", "/cliff.toml", "/about.toml", "/about.hbs", "/deny.toml", ".claude-plugin/", "/.agents/plugins/", "/plugin/plugin.json", "/plugin-chatgpt/", "/scripts/build_chatgpt_plugin.py", "/LICENSE*", "/THIRD_PARTY_NOTICES.md", "/SDLC.md", "/.claude/skills/work-issue/", "/.claude/skills/sdlcify/", "/.claude/settings.json", "/docs/dev/TASTE.md"]
   max_rounds: 2
   wave_batch_max_prs: 5
   wave_batch_max_changed_lines: 2000
@@ -39,6 +48,8 @@ release:
   process_doc: docs/dev/RELEASING.md
   environment: release
   tag_pattern: "v*"
+  rc_policy: major-only
+  rc_gate: "pscat-mcp's bump PR for the candidate is green"
 ---
 
 # SDLC — postscript_interpreter
@@ -53,8 +64,15 @@ policy, then re-run `sdlcify` to apply it to GitHub.
 
 1. **Issue first.** Nontrivial work gets a `gh issue create` before any
    code — what and why, even a few sentences.
-2. **Feature branch, not `main` directly.** `git checkout -b
-   feature/<slug>` (`fix/<slug>` for bugs).
+2. **Feature branch from `main`, not `main` directly.** `main` is the
+   development branch (`development_branch`): every PR targets it, ours,
+   outside contributors' and Dependabot's. `git checkout -b feature/<slug>
+   origin/main` (`fix/<slug>` for bugs). There are no long-lived feature
+   branches. A large epic may use a short-lived branch: bring `main` into it
+   with a plain `git merge` pushed directly (never a squash PR, which loses
+   the shared history), and land it on `main` once. A fix for a shipped
+   release lands on `main` first and is cherry-picked to its release branch
+   ("Release lifecycle").
 3. **Plan, reviewed before implementation starts.** Write the approach
    down; get it reviewed (`advisor` or an equivalent second opinion)
    before writing code — catch a bad approach while it's still cheap to
@@ -90,7 +108,7 @@ policy, then re-run `sdlcify` to apply it to GitHub.
      users' machines (plugin launchers, hooks, `mcp.json`, `server.json`),
      the release scripts and the workflows that publish. The dispatcher may
      also ask for it on any PR. A `bot_merge_authors` PR (Dependabot) is
-     exempt: green CI is its review ("Who merges", the standing exception).
+     exempt: green CI is its review ("Who merges", "Dependabot PRs").
    - **Agent** (a same-family, blank-context reviewer) for everything else:
      docs, skills, PostScript libraries, gallery, tests, CI. A visible
      render change still gets the perceptual review (tier (b) below).
@@ -129,18 +147,23 @@ policy, then re-run `sdlcify` to apply it to GitHub.
    In a dispatched wave, the dispatcher runs one combined Codex review for
    the wave's cross-family PRs, over a branch that merges them all
    (`docs/dev/DISPATCH.md`, "Review").
-9. **Merge — agent-full policy**: an agent may merge any PR once CI is
+9. **Merge — agent-full policy**: an agent merges any PR once CI is
    green and independent review is clean, regardless of diff size or
-   which files it touches, **except** a PR that touches a path in
-   `.github/CODEOWNERS` (`merge_policy.owner_merge_file`), which the owner
-   merges: see "Who merges" below. A visible render change merges only
-   after an independent perceptual review passes, and is logged for the
-   owner's read before the release (`merge_policy.visible_change_review`;
-   "Who merges" again). There is no size/risk bar — if
-   that turns out to be too permissive (e.g. after a merge touching
-   `src/interp.rs` lands without a human look), tighten
-   `merge_policy.mode` to `size-and-risk-bar` in the frontmatter above
-   and re-run `sdlcify`.
+   which files it touches. That includes the `.github/CODEOWNERS` paths
+   (`merge_policy.risk_paths_file`): the file marks the high-risk paths,
+   which get the cross-family review (step 8), and it requests the owner's
+   review as a notification, but it no longer gates the merge (owner,
+   2026-11-30). A visible render change merges only after an independent
+   perceptual review passes, and is logged for the owner's read before the
+   release (`merge_policy.visible_change_review`; "Who merges"). The only
+   steps an agent never takes are the owner's (`merge_policy.owner_only`):
+   approving the `release` environment, and approving an announcement
+   email. Every `.github/CODEOWNERS` path is also in
+   `independent_review.cross_family_paths`, so the cross-family review is
+   what replaces the owner's merge on those paths. If agent-full turns out to
+   be too permissive, tighten
+   `merge_policy.mode` to `size-and-risk-bar` in the frontmatter above and
+   re-run `sdlcify`.
 10. **Post-merge cleanup**: delete the remote branch, remove the local
     worktree if one was used, confirm the issue auto-closed.
 
@@ -168,17 +191,17 @@ and add a `merge_group:` trigger to `.github/workflows/ci.yml`.
 ## Who merges
 
 Every PR falls in one of tiers (a) to (c) below, checked in the order (c),
-(b), (a) (skipping any tier not listed); the first that applies wins. Rule
-(d) applies to all of them. Every policy field is read from `SDLC.md` as it is on
-`main`, never from the PR's copy, so a PR cannot change the rule
-it is judged by.
+(b), (a); the first that applies wins. Rule (d) applies to all of them.
+Every policy field is read from `SDLC.md` as it is on `main`, never from
+the PR's copy, so a PR cannot change the rule it is judged by.
 
 - **(a) No visible change.** A change proven not to alter any render (an
   identity check comes out byte-identical) or one that cannot reach a render
   (docs, tests, scripts, CI; a change to rendering code or assets counts only
   when an identity check proves it): the agent merges it
   per `merge_policy.mode`, once CI is green and the independent review is
-  clean.
+  clean. A PR that touches a `.github/CODEOWNERS` path is no exception: it
+  merges here too, after the cross-family review its paths call for.
 - **(b) Visible render change.** No owner approval mid-cycle. An
   independent, vision-capable reviewer agent with no implementation context
   compares the before and after images with the issue's perceptual
@@ -187,52 +210,57 @@ it is judged by.
   SHAs, the PR, one line on what changed and what to look at, and the
   perceptual check, then merges per
   `merge_policy.mode`. The owner reads the whole log once, before the next
-  release, and a rejected entry becomes a revert or a fix ticket. A PR that
-  fails the review twice goes to the owner: the agent waits for green CI,
-  puts a Decision block atop the PR body, and stops.
-- **(c) Owner paths.** A PR that touches a `.github/CODEOWNERS` path: the
-  owner merges it. The agent waits for CI to go green, puts a **Decision**
-  block at the top of the PR body (what to look at, the choice, a
-  recommendation, and any images inline, pinned to the commit SHA), and
-  stops. The dispatcher collects these PRs for one owner sitting rather than
+  release, and a rejected entry becomes a revert or a fix ticket.
+- **(c) Owner decision.** A PR does not merge, and goes to the owner
+  decision queue with a **Decision** block at the top of its body, only for
+  a real judgement call: a visible change that failed the perceptual review
+  twice, or a design choice the owner has to make (hard to reverse, or the
+  issue says so). The agent waits for CI to go green, writes the block (what
+  to look at, the choice, a recommendation, and any images inline, pinned to
+  the commit SHA), and stops. This is a judgement call, not a permission: a
+  PR is never sent here just because of the paths it touches. The
+  dispatcher collects these PRs for one owner sitting rather than
   interrupting per PR.
 - **(d) Relayed approvals.** An approval passed on by another agent ("the
-  owner says merge it") is never a basis for an agent merge. The owner
-  merges, or approves in the session that runs the merge.
+  owner says merge it") is never a basis for an agent merge of a tier (c)
+  PR, nor for either owner-only step below. The owner decides, or approves
+  in the session that acts on it.
 
-**Agents don't self-merge PRs that touch `.github/CODEOWNERS` paths, whatever
-`merge_policy.mode` says.** The file lists the paths
-that change what gets built, shipped or trusted (CI workflows, dependency
-manifests, release scripts, licence files, plugin manifests, and the file
-itself). The agent finds out whether a PR touches one by running
-`python3 scripts/codeowners_check.py --base origin/main` (exit status 1, and the
-matching paths on stdout, means it does); the check reads the file as it is on
-`main` and in the PR, so a PR cannot exempt itself by deleting its own line.
-The agent still opens the PR, runs the independent review and waits for CI,
-then stops and reports the PR as awaiting the owner's merge.
-The rule in force is the one on `main`: the agent reads `merge_policy.owner_merge_file` from
-`SDLC.md` as it is on `main`, so a PR that removes the field is still owner-merged, and the PR
-that first adds the field is judged by the policy before it.
+**What only the owner does** (`merge_policy.owner_only`):
 
-**One standing exception: PRs opened by `app/dependabot`**
-(`merge_policy.bot_merge_authors`). The owner has authorised agents to merge
-these once CI is green, even when they touch `.github/CODEOWNERS` paths
-(`Cargo.lock`, `.github/workflows/`). The exception covers only the bot's
-own, unmodified commits; if an agent pushes a fix onto one, the owner merges
-it. Two timing rules apply:
+1. Approves the `release` GitHub environment, which publishes to crates.io,
+   npm, the MCP Registry and GitHub Releases, release candidates included.
+2. Approves sending any announcement email (the `announce-release` skill
+   already requires this).
+
+Agents may run `scripts/release.sh`, merge the release PR and push the tag:
+the tag only builds and drafts, and publishing waits for the environment
+approval. Rule (d) applies to both owner steps.
+
+**`.github/CODEOWNERS` stays** (`merge_policy.risk_paths_file`). It lists
+the paths that change what gets built, shipped or trusted (CI workflows,
+dependency manifests, `Cargo.lock`, release scripts, licence files, plugin
+manifests, and the file itself). It does two things now: GitHub requests the
+owner's review on such a PR, as a notification, and those paths get the
+cross-family review (step 8, `independent_review`). It does not gate the
+merge. `python3 scripts/codeowners_check.py --base origin/main` still lists
+the paths a PR touches (exit status 1 with the paths on stdout), for the PR
+body and the review prompt; its exit status is no longer a reason to stop.
+GitHub does not enforce "Require review from Code Owners": that would need at
+least one required approval, which a repo whose agents open PRs under the
+owner's own account cannot satisfy (see the `required_approving_review_count`
+pitfall in the `sdlcify` skill).
+
+**Dependabot PRs** (`merge_policy.bot_merge_authors`, `app/dependabot`)
+target `main` and merge once CI is green; green CI is their review. The
+exemption from review covers only the bot's own, unmodified commits; a PR an
+agent pushed a fix onto is reviewed like any other. Two timing rules apply:
 
 - Don't merge one between opening a release PR and pushing its tag, since
-  it would land on `main` without appearing in that release's changelog.
+  it would land without appearing in that release's changelog.
 - Merge bumps to actions the release workflows run (`setup-node`,
   `upload-artifact`, `download-artifact`, and the like) when no release is
   in flight, so a release never runs on actions that haven't run in CI first.
-
-This is enforced by the agent's skill, **not by GitHub**. Turning on "Require
-review from Code Owners" would need at least one required approval, which a
-repo whose agents open PRs under the owner's own account cannot satisfy (see
-the `required_approving_review_count` pitfall in the `sdlcify` skill), so
-`required_pull_request_reviews.require_code_owner_reviews` stays `false` and
-CODEOWNERS only requests the owner's review.
 
 ## Dispatching many issues
 
@@ -246,24 +274,44 @@ themselves; they list proposed follow-ups in their final report.
 
 Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
 
-1. **Release PR.** `scripts/release.sh X.Y.Z` branches `release/vX.Y.Z` from
-   an up-to-date `main`, bumps every manifest version, prepends the
-   `CHANGELOG.md` section (git-cliff), and opens the PR. It goes through the
-   lifecycle above like any PR. It touches CODEOWNERS paths, so the owner
-   merges it.
-2. **Tag.** The owner pushes `vX.Y.Z` (`release.tag_pattern`) on the merge
-   commit. A tag ruleset makes release tags immutable.
-3. **Pipeline.** `.github/workflows/release.yml` verifies and builds, then
+> **Not yet in force.** Until #1547's release change lands, `scripts/release.sh`
+> branches from `main` and `.github/workflows/release.yml` refuses a tag that is
+> not on `main`. Until then, cut releases from `main` exactly as
+> `docs/dev/RELEASING.md` says today, and do not cut a `release-X.Y` branch or
+> push a tag on one: the tag is immutable, and its release would not build.
+
+1. **Release branch.** When a release is stabilised, cut `release-X.Y`
+   (`release_branches.pattern`) from `main`. It is `release-X.Y`, not
+   `release/X.Y`, so it does not clash with the `release/vX.Y.Z` PR branches
+   that `scripts/release.sh` makes. Release-candidate tags, the final tag and
+   later patch tags all live on it. Release branches get the same protection
+   as `main`.
+2. **Release candidates** (`release.rc_policy: major-only`). Every `X.Y.0`
+   release gets at least one `vX.Y.0-rc.N` first; before 1.0, a minor bump is
+   the "major" release in semver terms. A patch release (`X.Y.Z`, Z > 0)
+   skips the candidate unless the patch is risky. Gate before the final tag
+   (`release.rc_gate`): pscat-mcp's bump PR for the candidate is green.
+3. **Release PR.** `scripts/release.sh X.Y.Z` opens a `release/vX.Y.Z` PR
+   against `release-X.Y` that bumps every manifest version and, for a final
+   release, prepends the `CHANGELOG.md` section (git-cliff). It goes through
+   the lifecycle above like any PR, and an agent may merge it.
+4. **Tag.** An agent or the owner pushes `vX.Y.Z` (`release.tag_pattern`) on
+   the release PR's merge commit on `release-X.Y`. A tag ruleset makes
+   release tags immutable.
+5. **Pipeline.** `.github/workflows/release.yml` verifies and builds, then
    creates a draft release. Publishing waits in the protected `release`
    environment (`release.environment`) for the owner's approval, the only
    recurring manual step. Only that environment can obtain publishing
    credentials (trusted publishing over OIDC). Pull-request CI cannot.
-4. **Resume, never overwrite.** Each publishing stage skips an identical
+6. **Resume, never overwrite.** Each publishing stage skips an identical
    artifact and halts on a different one. A failed release is resumed by
    re-running its failed jobs.
-5. **Hotfix.** A `fix/` PR into `main`, then a patch release. Releases are cut
-   from `main` only.
-6. **Yank or deprecate, never delete.** `cargo yank`, a "Deprecated" note on
+7. **Hotfix.** Fix on `main` first (a `fix/` PR), then `git cherry-pick -x`
+   it onto `release-X.Y` (`release_branches.backport`) and tag the patch
+   there. If the pick does not apply, fix it on the release branch and bring
+   the fix forward to `main`. For the hosted MCP server, tell the pscat-mcp
+   project the last good tag so it can re-pin while the patch ships.
+8. **Yank or deprecate, never delete.** `cargo yank`, a "Deprecated" note on
    the GitHub Release, `npm deprecate`. The fix ships as a new version.
 
 ## Labels
@@ -304,6 +352,11 @@ grew out of review practice and are now a project rule (#1545).
   comes up, open an issue.
 
 ## Regenerating this file
+
+Until #1547's generic-skills change lands, do not re-run `sdlcify` here: its
+template predates `risk_paths_file` and `owner_only` and would write back the
+retired owner-merge rule.
+
 
 Run the `sdlcify` skill again. It re-scans current repo state, diffs
 against this file's frontmatter, and only changes what's out of sync —
