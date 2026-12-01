@@ -43,7 +43,7 @@ paths, strokes, clips, text, scatters drawn from one `rand` stream.
 | `pkwash` or `pkpaper` over a 720x480 page | 10 ms |
 | `pkdry /Touch 0.6` on a `pkcanvas` | 140 ms |
 | `dcboard`, 1224 x 652 pt | 0.65 s |
-| one 400 pt `dcchalk` stroke | 0.25 s |
+| one 400 pt stroke: `dkstroke` / `dcchalk` / `dhstroke` (charcoal) / `dycrayon` | 0.14 / 0.17 / 0.21 / 0.24 s |
 | a full chalkboard, about 150 strokes | 5.5 s |
 
 Chalk, crayon and charcoal are the expensive media: almost all of a stroke is

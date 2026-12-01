@@ -14,14 +14,14 @@ board's haze field: byte-identical and 27 to 29% off a board. But chalk's time i
 ellipses, emitted one `curveto` at a time by interpreted code. `kernelimage` cannot take that
 over: it paints colour, and it cannot make a clip. psanim's chalk film has a bigger lever than
 either of these. It redraws every stroke whole, once for each frame the stroke spans, so the
-film draws its chalk about 17 times over.
+film draws its chalk about 10 times over.
 
 ### Method
 
 - **Build and machine.** pscat at `44495aeb` (main), `cargo build --release`, on an Apple M4 laptop
   with 10 cores. Ghostscript was 10.07.1.
 - **CPU time** is the child's user plus system seconds, best of 3 (`bench.py`). The prototype rows
-  are best of 7, interleaved (`clean` runs). Other agents' jobs had the load average at 12 to 34, so
+  are best of 7, interleaved. Other agents' jobs had the load average at 4 to 42, so
   rows under about 20 ms are noise-limited. Wall time is quoted only for `--bands` and kernels,
   where using more cores is the point.
 - **Time split.** macOS `sample` at 1 ms, run over a whole render, and split by `split.py`. Each
@@ -47,10 +47,14 @@ film draws its chalk about 17 times over.
 | libraries loaded, nothing drawn | `libs.ps` | 0.02 s | 0.04 s | | | | | | |
 | chalk-proof's board (`dcboard`, ghost writing) | `board_only.ps` | 0.65-0.70 s | 0.30 s | 86% | 2% | 4% | 1% | 2% | 6% |
 | chalk-proof's poster: board plus all 149 strokes, once | `chalkproof_poster.ps` | 5.5-5.9 s | 2.8 s | 90% | 2% | 7% | 0 | 0 | 1% |
-| a board alone (720x480) | `grow_frame.ps` (`/FRAMES 0`) | 0.21 s | | | | | | | |
-| one 400 pt `dcchalk` stroke (plus that board) | `grow_frame.ps` (`/FRAMES 1`) | 0.46 s | 0.19 s | | | | | | |
-| 25 growing frames, `/From 0 /To k/25` | `grow_frame.ps` (`/FRAMES 25`) | 2.0 s | 0.96 s | 91% | 2% | 6% | 1% | 0 | 1% |
-| 25 frames of the whole stroke, clipped to a slice (chalk-proof's way) | `grow_clip.ps` | 3.4 s | 1.7 s | 91% | 2% | 7% | 1% | 0 | 0 |
+| a board alone (720x480) | `grow_frame.ps` (`/FRAMES 0`) | 0.22 s | | | | | | | |
+| one 400 pt `dcchalk` stroke (plus that board) | `grow_frame.ps` (`/FRAMES 1`) | 0.39 s | 0.19 s | | | | | | |
+| 25 growing frames, `/From 0 /To k/25` | `grow_frame.ps` (`/FRAMES 25`) | 2.05 s | 0.96 s | 91% | 2% | 6% | 1% | 0 | 1% |
+| 25 frames of the whole stroke, clipped to a slice (chalk-proof's way) | `grow_clip.ps` (`/FRAMES 25`) | 3.5-3.7 s | 1.7 s | 91% | 2% | 7% | 1% | 0 | 0 |
+| the drawing surface alone | `drystrokes.ps` (`/MEDIUM 0`) | 0.02 s | | | | | | | |
+| one 400 pt `dkstroke`, `/Width 3` | `drystrokes.ps` (`/MEDIUM 1`) | 0.16 s | | | | | | | |
+| one 400 pt `dycrayon`, `/Width 6` | `drystrokes.ps` (`/MEDIUM 2`) | 0.26 s | | | | | | | |
+| one 400 pt `dhstroke /Medium /compressed` | `drystrokes.ps` (`/MEDIUM 3`) | 0.23 s | | | | | | | |
 | `pkdry`, a 600 pt stroke, default | `pkdry.ps` | 0.05 s | 0.04 s | 96% | 1% | 2% | 0 | 0 | 0 |
 | `pkdry /Bristles 100` | `pkdry.ps` (`/BRISTLES 100`) | 0.23 s | 0.10 s | 95% | 2% | 3% | 0 | 0 | 0 |
 | `pkwash`, most of a 720x480 page | `pkwash.ps` | 0.02 s | 0.04 s | 82% | 1% | 13% | 4% | 0 | 0 |
@@ -60,17 +64,23 @@ film draws its chalk about 17 times over.
 The paintkit baseline (`paintkit_libs.ps`: load and fill the page) is 0.01 s. Subtract it from the
 paintkit rows. Each chalk row includes its own board.
 
+The stroke rows (`grow_*`, `drystrokes`) are from one interleaved run, taken from its one round where
+CPU and wall time agreed (an uncontended round). Under heavy load, CPU time on this machine rose by up
+to 1.7x, so this note compares numbers within a run, not across runs. The #283 proxy printed its
+cell counts again, 827978 (core) and 427464 (ghost), exactly #283's. The issue names `--stats`; pscat
+has no such flag, and `--profile` / `--profile-ops` were used instead.
+
 **psanim films** (1280x720, one thread):
 
 | film | what was run | result | split |
 |---|---|---|---|
-| chalk-proof (1110 frames, persistent) | `psanim bench --count 1110 -j 1` (no output) | frames: mean 101 ms, median 23 ms, p95 501 ms, max 1133 ms; about 99 s CPU in all; load 1.1 s | |
+| chalk-proof (1110 frames, persistent) | `psanim bench --count 1110 -j 1` (no output) | frames: mean 52 ms, median 12 ms, p95 243 ms, max 739 ms; 57.5 s in all; load 0.7 s (an earlier run under heavy load read 101 ms a frame) | |
 | chalk-proof | `psanim render -o dir/` (PNGs) | 133 s wall, 121 s user | interp 57%, raster 5%, composite 1%, **PNG output 37%** |
 | huzzah (particles: fireworks and confetti, 360 frames, pure) | `psanim bench`; `render --from 6.5 --to 9.5 -j 1` sampled | median 32 ms a frame, max 92 ms; 4.3x on 10 threads | interp 4%, raster 21%, **composite 28%** (glow blur, groups), **PNG output 46%** |
 
 **"About 10 minutes" did not reproduce.** psanim's input on the issue says chalk-proof takes about
-10 minutes. On current main it takes 133 s to render to PNGs, and about 99 s of CPU to draw without
-output. psanim's own `docs/benchmarks.md` gives 57.9 s. The 10 minutes may have included video
+10 minutes. On current main it takes 57.5 s to draw without output, which matches psanim's own
+`docs/benchmarks.md` (57.9 s), and 133 s to render to PNGs on a loaded machine. The 10 minutes may have included video
 encoding, an older pscat, or a heavier draft of the film. The figures here are what the
 psanim `main` source does today.
 
@@ -116,16 +126,17 @@ psanim `main` source does today.
 
 ### The chalk film: growing strokes
 
-chalk-proof's 149 strokes cost 5.5-5.9 s drawn once each. The film spends about 99 s drawing them,
-**about 17 times the chalk**, because of how it draws a stroke that spans several frames:
+chalk-proof's 149 strokes cost 5.5-5.9 s drawn once each. The film spends 57.5 s drawing them,
+**about 10 times the chalk**, because of how it draws a stroke that spans several frames:
 
 - each frame draws that stroke **whole** with `dcchalk`;
 - the stroke is clipped to `trimpath strokepath` of the part written in that frame;
 - the clip does not shorten the catch or the ink, so each frame pays for the whole stroke.
 
-`grow_clip.ps` measures this form on one 400 pt stroke. 25 frames cost 3.2 s over the board,
-about 13 times the whole stroke (0.25 s). The `/From 0 /To t` form (`grow_frame.ps`) costs 1.8 s:
-each frame pays only for the part drawn so far. Both are far above drawing the stroke once.
+`grow_clip.ps` measures this form on one 400 pt stroke. 25 frames cost 3.3-3.5 s over the board,
+about 20 times the whole stroke (0.17 s). The `/From 0 /To t` form (`grow_frame.ps`) costs 1.8 s,
+about 11 times: each frame pays only for the part drawn so far, and the lengths drawn over 25 frames
+add up to 13 strokes. Both are far above drawing the stroke once.
 
 PNG encoding is the other 37% of a chalk-proof render, and 46% of huzzah's. That is psanim's
 writer, not pscat.
@@ -235,8 +246,8 @@ What it says for library code:
 
 ### Follow-ups (not done here; ranked by expected gain)
 
-1. **psanim, chalk-proof: draw each stroke once, not once per frame.** About 10x on the film's
-   drawing: 99 s down to roughly 6 to 10 s plus compositing. There are two ways to do it:
+1. **psanim, chalk-proof: draw each stroke once, not once per frame.** About 6 to 10x on the film's
+   drawing: 57.5 s down to roughly 6 to 10 s plus compositing. There are two ways to do it:
    - render a stroke whole, once, into a layer, and reveal it each frame through the
      `trimpath strokepath` clip;
    - or draw `/From L0 /To L1` pieces. These are cheap, but #1419 measured them 2 to 4% light

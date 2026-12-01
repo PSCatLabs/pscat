@@ -124,7 +124,7 @@ CPU time on a 72 dpi page, from the issue's measurements (subtract about 10 to 2
 | `pkpaper` over a 720x480 page | 10 ms |
 | `pkcanvas`, then a `pkdry /Touch 0.6` stroke over it | 140 ms (the catch is 70% of it) |
 | `dcboard`, 1224 x 652 pt with ghost writing | 0.65 s |
-| one 400 pt `dcchalk` stroke | 0.25 s |
+| one 400 pt stroke: `dkstroke` / `dcchalk` / `dhstroke` (charcoal) / `dycrayon` | 0.14 / 0.17 / 0.21 / 0.24 s |
 | a full board: chalk-proof's 149 strokes and its board | 5.5-5.9 s |
 | the #283 chalk proxy at 144 dpi | 15.5 s |
 
@@ -142,11 +142,13 @@ The [painting guide](painting.md) and [dry media guide](dry-media.md) have per-p
 A film pays for its pictures once per frame, so what is cheap in a poster can be slow in a film:
 
 - **Draw an expensive mark once.** chalk-proof's film drew each stroke whole in every frame it spanned,
-  clipped to the part written in that frame, and so paid for its chalk about 17 times. Draw only the
-  new part each frame (`/From`, `/To`), or keep the canvas and add only what is new.
-- **Growing a stroke with `/From 0 /To t`** redraws the part drawn so far in each frame. It is exact,
-  and cheaper than clipping the whole stroke, but over 25 frames it still costs about 7 times the
-  whole stroke.
+  clipped to the part written in that frame, and so paid for its chalk about 10 times. On a persistent
+  canvas, a finished stroke needs no redrawing; a stroke still being written is the only one a frame
+  has to touch.
+- **Grow a stroke with `/From 0 /To t`.** It redraws the part drawn so far in each frame. It is exact
+  and cheaper than clipping the whole stroke, but over 25 frames it still costs about 11 times the whole
+  stroke. Drawing only the new piece each frame (`/From prev /To now`) is cheaper still, but pieces
+  that small come out 2 to 15% lighter than the whole stroke (#1419), so it is not the supported way.
 - **Compute what does not change in setup:** layouts, scatters, L-system strings, tables, a kernel's
   lookup arrays.
 - **Encoding is part of the bill.** Writing PNG frames was 37 to 46% of the two psanim films

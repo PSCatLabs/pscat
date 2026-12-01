@@ -60,7 +60,7 @@ chalkboard that skipped off-band strokes was only 1.2x faster on the clock, for
 | `pkwash` or `pkpaper` over a 720x480 page | 10 ms |
 | `pkdry /Touch 0.6` on a `pkcanvas` | 140 ms |
 | `dcboard`, 1224 x 652 pt | 0.65 s |
-| one 400 pt `dcchalk` stroke | 0.25 s |
+| one 400 pt stroke: `dkstroke` / `dcchalk` / `dhstroke` (charcoal) / `dycrayon` | 0.14 / 0.17 / 0.21 / 0.24 s |
 | a full chalkboard, about 150 strokes | 5.5 s |
 
 Chalk, crayon and charcoal are the expensive media: almost all of a stroke is
@@ -69,8 +69,9 @@ not pixels or dpi. Paint is cheap unless it catches on a canvas weave.
 
 ## Animation
 
-A film pays per frame. Draw an expensive mark once: keep the canvas and add
-only what is new, rather than redrawing a whole stroke each frame clipped to
-the new part (a chalk film that did that paid for its chalk 17 times).
-Growing a stroke with `/From 0 /To t` is exact but redraws the part so far
-each frame (about 7x the whole stroke over 25 frames).
+A film pays per frame. Draw an expensive mark once: on a persistent canvas,
+only the stroke being written needs drawing each frame. Redrawing every stroke
+whole each frame, clipped to the new part, made a chalk film pay for its chalk
+about 10 times. Grow a stroke with `/From 0 /To t` (exact; it redraws the part so
+far, about about 11 times the whole stroke over 25 frames). Tiny
+`/From prev /To now` pieces are cheaper but come out 2-15% lighter.

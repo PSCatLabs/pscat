@@ -1,0 +1,20 @@
+% perf1580: one 400 pt stroke of a drykit medium on its own surface, so the
+% common presets can be compared. MEDIUM: 0 none (the surface alone),
+% 1 dkstroke, 2 dycrayon, 3 dhstroke /Medium /compressed, 4 dcchalk.
+% Page 720x480 at 72 dpi.
+/MEDIUM where { pop } { /MEDIUM 1 def } ifelse
+(lib/artkit.ps) run (lib/paintkit.ps) run (lib/drykit.ps) run (lib/hatchkit.ps) run
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run
+(lib/drycrayon.ps) run (lib/drycharcoal.ps) run (lib/drychalk.ps) run
+/curve { newpath 120 160 moveto 220 380 420 60 600 300 curveto } def
+MEDIUM 4 eq {
+  0 0 720 480 << /Surface /greenboard >> dcboard /white dcchalkcolor
+} {
+  0.96 0.95 0.92 setrgbcolor clippath fill
+  << /Surface /drawing /Seed 3 >> dksurface 0.11 0.1 0.1 setrgbcolor
+} ifelse
+MEDIUM 1 eq { curve << /Width 3 /Seed 7 >> dkstroke } if
+MEDIUM 2 eq { /blue dycolor curve << /Width 6 /Seed 7 >> dycrayon } if
+MEDIUM 3 eq { curve << /Medium /compressed /Seed 7 >> dhstroke } if
+MEDIUM 4 eq { curve << /Width 2.6 /Hand 0.6 /Seed 7 >> dcchalk } if
+showpage
