@@ -962,11 +962,21 @@ fn parse_sampled(d: &Dict) -> Result<Sampled, PsError> {
     })
 }
 
+/// A shading's `/ColorSpace`: a device space as a name or as the one-element
+/// array form the PLRM also allows (`[/DeviceRGB]`; #1575). As gs 10.07.1
+/// reads the array, an empty one is `rangecheck`, one whose first element is
+/// not a name `typecheck`, and elements after the first are ignored.
 fn parse_colorspace(obj: &crate::object::Object) -> Result<CsKind, PsError> {
-    let Value::Name(n) = &obj.value else {
-        return Err(PsError::Typecheck);
+    let n = match &obj.value {
+        Value::Name(n) => n.clone(),
+        Value::Array(a) => match a.get(0).as_ref().map(|o| &o.value) {
+            Some(Value::Name(n)) => n.clone(),
+            Some(_) => return Err(PsError::Typecheck),
+            None => return Err(PsError::Rangecheck),
+        },
+        _ => return Err(PsError::Typecheck),
     };
-    match &**n {
+    match &*n {
         "DeviceGray" => Ok(CsKind::Gray),
         "DeviceRGB" => Ok(CsKind::Rgb),
         "DeviceCMYK" => Ok(CsKind::Cmyk),

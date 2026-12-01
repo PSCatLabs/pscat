@@ -47,6 +47,16 @@ their next gap and stay `error`: the four Illustrator 10 and CS6 files at `/Gene
 (`undefinedresource`: pscat has no `Category` resource category, gs has it with `Generic` in it), and
 `imagemagick_logo` at `shfill` with a `/ColorSpace` given as an array (the `matplotlib_pcolormesh` cause).
 
+**After #1575** (`shfill` reads `/ColorSpace [/DeviceRGB]`; pscat at the #1575 branch):
+
+| set | files | pass | differs | error | no gs reference |
+|---|---|---|---|---|---|
+| sweep | 44 | 28 | 8 | 6 | 2 |
+
+The sweep's rate is 28 of 42 (67%), up from 26 of 42 (62%), and with round 2's seven files 33 of 49 (67%).
+`matplotlib_pcolormesh` and `imagemagick_logo` both pass: the array form was the only thing stopping them
+(see `notes/1575-shfill-colorspace-array.md`).
+
 ### How it works
 
 - **One engine.** `tests/corpus.rs` owns fetching, checksums, rendering, comparing and the report.
@@ -91,11 +101,11 @@ their next gap and stay `error`: the four Illustrator 10 and CS6 files at `/Gene
 | ~~`settransfer` undefined (a Photoshop prolog calls it)~~ fixed in #1267: three files `pass`; pillow_binary_preview_map runs and is `differs` (`statusdict /processcolors`) | pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map | #1267 |
 | ~~`systemdict /languagelevel get` leaves an operator~~ fixed in #1573: an integer, as in gs. tk_logo and tk_pwrdlogo now differ on colour only (DeviceCMYK conversion, see #1276); imagemagick_logo stops at `currenthalftone` (#1268) | tk_logo, tk_pwrdlogo, imagemagick_logo | #1573, then #1276 and #1268 |
 | ~~`version` returns `(0.7.1)`~~ fixed in #1574: `(2017)`, a string `cvr` reads (gs: `(3010)`); the four Illustrator 10 and CS6 files now stop at `currentscreen` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | #1574, then #1268 |
-| `shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`; `/DeviceRGB` works | matplotlib_pcolormesh | proposed follow-up (4) |
+| ~~`shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`~~ fixed in #1575: `pass` | matplotlib_pcolormesh, imagemagick_logo | #1575 |
 | `colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code | fop_logo (GIMP's PostScript plug-in) | proposed follow-up (5) |
 | `currentblackgeneration` undefined | matplotlib_usetex_rotation | #1269 |
 | ~~`setscreen` undefined~~ fixed in #1268: `pass` | ghostpdl_ridt91 | #1268 |
-| ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files now stop at `/Generic /Category findresource` (`undefinedresource`; pscat has no `Category` category), imagemagick_logo at `shfill` with a `/ColorSpace` array | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
+| ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files now stop at `/Generic /Category findresource` (`undefinedresource`; pscat has no `Category` category), imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
 | `%%BoundingBox` edge cases: a blank line before the first comment (pscat misses the box), `(atend)` (neither follows the trailer) | pillow_zero_bb_emptyline, pillow_zero_bb_eof_before_boundingbox, pillow_zero_bb_trailer | `differs`, here only |
 | Palatino-Italic stands in as TeX Gyre Pagella here and URW P052 in gs: the glyphs match, the punctuation spacing differs | ghostpdl_alphabet | `differs`, here only |
 | gs draws no page (no `showpage`; a DOS header whose section runs past the end of the file, so pscat stops with a clear error too) | pillow_reqd_showpage, pillow_timeout | `noref` |
