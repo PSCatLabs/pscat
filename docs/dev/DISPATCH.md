@@ -71,16 +71,47 @@ this list when they exist.
 
 ## Review
 
-`SDLC.md` step 8 sets who reviews: Codex for PRs that touch `independent_review.cross_family_paths`
-(`scripts/review_tier.py`), a blank-context agent for the rest, with at most 2 rounds. In a wave
-the dispatcher batches the Codex reviews, so agents don't each wait on their own round trip:
+`SDLC.md` step 8 sets who reviews and when: `scripts/review_tier.py` answers `cross-family` (Codex
+before the merge: `pre_merge_paths`, `pre_merge_diff_regex`, or a PR the dispatcher marks),
+`after-merge` (the agent review before the merge; Codex in the daily batch) or `agent`, with at most
+2 rounds (`independent_review.codex_timing: after-merge`, #1547).
+
+### The daily Codex batch (review after merge)
+
+Once a day, the dispatcher (a scheduled dispatcher task, since Codex runs locally) reviews the commits
+that landed on `main` since the last batch:
+
+1. `git fetch origin && git log --oneline <last-batch-sha>..origin/main` (the last batch's sha is in
+   the previous batch comment; the first batch starts at the commit that switched `codex_timing`).
+   Skip the run when only docs or Dependabot commits landed.
+2. Group the commits by area (engine, libraries, npm/Wasm, release and CI, skills and docs), and give
+   Codex each group's diff against the batch base (`node <codex-companion.mjs> review --scope branch
+   --base <last-batch-sha>` from a detached worktree at `origin/main`, or one review per area). Groups
+   run in parallel; round 2 reviews only the fix diff.
+3. Post the round on a standing tracking issue (`## Codex batch, <date> (<base>..<head>)`, verbatim
+   output plus the usual finding table). Each real finding becomes a fix PR through `/work-issue`
+   (filed per the issue-filing rule below); a nitpick follows the nitpick rule.
+4. Tally the findings by category in the comment. A category seen a third time gets a lint (as
+   #1526 did), a test or a checklist entry.
+5. Record the new batch base (`origin/main`'s sha) in the comment.
+
+**Before each release candidate** the same procedure runs over the release branch's diff against
+the previous release (`git diff vA.B.C...release-X.Y`), grouped by area: the full pass that makes
+review after merge safe. Its findings block the candidate.
+
+### Batches within a wave (review before merge)
+
+For the PRs that still get Codex before the merge, the dispatcher batches the reviews in a wave, so
+agents don't each wait on their own round trip:
 
 - **Agent-tier PRs review and merge as usual**, each with its own agent review.
 - **Cross-family PRs in a wave stop before Codex.** The prompt says "combined wave review": the
   agent waits for green CI and stops (`pitfalls.md` "Combined wave review").
 - **One combined Codex review per batch** of up to `wave_batch_max_prs` (5) PRs or
   `wave_batch_max_changed_lines` (2000) changed lines, whichever limit is reached first, grouped
-  by area so the reviewer has context. A bigger wave is split into several batches.
+  by area so the reviewer has context. A bigger wave is split into several batches. A batch also
+  starts on a timer: when the oldest waiting PR has waited a few hours, review what is there.
+  Batches for different areas run in parallel, and round 2 reviews only the fix diff.
 - **Record it per issue.** After each round, post a `## Codex review, round <R> (PR <URL>,
   reviewed head <sha>)` comment on every issue in the batch, with that PR's head SHA and the
   findings that apply to it (or "no findings for this PR"), so a resumed `/work-issue <N>` sees a
@@ -117,12 +148,11 @@ until they say otherwise, and have tests (`scripts/test_pr_merge.sh`,
 | `SCRATCH=<dir> scripts/pr_review_prep.sh <PR> [--no-build]` | Fetches the PR, makes (or reuses) the detached review worktree `<dir>/rev-<PR>` at its head, prints the head sha, base, review tier and CODEOWNERS answer, and builds the head binary in the issue worktree when that worktree sits at the head. Safe to run again after a push. |
 | `python3 scripts/codex_review_prompt.py <PR> --tier src\|lib` | Prints the standard Codex review prompt: head sha, worktree and binary paths, gs path, the limits checklist above, spot-check counts. Its wording is "correctness and robustness"; see its header for the words OpenAI's content filter refuses. |
 | `python3 scripts/post_round.py <PR> --round <R> --head <sha> --findings FILE` | Renders `## Codex review, round <R> (PR <URL>, reviewed head <sha>)` from a findings table and posts it on the PR and its issue. `--dry-run` prints it. |
-| `SCRATCH=<dir> scripts/pr_merge.sh <PR> [--comment FILE] [--dry-run] [--cleanup-only] [--extra-worktree PATH]` | Merges one PR and cleans up. It refuses any base that is not `feature/*` (never `main`), never uses `--admin`, refuses a PR with a conflict, a pending or red check, or a head that moved, and keeps a branch with commits that were not merged, and removes only the review and issue worktrees (`--extra-worktree` adds an identity-base tree), the local and remote branch, the lock, and the exact target dirs `/Volumes/T7/pscat-target/issue-<N>` and `idbase-<N>`. |
+| `SCRATCH=<dir> scripts/pr_merge.sh <PR> [--comment FILE] [--dry-run] [--cleanup-only] [--extra-worktree PATH]` | Merges one PR and cleans up. It accepts a base of `main`, `release-X.Y` or `feature/<name>` and refuses any other, never uses `--admin`, refuses a PR with a conflict, a pending or red check, or a head that moved, and keeps a branch with commits that were not merged, and removes only the review and issue worktrees (`--extra-worktree` adds an identity-base tree), the local and remote branch, the lock, and the exact target dirs `/Volumes/T7/pscat-target/issue-<N>` and `idbase-<N>`. |
 
 Use `--dry-run` (on an open PR, or a merged one to see its cleanup) to see what a run would do without touching anything; it exits 0 when a real run would go ahead and 1 when it would refuse. If `codex_review_prompt.py --prior` stops on a refused word quoted in an earlier finding, reword that word in the file by hand. A PR that
-touches a CODEOWNERS path merges like any other since #1547; `pr_review_prep.sh` names its paths so the
-review covers them. Until the #1547 script change lands, `pr_merge.sh` still refuses base `main`: merge a
-`main` PR with `gh pr merge <PR> --squash` after the same checks (SKILL.md 8.12-8.13).
+touches a CODEOWNERS path merges like any other since #1547; `pr_review_prep.sh` lists its paths on its
+`codeowners:` line (informational) so the review covers them.
 
 ## Merges
 

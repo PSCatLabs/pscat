@@ -168,5 +168,145 @@ class Main(unittest.TestCase):
         self.assertEqual(run_main(["--check-paths"], self.repo), (0, ""))
 
 
+AFTER = FRONT.replace(
+    "  max_rounds: 2\n",
+    '  codex_timing: after-merge\n  pre_merge_paths: ["/src/limits.rs", "/Cargo.lock"]\n'
+    '  pre_merge_diff_regex: "\\\\b(check_alloc|charge_[a-z_]+|poll_limits)\\\\b"\n  max_rounds: 2\n')
+
+
+class Timing(unittest.TestCase):
+    """codex_timing, pre_merge_paths and pre_merge_diff_regex (#1547)."""
+
+    def test_reads_the_settings(self):
+        self.assertEqual(review_tier.timing(AFTER), "after-merge")
+        self.assertEqual(review_tier.pre_merge_patterns(AFTER), ["/src/limits.rs", "/Cargo.lock"])
+        self.assertTrue(review_tier.pre_merge_regex(AFTER).search("x.charge_copy(n)"))
+        self.assertFalse(review_tier.pre_merge_regex(AFTER).search("discharge_x"))
+
+    def test_absent_timing_is_before_merge(self):
+        self.assertEqual(review_tier.timing(FRONT), "before-merge")
+        self.assertEqual(review_tier.timing("# none\n"), "before-merge")
+        self.assertIsNone(review_tier.pre_merge_patterns(FRONT))
+        self.assertIsNone(review_tier.pre_merge_regex(FRONT))
+
+    def test_bad_values_fail_closed(self):
+        with self.assertRaises(ValueError):
+            review_tier.timing(AFTER.replace("after-merge", "sometime"))
+        with self.assertRaises(ValueError):
+            review_tier.pre_merge_patterns(AFTER.replace('["/src/limits.rs", "/Cargo.lock"]', "[]"))
+        with self.assertRaises(ValueError):
+            review_tier.pre_merge_regex(AFTER.replace("\\\\b(check_alloc", "((unclosed"))
+
+    def test_the_stricter_timing_wins(self):
+        self.assertEqual(review_tier.strictest(["after-merge", "before-merge"]), "before-merge")
+        self.assertEqual(review_tier.strictest(["after-merge", "wave-batch"]), "wave-batch")
+        self.assertEqual(review_tier.strictest(["after-merge"]), "after-merge")
+
+    def test_decide_by_path(self):
+        d = review_tier.decide
+        self.assertEqual(d([AFTER], ["src/interp.rs"]), ("after-merge", ["src/interp.rs"]))
+        self.assertEqual(d([AFTER], ["src/limits.rs", "src/a.rs"]), ("cross-family", ["src/limits.rs"]))
+        self.assertEqual(d([AFTER], ["docs/x.md"]), ("agent", []))
+        # before-merge in either copy: every cross-family path is reviewed before the merge
+        self.assertEqual(d([FRONT, AFTER], ["src/interp.rs"]), ("cross-family", ["src/interp.rs"]))
+        # pre-merge paths from either copy count
+        other = AFTER.replace('["/src/limits.rs", "/Cargo.lock"]', '["/src/mcp_server.rs"]')
+        self.assertEqual(d([AFTER, other], ["src/mcp_server.rs"])[0], "cross-family")
+
+    def test_after_merge_without_a_pre_merge_list_fails_closed(self):
+        text = AFTER.replace('  pre_merge_paths: ["/src/limits.rs", "/Cargo.lock"]\n', "")
+        with self.assertRaises(ValueError):
+            review_tier.decide([text], ["src/a.rs"])
+
+    def test_the_repo_pre_merge_list_has_no_typos_and_covers_the_policy(self):
+        with open(os.path.join(HERE, "..", "SDLC.md"), encoding="utf-8") as f:
+            text = f.read()
+        pre = review_tier.pre_merge_patterns(text)
+        if review_tier.timing(text) != "after-merge" and pre is None:
+            self.skipTest("SDLC.md reviews before the merge")
+        tracked = subprocess.run(["git", "-C", HERE, "ls-files", "--full-name", ".."], capture_output=True,
+                                 text=True, check=True).stdout.split()
+        self.assertEqual(review_tier.unmatched(pre, tracked), [])
+        must = ["src/read_roots.rs", "src/limits.rs", "src/mcp_server.rs", "Cargo.lock", "Cargo.toml",
+                ".github/workflows/release.yml", "scripts/release.sh", "scripts/review_tier.py",
+                "SDLC.md", ".github/CODEOWNERS", ".claude/skills/work-issue/SKILL.md", "src/interp.rs",
+                "plugin/.claude-plugin/plugin.json", ".claude-plugin/marketplace.json", "plugin/plugin.json"]
+        self.assertEqual(review_tier.matches([pre], must), must)
+        regex = review_tier.pre_merge_regex(text)
+        for call in ("self.check_alloc(n)?", "interp.charge_scan(len)", "poll_limits(interp)?",
+                     "interp.set_read_roots(roots)", "clear_read_roots()", "interp.set_write_roots(w)",
+                     "let read_root_args = x;", "keep_operand_stack(n)", "if self.limits.max_time < t {",
+                     "fn set_limits(&mut self)", "self.check_time_and_memory()?"):
+            self.assertTrue(regex.search(call), call)
+        # The root-call half matches inside any identifier on purpose (set_read_roots,
+        # clear_read_roots): a false pre-merge costs one review, a miss costs a day unreviewed.
+        self.assertFalse(regex.search("discharge_x(n)"))
+
+
+class MainTiming(Main):
+    """main() with codex_timing: after-merge on both sides."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("checkout", "-q", "main")
+        self.write("SDLC.md", AFTER)
+        self.write("src/limits.rs", "l")
+        self.commit("after-merge policy")
+        self.git("checkout", "-q", "pr")
+        self.git("reset", "-q", "--hard", "main")
+
+    def test_src_pr_is_after_merge(self):
+        self.write("src/a.rs", "b")
+        self.commit()
+        self.assertEqual(run_main(["--base", "main"], self.repo), (0, "after-merge\n  src/a.rs\n"))
+
+    def test_a_limits_call_anywhere_is_pre_merge(self):
+        self.write("src/a.rs", "fn f() { interp.charge_copy(n); }\n")
+        self.commit()
+        self.assertEqual(run_main(["--base", "main"], self.repo), (0, "cross-family\n  src/a.rs\n"))
+
+    def test_a_removed_limits_call_is_pre_merge_too(self):
+        self.write("src/a.rs", "poll_limits(x);\n")
+        self.commit()
+        self.git("checkout", "-q", "main")
+        self.git("merge", "-q", "--ff-only", "pr")
+        self.git("checkout", "-q", "pr")
+        self.write("src/a.rs", "nothing\n")
+        self.commit()
+        self.assertEqual(run_main(["--base", "main"], self.repo), (0, "cross-family\n  src/a.rs\n"))
+
+    def test_a_pre_merge_path_is_pre_merge(self):
+        self.write("src/limits.rs", "m")
+        self.commit()
+        self.assertEqual(run_main(["--base", "main"], self.repo), (0, "cross-family\n  src/limits.rs\n"))
+
+    def test_switching_the_pr_to_after_merge_does_not_help_against_a_before_merge_base(self):
+        self.git("checkout", "-q", "main")
+        self.write("SDLC.md", FRONT)
+        self.commit("back to before-merge")
+        self.git("checkout", "-q", "pr")
+        self.git("reset", "-q", "--hard", "main")
+        self.write("SDLC.md", AFTER)
+        self.write("src/a.rs", "c")
+        self.commit()
+        code, out = run_main(["--base", "main"], self.repo)
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("cross-family\n"), out)
+
+    # The inherited Main tests assume before-merge; under after-merge their answers differ.
+    test_src_pr_is_cross_family_even_from_a_subdirectory = None
+    test_emptying_the_list_in_the_pr_does_not_lower_the_tier = None
+    test_check_paths = None
+
+    def test_check_paths_covers_the_pre_merge_list(self):
+        self.assertEqual(run_main(["--check-paths"], self.repo)[0], 1)  # /npm/*.js, /Cargo.lock
+        self.write("SDLC.md", AFTER.replace(LIST, '["/src/"]').replace('"/src/limits.rs", "/Cargo.lock"', '"/src/limits.rs"'))
+        self.assertEqual(run_main(["--check-paths"], self.repo), (0, ""))
+        self.write("SDLC.md", AFTER.replace(LIST, '["/src/"]'))
+        code, out = run_main(["--check-paths"], self.repo)
+        self.assertEqual(code, 1)
+        self.assertIn("pre_merge_paths entry /Cargo.lock", out)
+
+
 if __name__ == "__main__":
     unittest.main()

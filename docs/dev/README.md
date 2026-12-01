@@ -78,7 +78,10 @@ dedicated [font gallery](https://pscatlabs.github.io/pscat/fonts.html)
 playground running the wasm interpreter, all in the browser, no install.
 
 It is published from this repo by `.github/workflows/pages.yml` (GitHub Pages,
-"GitHub Actions" source) on every push to `main`. The sources are in `site/`.
+"GitHub Actions" source) when a release is tagged (`vX.Y.Z`; release
+candidates do not deploy), so the site matches the released version while
+`main` runs ahead (#1547). "Run workflow" deploys a chosen branch or tag by
+hand, for a site-only fix between releases. The sources are in `site/`.
 To preview locally:
 
 ```sh
