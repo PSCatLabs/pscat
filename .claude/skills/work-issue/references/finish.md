@@ -15,7 +15,7 @@ One Bash call; the first line aborts it unless the PR is `MERGED`. Never reorder
 with a correct `Closes` line), the second line closes it with a comment linking the PR.
 ```sh
 WORKTREE_DIR=<absolute path>; BRANCH=<branch>
-EXTRA_WORKTREES=()   # exact paths of extra step-5 worktrees (identity base, comparison trees, the base worktree behind --base-bin), e.g. ("/abs/idbase" "/abs/other"); empty if none
+EXTRA_WORKTREES=()   # exact paths of extra step-5 worktrees (a comparison base, before/after trees), e.g. ("/abs/idbase" "/abs/other"); empty if none
 cd "$(git worktree list --porcelain | sed -n '1s/^worktree //p')" || exit 1   # the main checkout
 test "$(gh pr view <PR#> --json state --jq .state)" = MERGED || { echo "PR not MERGED: stop, no cleanup"; exit 1; }
 [ "$(gh issue view <N> --json state --jq .state)" = OPEN ] && gh issue close <N> --comment "Merged in <PR URL>."
@@ -24,12 +24,10 @@ gh issue edit <N> --remove-label in-review --remove-label in-progress
 gh issue view <N> --json labels --jq '[.labels[].name]'   # must list neither in-review nor in-progress
 gh issue view <N> --json comments --jq '[.comments[].body | select(startswith("## Summary of work"))] | length'   # both counts >= 1
 gh issue view <N> --json comments --jq '[.comments[].body | select(test("^## (Codex|Fallback|Agent) review, round"))] | length'
-# #1033, #1281: delete each worktree's external build folder BEFORE removing the worktree. The helper
-# is the one in $WORKTREE_DIR (the main checkout may be stale; a detached base tree may predate it).
-# It touches only the folder `target` links to, and only directly under PSCAT_TARGET_ROOT.
-WT="$WORKTREE_DIR/scripts/worktree_target.sh"
-[ -f "$WT" ] && bash "$WT" unlink "$WORKTREE_DIR"   # skipped when the tree or the script is gone (a rerun, an old branch)
-for W in "${EXTRA_WORKTREES[@]}"; do [ -f "$WT" ] && bash "$WT" unlink "$W"; done
+# The worktree_removing hook (SKILL.md step 0), if set, runs BEFORE each tree goes: once for
+# $WORKTREE_DIR, once per EXTRA_WORKTREES entry, with {worktree} filled in. Delete this line if unset.
+# pscat's: WT="$WORKTREE_DIR/scripts/worktree_target.sh"; [ -f "$WT" ] && bash "$WT" unlink <tree>
+<worktree_removing hook for "$WORKTREE_DIR", then for each "${EXTRA_WORKTREES[@]}">
 git worktree remove "$WORKTREE_DIR" 2>&1 || true
 # Extra step-5 worktrees: only the exact paths in EXTRA_WORKTREES above, never a pattern over
 # `git worktree list` (other agents' `-issue-<M>` trees sit in it). --force: a base tree may carry a
@@ -75,9 +73,7 @@ gh label create wontfix --color FFFFFF --description "This will not be worked on
 gh issue edit <N> --add-label wontfix --remove-label in-progress --remove-label in-review
 gh issue close <N> --reason "not planned" --comment "Not changed, per the findings above."
 gh issue view <N> --json state,stateReason,labels --jq '[.state, .stateReason, ([.labels[].name] | join(","))]'   # CLOSED / NOT_PLANNED, neither in-* label
-WT="$WORKTREE_DIR/scripts/worktree_target.sh"   # #1281: drop the external build folders before the trees go
-[ -f "$WT" ] && bash "$WT" unlink "$WORKTREE_DIR"   # skipped when the tree or the script is gone (a rerun, an old branch)
-for W in "${EXTRA_WORKTREES[@]}"; do [ -f "$WT" ] && bash "$WT" unlink "$W"; done
+<worktree_removing hook for "$WORKTREE_DIR", then for each "${EXTRA_WORKTREES[@]}"; delete this line if unset>
 git worktree remove --force "$WORKTREE_DIR" 2>&1 || true
 for W in "${EXTRA_WORKTREES[@]}"; do git worktree remove --force "$W" 2>&1 || true; done
 git branch -D "$BRANCH" 2>&1 || true
@@ -92,10 +88,10 @@ step 10's report with `PR: none`, `Merge: closed without a PR (<why>)`, `Plan re
 
 **Proposed follow-ups (#674).** Agents never run `gh issue create`. List each follow-up with its
 user-visible impact (what a user sees go wrong or cannot do); the dispatcher files only those
-(docs/dev/DISPATCH.md). Polish with no such impact is marked `polish` and goes to the parent epic,
+(the repo's `dispatch_doc`). Polish with no such impact is marked `polish` and goes to the parent epic,
 parked by default. A review nitpick (SDLC.md step 8) is marked `codex-nitpick` with the reviewer's
 repro; the dispatcher files it in the `Backlog` milestone only if it meets the issue-filing rule
-(DISPATCH.md: a crash or panic, wrong output on realistic input, or a repeatable slowdown above 2x), else it goes
+(pscat's DISPATCH.md: a crash or panic, wrong output on realistic input, or a repeatable slowdown above 2x), else it goes
 to the feature's `DEVIATIONS` table or notes. Never propose work that needs the owner's hands (photographing references,
 buying or printing things).
 
@@ -103,7 +99,7 @@ End the run by printing exactly this, filled in (write `none` where empty):
 ```text
 ## work-issue report: #<N> <title>
 - PR: <PR URL> | none (closed without a PR)
-- Merge: merged as <merge commit sha> [tier a | tier b, log: docs/dev/review-log/pending/<N>-<slug>.md] | awaiting owner decision (tier c: <the choice>; CI green) | awaiting human merge (<why>) | pending CI (<remaining steps>) | blocked (<why>) | closed without a PR (<why>)
+- Merge: merged as <merge commit sha> [tier a | tier b, log: <review_log>pending/<N>-<slug>.md] | awaiting owner decision (tier c: <the choice>; CI green) | awaiting human merge (<why>) | pending CI (<remaining steps>) | blocked (<why>) | closed without a PR (<why>)
 - Plan review (step 4): <done | skipped (small)>
 - Checks: quality gate <pass/fail/light>; perceptual review <pass/fail/n.a.>; PR CI <pass/fail>; main CI after merge <pass/fail/n.a.>
 - Wall time: <start time from step 1> -> <now> (<minutes> min)

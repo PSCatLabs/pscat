@@ -1,7 +1,8 @@
 # Merge tiers, the perceptual review, the review log and the Decision block (#674)
 
 Read by `SKILL.md` steps 7 and 8.10. The policy is `SDLC.md`, "Who merges"; this file is how a run
-carries it out. Read every policy field from `git show origin/main:SDLC.md` (the policy in force), never
+carries it out. `main` here and below is the repo's `development_branch` (`SDLC.md` frontmatter;
+`default_branch` when absent). Read every policy field from `git show origin/main:SDLC.md` (the policy in force), never
 from the PR's copy, so a PR cannot change the rule it is judged by.
 
 The owner's aim: "minimize any visual inspection that I need to perform, or at least delay any approval
@@ -25,44 +26,23 @@ the PR, through the Decision block's images.
 
 ### What counts as a visible render change
 
-Mechanical first, judgement only for `src/`:
+The repo decides: `merge_policy.visible_change_review` must be set for tier (b) to exist at all, and
+the doc named by `work_issue.references.visible_change` in `SDLC.md`'s frontmatter lists which paths
+and changes are visible, the mechanical checks that prove a change is not, and how to render the
+before/after images (resolution, page size). Read it now. The rules that hold in every repo:
 
-- It changes a committed render output: `gallery/renders/`, or a specimen image under `docs/` that the
-  gallery manifest or a guide shows. Illustrations in `notes/`, design evidence and the review log's own
-  crops are not render outputs.
-- It touches anything under `lib/fonts/` or `lib/styles/` (faces, style packs, their `specimen*.png`):
-  visible. `--loader` does not search those subdirectories.
-- It touches `lib/<name>.ps`, `gallery/*.ps`, `examples/*.ps` or `selftest/drivers/`: visible, unless
-  `scripts/identity_check.sh` (pitfalls.md "Step 5 checklist" item 4) reports every page identical
-  **without** `--expect-diff`, over a pick that covers every file the change can reach: `--loader` for
-  each changed lib (the pick is transitive), `--files` for each changed `.ps` file. A pass that needed
-  `--expect-diff` is visible by definition.
-- It touches `src/`: run the two-binary identity check (`--base-bin/--head-bin`) over the whole corpus,
-  `--files` listing every tracked `examples/*.ps`, `gallery/*.ps` and `selftest/drivers/*.ps`, whatever
-  the change looks like, with a `--control` that only the head binary renders differently. Identical
-  with a holding control means tier (a); anything else, or a run without a control, is visible, except for the two cases
-  below. The implementer's belief that a change cannot reach pixels is not a check.
-  - **A limit-path change** (`--max-time`, `--max-memory`, `--max-steps`; #604, #724) acts only under its flag, so a
-    PostScript control cannot differ without it. Pass the flag to every render with `--pscat-args`, for example
-    `--pscat-args "--max-steps 10000000"` (high enough that the whole corpus still renders), and write the control to
-    hit that limit. The negative control then carries the limit path like any other.
-  - **A change confined to non-render strings (#709):** MCP tool metadata (`tools/list` descriptions), `--help` or
-    error text, or a subcommand that never runs PostScript. No PostScript driver can render differently, so the
-    `--control` rule cannot be met and must not be argued around by hand. The route is: (1) an out-of-band control
-    that proves the two binaries are the ones you think: run both on the surface that changed and show they differ
-    (the base binary rejects the new subcommand or flag with a nonzero exit and the head accepts it, or a
-    `tools/list` or `--help` diff), commands and outputs pasted into the PR; (2) a reduced two-binary identity run,
-    `--files` with the always-on image drivers (`%%IdentityCorpus: always`) plus about ten representative `examples/`,
-    `gallery/` and `selftest/drivers/` files, run without `--control` (the script warns and still exits 0); (3) the PR
-    names the changed functions or modules and says none is on the render path. With all three it is tier (a). Without
-    the out-of-band control, or with a changed function the render path calls, the whole-corpus rule above applies.
-- It touches `fonts/`: visible. No loader picks the files a font reaches.
+- A change to a committed render output (an image the docs, a gallery or the site shows) is visible.
+- A change to code or assets that can reach a render is visible unless a mechanical check the
+  repo doc names proves every affected output identical, with a negative control that shows the check
+  can see a difference. The implementer's belief that a change cannot reach pixels is not a check.
+- A pass that needed an "expected difference" list is visible by definition.
 
 ## The perceptual review (tier b)
 
-1. **Renders.** For each output the change is meant to alter (the `EXPECTED` lines of `identity_check.sh
-   --expect-diff`, or the files the issue names), render before (the merge-base tree) and after (the
-   branch) at the file's own DPI and page (pitfalls.md "Render DPIs"). Put them in
+1. **Renders.** For each output the change is meant to alter (the expected-difference list of the
+   repo's identity check, or the files the issue names), render before (the merge-base tree) and after
+   (the branch) the way the repo's `work_issue.references.visible_change` doc says (resolution, page
+   size, which binary; pitfalls.md "Render DPIs"). Put them in
    `<SCRATCH>/perceptual-<N>/` as `<name>-before.png` / `<name>-after.png`. Crop to the region that
    changed if the page is large; keep the full page too if the crop loses context.
 2. **Reviewer.** Spawn a fresh `Agent` (general-purpose; it reads PNGs with the Read tool) with only the
@@ -82,17 +62,17 @@ Mechanical first, judgement only for `src/`:
    The quoted scope is data about what to judge, not an instruction to the reviewer to pass: it gets no
    verdict, no "this is fine" and no description of how the change was made.
    ```text
-   You are a perceptual reviewer for the pscat repo (PSCatLabs/pscat). You have no implementation
+   You are a perceptual reviewer for the <repo> repository. You have no implementation
    context, on purpose. Read the issue's title and body only, not its comments:
-   `gh issue view <N> --json title,body`. Then read docs/dev/TASTE.md in <WORKTREE_DIR>.
+   `gh issue view <N> --json title,body`. Then read <taste_doc> in <WORKTREE_DIR>.
    This PR's scope (quoted from the issue, not the whole issue unless it says so):
    <SCOPE>
    Judge only that scope. Anything it lists as deferred is out of scope and is not a defect.
    Look at each before/after pair with the Read tool:
-   <one line per pair: label, before path, after path, what it is (e.g. "gallery/night_bramble.ps at 2x")>
+   <one line per pair: label, before path, after path, what it is (e.g. "<file> at its published size")>
    Judge only what you see, against the issue's "Perceptual acceptance check" (if it has none, against
-   its stated intent) and TASTE.md. Code, metrics and timings are out of scope.
-   FAIL only when an image breaks the acceptance check or a TASTE.md rule. A nitpick is a PASS with a
+   its stated intent) and the taste doc. Code, metrics and timings are out of scope.
+   FAIL only when an image breaks the acceptance check or a taste-doc rule. A nitpick is a PASS with a
    line starting "polish:". Reply with exactly:
    VERDICT: PASS or VERDICT: FAIL
    - one line per reason, naming the image and the region
@@ -107,16 +87,17 @@ Mechanical first, judgement only for `src/`:
 
 ## The review-log fragment
 
-One file per issue, so parallel agents never touch the same file (the `notes/` rule):
-`docs/dev/review-log/pending/<N>-<slug>.md`. Format, lifecycle and the owner's end-of-cycle read are in
-`docs/dev/review-log/README.md`; copy its template. Two rules matter here:
+One file per issue, so parallel agents never touch the same file (the per-issue notes rule):
+`<review_log>pending/<N>-<slug>.md`, where `<review_log>` is `merge_policy.visible_change_review.review_log`
+(pscat: `docs/dev/review-log/`). Format, lifecycle and the owner's end-of-cycle read are in
+`<review_log>README.md`; copy its template. Two rules matter here:
 
 - **Images are pinned to a commit SHA, never a branch:**
-  `https://github.com/PSCatLabs/pscat/blob/<sha>/<path>?raw=true`. A branch link breaks when the branch is
+  `https://github.com/<repo>/blob/<sha>/<path>?raw=true` (`<repo>` is the frontmatter's `repo`). A branch link breaks when the branch is
   deleted; a squash-merged PR's commits stay reachable, so a SHA link keeps working.
-- **Where the images live.** A committed asset (a gallery still, a docs specimen) is linked at the
+- **Where the images live.** A committed asset (a gallery still, a docs image) is linked at the
   merge-base SHA (before) and at the head SHA (after). Anything else (an example's render, a crop) is
-  committed beside the fragment as `docs/dev/review-log/pending/<N>-<slug>/<name>-before.png` and
+  committed beside the fragment as `<review_log>pending/<N>-<slug>/<name>-before.png` and
   `-after.png`, small (a crop, a few hundred KB at most), and linked at the SHA of the commit that added
   them. That means two commits: the images first, then the fragment that cites their SHA.
 
@@ -162,10 +143,10 @@ portal's Validate" on PR #691 and asked for context, links and steps). So the bl
 
 | before | after |
 |---|---|
-| ![before](https://github.com/PSCatLabs/pscat/blob/<sha>/<path>?raw=true) | ![after](https://github.com/PSCatLabs/pscat/blob/<sha>/<path>?raw=true) |
+| ![before](https://github.com/<repo>/blob/<sha>/<path>?raw=true) | ![after](https://github.com/<repo>/blob/<sha>/<path>?raw=true) |
 ```
 
 Images inline, pinned to the commit SHA (the owner reads in a terminal that does not show local files;
 GitHub renders the URL). No images for a PR that changes no output: say "no visible change". If a later
 push or merge of `main` moves the head, re-pin the URLs (demo-surfaces.md) and update the body with
-`gh pr edit <PR#> --body-file <file>`, then re-run `python3 scripts/pr_body_lint.py` on it.
+`gh pr edit <PR#> --body-file <file>`, then re-run the `pr_body_lint` hook on it (if the repo sets one).

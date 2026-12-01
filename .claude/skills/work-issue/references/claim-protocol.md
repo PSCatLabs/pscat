@@ -258,8 +258,8 @@ or a diff. Refresh it at the end of steps 4, 5, 6, and around each
 Codex review round in step 8 — and, since "commit checkpoints" or
 "step boundaries" can themselves be 45+ minutes apart during a long
 compile or a lengthy single edit, also refresh it before starting any
-single operation you expect to take a while (a big `cargo build`/
-`cargo test`, an `advisor` call, the Codex review) rather than only
+single operation you expect to take a while (a big build/
+test run, an `advisor` call, the Codex review) rather than only
 after it finishes — so step 1's claim check can tell a session still
 working from one that crashed. Each Bash tool call is a fresh shell —
 a `$LOCKDIR` variable set here won't survive to a later step's tool

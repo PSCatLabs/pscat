@@ -49,8 +49,8 @@ fills in those few blanks.
 
 Codex rounds keep finding the same few defects in code that touches the interpreter's limits (the
 step, time and memory budgets). Hand an agent that edits `src/` this list in its prompt, so each
-item is done the first time and the review has less to find. The same list is in the prompt template and in the
-work-issue skill's `pitfalls.md`, and `scripts/codex_review_prompt.py` copies it into every Codex
+item is done the first time and the review has less to find. The same list is in the prompt template and in
+[`work-issue/checklist.md`](work-issue/checklist.md) (the work-issue skill's repo-local checklist), and `scripts/codex_review_prompt.py` copies it into every Codex
 review prompt, so the author and the reviewer use one list. This copy is the canonical one: edit it
 here and `python3 scripts/test_codex_review_prompt.py` tells you which other copies to update.
 
