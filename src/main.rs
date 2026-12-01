@@ -203,6 +203,9 @@ struct Options {
     /// Plain data, not `host::Value` (which holds an `Rc`), so the options
     /// cross threads.
     defines: Vec<(String, InputValue)>,
+    /// `--hit X,Y`, repeatable (#1565): device points whose hit regions are
+    /// printed after the run (and after `--call`).
+    hits: Vec<(f64, f64)>,
     /// `--allow-write DIR`, repeatable (issue #740): the directories a
     /// program may write files in. None by default.
     allow_write: Vec<String>,
@@ -287,6 +290,7 @@ impl Options {
             clock_fixed: None,
             call: None,
             defines: Vec::new(),
+            hits: Vec::new(),
             allow_write: Vec::new(),
             max_write_bytes: None,
             read_roots: None,
@@ -627,6 +631,10 @@ fn run_cli() -> ExitCode {
         return ExitCode::FAILURE;
     }
     if let Err(msg) = check_call_options(&options) {
+        eprintln!("pscat: {msg}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(msg) = check_hit_options(&options) {
         eprintln!("pscat: {msg}");
         return ExitCode::FAILURE;
     }
@@ -1201,6 +1209,91 @@ fn check_call_options(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
+/// `--hit X,Y` (#1565) asks the page of one headless run, after the program
+/// (and `--call`) ran, so it refuses every mode that runs the program its
+/// own way, as `--call` does.
+fn check_hit_options(options: &Options) -> Result<(), String> {
+    if options.hits.is_empty() {
+        return Ok(());
+    }
+    let others: [(bool, &str); 7] = [
+        (options.bands.is_some(), "--bands"),
+        (options.sweep_seed.is_some(), "--sweep-seed"),
+        (options.sweep_param.is_some(), "--sweep"),
+        (options.contact_sheet.is_some(), "--contact-sheet"),
+        (options.spool.is_some(), "--spool"),
+        (options.interactive, "--interactive"),
+        (
+            options.selftest.is_some() || options.selftest_list.is_some(),
+            "--selftest",
+        ),
+    ];
+    if let Some((_, flag)) = others.iter().find(|(on, _)| *on) {
+        return Err(format!(
+            "--hit asks the page of one headless run; it doesn't combine with {flag}"
+        ));
+    }
+    if options.file.is_none() && options.eval.is_none() {
+        return Err("--hit needs a program: a file, - or -e".to_string());
+    }
+    let headless = options.headless
+        || options.eval.is_some()
+        || options.png.is_some()
+        || options.svg.is_some()
+        || options.pdf.is_some()
+        || options.lint;
+    if !headless {
+        return Err(
+            "--hit needs --headless, --png, --svg, --pdf or -e (a window would never answer it)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// `--hit`'s value: `X,Y`, two finite numbers, a device point (pixels from
+/// the left edge and down from the top of the canvas).
+fn parse_hit(spec: &str) -> Result<(f64, f64), String> {
+    let bad = || format!("invalid --hit value: {spec} (expected X,Y in device pixels)");
+    let (x, y) = spec.split_once(',').ok_or_else(bad)?;
+    let num = |t: &str| {
+        t.trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .ok_or_else(bad)
+    };
+    Ok((num(x)?, num(y)?))
+}
+
+/// `--hit` (#1565): one line per point on stdout, `X,Y:` then the names of
+/// the regions that hold it, topmost first, each after a space (nothing
+/// after the colon for none). A line break in a name is written `%0A`.
+/// False if a query failed (the memory limit), which is reported.
+fn print_hits(interp: &Interp, options: &Options) -> bool {
+    let mut ok = true;
+    let mut out = io::stdout().lock();
+    for &(x, y) in &options.hits {
+        match interp.hit_regions_at(x, y) {
+            Ok(names) => {
+                let mut line = format!("{x},{y}:");
+                for name in names {
+                    line.push(' ');
+                    line.push_str(&name.replace('\n', "%0A").replace('\r', "%0D"));
+                }
+                // A closed stdout must not fail the run.
+                let _ = writeln!(out, "{line}");
+            }
+            Err(e) => {
+                eprintln!("pscat: --hit {x},{y}: {}", e.name());
+                ok = false;
+            }
+        }
+    }
+    let _ = out.flush();
+    ok
+}
+
 /// `--profile` reports after a headless run of one program, so it refuses
 /// every mode that has none: the window, the REPL, sweeps, the spool, and
 /// `--bands` (each band re-runs the whole program, so a per-band profile
@@ -1335,7 +1428,10 @@ fn run_headless(interp: &mut Interp, source: &[u8], options: &Options) -> bool {
     let profiled = !options.profile || print_profile(interp, options);
     // A failed run flushes too: what it wrote before it died is on disk.
     let flushed = flush_outputs_or_report(interp);
-    ok && flushed && profiled
+    // After the program's own output; for a failed run too, as the partial
+    // picture is written.
+    let hit = options.hits.is_empty() || print_hits(interp, options);
+    ok && flushed && profiled && hit
 }
 
 /// Frames of a backtrace `print_error` shows.
@@ -2532,6 +2628,10 @@ fn parse_args() -> Result<Options, String> {
                 let spec = args.next().ok_or("missing NAME=VALUE after --define")?;
                 options.defines.push(parse_define(&spec)?);
             }
+            "--hit" => {
+                let spec = args.next().ok_or("missing X,Y after --hit")?;
+                options.hits.push(parse_hit(&spec)?);
+            }
             "--max-pixels" => {
                 let n = args.next().ok_or("missing value after --max-pixels")?;
                 let max: u64 = n.parse().map_err(|_| {
@@ -2784,6 +2884,10 @@ fn print_usage() {
     println!("      --define NAME=VALUE  with --call, an input the program reads as /NAME: an");
     println!("                      integer or real if VALUE reads as one, else a string");
     println!("                      (repeatable; set after the program's own defaults)");
+    println!("      --hit X,Y       after the run (and --call), print `X,Y:` and the names of");
+    println!("                      the hit regions (`/name hitregion`) that hold the device");
+    println!("                      point X,Y: pixels from the left, down from the top; topmost");
+    println!("                      first. Repeatable; needs --png, --svg, --pdf, --headless or -e");
     println!("      --max-pixels N  refuse a page of more than N device pixels, the first one");
     println!("                      or one the program's setpagedevice asks for (0 = no limit)");
     println!("      --max-memory MIB  stop a program that grows the heap by more than MIB");
