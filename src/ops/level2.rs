@@ -22,7 +22,7 @@
 //! being the category's implementation dictionary (`/Category`,
 //! `/InstanceType` and the five procedures the PLRM names). Those and the
 //! two built-in `Encoding` instances live in a second layer
-//! ([`builtin_instances`]) consulted after the program's own definitions (a
+//! (`builtin_instances`) consulted after the program's own definitions (a
 //! local table `restore` rolls back, and a global one it keeps), so
 //! `undefineresource` cannot remove them. `resourceforall` (#1218) lists
 //! both layers; for `Font` it lists `FontDirectory` and every face `findfont`
@@ -465,6 +465,8 @@ fn undefineresource(it: &mut Interp) -> Result<(), PsError> {
 /// A name or string key's bytes, for matching a `resourceforall` template.
 fn key_bytes(key: &Object) -> Option<Vec<u8>> {
     match &key.value {
+        // alloc-checked: the key's own text, no larger than the key already held in the
+        // dictionary; `matching_keys` asks the cap for it at once, before the copy is kept.
         Value::Name(n) => Some(n.text_rc().as_bytes().to_vec()),
         Value::String(s) => Some(s.text().into_bytes()),
         _ => None,
