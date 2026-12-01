@@ -1125,8 +1125,10 @@ fn a_pen_moving_a_little_each_frame_does_not_shimmer() {
             // a side stroke's lanes overlap, so a few pixels where several
             // lanes are cut at once differ strongly (#1420: 1 to 4 of ~6700
             // at 100 pieces; ~50 before, when each piece drew its lanes'
-            // dropouts afresh); a tip stroke's none do
-            let allowed = if opts.contains("Tilt") { ink / 1000 } else { 0 };
+            // dropouts afresh; #1419: up to 10, where each lane owns the
+            // pixels between its own cut lines and the lanes' ragged ends put
+            // those lines a little apart); a tip stroke's none do
+            let allowed = if opts.contains("Tilt") { ink / 500 } else { 0 };
             assert!(
                 loud <= allowed,
                 "`{opts}`, {pieces} pieces: {loud} pixels differ strongly from the whole"

@@ -79,37 +79,37 @@ the stick's contact patch meets raised tooth.
   the same from frame to frame, through to `/To 1`. (Each run is inked,
   thinned for its catch and chunked as its whole run is; a stroke long
   enough for drykit to draw in several chunks, thousands of points, may
-  still change once at `/To 1`.) A piece ends round at `/To` and starts
-  flat at a `/From` cut, so two adjacent pieces drawn on one canvas make
-  the whole to within about 20 levels at the seam (about 30 with a `/Touch`
-  procedure, also where its touch changes band at or near the cut), on a
-  few pixels. On a curve the texture away from the cut is the whole
-  stroke's too; within a stroke width of the cut, up to about 150 pixels
-  can differ by up to about 100 levels at 432 dpi (a light band across the
-  stroke at some cuts). A part that runs to `/To 1` ends exactly as the whole
-  stroke does. A caller that keeps its canvas can draw `/From prev /To
-  now` each frame. How close that comes depends on the touch, because each
-  piece's round end is painted again by the next few pieces, and pscat's
-  clip edges are anti-aliased, so every repaint adds a little coverage to
-  each tooth's rim. (Ghostscript clips hard-edged; there, 50 and 300 pieces at
-  `/Touch 0.5` stay within about 1%.) Measured against the whole stroke's
-  ink, on a 180 pt stroke at 144 dpi, cut into 50, 300 or 1500 pieces:
-  - The default touch (0.8) stays within 2% for 50 to 300 pieces at
-    widths 4 to 12. 1500 pieces (0.12 pt each) come out about 8% light.
-  - `/Touch 0.7` is 3 to 5% heavy (40 or 300 pieces, widths 6 and 8).
-  - `/Touch 0.5` is 9 to 20% heavy at 50 pieces and 26 to 32% at 300 or
-    more. The wider the stroke, the heavier.
-  - A touch procedure in the same range, such as `{ 0.4 mul 0.3 add }`,
-    is 7 to 15% heavy at 50 pieces and 21 to 26% at 300 or more.
-  - `/Touch 0.3` nearly doubles at 300 pieces.
-
-  `dcchalk`, `dycrayon` and `dhstroke` at their defaults stay within 7%
-  for 40 to 300 pieces (300: chalk 4% light, crayon 5 to 7% heavy). Pieces
-  under a device pixel come out lighter, from the anti-aliased edge at
-  every cut: at 1500 pieces (0.12 pt) charcoal is 5% light and chalk at
-  `/Width` 2 or 3 is 13 to 15% light. Redraw `/From 0
-  /To t` each frame where the weight must match (psanim does): it is
-  exact.
+  still change once at `/To 1`.) A part owns exactly the pixels between its
+  cut lines, as the whole stroke has them: two adjacent pieces on one
+  canvas (`/To c`, then `/From c`) share no pixel, so each pixel is inked
+  once, by the piece that owns it, with the coverage and levels the whole
+  stroke gives it, and the pieces make the whole stroke (to within 9 to 31
+  levels at the one seam where a growing piece's round tip lay under the next
+  piece; exactly, between interior pieces). Pieces of any length work, down to
+  a tiny fraction of a device pixel: 1500 pieces of 0.12 pt on a 180 pt
+  stroke (0.24 pixel at 144 dpi) have the whole stroke's ink to within 0.1% on
+  `dkstroke`, `dcchalk`, compressed charcoal and `dycrayon`, texture included
+  (before, 8 to 15% light and flat, and `dycrayon` 11% heavy). The cut is a
+  pixel-exact line, not an anti-aliased one, so a piece drawn alone (a dash,
+  `/From 0.2 /To 0.4`) ends square and hard-edged on the pixel grid instead of
+  round, and in SVG or PDF the cut follows the output's unit grid. A part
+  from 0 to `/To t` (a growing stroke) keeps its round tip at the pen, and
+  behind the cut it is exactly the whole stroke. A cut is not owned where
+  half-plane ownership would not say which piece a pixel's ink belongs to: the
+  stroke turns by more than 60 degrees within about five widths of it (a sharp
+  corner), or comes back near itself there (a loop, a U, a fold). It is then
+  cut as before: a flat start, a round end, and the overlap of a touch-band
+  change. A zigzag of sharp turns every few widths is mostly such cuts, so its
+  many pieces still come out light and banded (a 126 degree zigzag at width 6,
+  1500 pieces: 0.92 of the whole stroke's ink). A part draws a little more
+  than its own length (the window of runs and caps within reach of its pixels,
+  five widths or so either side), so it costs more than its length: 1500
+  pieces of the 180 pt stroke take about 6 times as long as before (38 s
+  against 6 s), and a growing `/From 0 /To t` frame costs 1.4 to 2 times what
+  it did (25 frames of a 180 pt, width 6 line: 2.4 s against 1.7 s). A `/Tilt`
+  stroke's pieces still differ from the whole by up to ~70 levels on a few
+  pixels: each lane is cut by its own trimmed length, so the lanes' cut lines
+  lie a little apart.
   The catch and the ink cost in proportion to the part, though the walk
   and the profile are worked out for the whole stroke (a tenth of a long
   zigzag, start-up included: 0.09 s against 0.24 s for `dkstroke`, 0.08
@@ -189,12 +189,13 @@ newpath 40 60 moveto 300 80 lineto
     a handful of pixels differ, by a few dozen levels, also where the
     stroke's touch changes band at or near the cut.
     A caller that keeps its canvas can draw `/From prev /To now` each
-    frame instead: each piece starts flat where the last one ended, so
-    40 pieces keep the stroke's weight to within 1%, and 300 pieces
-    (0.6 pt each on a 180 pt stroke, widths 4 to 12) come out about 4%
-    lighter. Pieces under a device pixel are lighter still (1500 pieces of
-    0.12 pt at `/Width` 2 or 3: 13 to 15%); redraw `/From 0 /To t` where it
-    must match exactly. A long stroke's part
+    frame instead: each piece owns the pixels between its cut lines, so
+    the pieces make the stroke as the whole stroke has it at any size
+    (1500 pieces of 0.12 pt keep its ink to within 0.1%, texture
+    included), at the cost of drawing a few widths more than the piece
+    itself; a piece's leading edge is a hard, pixel-aligned cut until the
+    next piece covers it, where `/From 0 /To t` keeps its round tip at the
+    pen. A long stroke's part
     costs in proportion to its length, so a board written over time pays
     for what each frame adds, not the whole stroke. The stroke's landing
     belongs to the piece that holds `/From 0`, its lift to the one that

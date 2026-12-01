@@ -61,3 +61,9 @@ the shipped `dkbudget`) is thinned and inked per chunk when drawn whole (not a p
 frames before it agree). Making whole strokes use whole-run statistics per chunk changes
 default renders, so it is a follow-up. The default path (no part) is byte-identical:
 `scripts/identity_check.sh --loader lib/drykit.ps` (two binaries, a part-mode control).
+
+**Update (#1419, part 2, `notes/1419-drykit-pieces-own-their-pixels.md`).** The 1500-piece limit
+above is gone where the stroke is smooth: a part now owns the pixels between its cut lines (hard,
+pixel-aligned edges, a wider window), so each pixel is inked once. The flat start (`dkZbehind`) and
+the #1444/#1483 overlap runs serve only a cut that is not owned (a sharp turn or the stroke itself
+near it).

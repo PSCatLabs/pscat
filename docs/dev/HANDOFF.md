@@ -1418,49 +1418,58 @@ exempt from the time limit).
    constant-width run, a filled disc-and-quad union otherwise) anti-aliasing differently,
    so a cut run flipped branch when it first reached a change of width; and `dkZthin`'s
    step came from the cut run's length. Now a part's stops are `[x y hw ref]`, `ref`
-   = `[flags hwmax canvaslength n]` of the WHOLE run (flags: 2 width varies, 1 cut at its
-   start), and the ink branch, the thinning step and `dkZgroup`'s chunk reach use it; a run
-   cut at its start is clipped flat (`dkZbehind`), so incremental pieces do not paint their
-   faint level and halo back over the last piece. Gotchas: anything that destructures a
-   stop must take 4 slots (`0 3 getinterval`); a run split into chunks still thins and
-   inks each chunk by its own stops when drawn whole, so a stroke long enough to chunk
-   (thousands of points) may change once at `/To 1`; incremental pieces under a device
-   pixel long lose ~10% weight to AA at every cut (no fix in PostScript), so prefer
-   `/From 0 /To t` (`notes/1419-drykit-stable-growing-parts.md`). #1420: `/Tilt` chalk
+   = `[flags hwmax canvaslength n]` of the WHOLE run (flags: 2 width varies), and the ink
+   branch, the thinning step and `dkZgroup`'s chunk reach use it. Gotchas: anything that
+   destructures a stop must take 4 slots (`0 3 getinterval`); a run split into chunks still
+   thins and inks each chunk by its own stops when drawn whole, so a stroke long enough to
+   chunk (thousands of points) may change once at `/To 1` or where a growing part first needs
+   a second chunk (`notes/1419-drykit-stable-growing-parts.md`). #1419 (second part): a part
+   OWNS the pixels between its cut lines (`notes/1419-drykit-pieces-own-their-pixels.md`).
+   `dkSownmake` works out, per subpath, the cut points and directions, whether each cut is owned
+   (`dkSownturn`) and the windows; `dkFrun` cuts each run `[From - db, To + df]` (`dkFcut`), the
+   part's first stop's ref is `[f hm cl n own i]`, and `dkZownclip` takes out the pixels the
+   neighbours own with an even-odd clip of device-pixel rectangles under an identity matrix
+   (pixel centres, a half-open tie rule, so two pieces of one cut share none and leave none;
+   pscat's clip is exact for pixel-aligned edges). `/From 0 /To t` keeps its round tip: its run
+   is cut at the pen and owns nothing, and a second run (the tip, drawn in its own `dkZgroup`
+   group so it adds no cell to the catch of the run behind it, starting at a stop of the whole
+   run) owns the pixels ahead of the line, while the run widened by the window owns those behind
+   it (what the whole stroke has just past the line). A cut is NOT owned where a half-plane does
+   not say which piece a pixel's ink belongs to: a turn of over 60 degrees (or 60 degrees between
+   any two chords: a corner is walked as a few chords) within the forward window, or a stop
+   beyond the window that lies within the exclusion radius of the cut point on the wrong side of
+   the line (a loop, a U, a fold: its ink would be taken out of the piece that draws it). Such a
+   cut is drawn as before #1419: a flat start (`dkZbehind`, from #1441) with the #1444 overlap run
+   (`dkFover`, `dkZover`, flag 16) for a band change near it, and a round end. Both pieces of a
+   cut ask the same question of the same point. Gotchas: the window must keep the cut stops of the
+   window ends, which add a stop to the catch, away from the owned pixels (the margins carry the
+   catch reach and two reaches of slack: shrinking them breaks the seam tests); a ref's last item
+   is `i` (the cut part) or `j` (the overlap), and `dkZthin` aligns a ref longer than 5 by it. A
+   lone interior piece (a dash) now ends square and hard-edged; an SVG or PDF cut follows the
+   output unit grid. Cost: a piece draws about `db + df` (five reaches) more than itself, so
+   1500 sub-pixel pieces take ~6x the time of before (38 s against 6 s on the 180 pt line) and
+   a growth frame 1.4 to 2x (the tip run and the window ahead).
+   #1420: `/Tilt` chalk
    pieces used to restart each lane's dropout chain (a seam up to ~110 levels); now
    drykit walks the whole lane, so halves/thirds differ by under ~60 on a few pixels and a
    growing `/Tilt` stroke keeps every drawn pixel (`notes/1420-drychalk-tilt-whole-lanes.md`).
-   #1444: at a touch-band change within one reach of a `/From` cut the new band's run
-   keeps its round start (and the old one its round end), so `dkFrun` (`dkFover`) puts
-   the old run's tail before it as an overlap run (flag 16, clipped by `dkZover` to the
-   shared stop's reach on the far side of the cut, drawn at every level but the
-   faintest; a level is one colour for the whole record, so the brightest level wins): the pieces layer their levels there as
-   the whole stroke does (ring of up to 82 levels gone; `notes/1444-drykit-band-change-cut.md`).
-   Gotcha: `dkrender` leaves an overlap out of the passes it lacks by `dkZp`/`dkZmax`, so
-   nothing it calls before that filter may reuse those names.
-   #1483: the overlap's flags end with `j`, the tail's first stop's index in its whole run,
-   and `dkZthin` keeps the whole run's own catch stops (multiples of its step) inside the
-   tail, so the tail's catch is the whole stroke's (it was thinned from the tail's start: up
-   to 46 levels on a pixel on a curve). The "within one reach" test stays a straight
-   line: on a tight curl an along-the-path test joined the pieces worse (30-33 against
-   42-44 pixels over 32 (`notes/1483-drykit-overlap-nitpicks.md`).
+   #1444 and #1483 (the overlap run `dkFover`/`dkZover`, flag 16, for a touch-band change within
+   one reach of a `/From` cut) now serve only a cut that is not owned (above): an owned part's
+   window holds every run within reach of its pixels.
    #1500: an ordinary `/From a` part had the same thinning phase (a curved constant-touch
    stroke in two pieces differed by 77 levels on ~200 pixels along the whole part). A cut
-   part's first stop's flags are now `[flags hwmax canvaslength n i]`, `i` the whole run's
-   stop at or before the cut, and `dkZthin` aligns any ref longer than 4 (the cut part's 5,
-   the overlap's 15) to the whole run's lattice by its last element. Gotchas: only the
-   first stop's ref has 5 slots (`dkFref` on the others stays 4), so a `dkZsplit` half or a
-   later `dkZgroup` chunk of a cut part thins from its own start (as before); a `/To` end
-   still thins on the part's own last window, part of the near-cut residual
-   (`notes/1500-drykit-from-part-catch-lattice.md`).
+   part's first stop's ref ends with `i`, the whole run's stop at or before the cut (`[f hm cl
+   n own i]`, `own` null for a part that is not owned), and `dkZthin` aligns a ref longer than
+   5 to the whole run's lattice by it. Gotchas: only the first stop's ref has the `i` slot
+   (`dkFref` on the others stays 4 or 5, with `own` as the fifth), so a `dkZsplit` half or a later `dkZgroup` chunk of a
+   cut part thins from its own start (as before) and keeps `own` (the ownership clip applies to
+   every chunk) (`notes/1500-drykit-from-part-catch-lattice.md`).
    #1482: walkpath repeats a subpath's last pitch stop when the pitch divides its length
    (a segment of no length); `dkFrun` keeps it in a part that reaches it, because the whole
    run inks that stop twice and pscat's AA counts a coincident disc again (a part used to
-   differ by ~40 levels at the far end). Many `/From prev /To now` pieces are heavy at a low
-   touch (`/Touch 0.5`: +9-32%) because pscat's clip mask is anti-aliased and each piece's
-   round end is repainted by the next few; gs (hard clip) stays within 1%. Not fixable in
-   the lib without changing `/From 0 /To t` tips or biting a lone `/From` part; documented
-   (`notes/1482-drykit-incremental-pieces.md`).
+   differ by ~40 levels at the far end). (The note that many `/From prev /To now` pieces were
+   heavy at a low touch, from AA at every cut, is fixed by #1419's owned pixels:
+   `notes/1482-drykit-incremental-pieces.md` is history.)
    #239 shipped `lib/drycrayon.ps` (`dy-`): `dycrayon` (a core and a rim
    `dkstroke` per subpath, one wax level each), `dypaper`, the crayon box
    (`dybox`, `dycolors`, `dycolor`) and six child motions with paintkit's

@@ -761,103 +761,6 @@
     0 1 2 { /dkFj exch def dkFp0 dkFj get dup dkFp1 dkFj get exch sub dkFf mul add } for
 } bind def
 
-% [key stops] -> [key stops'] or nothing   (#1418: the part of one run from
-% dkFa to dkFb of its subpath, along its length, which is the stops' fourth
-% number, 0..1. A cut inside a segment adds a stop there, interpolated, so
-% the part is exactly that much of the stroke the whole stroke would draw. A
-% run of one point (a dot, or a lane that is on at one stop only) is whole or
-% nothing: it belongs to the piece [dkFa, dkFb) that holds its place, dkFb 1
-% closed, so adjacent pieces draw it once; its stops are plain [x y hw].
-% A part of a longer run has stops [x y hw flags] (#1419), flags for dkZink:
-% 2 on every stop when the WHOLE run's width varies, so the part is inked as
-% the whole run is (a filled union) even where the part alone is constant;
-% 1 more on the first stop when the run was cut there (dkFa inside it), so
-% that end is flat and does not paint back over the piece before it; that
-% stop's flags end with the index of the whole run's stop at or before the
-% cut, [f hm cl n i] (#1500): the part's stop m is the whole run's stop i + m,
-% so dkZthin keeps the stops the whole run's catch keeps.
-% #1444: a run in the part that carries on from the run before it (a touch
-% band change: the two share a stop, the same object) at a stop within one
-% reach of the /From cut is preceded by an overlap run, the earlier run's
-% tail with 16 on its stops (dkFover), so the two pieces layer their levels
-% near that stop as the whole stroke does (dkZover). dkSrecord sets dkFprev
-% to null before the record's runs.)
-% @internal
-/dkFrun {
-    aload pop /dkFs exch def /dkFk exch def
-    /dkFn dkFs length def
-    dkFs 0 get 3 get /dkFt0 exch def
-    dkFs dkFn 1 sub get 3 get /dkFt1 exch def
-    dkFt1 dkFt0 sub 1e-9 le {
-        /dkFprev null def
-        dkFt0 dkFa ge dkFt0 dkFb lt dkFb 1 ge or and {
-            dkFk [ 0 1 dkFn 1 sub { dkFat 3 array astore } for ] 2 array astore
-        } if
-    } {
-        dkFt0 dkFb lt dkFt1 dkFa gt and dkFa 0 gt and
-        dkFprev null ne { dkFs 0 get dkFprev 0 get eq } { false } ifelse and { dkFover } if
-        /dkFprev [ dkFs dkFn 1 sub get dkFs dkFk ] def
-        dkFt0 dkFb lt dkFt1 dkFa gt and {
-            % the whole run's ink branch, decided once for every part of it,
-            % and its length in canvas space, for the catch's thinning
-            dkFs dkFstats /dkFcl exch def /dkFhm exch def /dkFvar exch def
-            /dkFref [ dkFvar dkFhm dkFcl dkFn ] def
-            /dkFopen false def
-            [
-                0 1 dkFn 2 sub {
-                    /dkFi exch def
-                    dkFs dkFi get 3 get dkFa dkmax /dkFlo exch def
-                    dkFs dkFi 1 add get 3 get dkFb dkmin /dkFhi exch def
-                    dkFhi dkFlo sub 1e-9 gt {
-                        dkFopen not {
-                            /dkFopen true def
-                            dkFlo dkFs dkFi get 3 get gt { dkFlo dkFcutat } { dkFi dkFat } ifelse
-                            dkFa dkFt0 1e-9 add gt { [ dkFvar 1 add dkFhm dkFcl dkFn dkFi ] } { dkFref } ifelse
-                            4 array astore
-                        } if
-                        dkFhi dkFs dkFi 1 add get 3 get lt { dkFhi dkFcutat } { dkFi 1 add dkFat } ifelse
-                        dkFref 4 array astore
-                    } {
-                        % #1482: a segment of no length, which walkpath's
-                        % guaranteed end stop makes where the pitch divides
-                        % the subpath. The whole run inks that stop twice
-                        % (pscat's anti-aliasing counts a coincident disc
-                        % again at its rim), so a part that holds it, open
-                        % and in [dkFa, dkFb) or dkFb 1, keeps it and ends as
-                        % the whole run does. It lies at the subpath's end,
-                        % so a /To below 1 never holds it.
-                        dkFopen
-                        dkFs dkFi 1 add get 3 get dkFs dkFi get 3 get sub abs 1e-9 le and
-                        dkFs dkFi get 3 get dup dkFa ge exch dkFb lt dkFb 1 ge or and and
-                        { dkFi 1 add dkFat dkFref 4 array astore } if
-                    } ifelse
-                } for
-            ] dup length 1 gt { dkFk exch 2 array astore } { pop } ifelse
-        } if
-    } ifelse
-} bind def
-
-% stops -> var hm cl   (#1419: a run's ink branch, 2 when its width varies,
-% its widest half-width, and its length in canvas space as dkZdraw maps it)
-% @internal
-/dkFstats {
-    /dkFss exch def
-    /dkFsv 0 def /dkFsh 0 def /dkFsl 0 def
-    0 1 dkFss length 1 sub {
-        /dkFj exch def
-        dkFss dkFj get 2 get dup dkFss 0 get 2 get ne { /dkFsv 2 def } if
-        dkFsh dkmax /dkFsh exch def
-        dkFss dkFj get dup 0 get exch 1 get transform userdict /pjCTM get itransform
-        /dkFcy exch def /dkFcx exch def
-        dkFj 0 gt {
-            dkFcx dkFpx sub dup mul dkFcy dkFpy sub dup mul add sqrt
-            dkFsl add /dkFsl exch def
-        } if
-        /dkFpx dkFcx def /dkFpy dkFcy def
-    } for
-    dkFsv dkFsh dkFsl
-} bind def
-
 % stops t -> x y hw dx dy   (#1444: the point of a run t of the way along
 % its subpath, and the direction of the segment it lies on)
 % @internal
@@ -932,6 +835,322 @@
             2 array astore
         } if
     } if
+} bind def
+
+% [key stops] -> [key stops'] or nothing   (#1418: the part of one run from
+% dkFa to dkFb of its subpath, along its length, which is the stops' fourth
+% number, 0..1. A cut inside a segment adds a stop there, interpolated, so
+% the part is exactly that much of the stroke the whole stroke would draw. A
+% run of one point (a dot, or a lane that is on at one stop only) is whole or
+% nothing: it belongs to the piece [dkFa, dkFb) that holds its place, dkFb 1
+% closed, so adjacent pieces draw it once; its stops are plain [x y hw].
+% A part of a longer run has stops [x y hw ref] (#1419), ref the one array
+% [f hm cl n] of the WHOLE run (and, for a part that owns its pixels, the
+% subpath's ownership as a fifth item): f is 2 when the run's width varies, so the
+% part is inked as the whole run is (a filled union) even where the part
+% alone is constant; hm its widest half-width, cl its length in canvas space
+% and n its stop count, for the catch (dkZthin, dkZgroup).
+% A part (dkSown: /From above 0, or /To under 1) owns exactly the pixels
+% between its cut lines (dkZownclip), so that the pieces of an incremental
+% drawing share no pixel, and a cut is a clean line, not a round cap. It is cut
+% wider, [dkFa - db, dkFb + df] (dkSownmake works the distances out), to draw
+% them: the runs and caps the whole stroke has within reach of those pixels,
+% which a part cut at the line would lack. Its first stop's ref is then
+% [f hm cl n own i]: i is the index in the whole run of the stop at or before
+% the cut (the part's stop m is the whole run's stop i + m, so dkZthin keeps the
+% stops the whole run's catch keeps), own the subpath's ownership. A cut the
+% stroke turns sharply at (dkSownturn) is not owned: its side is cut flat at
+% /From (dkZbehind) or round at /To, as a stroke is, and its ref is [f hm cl n
+% null i] (flag 1 of f on a flat start). A part from the stroke's start up to
+% /To (a growing stroke) has a pen's round tip: behind the /To line it owns the
+% pixels, as the whole stroke has them (the run cut there, widened by the
+% window), and ahead of the line it is the round end of the run's last stretch,
+% owning the pixels ahead of it (the other side of the same line, so the two
+% share none); dkFcut cuts either.
+% @internal
+/dkFrun {
+    aload pop dkSown { /dkFoa exch def } { /dkFoa null def } ifelse
+    /dkFs exch def /dkFk exch def
+    /dkFn dkFs length def
+    dkFs 0 get 3 get /dkFt0 exch def
+    dkFs dkFn 1 sub get 3 get /dkFt1 exch def
+    dkFt1 dkFt0 sub 1e-9 le {
+        /dkFprev null def
+        dkFt0 dkFa ge dkFt0 dkFb lt dkFb 1 ge or and {
+            dkFk [ 0 1 dkFn 1 sub { dkFat 3 array astore } for ] 2 array astore
+        } if
+    } {
+        dkFoa null ne dkFb dkFa gt and {
+            dkFa 1e-9 le {
+                % a part from the stroke's start has a pen's round tip at /To.
+                % Behind the /To line it owns the pixels, as the whole stroke
+                % has them (a run cut there, widened by the window, so a turn at
+                % a corner or the round start of the next touch band just
+                % past the line is drawn); ahead of the line there is only the
+                % tip, the round end of the run's last stretch, owning the
+                % pixels ahead of the line (the line's other side, so the two
+                % share none). A /To the stroke turns sharply at is not owned
+                % (dkSownturn): the run is cut there and ends round.
+                dkFoa 9 get {
+                    /dkFo dkFoa def /dkFwa dkFa def /dkFwb dkFb dkFoa 13 get add 1 dkmin def dkFcut
+                    /dkFo [ dkFoa 5 get dkFoa 6 get dkFoa 7 get dkFoa 8 get true 0 0 1 0 false
+                            dkFoa 10 get dkFoa 11 get dkFoa 12 get dkFoa 13 get true ] def
+                    % (the tip starts at a stop of the whole run, so the catch of
+                    % the run it joins gets no stop of its own there)
+                    /dkFsn dkFs 0 get 3 get def
+                    dkFs { 3 get dup dkFb dkFoa 12 get sub le { /dkFsn exch def } { pop } ifelse } forall
+                    /dkFwa dkFsn def /dkFwb dkFb def dkFcut
+                } {
+                    /dkFo null def /dkFwa dkFa def /dkFwb dkFb def dkFcut
+                } ifelse
+            } {
+                % a cut that is not owned (a sharp turn or the stroke itself near
+                % it: dkSownturn) is as a stroke's: a flat start (dkZbehind) with
+                % the overlap of a band change (dkFover), a round end
+                /dkFo dkFoa def
+                /dkFwa dkFa dkFoa 4 get { dkFoa 12 get sub 0 dkmax } if def
+                /dkFwb dkFb dkFoa 9 get { dkFoa 13 get add 1 dkmin } if def
+                dkFoa 4 get not {
+                    dkFt0 dkFwb lt dkFt1 dkFa gt and dkFa 0 gt and
+                    dkFprev null ne { dkFs 0 get dkFprev 0 get eq } { false } ifelse and { dkFover } if
+                } if
+                dkFoa 4 get dkFoa 9 get or not { /dkFo null def } if
+                dkFcut
+            } ifelse
+        } {
+            /dkFo null def /dkFwa dkFa def /dkFwb dkFb def dkFcut
+        } ifelse
+        /dkFprev [ dkFs dkFn 1 sub get dkFs dkFk ] def
+    } ifelse
+} bind def
+
+% -   (#1419: dkFrun's cut of the run dkFs between dkFwa and dkFwb, owning the
+% pixels of the cut lines dkFo says, or none when it is null: [key stops], or
+% nothing)
+% @internal
+/dkFcut {
+    dkFt0 dkFwb lt dkFt1 dkFwa gt and {
+        % the whole run's ink branch, decided once for every part of it,
+        % and its length in canvas space, for the catch's thinning
+        dkFs dkFstats /dkFcl exch def /dkFhm exch def /dkFvar exch def
+        dkFo null ne { /dkFref [ dkFvar dkFhm dkFcl dkFn dkFo ] def } { /dkFref [ dkFvar dkFhm dkFcl dkFn ] def } ifelse
+        /dkFopen false def
+        [
+            0 1 dkFn 2 sub {
+                /dkFi exch def
+                dkFs dkFi get 3 get dkFwa dkmax /dkFlo exch def
+                dkFs dkFi 1 add get 3 get dkFwb dkmin /dkFhi exch def
+                dkFhi dkFlo sub 1e-9 gt {
+                    dkFopen not {
+                        /dkFopen true def
+                        dkFlo dkFs dkFi get 3 get gt { dkFlo dkFcutat } { dkFi dkFat } ifelse
+                        % a part cut at its start and not owned starts flat (dkZbehind)
+                        dkFo null ne { dkFo 4 get not } { true } ifelse dkFwa dkFt0 1e-9 add gt and {
+                            [ dkFvar 1 add dkFhm dkFcl dkFn dkFo dkFi ]
+                        } {
+                            dkFo null ne { [ dkFvar dkFhm dkFcl dkFn dkFo dkFi ] } { dkFref } ifelse
+                        } ifelse
+                        4 array astore
+                    } if
+                    dkFhi dkFs dkFi 1 add get 3 get lt { dkFhi dkFcutat } { dkFi 1 add dkFat } ifelse
+                    dkFref 4 array astore
+                } {
+                    % #1482: a segment of no length, which walkpath's
+                    % guaranteed end stop makes where the pitch divides
+                    % the subpath. The whole run inks that stop twice
+                    % (pscat's anti-aliasing counts a coincident disc
+                    % again at its rim), so a part that holds it, open
+                    % and in [dkFwa, dkFwb) or dkFwb 1, keeps it and ends as
+                    % the whole run does. It lies at the subpath's end,
+                    % so a /To below 1 never holds it.
+                    dkFopen
+                    dkFs dkFi 1 add get 3 get dkFs dkFi get 3 get sub abs 1e-9 le and
+                    dkFs dkFi get 3 get dup dkFwa ge exch dkFwb lt dkFwb 1 ge or and and
+                    { dkFi 1 add dkFat dkFref 4 array astore } if
+                } ifelse
+            } for
+        ] dup length 1 gt { dkFk exch 2 array astore } { pop } ifelse
+    } if
+} bind def
+
+% stops -> var hm cl   (#1419: a run's ink branch, 2 when its width varies,
+% its widest half-width, and its length in canvas space as dkZdraw maps it)
+% @internal
+/dkFstats {
+    /dkFss exch def
+    /dkFsv 0 def /dkFsh 0 def /dkFsl 0 def
+    0 1 dkFss length 1 sub {
+        /dkFj exch def
+        dkFss dkFj get 2 get dup dkFss 0 get 2 get ne { /dkFsv 2 def } if
+        dkFsh dkmax /dkFsh exch def
+        dkFss dkFj get dup 0 get exch 1 get transform userdict /pjCTM get itransform
+        /dkFcy exch def /dkFcx exch def
+        dkFj 0 gt {
+            dkFcx dkFpx sub dup mul dkFcy dkFpy sub dup mul add sqrt
+            dkFsl add /dkFsl exch def
+        } if
+        /dkFpx dkFcx def /dkFpy dkFcy def
+    } for
+    dkFsv dkFsh dkFsl
+} bind def
+
+% j i -> ux uy   (#1419: the unit vector from stop j to stop i of the
+% subpath dkSa..dkSb, or 0 0 where they coincide)
+% @internal
+/dkSounit {
+    /dkSoq exch def /dkSop exch def
+    dkSall dkSa dkSoq add get 0 get dkSall dkSa dkSop add get 0 get sub /dkSoux exch def
+    dkSall dkSa dkSoq add get 1 get dkSall dkSa dkSop add get 1 get sub /dkSouy exch def
+    dkSoux dup mul dkSouy dup mul add sqrt dup 1e-9 gt {
+        /dkSoun exch def dkSoux dkSoun div dkSouy dkSoun div
+    } { pop 0 0 } ifelse
+} bind def
+
+% t -> x y tx ty   (#1419: the point t of the way along the subpath
+% dkSa..dkSb, and the unit direction of the stroke there: its segment's, or
+% at a stop the mean of the two segments'. Both pieces of a cut take their
+% line from this, so they share it exactly.)
+% @internal
+/dkSownat {
+    /dkSot exch def
+    /dkSoi dkSm 1 sub def
+    0 1 dkSm 1 sub {
+        dup dkSa add dkSall exch get 3 get dkSot ge { /dkSoi exch def exit } { pop } ifelse
+    } for
+    dkSoi 0 gt dkSall dkSa dkSoi add get 3 get dkSot sub abs 1e-12 gt and {
+        /dkSof dkSot dkSall dkSa dkSoi add 1 sub get 3 get sub
+            dkSall dkSa dkSoi add get 3 get dkSall dkSa dkSoi add 1 sub get 3 get sub
+            1e-12 dkmax div def
+        dkSall dkSa dkSoi add 1 sub get dup 0 get exch 1 get /dkSoy0 exch def /dkSox0 exch def
+        dkSall dkSa dkSoi add get dup 0 get exch 1 get /dkSoy1 exch def /dkSox1 exch def
+        dkSox0 dkSox1 dkSox0 sub dkSof mul add
+        dkSoy0 dkSoy1 dkSoy0 sub dkSof mul add
+        dkSoi 1 sub dkSoi dkSounit
+    } {
+        dkSall dkSa dkSoi add get dup 0 get exch 1 get
+        dkSoi 0 gt { dkSoi 1 sub dkSoi dkSounit } { 0 0 } ifelse /dkSoby exch def /dkSobx exch def
+        dkSoi dkSm 1 sub lt { dkSoi dkSoi 1 add dkSounit } { 0 0 } ifelse /dkSofy exch def /dkSofx exch def
+        /dkSosx dkSobx dkSofx add def /dkSosy dkSoby dkSofy add def
+        dkSosx dup mul dkSosy dup mul add sqrt dup 1e-9 gt {
+            dup dkSosx exch div exch dkSosy exch div
+        } { pop 1 0 } ifelse
+    } ifelse
+} bind def
+
+% -> bool   (#1419: whether a cut at dkSot, at dkSox dkSoy with the direction
+% dkSotx dkSoty, is not owned, because a half-plane would no longer say which
+% piece a pixel's ink belongs to there: the stroke turns away from the cut's
+% direction by more than 60 degrees within dkSownw, the window (in the subpath's
+% 0..1) that a cut has its pieces drawn over, or a stop beyond that window along
+% the path lies within dkSownr (the farthest the cut's exclusion reaches, and a
+% reach) of the cut point in a straight line and on the side of the cut line its
+% arc is not on (or within a reach of the line), as a stroke that comes back near itself does: its far ink would
+% be taken out of the piece that draws it, and no neighbour's window holds it. Both pieces of a cut ask the same question of
+% the same point and get the same answer.)
+% @internal
+/dkSownturn {
+    /dkSotb false def /dkSofx 0 def /dkSofy 0 def
+    0 1 dkSm 1 sub {
+        /dkSoj exch def
+        dkSoj 0 gt {
+            dkSall dkSa dkSoj add get 3 get dkSall dkSa dkSoj add 1 sub get 3 get add 2 div
+            dkSot sub abs dkSownw le {
+                dkSoj 1 sub dkSoj dkSounit /dkSouy exch def /dkSoux exch def
+                dkSoux 0 ne dkSouy 0 ne or {
+                    % (a sharp corner is walked as a few chords, each within 60
+                    % degrees of the cut's direction, so the chords are also
+                    % compared with the first one in the window)
+                    dkSoux dkSotx mul dkSouy dkSoty mul add 0.5 lt { /dkSotb true def } if
+                    dkSofx 0 ne dkSofy 0 ne or {
+                        dkSoux dkSofx mul dkSouy dkSofy mul add 0.5 lt { /dkSotb true def } if
+                    } { /dkSofx dkSoux def /dkSofy dkSouy def } ifelse
+                } if
+            } if
+        } if
+        dkSall dkSa dkSoj add get dup 3 get dkSot sub dup abs dkSownw gt {
+            /dkSota exch def
+            dup 0 get dkSox sub /dkSoux exch def 1 get dkSoy sub /dkSouy exch def
+            dkSoux dup mul dkSouy dup mul add dkSownr2 lt {
+                % on the side its arc is not, or near enough the line for its ink
+                % to cross it: ahead of the line though behind it along the path,
+                % or the other way about
+                dkSoux dkSotx mul dkSouy dkSoty mul add /dkSotd exch def
+                dkSota 0 gt { dkSotd dkSor dkFdp 2 mul add lt } { dkSotd dkSor dkFdp 2 mul add neg gt } ifelse
+                { /dkSotb true def } if
+            } if
+        } { pop pop } ifelse
+    } for
+    dkSotb
+} bind def
+
+% t -> x y tx ty owned   (#1419: the point and direction of the stroke at t, and
+% whether a cut there is owned: dkSownturn)
+% @internal
+/dkSowncut {
+    /dkSot exch def
+    dkSot dkSownat /dkSoty exch def /dkSotx exch def /dkSoy exch def /dkSox exch def
+    dkSox dkSoy dkSotx dkSoty dkSownturn not
+} bind def
+
+% -> [Sx Sy STx STy hasS Ex Ey ETx ETy hasE rs re db df]   (#1419: what
+% dkSrecord knows about the subpath dkSa..dkSb that a part (dkSown) needs: the
+% point and direction of the stroke at its /From cut and at its /To cut (each
+% only when it is an owned cut: /From above 0 or /To under 1, and dkSownturn
+% says the cut can be owned), and four distances, in the subpath's user space
+% except the last two, which are fractions of its length:
+% r, the reach: half the widest stop's width (a lane's offset and width add up
+% to a little over a half of the stop's width, so 0.6) and the faint level's
+% halo; c, how far past a stop's ink its catch reaches;
+% db, the window behind the /From line, r and c and a few device pixels, in
+% which the part draws the arcs its owned pixels just ahead of the line need
+% (their caps and rims);
+% rs, how far behind that line the part's ink can reach (db and two reaches), so
+% the pixels the previous piece owns there are taken out;
+% df, the window beyond the /To line, rs and two reaches: the previous piece
+% must draw there everything the next piece's ink has behind the line within rs,
+% which at a corner just past the cut is the next leg;
+% re, how far beyond that line the part's ink reaches (df and two reaches),
+% taken out. The margins are not tight: a window end adds a stop to the catch,
+% which must lie a few reaches from the owned pixels. dkFrun cuts the windows,
+% dkZownclip the pixels.)
+% @internal
+/dkSownmake {
+    /dkSol 0 def /dkSow 0 def
+    0 1 dkSm 1 sub {
+        /dkSoj exch def
+        dkSwe dkSoj get dkSow dkmax /dkSow exch def
+        dkSoj 0 gt {
+            dkSall dkSa dkSoj add get 0 get dkSall dkSa dkSoj add 1 sub get 0 get sub dup mul
+            dkSall dkSa dkSoj add get 1 get dkSall dkSa dkSoj add 1 sub get 1 get sub dup mul add sqrt
+            dkSol add /dkSol exch def
+        } if
+    } for
+    /dkSor dkSow 0.6 mul dkSrec /halo get add def
+    % how far past a stop's ink its catch reaches (dkZK over the scale)
+    /dkSoc dkSstreak 1.1 mul 0.22 add userdict /pjW get mul dkSrec /sv get div def
+    /dkSodb dkSor dkSoc add dkFdp 2 mul add def
+    /dkSors dkSodb dkSor 2 mul add dkFdp 3 mul add def
+    /dkSodf dkSors dkSor 2 mul add dkSoc add dkFdp 2 mul add def
+    /dkSownw dkSodf dkSol 1e-9 dkmax div def
+    /dkSownr dkSodf dkSor 3 mul add dkFdp 3 mul add def
+    /dkSownr2 dkSownr dup mul def
+    [
+        dkSfrom 1e-9 gt { dkSfrom dkSowncut } { 0 0 1 0 false } ifelse
+        dkSto 1 lt { dkSto dkSowncut } { 0 0 1 0 false } ifelse
+        dkSors
+        dkSodf dkSor 2 mul add dkFdp 3 mul add
+        dkSodb dkSol 1e-9 dkmax div 1 dkmin
+        dkSodf dkSol 1e-9 dkmax div 1 dkmin
+    ]
+} bind def
+
+% -   (#1419: dkSsub with each of its runs tagged with the subpath's
+% ownership, [key stops own], for dkFrun)
+% @internal
+/dkSownsub {
+    mark dkSsub dktomark
+    dkSownmake /dkSolw exch def
+    { aload pop dkSolw 3 array astore } forall
 } bind def
 
 % -   (resolves one subpath, stops dkSall[dkSa .. dkSb], into runs on the
@@ -1104,6 +1323,11 @@
     /dkSto dkSo /To 1 0 1 /dkstroke-to-must-be-0-to-1 dkoptnum def
     dkSfrom dkSto gt { dkstroke-from-must-not-exceed-to } if
     /dkSpart dkSfrom 0 gt dkSto 1 lt or def
+    % a part owns the pixels between its cut lines, and is cut wider to draw
+    % them (#1419, dkFrun); a /From of 1e-9 is the stroke's start, as in
+    % dkFrun. `1 0 idtransform` is a device pixel in user space
+    /dkSown dkSfrom 1e-9 gt dkSto 1 lt or def
+    /dkFdp 1 0 idtransform dup mul exch dup mul add sqrt def
     % Tilt: s = sin(Tilt) blends the tip's width toward /Side; a tilted
     % stick presses at the edges of its patch, so it gets at least three
     % lanes (edge, face, edge) to carry that.
@@ -1156,7 +1380,7 @@
             /dkSa dkSstarts dkSk get def
             /dkSb dkSk 1 add dkSstarts length lt
                 { dkSstarts dkSk 1 add get 1 sub } { dkSn 1 sub } ifelse def
-            dkSsub
+            dkSown { dkSownsub } { dkSsub } ifelse
         } for
     ] put
     dkSrec /falls dkSfall 0 dkSfn getinterval put
@@ -1168,7 +1392,6 @@
         % #1444: the reach margin of dkFover's test (the faint level's halo
         % and a device pixel)
         /dkFhalo dkSrec /halo get def
-        /dkFdp 1 0 idtransform dup mul exch dup mul add sqrt def
         /dkFprev null def
         dkSrec /runs [ dkSrec /runs get { dkFrun } forall ] put
         dkSrec /from dkSfrom put
@@ -1532,15 +1755,14 @@ systemdict /.sameclip known /dkPsameok exch def
             % kept indices: 0, k, 2k, ..., and the last. A run that starts
             % inside its whole run keeps the stops the whole run's catch keeps,
             % the multiples of k in the whole run's count, so its catch is the
-            % whole stroke's there, not one thinned from its own start: an
-            % overlap run (#1483, dkFover's flags, 15 of them) and a part cut
-            % by /From (#1500, dkFrun's first stop's flags, 5 of them); the
-            % last flag is the index in the whole run of the run's first stop
-            % (for a cut part, of the whole run's stop at or before the cut).
+            % whole stroke's there, not one thinned from its own start: a part
+            % cut by /From (#1500, dkFrun's first stop's ref, 6 items); the
+            % last is the index in the whole run of the run's first stop (for
+            % a cut part, of the whole run's stop at or before the cut).
             % Thinned from the cut instead, a part's catch keeps other stops
             % whenever i is not a multiple of k, and on a curve every knuckle
             % of the part turns a little, a seam as long as the part.
-            /dkZti dkZtref null ne { dkZtref length 4 gt } { false } ifelse {
+            /dkZti dkZtref null ne { dkZtref length 5 gt } { false } ifelse {
                 /dkZts dkZtk dkZtref dup length 1 sub get dkZtk mod sub dkZtk mod def
                 dkZts 0 eq { /dkZts dkZtk def } if
                 [ 0 dkZts dkZtk dkZtn 2 sub { } for dkZtn 1 sub ]
@@ -1585,7 +1807,8 @@ systemdict /.sameclip known /dkPsameok exch def
     } ifelse
 } bind def
 
-% -   (#1419: clips away the ink of the run dkZir that a /From cut at its first
+% -   (#1419: a part's /From cut that is not owned (dkSownturn, a sharp turn near it)
+% starts flat instead: clips away the ink of the run dkZir that a /From cut at its first
 % stop would paint back over the piece before it: the half-disc behind the line
 % across the first stop, square to its first segment, of that stop's radius
 % (and the halo dkZha), and a device pixel. That is the previous piece's round
@@ -1661,6 +1884,87 @@ systemdict /.sameclip known /dkPsameok exch def
     } if
 } bind def
 
+% -   (#1419: clips away the pixels of the run dkZir that its part does not
+% own. A part owns the pixels whose centres lie between the lines across the
+% stroke at its /From and /To cuts, so the pieces of an incremental drawing
+% share no pixel: each pixel is inked once, by the piece that owns it, with
+% the coverage the whole stroke gives it, not painted again by each piece whose
+% cap or faint level reaches it through an anti-aliased edge, and a growing
+% /From 0 /To t only ever adds pixels, each already as the whole stroke has it.
+% dkZown is [Sx Sy STx STy hasS Ex Ey ETx ETy hasE rs re db df] (dkSownmake) in the
+% run's space: the pixels behind the /From line (the side the stroke's
+% direction at the cut points away from) are taken out when hasS, and those
+% ahead of the /To line when hasE, each within rs or re of its cut point
+% (everything the part draws beyond a cut lies within that of it: the window
+% dkFrun cuts and a reach). The edges are exact: the rows are
+% rectangles on the device pixel grid (an identity matrix), whose clip has no
+% anti-aliased edge. A pixel lies on the /From side when (centre - cut point)
+% . direction >= 0, so the /To side takes the rest: the two pieces of a cut
+% share no pixel and leave none.)
+% @internal
+/dkZownclip {
+    matrix currentmatrix /dkZwm exch def
+    [ 1 0 0 1 0 0 ] setmatrix
+    dkZown 4 get { 0 dkZwownot } if
+    dkZown 9 get { 5 dkZwownot } if
+    dkZwm setmatrix
+} bind def
+
+% i -   (#1419: one exclusion of dkZownclip, around the cut point at
+% dkZown[i], its direction after it: i 0 takes out the pixels behind the /From
+% line, i 5 those ahead of the /To line; the rows are an even-odd hole in a
+% box)
+% @internal
+/dkZwownot {
+    /dkZwo exch def
+    % the radius in device pixels (the behind line's rs or the ahead line's re,
+    % and a pixel for the rim)
+    dkZown dkZwo 0 eq { 10 } { 11 } ifelse get /dkZwr exch def
+    dkZwr 0 dkZwm dtransform dup mul exch dup mul add sqrt
+    0 dkZwr dkZwm dtransform dup mul exch dup mul add sqrt
+    dkmax 1 add /dkZwr exch def
+    dkZown dkZwo get /dkZwpx exch def dkZown dkZwo 1 add get /dkZwpy exch def
+    dkZown dkZwo 2 add get /dkZwux exch def dkZown dkZwo 3 add get /dkZwuy exch def
+    dkZwpx dkZwpy dkZwm transform /dkZwy exch def /dkZwx exch def
+    newpath
+    -1e5 -1e5 moveto 2e5 0 rlineto 0 2e5 rlineto -2e5 0 rlineto closepath
+    dkZwy dkZwr sub floor cvi 1 dkZwy dkZwr add ceiling cvi {
+        /dkZwj exch def
+        dkZwr dup mul dkZwj 0.5 add dkZwy sub dup mul sub /dkZwd2 exch def
+        dkZwd2 0 ge {
+            % the disc's pixels, those whose centres are within dkZwr of the cut point
+            dkZwd2 sqrt /dkZww exch def
+            dkZwx dkZww sub 0.5 sub ceiling cvi /dkZwlo exch def
+            dkZwx dkZww add 0.5 sub floor cvi /dkZwhi exch def
+            % along the row the side of the line is s0 + (s1 - s0) x
+            /dkZws0 0 dkZwj 0.5 add dkZwm itransform
+                dkZwpy sub dkZwuy mul exch dkZwpx sub dkZwux mul add def
+            /dkZwb 1 dkZwj 0.5 add dkZwm itransform
+                dkZwpy sub dkZwuy mul exch dkZwpx sub dkZwux mul add dkZws0 sub def
+            dkZwb abs 1e-12 gt {
+                /dkZwc dkZws0 neg dkZwb div 0.5 sub -1e6 dkmax 1e6 dkmin def
+                dkZwb 0 gt {
+                    dkZwo 0 eq
+                        { /dkZwhi dkZwc ceiling cvi 1 sub dkZwhi dkmin def }
+                        { /dkZwlo dkZwc ceiling cvi dkZwlo dkmax def } ifelse
+                } {
+                    dkZwo 0 eq
+                        { /dkZwlo dkZwc floor cvi 1 add dkZwlo dkmax def }
+                        { /dkZwhi dkZwc floor cvi dkZwhi dkmin def } ifelse
+                } ifelse
+            } {
+                % a row parallel to the line: all of it or none
+                dkZwo 0 eq dkZws0 0 lt eq { } { /dkZwhi dkZwlo 1 sub def } ifelse
+            } ifelse
+            dkZwlo dkZwhi le {
+                dkZwlo dkZwj moveto
+                dkZwhi dkZwlo sub 1 add dup 0 rlineto 0 1 rlineto neg 0 rlineto closepath
+            } if
+        } if
+    } for
+    eoclip newpath
+} bind def
+
 % run -   (paints one run's ink, in the current (the run's own) space)
 % A run of one stop is a dot. Otherwise a constant-width run is a
 % round-capped stroke, and a varying one is the union of a disc at every
@@ -1670,15 +1974,19 @@ systemdict /.sameclip known /dkPsameok exch def
 % A part's run (#1419, dkFrun's flags on its stops) takes the branch of its
 % whole run, so a growing /From 0 /To t keeps its edge pixels when the part
 % first reaches a change of width (the two branches anti-alias differently);
-% a part cut at its start is clipped flat there (dkZbehind), so the piece
-% after another does not paint its faint level and halo back over it.
+% a part that starts after the stroke's start is clipped to the pixels it
+% owns (dkZownclip), so the piece after another does not paint its faint
+% level and halo back over it through an anti-aliased edge.
 % @internal
 /dkZink {
     /dkZir exch def
-    /dkZflat false def /dkZov null def
+    /dkZown null def /dkZflat false def /dkZov null def
     dkZir 0 get length 3 gt {
         /dkZvar false def
         dkZir { dup length 3 gt { 3 get 0 get cvi 2 and 0 ne { /dkZvar true def } if } { pop } ifelse } forall
+        % the part's ownership, on its first stop's ref (#1419, dkFrun), or its
+        % flat start (a /From cut that is not owned)
+        dkZir 0 get 3 get dup length 4 gt { 4 get dup type /arraytype eq { /dkZown exch def } { pop } ifelse } { pop } ifelse
         /dkZflat dkZir 0 get 3 get 0 get cvi 1 and 0 ne def
         % #1444: the overlap of a cut band's tail (dkFrun's 16), only inside
         % dkZover's region (dkrender leaves it out at the levels it lacks)
@@ -1687,6 +1995,7 @@ systemdict /.sameclip known /dkPsameok exch def
     } { /dkZvar false def } ifelse
     /dkZconst dkZvar not def
     dkZir { 2 get dkZir 0 get 2 get ne { /dkZconst false def } if } forall
+    dkZown null ne { gsave dkZownclip } if
     dkZflat { gsave dkZbehind } if
     dkZov null ne { gsave dkZover } if
     dkZir length 1 eq dkZconst not or {
@@ -1725,6 +2034,20 @@ systemdict /.sameclip known /dkPsameok exch def
     } ifelse
     dkZov null ne { grestore } if
     dkZflat { grestore } if
+    dkZown null ne { grestore } if
+} bind def
+
+% entry -> bool   (#1419: the entry's run is a part's round tip, whose ownership
+% (dkFrun) has a true last item)
+% @internal
+/dkZtip {
+    6 get 0 get dup length 3 gt {
+        3 get dup length 4 gt {
+            4 get dup type /arraytype eq {
+                dup length 14 gt { 14 get } { pop false } ifelse
+            } { pop false } ifelse
+        } { pop false } ifelse
+    } { pop false } ifelse
 } bind def
 
 % entries -   (dkZdraw in chunks whose estimated cells fit dkbudget)
@@ -1737,6 +2060,11 @@ systemdict /.sameclip known /dkPsameok exch def
     mark
     dkZgs {
         /dkZe exch def
+        dkZe dkZtip {
+        % a part's round tip (#1419) is caught and drawn on its own, so its
+        % cut stop at the pen adds no cell to the catch of the run behind it
+        [ dkZe ] dkZdraw
+        } {
         /dkZrr dkZe 6 get def
         /dkZhr dkZe 7 get def
         /dkZmaxh 0 def
@@ -1777,6 +2105,7 @@ systemdict /.sameclip known /dkPsameok exch def
             } if
             dkZe
             /dkZsum dkZsum dkZc add def
+        } ifelse
         } ifelse
     } forall
     counttomark 0 gt { dktomark dkZdraw } { pop } ifelse
@@ -2124,7 +2453,7 @@ systemdict /.sameclip known /dkPsameok exch def
 % @param: /Fallout [count per points] Loose particles per point of stroke length, 0..20, placed with artkit's scatter beside the stroke (default 0)
 % @param: /Drift [points] How far fallout drifts down canvas-space y: chalk on a vertical board falls (default 0)
 % @param: /Seed [integer] Seed for the tool-side randomness (contact chains, fallout); subpath i uses Seed + i. Leaves the caller's rand stream untouched (default from each subpath's first point on the canvas, so adding a stroke elsewhere never re-rolls this one)
-% @param: /From [0..1] Draws only the part of each subpath from this fraction of its length (arc length, 0 its first point): it is the whole subpath that is walked, so its stops, touch levels, widths, lanes' contact chains, seed, texture and fallout are the whole stroke's, and the part is cut from that. Drawing /From 0 /To t for a growing t grows a stroke without changing a pixel of what is already drawn. A cut at /To ends round, as a stroke does; a cut at /From starts flat, so a piece drawn after the one before it (/From where that one's /To was) does not paint back over it (default 0)
+% @param: /From [0..1] Draws only the part of each subpath from this fraction of its length (arc length, 0 its first point): it is the whole subpath that is walked, so its stops, touch levels, widths, lanes' contact chains, seed, texture and fallout are the whole stroke's, and the part is cut from that. Drawing /From 0 /To t for a growing t grows a stroke without changing a pixel of what is already drawn. A part owns the pixels between its cut lines, as the whole stroke has them, so a piece drawn after the one before it (/From where that one's /To was) shares no pixel with it and pieces of any length, even a fraction of a device pixel, make the whole stroke; the cut is a hard, pixel-aligned line, except that a part from 0 up to /To keeps a pen's round tip there, and where the stroke turns sharply (over 60 degrees) at a cut, which keeps a flat start and a round end (default 0)
 % @param: /To [0..1] Draws only the part of each subpath up to this fraction of its length; must not be less than /From. 1 draws to the end. A dot (a zero-length subpath) and a lane on at one stop only are whole or nothing, drawn by the piece that holds their place, [/From, /To) with /To 1 closed, so two adjacent pieces draw them once (default 1)
 % @param: /After [boolean] Inside a dkbatch, draw this stroke on its own after the batch's other strokes have rendered (after strokes in call order), as if it were made just after the batch closed: it keeps its colour, coordinate system and dkclip region, and may be a different colour from the batch, so an eraser or a smudge can be drawn from inside a batch over everything the batch lays. Ignored with no batch open (default false)
 /dkstroke {

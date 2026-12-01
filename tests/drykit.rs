@@ -1468,6 +1468,70 @@ fn ghostscript_agrees_on_a_stroke() {
     );
 }
 
+/// #1419 under Ghostscript: a part owns the pixels between its cut lines (a
+/// clip of device-pixel rectangles under an identity matrix, plain PostScript).
+/// Three adjacent pieces on one page draw in gs without error and ink what the
+/// whole stroke inks, to within a few percent (gs clips hard, so the pieces
+/// meet cleanly). Runs locally only.
+#[test]
+fn ghostscript_draws_the_parts_of_a_stroke() {
+    if !common::gs_available() {
+        return;
+    }
+    const SCALE: usize = 4;
+    const PX: usize = 100 * SCALE;
+    let line = "newpath 8 20 moveto 50 42 lineto 92 24 lineto";
+    let opts = "/Width 8 /Touch 0.5 /Seed 7 /Under [1 1 1]";
+    let whole = format!("{line} << {opts} >> dkstroke");
+    let parts = format!(
+        "{line} << {opts} /To 0.3 >> dkstroke {line} << {opts} /From 0.3 /To 0.65 >> dkstroke \
+         {line} << {opts} /From 0.65 >> dkstroke"
+    );
+    let mut src = String::new();
+    for path in ["lib/artkit.ps", "lib/paintkit.ps", "lib/drykit.ps"] {
+        src.push_str(&std::fs::read_to_string(path).expect("read lib"));
+        src.push('\n');
+    }
+    let dir = common::scratch_dir("pscat-drykit-parts");
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let ink = |name: &str, body: &str| -> f64 {
+        let file = dir.join(format!("{name}.ps"));
+        let png = dir.join(format!("{name}.png"));
+        std::fs::write(
+            &file,
+            format!(
+                "{src}\n<< /Surface /drawing /Seed 3 >> dksurface 1 setgray clippath fill \
+                 0 0 0 setrgbcolor {body}\nshowpage\n"
+            ),
+        )
+        .expect("write");
+        let status = std::process::Command::new("gs")
+            .args(["-dNOPAUSE", "-dBATCH", "-q", "-sDEVICE=png16m"])
+            .arg(format!("-g{PX}x{}", 100 * SCALE))
+            .arg(format!("-r{}", 72 * SCALE))
+            .arg(format!("-o{}", png.display()))
+            .arg(&file)
+            .status()
+            .expect("run gs");
+        assert!(status.success(), "gs rejected the {name} driver");
+        let img =
+            tiny_skia::Pixmap::decode_png(&std::fs::read(&png).expect("png")).expect("decode");
+        img.pixels()
+            .iter()
+            .map(|p| 255.0 - f64::from(p.green()))
+            .sum()
+    };
+    let (w, p) = (ink("whole", &whole), ink("parts", &parts));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(w > 10_000.0, "gs inked almost nothing for the whole stroke");
+    let ratio = p / w;
+    eprintln!("gs: three parts ink {ratio:.3} of the whole stroke");
+    assert!(
+        (0.95..1.05).contains(&ratio),
+        "gs: three parts ink {ratio:.3} of the whole stroke"
+    );
+}
+
 /// #312 under Ghostscript: dkclip captures its region with `pathforall` in
 /// device space and the batch replays it there. A stroke across the page,
 /// made inside a dkclip of its middle third in a batch, inks about a third
@@ -2098,9 +2162,176 @@ fn many_short_pieces_keep_the_strokes_weight() {
     ));
     let ratio = weight(&pieces) / weight(&whole);
     assert!(
-        (0.95..1.08).contains(&ratio),
+        (0.99..1.01).contains(&ratio),
         "{n} pieces drew {ratio:.3} of the whole stroke's weight"
     );
+}
+
+/// Issue #1419: a part owns the pixels between its cut lines, with the
+/// coverage and levels the whole stroke gives them, so pieces much shorter
+/// than a device pixel (0.3 pt at 2x is 0.6 pixel) make the stroke as dark
+/// and as textured as the whole one. Before, 1500 of them drew a charcoal or
+/// dkstroke line 8 to 28% light, flat and without its texture (every pixel
+/// straddled several cuts, and each piece painted its faint levels through
+/// an anti-aliased edge over the last one's finished colour).
+#[test]
+fn pieces_under_a_device_pixel_make_the_whole_stroke() {
+    let bare = data(&board(60, 30, 2.0, ""));
+    let line = "newpath 8 15 moveto 30 18 lineto 52 12 lineto";
+    for opts in [
+        "/Width 3 /Seed 4",
+        "/Width 4 /Seed 2 /Touch 0.5",
+        "/Width 4 /Seed 2 /Touch { 1440 mul sin 0.3 mul 0.5 add }",
+    ] {
+        let whole = data(&board(
+            60,
+            30,
+            2.0,
+            &format!("{line} << {opts} >> dkstroke"),
+        ));
+        let n = 150;
+        let pieces = data(&board(
+            60,
+            30,
+            2.0,
+            &format!(
+                "0 1 {} {{ /i exch def {line} << {opts} /From i {n} div /To i 1 add {n} div >> dkstroke }} for",
+                n - 1
+            ),
+        ));
+        let ink = |img: &[u8]| -> f64 {
+            img.chunks(4)
+                .zip(bare.chunks(4))
+                .map(|(p, q)| (0..3).map(|c| f64::from(p[c].abs_diff(q[c]))).sum::<f64>())
+                .sum()
+        };
+        let ratio = ink(&pieces) / ink(&whole);
+        assert!(
+            (0.99..1.01).contains(&ratio),
+            "`{opts}`: {n} pieces drew {ratio:.4} of the whole stroke's ink"
+        );
+        let off = pixels_over(&whole, &pieces, 24);
+        assert!(
+            off <= 8,
+            "`{opts}`: {off} pixels of {n} pieces differ from the whole stroke by over 24"
+        );
+    }
+}
+
+/// Issue #1419: an interior piece draws only pixels the whole stroke has, as
+/// the whole stroke has them: where the piece inks a pixel, the whole's is the
+/// same, and the pixels between its cut lines are all there.
+#[test]
+fn an_interior_piece_draws_the_whole_strokes_pixels() {
+    let bare = data(&board(PW, PH, 2.0, ""));
+    for (path, opts) in [
+        (CURVE, "/Width 6 /Seed 4"),
+        (CURVE, "/Width 8 /Seed 3 /Touch { 0.4 mul 0.3 add }"),
+        (
+            "newpath 10 30 moveto 70 36 lineto 190 24 lineto",
+            "/Width 6 /Seed 2 /Lanes 4 /Dropout 0.3 /Load 0.5",
+        ),
+    ] {
+        let whole = data(&board(
+            PW,
+            PH,
+            2.0,
+            &format!("{path} << {opts} >> dkstroke"),
+        ));
+        let part = data(&board(
+            PW,
+            PH,
+            2.0,
+            &format!("{path} << {opts} /From 0.3 /To 0.55 >> dkstroke"),
+        ));
+        let (mut inked, mut off) = (0, 0);
+        for i in 0..whole.len() / 4 {
+            if (0..3).any(|c| part[i * 4 + c] != bare[i * 4 + c]) {
+                inked += 1;
+                let d = (0..3)
+                    .map(|c| whole[i * 4 + c].abs_diff(part[i * 4 + c]))
+                    .max()
+                    .unwrap();
+                // (a few pixels where lanes meet differ a little in how they
+                // were painted, by up to 30 levels)
+                assert!(
+                    d <= 40,
+                    "`{opts}`: pixel {i} of the piece differs from the whole stroke by {d}"
+                );
+                off += usize::from(d > 2);
+            }
+        }
+        assert!(inked > 400, "`{opts}`: the piece inked only {inked} pixels");
+        assert!(
+            off <= 4,
+            "`{opts}`: {off} of the piece's {inked} pixels differ from the whole stroke's"
+        );
+    }
+}
+
+/// Issue #1419: a growing stroke never takes back ink it has drawn, whatever
+/// shape it has: the ownership of a cut takes out the pixels on the other
+/// side of its line within a radius, which must not be where a far part of the
+/// stroke has ink (a V that folds back, a closed loop near its start, a U), so
+/// a cut with such a part near it is not owned. No pixel that one frame inks
+/// is bare in the next.
+#[test]
+fn a_growing_stroke_never_loses_ink_it_has_drawn() {
+    let bare = data(&board(100, 70, 2.0, ""));
+    let shapes = [
+        (
+            "a 150 degree V",
+            "newpath 10 10 moveto 60 10 lineto 16.7 35 lineto",
+            "/Width 4 /Seed 2",
+        ),
+        (
+            "a 105 degree V",
+            "newpath 10 10 moveto 60 10 lineto 47 35 lineto",
+            "/Width 4 /Seed 2",
+        ),
+        (
+            "a closed loop",
+            "newpath 40 35 18 0 360 arc closepath",
+            "/Width 3 /Seed 2",
+        ),
+        (
+            "a U",
+            "newpath 10 10 moveto 70 10 lineto 70 20 lineto 10 20 lineto",
+            "/Width 5 /Seed 2",
+        ),
+    ];
+    for (what, path, opts) in shapes {
+        let frames: Vec<Vec<u8>> = (3..=10)
+            .map(|k| {
+                data(&board(
+                    100,
+                    70,
+                    2.0,
+                    &format!(
+                        "{path} << {opts} /From 0 /To {} >> dkstroke",
+                        f64::from(k) / 10.0
+                    ),
+                ))
+            })
+            .collect();
+        for k in 0..frames.len() - 1 {
+            let lost = (0..bare.len() / 4)
+                .filter(|&i| {
+                    let d = |img: &[u8]| {
+                        (0..3)
+                            .map(|c| img[i * 4 + c].abs_diff(bare[i * 4 + c]))
+                            .max()
+                            .unwrap()
+                    };
+                    d(&frames[k]) > 20 && d(&frames[k + 1]) < 8
+                })
+                .count();
+            assert_eq!(
+                lost, 0,
+                "{what}: {lost} inked pixels went bare in frame {k}"
+            );
+        }
+    }
 }
 
 /// The flat start of a piece takes away only what the piece before it
@@ -2122,6 +2353,7 @@ fn a_flat_start_leaves_no_notch_at_a_corner() {
     for (path, cut, opts) in [
         (boxed, "158.5 400 div", "/Width 6 /Seed 2"),
         (boxed, "159.5 400 div", "/Width 6 /Seed 2"),
+        (boxed, "160.5 400 div", "/Width 6 /Seed 2"),
         (zig, "0.25", "/Width 6 /Seed 2"),
         (zig, "0.5", "/Width 6 /Seed 2"),
         (line, "0.499", step),
