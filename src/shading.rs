@@ -7,7 +7,8 @@
 //! holds); `notes/1039-function-based-shading.md`. Otherwise:
 //!
 //! Scoped to `ShadingType` 2 (axial) and 3 (radial), `ColorSpace`
-//! `/DeviceGray`/`/DeviceRGB`/`/DeviceCMYK`, and `FunctionType` 2
+//! `/DeviceGray`/`/DeviceRGB`/`/DeviceCMYK` (a name, or the one-element array
+//! form, #1575), and `FunctionType` 2
 //! (exponential interpolation) and 3 (stitching — what makes
 //! multi-stop gradients possible). That combination is deliberate, not
 //! just the easy 20%: Types 2 and 3 are pure arithmetic over dict
