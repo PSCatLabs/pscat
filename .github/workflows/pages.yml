@@ -1,11 +1,19 @@
-# Publish the pscat site (Stage 17) to GitHub Pages on every push to
-# main. Needs Pages enabled with "GitHub Actions" as the source in
-# the repo settings (Settings → Pages → Build and deployment).
+# Publish the pscat site (Stage 17) to GitHub Pages when a release is
+# tagged, so the public site matches the released version while `main`
+# runs ahead (#1547). Release candidates (vX.Y.Z-rc.N) do not deploy.
+# "Run workflow" (workflow_dispatch) deploys the branch or tag picked under
+# "Use workflow from", for a site-only fix between releases.
+# Needs Pages enabled with "GitHub Actions" as the source in the repo
+# settings (Settings → Pages → Build and deployment), and the
+# `github-pages` environment's deployment rules must admit the `v*` tags
+# as well as `main` (Settings → Environments → github-pages).
+# Pull requests still check the site build in site-check.yml.
 name: pages
 
 on:
   push:
-    branches: [main]
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch:
 
 # Per job (issue #602): only the deploy job, in the github-pages
@@ -13,9 +21,11 @@ on:
 permissions:
   contents: read
 
+# A newer deploy waits for a running one instead of cancelling it, so a
+# release tag's deploy is never cut off halfway by a manual run.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
