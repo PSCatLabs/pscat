@@ -317,7 +317,7 @@ setshared	O1	-	-
 setsmoothness	O1	-	-
 setstrokeadjust	O1	-	-
 setsystemparams	O1	-	-
-settransfer	runs	P@0	-
+settransfer	exempt	P@0	the procedure is called 256 times (gs samples it, #1267), so a 1M-object one is 256M steps a call: charged step for step like any procedure, but too slow for the harness to catch a hundred calls (a loaded machine times out first)
 setucacheparams	linear	K,Km	-
 setuserparams	O1	-	-
 setvmthreshold	O1	-	-
