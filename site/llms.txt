@@ -54,6 +54,7 @@ Open the guide that matches the job.
 - [pscat on npm](https://raw.githubusercontent.com/PSCatLabs/pscat/main/npm/README.md): the WebAssembly renderer for browsers and Node, to render a page or watch a program draw
 - [pscat in the browser](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/browser.md): the WebAssembly build and a JavaScript quick start
 - [The JavaScript library](https://pscatlabs.github.io/pscat/javascript.html): the dependency-free ES module behind the playground
+- [Interactive programs](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/interactive-programs.md): the `/redraw` convention, a program that a host draws again whenever an input changes, from `pscat --call` and from Rust
 - [pscat as a Rust library](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/library.md): the crate's API, its `window` feature, the supported builds and the stability policy
 
 ## Gallery
