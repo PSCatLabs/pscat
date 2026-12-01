@@ -761,13 +761,18 @@
     0 1 2 { /dkFj exch def dkFp0 dkFj get dup dkFp1 dkFj get exch sub dkFf mul add } for
 } bind def
 
-% [key stops] -> [key stops'] or nothing   (#1418: the part of one run from
+% [key stops] -> [key stops' whole b0 b1]   (#1418: the part of one run from
 % dkFa to dkFb of its subpath, along its length, which is the stops' fourth
 % number, 0..1. A cut inside a segment adds a stop there, interpolated, so
 % the part is exactly that much of the stroke the whole stroke would draw. A
 % run of one point (a dot, or a lane that is on at one stop only) is whole or
 % nothing: it belongs to the piece [dkFa, dkFb) that holds its place, dkFb 1
-% closed, so adjacent pieces draw it once; its stops are plain [x y hw].
+% closed, so adjacent pieces draw it once; its stops are plain [x y hw], and
+% it is [key stops'] alone. #1419: every other part also keeps its whole
+% run's stops, whole, and where its first and last stops lie in them, b0 and
+% b1 (a stop's index there, plus .5 for a stop cut inside a segment), so
+% dkZgroup chunks the part as it chunks the whole run; a run the part leaves
+% out, dot or not, is [key [ ] whole 0 0], counted in the chunks and not drawn.
 % A part of a longer run has stops [x y hw flags] (#1419), flags for dkZink:
 % 2 on every stop when the WHOLE run's width varies, so the part is inked as
 % the whole run is (a filled union) even where the part alone is constant;
