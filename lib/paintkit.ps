@@ -11459,6 +11459,9 @@ systemdict /setalpha known /pwhasalpha exch def
 % before the matrix is touched.
 % @internal
 /pjcatch {
+    % Under pscat the knuckles' operands are collected and appended by one
+    % `.appendovals`, the very path pjoval builds (#1587).
+    /pjPao systemdict /.appendovals known def
     /pjt exch def
     pjt 1 ge {
         pop pop pop pop
@@ -11479,6 +11482,7 @@ systemdict /setalpha known /pwhasalpha exch def
         userdict /pjCTM get setmatrix
         newpath
         /pjn 0 def
+        pjPao { [ } if
         pji0 1 pji1 {
             /pjci exch def
             pjj0 1 pjj1 {
@@ -11496,11 +11500,12 @@ systemdict /setalpha known /pwhasalpha exch def
                         { pjs 0.65 mul pjs 0.55 mul }
                         { pjs 0.55 mul pjs 0.65 mul }
                     ifelse
-                    //pjoval exec
+                    pjPao not { //pjoval exec } if
                     /pjn pjn 1 add def
                 } if
             } for
         } for
+        pjPao { ] 4 0.5523 .appendovals } if
         pjn 0 eq { 0 0 moveto 0 0 lineto } if
         clip newpath
         pjsaved setmatrix
