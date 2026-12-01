@@ -115,3 +115,17 @@ panic there left a slot with no text entry). The intern test then fails in
 Left as follow-ups: the CLI still writes its PNG/PDF/SVG from a run that
 panicked (exit 101 flags it), and the in-repo MCP server reports such a run
 as a program error `panic`, not `internal`.
+
+**Review round 2** (the cap, so only correctness fixes were made, then a
+confirmation round):
+
+- An operator that catches a nested run's unwind no longer lets the outer
+  program run to the end of the slice. The host-operator trampoline returns
+  `Panicked` as soon as the operator returns on a poisoned interpreter.
+- That path now does the same bookkeeping as the outer catch
+  (`note_contained_panic`): the CLI's 101 counter and the mesh reset. Its
+  message says only that an operator caught the panic, since the real
+  message is in the payload the operator holds.
+- A panicking payload `Drop`'s own payload is forgotten, not dropped
+  outside any catch.
+

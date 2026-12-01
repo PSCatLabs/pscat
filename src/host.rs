@@ -133,8 +133,9 @@
 //!   on its own interpreter from inside a run is inside the outer call: a
 //!   panic there stops the outer run too, and the operator's code after
 //!   the nested call does not run. An operator that catches that unwind
-//!   itself still finds the interpreter poisoned, so the outer program
-//!   stops at its next slice.
+//!   itself still leaves the interpreter poisoned: the outer program stops
+//!   as the operator returns, with a `Panicked` whose message says only
+//!   that (the panic's own message is in the payload the operator caught).
 //! - **A relayed `Panicked` poisons nothing here.** A host operator may
 //!   return a [`PsError::Panicked`] it got from another interpreter; this
 //!   one returns it but is not poisoned. [`Interp::poisoned`] is the test
@@ -690,7 +691,13 @@ fn trampoline<const N: usize>(interp: &mut Interp) -> Result<(), PsError> {
         .get(N)
         .cloned()
         .ok_or_else(|| PsError::Undefined(format!("host operator {N}")))?;
-    op(interp)
+    let result = op(interp);
+    // The operator caught a panic in a nested run itself (#1560): stop
+    // here, uncatchably, not at the end of the slice.
+    if let Some(message) = &interp.poisoned {
+        return Err(PsError::Panicked(message.clone()));
+    }
+    result
 }
 
 macro_rules! trampoline_row {
@@ -1804,7 +1811,10 @@ impl Interp {
             impl Drop for PoisonIfUnwinding<'_> {
                 fn drop(&mut self) {
                     if std::thread::panicking() && self.0.poisoned.is_none() {
-                        self.0.poisoned = Some("a panic in a nested run".to_string());
+                        // The message is with the payload, which the
+                        // operator holds; this one says what happened.
+                        self.0.poisoned =
+                            Some("a panic in a nested run, caught by a host operator".to_string());
                     }
                 }
             }
@@ -1817,20 +1827,34 @@ impl Interp {
         // A nested run's panic that a host operator caught itself poisoned
         // this interpreter without unwinding to here: the run still fails.
         if let (Ok(_), Some(message)) = (&outcome, &self.poisoned) {
-            return Err(PsError::Panicked(message.clone()));
+            let message = message.clone();
+            return Err(self.note_contained_panic(message));
         }
         outcome.unwrap_or_else(|payload| {
             let message = panic_message(&*payload);
             // Dropping the payload runs its `Drop`, which could panic in
-            // turn: contain that too, rather than leak the payload.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)));
-            crate::mesh::reset_pending();
-            CONTAINED_PANICS.fetch_add(1, Ordering::Relaxed);
+            // turn: contain that too, and forget a second payload rather
+            // than drop it outside any catch.
+            if let Err(again) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(payload)))
+            {
+                std::mem::forget(again);
+            }
             // The outer catch names the panic itself, over a nested run's
             // placeholder.
-            self.poisoned = Some(message.clone());
-            Err(PsError::Panicked(message))
+            Err(self.note_contained_panic(message))
         })
+    }
+
+    /// What every contained panic does, whether it unwound to the outer
+    /// catch or a host operator caught it in a nested run: poison this
+    /// interpreter with `message`, clear the thread's per-run residue, and
+    /// count it for the CLI's exit status.
+    fn note_contained_panic(&mut self, message: String) -> PsError {
+        crate::mesh::reset_pending();
+        CONTAINED_PANICS.fetch_add(1, Ordering::Relaxed);
+        self.poisoned = Some(message.clone());
+        PsError::Panicked(message)
     }
 }
 
@@ -1985,9 +2009,8 @@ mod panic_tests {
                     Ok(())
                 })
                 .expect("register");
-            let err = interp
-                .run_str("swallow 1 1 100000 { pop } for (unreached) print")
-                .unwrap_err();
+            // It stops right after the operator, not at the end of the slice.
+            let err = interp.run_str("swallow (unreached) print").unwrap_err();
             assert!(matches!(err, PsError::Panicked(_)), "{err:?}");
             assert!(interp.poisoned().is_some());
             assert_eq!(interp.captured_stdout(), b"");
