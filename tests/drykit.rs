@@ -2016,17 +2016,18 @@ fn adjacent_pieces_make_the_whole_stroke() {
 /// 30 levels on chalk, 80 on charcoal). Here the width steps up 60% of the
 /// way along; the frames before and after the step agree exactly behind the
 /// pen, through to the whole stroke. With a low `dkbudget`, drykit draws
-/// the run in several chunks; the growing frames still agree, but the whole
-/// stroke (not a part) thins and inks each chunk by its own stops, so its
-/// frame may differ from the last part's (a run that long is thousands of
-/// points at the shipped budget).
+/// the run in several chunks (a run that long is thousands of points at the
+/// shipped budget), and the whole stroke thins and inks each chunk by its
+/// own stops; a part draws its slice of each of the whole stroke's chunks
+/// the same way (#1419), so the last part and the whole stroke agree too
+/// (they differed by up to 42 levels on 1265 pixels).
 #[test]
 fn a_part_is_inked_as_its_whole_run_is() {
     for (budget, tos) in [
         ("", &[0.35, 0.45, 0.55, 0.65, 0.8, 1.0][..]),
         (
             "/dkbudget 1500 def",
-            &[0.35, 0.45, 0.55, 0.65, 0.8, 0.95][..],
+            &[0.35, 0.45, 0.55, 0.65, 0.8, 0.95, 1.0][..],
         ),
     ] {
         let opts = "/Seed 4 /Pressure { 0.6 gt { 1.5 } { 1 } ifelse }";
@@ -2053,6 +2054,79 @@ fn a_part_is_inked_as_its_whole_run_is() {
                 tos[k + 1]
             );
         }
+    }
+}
+
+/// Issue #1419: drykit draws the runs that share a touch through one catch
+/// until their estimated cells pass a share of `dkbudget`, then starts
+/// another. A growing part's runs were counted as cut, so its chunks moved
+/// as it grew: in the frame where two growing runs first passed the budget
+/// together, the second went into a catch of its own, and where the two
+/// cross, behind the pen, the knuckles they had shared turned (54 pixels
+/// moved by up to 10 levels in one frame, 7 by 9 in another). A part is now
+/// chunked by its whole runs, so every frame keeps the whole stroke's
+/// chunks. The budget is set where it matters at this size: the same two
+/// lines drawn whole at their length in the first frame share one catch a
+/// level, and at full length they do not.
+#[test]
+fn a_growing_stroke_keeps_its_chunks() {
+    const BUDGET: &str = "/dkbudget 13000 def";
+    let cross = |t: f64| {
+        format!(
+            "newpath 10 10 moveto {} {} lineto 10 50 moveto {} {} lineto",
+            10.0 + 180.0 * t,
+            10.0 + 40.0 * t,
+            10.0 + 180.0 * t,
+            50.0 - 40.0 * t
+        )
+    };
+    let catches = |t: f64| {
+        let mut it = board(
+            PW,
+            PH,
+            2.0,
+            &format!(
+                "{BUDGET} /dktn 0 def /dktcatch /dkcatch load def \
+                 /dkcatch {{ /dktn dktn 1 add def dktcatch }} def \
+                 {} << /Width 3 /Seed 4 >> dkstroke dktn",
+                cross(t)
+            ),
+        );
+        it.pop_int().expect("catch count")
+    };
+    assert!(
+        catches(0.3) < catches(1.0),
+        "the budget no longer splits the two runs' catch as they grow"
+    );
+    let tos: Vec<f64> = (0..=35)
+        .map(|i| (0.3 + 0.02 * f64::from(i)).min(1.0))
+        .collect();
+    let frames: Vec<Vec<u8>> = tos
+        .iter()
+        .map(|t| {
+            data(&board(
+                PW,
+                PH,
+                2.0,
+                &format!(
+                    "{BUDGET} {} << /Width 3 /Seed 4 /From 0 /To {t} >> dkstroke",
+                    cross(1.0)
+                ),
+            ))
+        })
+        .collect();
+    for k in 0..tos.len() - 1 {
+        // both lines' pens were at about 10 + 180 To: all but their last 12 points agree
+        let behind = ((10.0 + 180.0 * tos[k] - 12.0) * 2.0) as u32;
+        let d = col_diffs(&frames[k], &frames[k + 1], 0, behind);
+        let moved = d.iter().filter(|&&v| v > 0).count();
+        let worst = d.iter().copied().max().unwrap();
+        assert!(
+            moved == 0,
+            "/To {} -> {} moved {moved} pixels of the drawn part, by up to {worst}",
+            tos[k],
+            tos[k + 1]
+        );
     }
 }
 

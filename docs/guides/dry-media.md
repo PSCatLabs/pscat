@@ -77,13 +77,16 @@ the stick's contact patch meets raised tooth.
   `/Wear` is the whole stroke's, and `/From 0 /To t` for a growing `t` leaves what is
   already drawn alone: behind the pen's last dozen points, every pixel is
   the same from frame to frame, through to `/To 1`. (Each run is inked,
-  thinned for its catch and chunked as its whole run is; a stroke long
-  enough for drykit to draw in several chunks, thousands of points, may
-  still change once at `/To 1`.) A piece ends round at `/To` and starts
-  flat at a `/From` cut, so two adjacent pieces drawn on one canvas make
-  the whole to within about 20 levels at the seam (about 30 with a `/Touch`
-  procedure, also where its touch changes band at or near the cut), on a
-  few pixels. On a curve the texture away from the cut is the whole
+  thinned for its catch and chunked as its whole run is: a part draws its
+  slice of each of the whole stroke's catches, so the catches stay put as
+  the stroke grows, however many there are. One exception is in pscat's
+  rasteriser: a catch whose knuckles first reach past the edge of the
+  page is anti-aliased a shade differently from that frame on, so keep a
+  growing stroke a few widths inside the page.) A
+  piece ends round at `/To` and starts flat at a `/From` cut, so two
+  adjacent pieces drawn on one canvas make the whole to within about 20
+  levels at the seam (about 30 with a `/Touch` procedure, also where its
+  touch changes band at or near the cut), on a few pixels. On a curve the texture away from the cut is the whole
   stroke's too; within a stroke width of the cut, up to about 150 pixels
   can differ by up to about 100 levels at 432 dpi (a light band across the
   stroke at some cuts). A part that runs to `/To 1` ends exactly as the whole
