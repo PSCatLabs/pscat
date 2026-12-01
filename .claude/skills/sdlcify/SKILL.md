@@ -285,7 +285,7 @@ diff — don't print anything yet, don't mutate anything yet.
   `independent_review.cross_family_paths`? Report a gap; do not write the
   file, which is hand-authored, nor change any GitHub setting for it.
 - **Release-branch protection**: if `release_branches.glob` is set, does a
-  repository ruleset cover it (`gh api repos/{o}/{r}/rulesets`)? Missing is a
+  repository ruleset cover it (`gh api repos/{o}/{r}/rulesets`), and do its rules, checks and bypass actors match the target (Phase 4 item 8)? Missing is a
   normal current state before the first release branch.
 - **Repo-local blocks**: list every `sdlc:repo-local` block in the existing
   `SDLC.md` by NAME; Phase 4 must carry each one through.
@@ -386,15 +386,25 @@ Only the items with a nonempty diff, in this order:
    a real test requires an actual ref-updating push attempt, which is a
    separate risk of its own. If you want stronger proof on a future run,
    that's an explicit call to make with the user, not a default action.
-8. **Release-branch ruleset** (only when `release_branches.glob` is set and
-   Phase 2 found no ruleset): one repository ruleset on
-   `refs/heads/<glob>` with the same rules as the default branch's
-   protection (deletion, non_fast_forward, pull_request with
-   `required_approving_review_count` from the frontmatter, the
-   `required_status_checks` with `strict` = `require_up_to_date`), and the
-   repository admin role (`actor_id` 5) as a bypass actor when
-   `enforce_admins` is false. `gh api -X POST repos/{o}/{r}/rulesets --input -`;
-   GET it back. A GitHub-API change: confirm it like branch protection.
+8. **Release-branch ruleset** (only when `release_branches.glob` is set): one
+   repository ruleset named `release branches` on `refs/heads/<glob>` with the
+   same rules as the default branch's protection: `deletion`,
+   `non_fast_forward`, `pull_request` (`required_approving_review_count` from
+   the frontmatter, `require_code_owner_review: false`), and
+   `required_status_checks` with `parameters.required_status_checks` =
+   `[{"context": "<check>"}, ...]` and
+   `parameters.strict_required_status_checks_policy` = `require_up_to_date`
+   (the ruleset field; `strict` is the classic branch-protection name and the
+   rulesets API rejects it). Add the repository admin role (`actor_id` 5,
+   `actor_type` `RepositoryRole`, `bypass_mode` `always`) as a bypass actor
+   when `enforce_admins` is false. Create it with `gh api -X POST
+   repos/{o}/{r}/rulesets --input -` when Phase 2 found none; when one exists,
+   compare its rules, target and bypass actors with this target and, on any
+   difference, replace it with `gh api -X PUT repos/{o}/{r}/rulesets/<id>
+   --input -` (existence is not compliance: a frontmatter change must reach the
+   release branches too). GET it back and diff, as for branch protection. A
+   GitHub-API change: confirm it like branch protection. `docs/dev/RELEASING.md`
+   in pscat has a worked payload.
 9. **Merge button + description** —
    ```sh
    gh repo edit --enable-squash-merge=<policy> --enable-merge-commit=<policy> \
