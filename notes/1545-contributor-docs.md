@@ -24,6 +24,5 @@ target for a first response, and the 7 days of silence after which a
 maintainer may push a small fix to a contributor's branch.
 
 Not done here: `.github/ISSUE_TEMPLATE/release.yml` mirrors the release
-checklist and does not have the new line (it is a CODEOWNERS-adjacent file
-outside this lane); `sdlcify`'s `sdlc-doc-template.md` regenerates `SDLC.md`
+checklist and does not have the new line (it is outside this ticket's lane); `sdlcify`'s `sdlc-doc-template.md` regenerates `SDLC.md`
 and would drop the new section until the template carries it (#1547's lane).
