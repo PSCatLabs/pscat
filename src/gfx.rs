@@ -299,16 +299,18 @@ const POLLED_CLIP_WORK: u64 = 1 << 25;
 
 /// The device coordinate past which tiny-skia's anti-aliased `fill_path` is not
 /// trusted (#1522). It supersamples 4x4 and keeps coordinates in `i32` after
-/// the shift: a path reaching 2^29 (about 5e8) pixels drops its ink, and one
-/// reaching a few times that panics on an `unwrap` in its `alpha_runs.rs`. A
-/// path at or beyond this (2^28, half the first failure) goes to
-/// [`crate::coverage`], which clips each edge to the canvas and, for a far one,
-/// does so in `f64`; every ordinary page is far inside this range, so its
-/// pixels are tiny-skia's, unchanged.
+/// the shift, so a path reaching 2^29 (about 5e8) pixels either drops its ink or
+/// panics on an `unwrap` in its `alpha_runs.rs` (the base panics on a diagonal
+/// to 6e8 and draws nothing for some paths at 1e9). A path at or beyond this
+/// (2^28, half that) goes to [`crate::coverage`], which clips each edge to the
+/// canvas and, for a far one, does so in `f64`; every ordinary page is far
+/// inside this range, so its pixels are tiny-skia's, unchanged.
 const RASTER_SAFE_COORD: f32 = 268_435_456.0;
 
-/// The widest pen the raster draws, in device pixels (2^24). Past it `f32` can
-/// no longer place the stroker's outline to a pixel, and the stroker's
+/// The widest pen the raster draws, in device pixels (2^24; in pen space, when
+/// the CTM is not a similarity, it is 2^24 pen units, so the narrow device axis
+/// of a pen stretched by 1e4 or more is narrower than the page). Past it `f32`
+/// can no longer place the stroker's outline to a pixel, and the stroker's
 /// arithmetic overflows (a width of 1e30 squares past `f32::MAX`) or paints
 /// garbage, so a wider pen is drawn as this one (#1522). It still covers any
 /// canvas the path is within millions of pixels of, which is all a wider pen
@@ -6952,6 +6954,11 @@ impl Gfx {
             return Ok(());
         }
         if pattern.iter().any(|d| *d < 0.0) || pattern.iter().all(|d| *d == 0.0) {
+            return Err(PsError::Rangecheck);
+        }
+        // A NaN or an infinite length or phase is no dash at all (#1522): the
+        // stroker would drop the dash, and the SVG and PDF would write it.
+        if !phase.is_finite() || pattern.iter().any(|d| !d.is_finite()) {
             return Err(PsError::Rangecheck);
         }
         self.state.dash = Some((pattern, phase));

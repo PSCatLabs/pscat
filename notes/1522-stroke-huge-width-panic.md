@@ -9,8 +9,7 @@ bounds stay under about 2^29 device pixels.
 | A path reaching | tiny-skia's anti-aliased fill |
 |---|---|
 | up to 5e8 px | right |
-| about 1e9 to 3e9 px | draws nothing (wrong: a 3e9 diagonal line vanished where gs draws it) |
-| more than that | panics, `unwrap` on a `None` run length |
+| from about 2^29 (5e8) px | drops the path (a 3e9 diagonal line vanished where gs draws it) or panics, `unwrap` on a `None` run length: the base panics on a diagonal to 6e8 and 1e10, draws nothing at 1e9 for other shapes |
 
 Since #1560 the panic was contained (exit 101, a poisoned interpreter), but the
 input was still a crash. It was not only a wide pen: `-1e10 -1e10 2e10 2e10

@@ -1,6 +1,6 @@
 //! A stroke or a clip with an extreme size does not panic (#1522): tiny-skia's
-//! anti-aliased fill (`alpha_runs.rs`) dropped a path reaching about 5e8 device
-//! pixels and panicked on one reaching a few times that, so
+//! anti-aliased fill (`alpha_runs.rs`) dropped or panicked on a path reaching
+//! about 5e8 device pixels or more, so
 //! `1e10 setlinewidth ... stroke` and `-1e10 -1e10 2e10 2e10 rectclip` were
 //! crashes (exit 101). A pen wider than the raster can place is now drawn as
 //! the widest it can (the page covered, as gs covers it up to 1e7), and a path
@@ -169,7 +169,7 @@ fn a_sweep_of_extreme_strokes_does_not_panic() {
         "1e6", "1e7", "1e9", "1e10", "1e12", "1e20", "1e30", "-1e10", "1e300", "0", "0.001",
     ];
     let magnitudes = [
-        "50", "1e3", "1e6", "1e8", "5e8", "1e9", "3e9", "1e10", "1e20",
+        "50", "1e3", "1e6", "1e8", "2e8", "2.6e8", "5e8", "1e9", "3e9", "1e10", "1e20",
     ];
     let ctms = [
         "",
@@ -202,7 +202,7 @@ fn a_sweep_of_extreme_strokes_does_not_panic() {
         "5 5 up inustroke",
         "5 5 instroke",
     ];
-    let mut svg_checked = 0;
+    let (mut svg_checked, mut ran_ok) = (0, 0);
     for round in 0..300 {
         let m = |next: &mut dyn FnMut() -> f64| {
             let mag = magnitudes[(next() * magnitudes.len() as f64) as usize];
@@ -242,6 +242,7 @@ fn a_sweep_of_extreme_strokes_does_not_panic() {
         let r = it.run_str(&src);
         assert_eq!(it.poisoned(), None, "panicked on: {src}");
         assert!(!matches!(r, Err(PsError::Panicked(_))), "{src}: {r:?}");
+        ran_ok += usize::from(r.is_ok());
         assert!(
             started.elapsed() < Duration::from_secs(60),
             "took {:?}: {src}",
@@ -258,6 +259,8 @@ fn a_sweep_of_extreme_strokes_does_not_panic() {
         }
     }
     assert!(svg_checked > 0);
+    // Early PostScript errors must not hollow the sweep out.
+    assert!(ran_ok > 150, "only {ran_ok} of 300 programs ran to the end");
 }
 
 /// The SVG and PDF of an extreme pen hold finite numbers.
@@ -275,5 +278,55 @@ fn the_recorders_write_finite_widths_for_an_extreme_pen() {
         assert!(!svg.contains("inf") && !svg.contains("NaN"), "{w}: {svg}");
         let pdf = it.pdf_document().expect("pdf");
         assert!(pdf.starts_with(b"%PDF"), "{w}");
+    }
+}
+
+/// NaN and inf cannot be written in PostScript, but a host can push them: they
+/// reach the pen, a dash entry, the phase and the miter limit, and no stroke
+/// panics or writes them into the SVG (#1522).
+#[test]
+fn non_finite_pens_dashes_and_limits_do_not_panic() {
+    use pscat::object::Object;
+    let reals = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300];
+    for &v in &reals {
+        for which in ["width", "dash", "phase", "miter"] {
+            let mut it = page(SIZE);
+            it.gfx_mut().enable_svg();
+            let r = |x: f64| Object::real(x);
+            let mut errors = Vec::new();
+            match which {
+                "width" => {
+                    it.push(r(v));
+                    errors.push(it.run_str("setlinewidth"));
+                }
+                "dash" => {
+                    it.push(Object::array(vec![r(v), r(2.0)]));
+                    it.push(r(0.0));
+                    errors.push(it.run_str("setdash"));
+                }
+                "phase" => {
+                    it.push(Object::array(vec![r(3.0), r(2.0)]));
+                    it.push(r(v));
+                    errors.push(it.run_str("setdash"));
+                }
+                _ => {
+                    it.push(r(v));
+                    errors.push(it.run_str("setmiterlimit"));
+                }
+            }
+            errors.push(it.run_str("5 setlinewidth 10 10 moveto 50 50 lineto 50 10 lineto stroke"));
+            for e in &errors {
+                assert!(
+                    !matches!(e, Err(PsError::Panicked(_))),
+                    "{which} {v}: {e:?}"
+                );
+            }
+            assert_eq!(it.poisoned(), None, "{which} {v}");
+            let svg = it.svg_pages().expect("svg").concat();
+            assert!(
+                !svg.contains("inf") && !svg.contains("NaN"),
+                "{which} {v}: {svg}"
+            );
+        }
     }
 }

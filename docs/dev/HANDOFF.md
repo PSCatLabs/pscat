@@ -806,6 +806,10 @@ renders eight examples in both and compares block-downsampled output).
   (the page grown by its own size) before the raster paints it (#1324,
   `Gfx::bbox_in_guard`; Type 1 clips to its layer, #1039). SVG and PDF
   keep the box as given.
+  A stroke with a pen past 2^24 px is drawn as a pen of 2^24 (#1522): it fills
+  the page, as gs does up to 1e7. From about 3e7 gs saturates its fixed-point
+  coordinates (2^23) and paints a one-pixel line that leaves the path; pscat
+  keeps the page fill (`notes/1522-stroke-huge-width-panic.md`).
 - Tiling patterns (#1038, `src/pattern.rs`, `notes/1038-tiling-patterns.md`):
   `makepattern` PatternType 1 (PaintType 1 and 2), `setpattern` and the
   `/Pattern` colour space, in PNG, SVG and PDF. `makepattern` runs the
@@ -1850,8 +1854,8 @@ exempt from the time limit).
   from what must stay clean. See `notes/692-subpixel-fill-coverage.md`.
 
 - **tiny-skia's anti-aliased fill cannot take a path far off the page** (#1522).
-  It drops a path reaching about 5e8 device pixels and panics (an `unwrap` in
-  its `alpha_runs.rs`) on one reaching a few times that, so a stroke outline or
+  From about 2^29 (5e8) device pixels it drops the path or panics (an `unwrap`
+  in its `alpha_runs.rs`), so a stroke outline or
   a clip mask whose bounds reach `RASTER_SAFE_COORD` (2^28) in `gfx.rs` goes to
   `coverage.rs` instead (`stroke_limited_in`'s `by_coverage`, `clip_coverage`),
   and `coverage::push_clipped_far` cuts an edge that far out in `f64`. A pen is

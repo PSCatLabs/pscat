@@ -48,3 +48,31 @@ fn an_extreme_stroke_under_a_limit_is_stopped_and_leaves_the_page() {
     assert!(ink(it.gfx().pixmap.data()) > 0);
     assert!(it.steps_used() > 0, "the work was counted");
 }
+
+/// The work the coverage rasteriser reports for an extreme stroke is charged
+/// (#1527 items 6 and 7): the same path costs clearly more steps stroked than
+/// as `strokepath`, which makes the outline but paints nothing. Dropping the
+/// `work` that `stroke_limited_in` adds from `fill_coverage_limited` fails it.
+#[test]
+fn the_rasteriser_work_of_an_extreme_stroke_is_charged() {
+    let path = "newpath 0 0 moveto 0 1 2999 { dup 1.3 mul 4000 lineto 1.3 mul 1 add 0 lineto } for \
+                1e10 1e10 lineto 3 setlinewidth";
+    let steps = |tail: &str| {
+        let mut it = Interp::with_page(4000, 4000).expect("page");
+        it.quiet_stderr();
+        it.set_limits(
+            Limits::none()
+                .with_max_steps(1_000_000_000)
+                .with_max_time(Duration::from_secs(120))
+                .with_max_memory(1 << 30),
+        )
+        .expect("limits");
+        it.run_str(&format!("{path} {tail}")).expect("runs");
+        it.steps_used()
+    };
+    let (painted, outlined) = (steps("stroke"), steps("strokepath"));
+    assert!(
+        painted > outlined + 200,
+        "the rasteriser's work is charged: stroke {painted}, strokepath {outlined}"
+    );
+}
