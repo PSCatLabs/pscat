@@ -24,10 +24,11 @@ gh issue edit <N> --remove-label in-review --remove-label in-progress
 gh issue view <N> --json labels --jq '[.labels[].name]'   # must list neither in-review nor in-progress
 gh issue view <N> --json comments --jq '[.comments[].body | select(startswith("## Summary of work"))] | length'   # both counts >= 1
 gh issue view <N> --json comments --jq '[.comments[].body | select(test("^## (Codex|Fallback|Agent) review, round"))] | length'
-# The worktree_removing hook (SKILL.md step 0), if set, runs BEFORE each tree goes: once for
-# $WORKTREE_DIR, once per EXTRA_WORKTREES entry, with {worktree} filled in. Delete this line if unset.
-# pscat's: WT="$WORKTREE_DIR/scripts/worktree_target.sh"; [ -f "$WT" ] && bash "$WT" unlink <tree>
-<worktree_removing hook for "$WORKTREE_DIR", then for each "${EXTRA_WORKTREES[@]}">
+# The worktree_removing hook (SKILL.md step 0) runs BEFORE each tree goes: once for $WORKTREE_DIR
+# and once per EXTRA_WORKTREES entry, with {worktree} filled in. Paste it between the quotes exactly
+# as SDLC.md's frontmatter has it (single quotes inside it: use '\''), or leave HOOK_RM empty if unset.
+HOOK_RM=''
+for W in "$WORKTREE_DIR" "${EXTRA_WORKTREES[@]}"; do [ -n "$HOOK_RM" ] && [ -d "$W" ] && bash -c "${HOOK_RM//\{worktree\}/$W}"; done
 git worktree remove "$WORKTREE_DIR" 2>&1 || true
 # Extra step-5 worktrees: only the exact paths in EXTRA_WORKTREES above, never a pattern over
 # `git worktree list` (other agents' `-issue-<M>` trees sit in it). --force: a base tree may carry a
@@ -73,7 +74,8 @@ gh label create wontfix --color FFFFFF --description "This will not be worked on
 gh issue edit <N> --add-label wontfix --remove-label in-progress --remove-label in-review
 gh issue close <N> --reason "not planned" --comment "Not changed, per the findings above."
 gh issue view <N> --json state,stateReason,labels --jq '[.state, .stateReason, ([.labels[].name] | join(","))]'   # CLOSED / NOT_PLANNED, neither in-* label
-<worktree_removing hook for "$WORKTREE_DIR", then for each "${EXTRA_WORKTREES[@]}"; delete this line if unset>
+HOOK_RM=''   # the worktree_removing hook, as in step 9 above; empty if unset
+for W in "$WORKTREE_DIR" "${EXTRA_WORKTREES[@]}"; do [ -n "$HOOK_RM" ] && [ -d "$W" ] && bash -c "${HOOK_RM//\{worktree\}/$W}"; done
 git worktree remove --force "$WORKTREE_DIR" 2>&1 || true
 for W in "${EXTRA_WORKTREES[@]}"; do git worktree remove --force "$W" 2>&1 || true; done
 git branch -D "$BRANCH" 2>&1 || true
