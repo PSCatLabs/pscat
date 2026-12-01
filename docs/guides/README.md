@@ -29,6 +29,9 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
 - [Fast PostScript in pscat](performance.md): measuring a render, what
   operations and the art libraries cost, `bind`, and when `kernelimage` and
   `--bands` pay off.
+- [Interactive programs](interactive-programs.md): the `/redraw` convention, a
+  program that a host draws again whenever an input changes, from `pscat --call`
+  and from Rust.
 - [pscat as a Rust library](library.md): the crate's API, its `window`
   feature, the supported builds and the stability policy.
 

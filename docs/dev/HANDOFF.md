@@ -938,6 +938,16 @@ exempt from the time limit).
   the three constructors (`wall`, `fixed`, `host`) are the surface. `pscat --clock
   wall|fixed:MS` sets it in `Options::new_interp`, which every plain, sweep and band
   interpreter goes through.
+  `Interp::redraw_init`, `redraw_named` and `redraw` (#1564, `host.rs`,
+  `docs/guides/interactive-programs.md`, `notes/1564-redraw-convention.md`) are the
+  `/redraw` convention: the host defines inputs by name, then a job is `initgraphics`,
+  `erasepage`, `save`, the procedure, `restore`, so a call is a function of its inputs
+  and of what `/init` left. They hold no time, scene or widget concept (psanim's HANDOFF,
+  decision 7); the `Interp` carries no new field (the cleanup is `do_save`/`do_restore`
+  and the dict and operand stacks' depths read before the call). `restore` does not undo
+  string contents or `rand`; pages a `showpage` emits are not dropped. `pscat --call NAME
+  --define NAME=VALUE` is the same sequence in `run_headless`. The C ABI (#1562) and hit
+  regions (#1565) build on it: see the note.
 - `gstate .sameclip bool` (issue #488) is a third pscat extension, dot-named
   because it is non-standard (gs has no `.sameclip`): true when the clip in
   force is the very clip chain the gstate holds (both none, or the same

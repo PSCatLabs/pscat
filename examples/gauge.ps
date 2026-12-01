@@ -1,0 +1,81 @@
+%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 0 0 260 176
+%%Title: A gauge that redraws when its input changes
+% The /redraw convention (docs/guides/interactive-programs.md): this program
+% defines /redraw and takes its inputs from names the host sets. A host draws
+% it again whenever an input changes; here, from the command line:
+%
+%   pscat --call redraw --define value=0.15 --png low.png    examples/gauge.ps
+%   pscat --call redraw --define value=0.55 --png middle.png examples/gauge.ps
+%   pscat --call redraw --define value=0.95 --define label=DISK --png high.png examples/gauge.ps
+%
+% Run without --call it paints nothing: setup only defines things.
+
+% Inputs, with the defaults a host's values replace.
+/value 0.5 def     % how full, 0 to 1 (clamped)
+/label (LOAD) def  % the caption under the number
+
+% Fixed layout, in points.
+/cx 130 def  /cy 64 def  /radius 86 def  /band 17 def
+
+% Green below 0.6, amber below 0.85, red above: one colour for the whole fill.
+/zone {   % v -> sets the colour
+  dup 0.6 lt { pop 0.25 0.78 0.45 setrgbcolor } {
+    0.85 lt { 0.96 0.72 0.22 setrgbcolor } { 0.92 0.30 0.28 setrgbcolor } ifelse
+  } ifelse
+} def
+
+% Value 0 is the left end of the arc (180 degrees), value 1 the right end (0).
+/angle { 1 exch sub 180 mul } def
+
+/centered {   % string -> shows it centred on the current x
+  dup stringwidth pop 2 div neg 0 rmoveto show
+} def
+
+/redraw {
+  /v value 0 max 1 min def     % never trust an input past the edge of its range
+
+  % Panel.
+  0.10 0.11 0.15 setrgbcolor  0 0 260 176 rectfill
+
+  % Track, then the filled part of it.
+  band setlinewidth  0 setlinecap
+  0.22 0.24 0.30 setrgbcolor
+  cx cy radius 180 0 arcn stroke
+  v 0.003 gt {
+    v zone
+    cx cy radius 180 v angle arcn stroke
+  } if
+
+  % Ticks every tenth, longer at the ends and the middle.
+  0.62 0.66 0.74 setrgbcolor
+  0 1 10 {
+    /i exch def
+    i 5 mod 0 eq { 1.6 } { 0.9 } ifelse setlinewidth
+    /a i 10 div angle def
+    /inner radius band 2 div add 5 add def
+    /outer inner i 5 mod 0 eq { 9 } { 5 } ifelse add def
+    cx a cos inner mul add  cy a sin inner mul add moveto
+    cx a cos outer mul add  cy a sin outer mul add lineto stroke
+  } for
+
+  % Needle.
+  gsave
+    cx cy translate  v angle rotate
+    0.94 0.95 0.97 setrgbcolor
+    0 3 moveto  radius band 2 div sub 8 sub 0 lineto  0 -3 lineto closepath fill
+  grestore
+  0.94 0.95 0.97 setrgbcolor  cx cy 7 0 360 arc fill
+  0.10 0.11 0.15 setrgbcolor  cx cy 3 0 360 arc fill
+
+  % The number and its caption.
+  /Helvetica-Bold findfont 30 scalefont setfont
+  0.94 0.95 0.97 setrgbcolor
+  /percent v 100 mul round cvi 3 string cvs def
+  cx percent stringwidth pop (%) stringwidth pop add 2 div sub  cy 42 sub moveto
+  percent show (%) show
+  /Helvetica findfont 12 scalefont setfont
+  0.62 0.66 0.74 setrgbcolor
+  cx cy 58 sub moveto
+  label centered
+} def

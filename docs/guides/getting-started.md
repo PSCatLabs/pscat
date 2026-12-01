@@ -285,6 +285,14 @@ More on the less obvious ones:
   time. It does not combine with `--spool`, and the tool subcommands do not
   take it. A Rust host sets the same thing with `Interp::set_clock_source`
   ([the library guide](library.md)).
+- **One frame of an interactive program.** `--call NAME` runs the program, then
+  draws one frame with its procedure `NAME` (`redraw` by the convention) on a
+  fresh page; `--define NAME=VALUE` (repeatable) sets an input first, an integer
+  or real if the value reads as one and a string otherwise. `pscat --call redraw
+  --define value=0.7 --png gauge.png examples/gauge.ps` draws the gauge at 70%.
+  It needs `--png`, `--svg`, `--pdf`, `--headless` or `-e`, and does not combine
+  with `--bands`, `--sweep`, `--spool` or `--interactive`. See
+  [Interactive programs](interactive-programs.md).
 - **Limits on every run.** `--max-steps N`, `--max-time SECS` and
   `--max-memory MIB` (0 = no limit, the default) apply to one program run, and
   `--spool` and the tool subcommands take them too (`pscat handwrite`,
