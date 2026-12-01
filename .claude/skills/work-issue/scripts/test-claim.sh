@@ -11,8 +11,9 @@
 # generic sections and the transit-window test run on any copy (the pre-#297 move-based
 # script FAILS the transit test: that is the #297 double claim, reproduced on demand);
 # the generation-specific tests run only on a copy that uses gen.K dirs. OLD_REF (default
-# 6a4cd71, the #281 scripts) is the commit whose claim.sh/heartbeat.sh stand in for the
-# older copies agents still run, for the compatibility tests. TRACE=1 prints every racer's
+# empty: the compatibility tests skip) is a commit of this repo whose claim.sh/heartbeat.sh
+# stand in for the older copies agents still run (pscat: OLD_REF=6a4cd71, the #281 scripts;
+# #1590). TRACE=1 prints every racer's
 # output for each stale trial whose first attempt had no winner.
 #
 # The stale-race numbers depend on load: a quiet machine rarely shows a failure in 20
@@ -23,7 +24,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 CLAIM="${CLAIM:-$HERE/claim.sh}"
 HB_SH="$HERE/heartbeat.sh"
 FRESH_TRIALS="${FRESH_TRIALS:-30}"; STALE_TRIALS="${STALE_TRIALS:-20}"; RACERS="${RACERS:-4}"
-MIXED_TRIALS="${MIXED_TRIALS:-10}"; OLD_REF="${OLD_REF:-6a4cd71}"
+MIXED_TRIALS="${MIXED_TRIALS:-10}"; OLD_REF="${OLD_REF:-}"
 GEN=0; grep -q 'gen\.' "$CLAIM" && GEN=1
 T="$(mktemp -d "${TMPDIR:-/tmp}/claim-test.XXXXXX")" || exit 1
 trap 'rm -rf "$T"' EXIT
@@ -176,7 +177,9 @@ if [ "$GEN" = 1 ]; then
 
   # 10. Compatibility with the older scripts agents still run (claim-protocol.md "Rollout").
   OLD="$T/old"; mkdir "$OLD"
-  if git -C "$HERE" show "$OLD_REF:.claude/skills/work-issue/scripts/claim.sh" > "$OLD/claim.sh" 2>/dev/null \
+  if [ -z "$OLD_REF" ]; then
+    echo "compatibility tests:   skipped (OLD_REF unset: set it to a commit with older claim.sh/heartbeat.sh)"
+  elif git -C "$HERE" show "$OLD_REF:.claude/skills/work-issue/scripts/claim.sh" > "$OLD/claim.sh" 2>/dev/null \
      && git -C "$HERE" show "$OLD_REF:.claude/skills/work-issue/scripts/heartbeat.sh" > "$OLD/heartbeat.sh" 2>/dev/null; then
     # an old-format stale lock (what work-issue-lock-113/-120/-169 look like): reclaimed as gen.1
     rm -rf "$LOCKS"/work-issue-lock-112*; mkdir "$(lock 112)"; echo 1788668669 > "$(lock 112)/heartbeat"

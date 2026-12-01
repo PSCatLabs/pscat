@@ -146,8 +146,9 @@ agents don't each wait on their own round trip:
   `npm test` in `npm/`) and the Ghostscript parity tests. This catches clashes between PRs that
   pass alone. Then Codex reviews that branch against `origin/main`, and the dispatcher pushes
   each fix to the PR it belongs to.
-- **Round cap.** Two rounds, as in `SDLC.md`. After round 2, only real correctness, security or
-  data-loss defects block. The rest become follow-ups (filed only under the issue-filing rule,
+- **Round cap.** Two rounds, as in `SDLC.md`. After round 2, only a blocking defect blocks
+  (`SDLC.md` step 8: wrong output on realistic input, a crash or panic, an exploitable security or
+  data-loss defect, or a regression for realistic input). The rest become follow-ups (filed only under the issue-filing rule,
   "Follow-ups" below). From round 2 on, a nitpick (a crafted-input edge case with bounded effect;
   `SDLC.md` step 8 defines it and says it wins over "correctness") does not block: the working
   agent makes the call, records it in the round's table and proposes it as a `codex-nitpick`

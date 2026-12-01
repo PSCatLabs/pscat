@@ -589,8 +589,8 @@ What to redo after a rebase that pulled in changes (#303):
 | anything else | (1) redo every step of the repo checklist that compares against a base tree (re-create the base from the new merge-base and remove the old one; pscat: the identity check), (2) re-run the full gate, (3) re-render any committed render the change affects |
 
 **Notes conflicts** should be rare: new notes go in
-`<work_issue.notes_dir>/<issue>-<slug>.md` (default `notes/`), one file per issue, so two PRs never
-touch the same file. If you still conflict in a shared notes file, keep both sides; never drop
+`<work_issue.notes_dir>/<issue>-<slug>.md` (default `notes/`; `null` means no notes file at all), one
+file per issue, so two PRs never touch the same file. If you still conflict in a shared notes file, keep both sides; never drop
 either. Move your own new section into your per-issue notes file rather than resolving it in place.
 
 **Doc-only conflicts skip the re-review.** If every conflicted file in

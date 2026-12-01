@@ -201,7 +201,11 @@ JSON list in CODEOWNERS syntax; `codex_timing`; `pre_merge_paths`;
 When set, step 8 of `SDLC.md` gets the template's risk-tiered review text and
 the paragraph for its `codex_timing`; the work-issue skill reads the fields
 (through its `review_tier` hook, or by hand). Keep it on every re-run.
-(Added 2026-11-12; timing #1547.)
+`all_paths: true` sends every PR to the cross-family review with no list and
+no hook; step 8 then carries the template's every-PR bullet. Under
+`wave-batch`, step 8 carries the batch paragraph (integration branch, one
+combined review, the batch limits), with or without a `dispatch_doc`.
+(Added 2026-11-12; timing #1547; `all_paths` #1590.)
 
 **`dispatch_doc`** (optional path; absent means no section) is read, not
 asked. When set, `SDLC.md` carries the template's short "Dispatching many
@@ -214,6 +218,20 @@ issues" section pointing at it. sdlcify does not write that doc. (Added in
 points at `process_doc` for the procedure. sdlcify only writes that prose: it
 never creates the deployment environment, tag rulesets or registry trusted
 publishers. Those are owner steps listed in `process_doc`. (Added in #602.)
+Three more `release` fields only choose sentences, so the section never says
+something the repo cannot make true (#1590): `tag_ruleset` (`true` when a tag
+ruleset protects release tags; default `false`), `registries` (the package
+registries a release publishes to; default none) and `site` (`workflow` and
+`deploys_on: release-tag | push`; default no site sentence).
+`release_branches.ruleset` (`sdlcify`, the default, or `owner`) says who applies
+the release-branch ruleset of Phase 4 item 8.
+
+**The rest of the "read, not asked" fields** (#1590) are in the template's
+frontmatter reference: `toolchain` (the version CI pins; step 5 says so),
+`skills_source` (adoption lineage: the repo and commit these skill folders were
+copied from; write it when copying the skills into a repo, and keep it on a
+re-run), and the `work_issue` block (`notes_dir`, which may be `null`, and the
+`references`, among them `rules_doc` and `merge_checklist`).
 
 **Never set `required_approving_review_count` to anything but `0`
 without asking first.** A solo-maintainer repo where the agent opens
@@ -402,7 +420,9 @@ Only the items with a nonempty diff, in this order:
    a real test requires an actual ref-updating push attempt, which is a
    separate risk of its own. If you want stronger proof on a future run,
    that's an explicit call to make with the user, not a default action.
-8. **Release-branch ruleset** (only when `release_branches.glob` is set): one
+8. **Release-branch ruleset** (only when `release_branches.glob` is set, and
+   `release_branches.ruleset` is `sdlcify` or absent; with `owner`, report the
+   Phase 2 state and apply nothing): one
    repository ruleset named `release branches` on `refs/heads/<glob>` with the
    same rules as the default branch's protection: `deletion`,
    `non_fast_forward`, `pull_request` (`required_approving_review_count` from

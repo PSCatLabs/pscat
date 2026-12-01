@@ -407,3 +407,23 @@ visible render change, demo surfaces) moved to `docs/dev/work-issue/`, named by
 that needs it. Codex timing became a per-repo setting (`independent_review.codex_timing`), so step
 8.1 understands a third tier answer, `after-merge`. The 8.12 merge-readiness line is unchanged
 byte for byte: `scripts/pr_merge.sh` and `test-merge-ready.sh` extract it from this file.
+
+## Added in #1590: what psanim's adoption showed
+
+psanim, the second repo, copied both skills unchanged (PSCatLabs/psanim#169) and reported where they
+did not fit. Each fix is a frontmatter field with a default that keeps pscat's behaviour:
+
+- Repo rules the frontmatter had no field for were invisible to a run (psanim's blind film review
+  and cancelling the merged branch's Pages run). `work_issue.references.merge_checklist` is a doc
+  read at 8.10, with after-merge items run after 8.13; an item may route a PR to tier (c).
+- "Cross-family on every PR" took a `["*"]` list plus an `echo cross-family` hook.
+  `independent_review.all_paths: true` says it directly, and the by-hand rule now describes the
+  matcher as `to_regex` implements it (an unanchored pattern matches at every depth).
+- `work_issue.references.rules_doc` (default `AGENTS.md`) names the doc with the code quality bar;
+  psanim keeps it in `CLAUDE.md`. `notes_dir: null` means no notes file. `toolchain` pins the gate's
+  toolchain to CI's. `skills_source` records which commit a repo copied the skills from.
+- The template's release sentences (tag ruleset, registries, site, who applies the release-branch
+  ruleset) and the wave-batch mechanics are now keyed on fields, so a generated `SDLC.md` holds no
+  sentence the repo cannot make true. The post-round blocker list is one list, in SDLC.md step 8.
+- `test-claim.sh`'s `OLD_REF` defaults to empty (pscat sets `6a4cd71` in its checklist), since
+  another repo has no such commit.
