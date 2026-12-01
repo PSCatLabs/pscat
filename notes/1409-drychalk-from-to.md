@@ -22,7 +22,7 @@ PSCatLabs/psanim#30) used to draw the whole stroke each frame, clipped to a band
   partition the specks exactly.
 - A dot (a stroke under 1.5 widths, or zero length) is atomic: drawn whole by the
   piece with `From <= 0.5 < To`.
-- With `/Tilt`, each lane is cut by its own length; a piece with `From > 0` gets the
+- With `/Tilt`, each lane is cut by its own length (#1420: by the stroke's position, see below); a piece with `From > 0` gets the
   whole lane's seed (so a seedless call agrees with the whole stroke) but its on/off
   dropout chain starts afresh there, seeded by the lane's seed mixed with `From`
   (the lane's seed alone left a lane that starts off off in every incremental piece: ink 0.60
@@ -52,3 +52,5 @@ this ticket does not own.
 **Update (#1419).** The one-frame edge shift was not the chunk boundary: drykit inks a constant-width run with a round-capped stroke and a varying one as a filled union, and a cut run switched branch when it first reached a change of width. Fixed in drykit, and tip strokes now let drykit cut the whole stroke (`notes/1419-drykit-stable-growing-parts.md`).
 
 **Update (#1420).** `/Tilt` lanes also go to drykit whole with `/From`/`/To` now (`dcpiece` is gone), so a piece's lanes keep the whole lane's dropout chain and the From-mixed seed above is gone too (`notes/1420-drychalk-tilt-whole-lanes.md`).
+
+**Update (#1420, part 2).** Lanes are cut by the stroke's position, not by each lane's own trimmed length: a cut at fraction `f` is the lane's point across the path from `f * dcL` (`notes/1420-drychalk-tilt-lanes-by-position.md`).
