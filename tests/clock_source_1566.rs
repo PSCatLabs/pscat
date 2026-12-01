@@ -103,6 +103,33 @@ fn a_fixed_clock_does_not_combine_with_spool() {
     );
 }
 
+/// Each `--sweep-seed` frame builds its own interpreter, and each gets the
+/// fixed clock.
+#[test]
+fn every_sweep_frame_gets_the_fixed_clock() {
+    let dir = common::scratch_dir("clock-sweep");
+    let file = dir.join("clock.ps");
+    std::fs::write(&file, "%!PS\nrealtime = usertime =\n").expect("write source");
+    let png = dir.join("frame.png");
+    let (ok, stdout, stderr) = pscat(&[
+        "--clock",
+        "fixed:7",
+        "--sweep-seed",
+        "1,2,3",
+        "--png",
+        png.to_str().expect("utf-8"),
+        file.to_str().expect("utf-8"),
+    ]);
+    assert!(ok, "{stderr}");
+    // Stdout also carries the sweep's progress lines; the clock reads are
+    // the bare numbers.
+    let reads: Vec<&str> = stdout
+        .lines()
+        .filter(|l| !l.starts_with("pscat:"))
+        .collect();
+    assert_eq!(reads, ["7"; 6], "{stdout}");
+}
+
 /// The time limit counts real time: a frozen clock cannot hold a program
 /// that waits on it past `--max-time`.
 #[test]

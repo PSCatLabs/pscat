@@ -363,7 +363,7 @@ More on the less obvious ones:
   printed once at the end; an error a program catches and reports itself in a lower band
   only is not heard. A piece seeded from
   `realtime` or `usertime` can tear at the seams, since the bands read
-  different clocks; `--clock fixed:MS` gives every band the same one (below).
+  different clocks; `--clock fixed:MS` gives every band the same one (see "A fixed clock", above).
 - **Profile.** `pscat --profile prog.ps` runs the program headlessly, then
   prints to stderr one line per procedure bound to a name: the call count,
   the exclusive time (its own, without the named procedures it called) and
