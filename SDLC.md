@@ -274,6 +274,12 @@ themselves; they list proposed follow-ups in their final report.
 
 Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
 
+> **Not yet in force.** Until #1547's release change lands, `scripts/release.sh`
+> branches from `main` and `.github/workflows/release.yml` refuses a tag that is
+> not on `main`. Until then, cut releases from `main` exactly as
+> `docs/dev/RELEASING.md` says today, and do not cut a `release-X.Y` branch or
+> push a tag on one: the tag is immutable, and its release would not build.
+
 1. **Release branch.** When a release is stabilised, cut `release-X.Y`
    (`release_branches.pattern`) from `main`. It is `release-X.Y`, not
    `release/X.Y`, so it does not clash with the `release/vX.Y.Z` PR branches
@@ -286,8 +292,7 @@ Releases follow `docs/dev/RELEASING.md` (`release.process_doc`). In outline:
    skips the candidate unless the patch is risky. Gate before the final tag
    (`release.rc_gate`): pscat-mcp's bump PR for the candidate is green.
 3. **Release PR.** `scripts/release.sh X.Y.Z` opens a `release/vX.Y.Z` PR
-   against `release-X.Y` (until #1547's release-script change lands it still
-   targets `main`: follow `docs/dev/RELEASING.md` as it stands) that bumps every manifest version and, for a final
+   against `release-X.Y` that bumps every manifest version and, for a final
    release, prepends the `CHANGELOG.md` section (git-cliff). It goes through
    the lifecycle above like any PR, and an agent may merge it.
 4. **Tag.** An agent or the owner pushes `vX.Y.Z` (`release.tag_pattern`) on
