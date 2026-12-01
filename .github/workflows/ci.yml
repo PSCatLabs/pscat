@@ -35,7 +35,7 @@ name: ci
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "release-*"]   # release-X.Y branches (#1547): a cherry-pick gets push CI too
   pull_request:
 
 permissions:
