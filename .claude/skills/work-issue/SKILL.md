@@ -187,6 +187,8 @@ gh issue comment <N> --body "Opened <PR URL>."
    **Pick the reviewer:** `cd "$WORKTREE_DIR" && test "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" && git fetch origin main &&
    python3 scripts/review_tier.py --base origin/main`. Exit 2 or any other output: treat it as `cross-family` and say why.
    `agent` (and the dispatcher did not ask for Codex): skip 3-6, run codex-review.md "Agent path", then 7-9.
+   `after-merge` (#1547; `codex_timing: after-merge`): the same Agent path; say in its review comment that Codex
+   reviews it after the merge in the daily batch (DISPATCH.md "Review"), listing the paths it printed.
    `cross-family`: Codex, 3-9, unless the dispatcher said "combined wave review": then pitfalls.md "Combined wave review".
    **Rounds:** R starts at 1; at most `independent_review.max_rounds` (`MAXR`, 2) from `git show origin/main:SDLC.md`.
    After round `MAXR` only a real correctness, security or data-loss defect blocks; answer the rest in the table and

@@ -39,6 +39,9 @@ light_gate:
   command: "python3 scripts/check_md_links.py && python3 scripts/gallery.py check && python3 scripts/check_licences.py all"
 independent_review:
   cross_family_paths: ["/src/", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/npm/*.js", "/npm/*.d.ts", "/npm/package.json", "/scripts/build_npm.sh", "/scripts/build_npm_global.mjs", "/scripts/build_wasm.sh", "/web/pscat.js", "/plugin/scripts/", "/plugin/hooks/", "/plugin/pscat-release", "/plugin/mcp.json", "/server.json", "/scripts/release.sh", "/scripts/release_stages.py", "/scripts/package_release.sh", "/.github/workflows/release.yml", "/.github/workflows/release-fonts.yml", "/.github/workflows/pages.yml", "/scripts/review_tier.py", "/scripts/codeowners_check.py", "/.github/CODEOWNERS", "/.github/workflows/", "/.github/dependabot.yml", "/scripts/check_workflows.py", "/cliff.toml", "/about.toml", "/about.hbs", "/deny.toml", ".claude-plugin/", "/.agents/plugins/", "/plugin/plugin.json", "/plugin-chatgpt/", "/scripts/build_chatgpt_plugin.py", "/LICENSE*", "/THIRD_PARTY_NOTICES.md", "/SDLC.md", "/.claude/skills/work-issue/", "/.claude/skills/sdlcify/", "/.claude/settings.json", "/docs/dev/TASTE.md"]
+  codex_timing: after-merge
+  pre_merge_paths: ["/src/read_roots.rs", "/src/write_roots.rs", "/src/file.rs", "/src/ops/file.rs", "/src/virtual_files.rs", "/src/filenames.rs", "/src/host.rs", "/src/limits.rs", "/src/memtrack.rs", "/src/clock.rs", "/src/mcp_server.rs", "/src/bin/pscat_mcp.rs", "/plugin/mcp.json", "/server.json", "/plugin/scripts/", "/plugin/hooks/", "/plugin/pscat-release", "/plugin-chatgpt/", "/scripts/build_chatgpt_plugin.py", "/.github/workflows/", "/scripts/release.sh", "/scripts/release_stages.py", "/scripts/package_release.sh", "/scripts/build_npm.sh", "/scripts/build_npm_global.mjs", "/cliff.toml", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/npm/package.json", "/deny.toml", "/SDLC.md", "/.github/CODEOWNERS", "/scripts/review_tier.py", "/scripts/codeowners_check.py", "/.claude/skills/work-issue/", "/.claude/skills/sdlcify/", "/.claude/settings.json", "/src/interp.rs", ".claude-plugin/", "/.agents/plugins/", "/plugin/plugin.json"]
+  pre_merge_diff_regex: "\\b(check_alloc|charge_[a-z_]+|poll_limits|keep_operand_stack|set_limits|check_time_and_memory|steps_used)\\b|max_(time|memory|steps)|(read|write)_root"
   max_rounds: 2
   wave_batch_max_prs: 5
   wave_batch_max_changed_lines: 2000
@@ -99,9 +102,11 @@ policy, then re-run `sdlcify` to apply it to GitHub.
    implementation checks the diff cold. Must come back clean to proceed:
    **clean** means no open blocking finding, and every other finding has a
    written response.
-   Which reviewer depends on risk, not size (`independent_review` in the
-   frontmatter; `python3 scripts/review_tier.py --base origin/main`
-   decides, and an error from it means Codex):
+   Which reviewer depends on risk, not size, and when Codex reviews depends
+   on `independent_review.codex_timing` (`after-merge` here, owner
+   2026-11-30). `python3 scripts/review_tier.py --base origin/main` decides,
+   and an error or an answer the caller does not know means Codex before the
+   merge:
    - **Cross-family (Codex)** when the diff touches a
      `cross_family_paths` entry: the engine and library (`src/`), the npm
      runtime and its build, dependencies, the files that decide what runs on
@@ -109,6 +114,22 @@ policy, then re-run `sdlcify` to apply it to GitHub.
      the release scripts and the workflows that publish. The dispatcher may
      also ask for it on any PR. A `bot_merge_authors` PR (Dependabot) is
      exempt: green CI is its review ("Who merges", "Dependabot PRs").
+     **When:** `main` no longer ships directly (releases are cut on
+     `release-X.Y`), so most cross-family PRs merge on green CI and the agent
+     review (`review_tier.py` answers `after-merge`), and a **daily batched
+     Codex review** covers the day's new commits on `main`; its findings
+     become fix PRs (`docs/dev/DISPATCH.md`, "Review"). Codex still reviews
+     **before the merge** (`cross-family`) where a bug is costly even for a
+     day: `pre_merge_paths` (the sandbox and file access, the limits code, the
+     MCP server, the files that run on users' machines, the workflows and
+     release scripts, dependencies, and this policy machinery) and any diff
+     whose added or removed lines match `pre_merge_diff_regex` (the limits
+     and read/write-root calls wherever they are), plus any PR the
+     dispatcher marks. **Before each release candidate**, Codex reviews the
+     release branch's whole diff against the previous release, grouped by
+     area: the safety net that makes review after merge safe. A finding
+     category that comes up a third time becomes a lint or a test (as #1526
+     did) or a checklist entry.
    - **Agent** (a same-family, blank-context reviewer) for everything else:
      docs, skills, PostScript libraries, gallery, tests, CI. A visible
      render change still gets the perceptual review (tier (b) below).
