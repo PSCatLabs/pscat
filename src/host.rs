@@ -134,9 +134,9 @@
 //!   random-number state (`rand` carries on from one call to the next: a
 //!   program that draws noise seeds itself with `srand` from its inputs),
 //!   and anything outside the interpreter, such as a file it wrote.
-//!   Work done by `run`, `findfont` or `definefont` inside `/redraw` is
-//!   rolled back with the rest and so repeated every call: do it in
-//!   `/init`.
+//!   A library loaded with `run` (or a font made with `definefont`) inside
+//!   `/redraw` is rolled back with the rest and so loaded again every
+//!   call: do it in `/init`. `quit` in `/redraw` ends that call only.
 //! - **Errors.** The call returns the program's [`PsError`], with the
 //!   details from [`Interp::error_details`] as for any run. A missing
 //!   procedure is `Undefined(name)` and a name that is not a procedure is
@@ -1902,7 +1902,7 @@ impl Interp {
     /// ```
     /// use pscat::PsError;
     /// let mut interp = pscat::Interp::with_page(20, 20).expect("valid page size");
-    /// interp.run_str("/paint { 1 0 0 setrgbcolor 0 0 5 5 rectfill } def /n 3 def")?;
+    /// interp.run_str("/paint { 1 0 0 setrgbcolor 0 0 20 20 rectfill } def /n 3 def")?;
     /// interp.redraw_named("paint", &[])?;
     /// assert_eq!(&interp.canvas_premultiplied_rgba8()[..4], &[255, 0, 0, 255]);
     /// assert_eq!(
@@ -1931,12 +1931,12 @@ impl Interp {
         // to this one, so the next call finds it again.
         self.gfx_mut().init_graphics();
         self.gfx_mut().erase();
-        let saved = self.do_save();
+        let saved = crate::ops::vm::save_with_mode(self);
         let ran = self.run_procedure(procedure);
         // `restore` leaves the dictionary stack alone, and an uncaught
         // error does not unwind it either.
         self.close_dicts_to(dicts);
-        let restored = self.do_restore(&saved);
+        let restored = crate::ops::vm::restore_with_mode(self, &saved);
         ran?;
         restored?;
         self.ostack.truncate(operands);

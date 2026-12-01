@@ -61,18 +61,32 @@ pub fn install(dict: &mut Dict) {
 }
 
 fn save(it: &mut Interp) -> Result<(), PsError> {
-    let s = it.do_save();
-    let level = it.save_level();
-    let mode = &mut it.vm_mode;
-    mode.saved.retain(|&(l, _)| l < level);
-    mode.saved.push((level, mode.global));
+    let s = save_with_mode(it);
     it.push(s);
     Ok(())
 }
 
 fn restore(it: &mut Interp) -> Result<(), PsError> {
     let s = it.pop()?;
-    it.do_restore(&s)?;
+    restore_with_mode(it, &s)
+}
+
+/// `save`'s work, minus the operand: the save object, with the allocation
+/// mode recorded for the matching restore. The host's `redraw` (#1564) saves
+/// and restores around a job through these two, so a `setglobal` the job
+/// made is undone as the operators would undo it.
+pub(crate) fn save_with_mode(it: &mut Interp) -> Object {
+    let s = it.do_save();
+    let level = it.save_level();
+    let mode = &mut it.vm_mode;
+    mode.saved.retain(|&(l, _)| l < level);
+    mode.saved.push((level, mode.global));
+    s
+}
+
+/// `restore`'s work for the save object `s`.
+pub(crate) fn restore_with_mode(it: &mut Interp, s: &Object) -> Result<(), PsError> {
+    it.do_restore(s)?;
     // Only a restore that happened changes the mode (an `invalidrestore`
     // returned above leaves it alone).
     let level = it.save_level();

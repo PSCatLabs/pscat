@@ -49,6 +49,18 @@ Example: `examples/gauge.ps`.
   error leaves (so `--pstack-on-error` has something to print); a retrying host calls
   `clear_operands()`. An uncaught error does not unwind the dictionary stack (checked:
   setup that leaves `redraw` in an open dictionary still finds it after a failed call).
+- **`save`/`restore` go through the operators' own code** (`save_with_mode` and
+  `restore_with_mode` in `src/ops/vm.rs`, the operators now call them too), not
+  `do_save`/`do_restore` alone: a first version leaked `true setglobal` from one call to
+  the next, because the allocation-mode bookkeeping lives in the operators (found by the
+  review probe; pinned in `tests/redraw_1564.rs`).
+- **The `Line:` of an error report inside the procedure is `1`,** the line of the one-word
+  `exec` program the call runs; the backtrace line below it (`in redraw, line 4 (file)`) is
+  the real one. `pscat --call` prints both. A better first line needs `error_chain` to skip
+  the host's own source (`interp.rs`); a proposed follow-up.
+- **A refused procedure lookup still leaves the inputs defined** (they are set first, so
+  the lookup sees them); only the page, the operand stack and the VM are untouched.
+- **`quit` in `/redraw` ends that call only** (`Ok`); the next call runs.
 - **A job that `restore`s a save older than its own** makes the helper's `restore`
   `invalidrestore`: returned as the error, interpreter still usable (tested).
 - **`init` is bare PostScript, not a job,** and the host calls it: the `Interp` keeps no

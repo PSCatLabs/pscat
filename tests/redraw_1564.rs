@@ -476,3 +476,40 @@ fn init_closes_a_dictionary_it_leaves_open_and_a_failing_one_leaves_the_stacks_s
     assert!(interp.redraw_init(&[]).is_err());
     assert_eq!(interp.dict_stack_len(), at_rest.dicts);
 }
+
+#[test]
+fn the_allocation_mode_a_job_sets_is_undone_and_quit_ends_only_that_call() {
+    let mut interp = Interp::with_page(10, 10).expect("valid page size");
+    interp.capture_stdout();
+    interp
+        .run_str("/redraw { currentglobal = true setglobal } def")
+        .expect("setup");
+    interp.redraw(&[]).expect("one");
+    interp.redraw(&[]).expect("two");
+    assert_eq!(interp.captured_stdout(), b"false\nfalse\n");
+
+    let mut interp = Interp::with_page(10, 10).expect("valid page size");
+    interp.capture_stdout();
+    interp
+        .run_str("/redraw { (hi) = quit (after) = } def")
+        .expect("setup");
+    interp.redraw(&[]).expect("quit is not an error");
+    interp.redraw(&[]).expect("and the next call runs");
+    assert_eq!(interp.captured_stdout(), b"hi\nhi\n");
+}
+
+#[test]
+fn a_library_loaded_inside_redraw_is_rolled_back_and_loaded_again_each_call() {
+    let mut interp = Interp::with_page(10, 10).expect("valid page size");
+    interp.capture_stdout();
+    interp
+        .add_virtual_file("lib1.ps", b"(loading) = /loaded 1 def")
+        .expect("virtual file");
+    interp
+        .run_str("/redraw { (lib1.ps) run } def")
+        .expect("setup");
+    interp.redraw(&[]).expect("one");
+    assert!(interp.lookup("loaded").is_none());
+    interp.redraw(&[]).expect("two");
+    assert_eq!(interp.captured_stdout(), b"loading\nloading\n");
+}

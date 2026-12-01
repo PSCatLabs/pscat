@@ -337,3 +337,55 @@ fn a_bad_flag_combination_is_refused_before_anything_runs() {
         assert!(err.contains(message), "{args:?}: {err}");
     }
 }
+
+/// `restore` drops the fonts embedded since the `save`; the text of the frame
+/// is drawn after it in the file's page, so it must still be in the output.
+#[test]
+fn the_gauge_text_survives_into_svg_and_pdf() {
+    let flags = ["--call", "redraw", "--define", "value=0.4"];
+    let svg = scratch("gauge-text.svg");
+    let (ok, _, err) = pscat(
+        &[
+            &flags[..],
+            &[
+                "--svg-text",
+                "--svg",
+                svg.to_str().expect("path"),
+                "examples/gauge.ps",
+            ],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{err}");
+    let text = std::fs::read_to_string(&svg).expect("svg");
+    assert!(text.contains(">40%") && text.contains(">LOAD"), "{text}");
+    let pdf = scratch("gauge-text.pdf");
+    let (ok, _, err) = pscat(
+        &[
+            &flags[..],
+            &["--pdf", pdf.to_str().expect("path"), "examples/gauge.ps"],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{err}");
+    let bytes = std::fs::read(&pdf).expect("pdf");
+    assert!(
+        bytes.windows(5).any(|w| w == b"/Font"),
+        "the PDF embeds the text's font"
+    );
+}
+
+#[test]
+fn lint_runs_with_call() {
+    let png = scratch("lint.png");
+    let (ok, _, err) = pscat(&[
+        "--call",
+        "redraw",
+        "--lint-strict",
+        "--png",
+        png.to_str().expect("path"),
+        "examples/gauge.ps",
+    ]);
+    assert!(ok, "{err}");
+    assert!(err.contains("lint: clean"), "{err}");
+}

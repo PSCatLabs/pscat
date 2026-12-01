@@ -88,7 +88,7 @@ If any input is refused, none is set.
 **`/init`**, optional, runs once, after setup and the first inputs and before
 the first redraw. It is plain PostScript: what it defines stays and it paints
 nothing. Put work there that does not depend on the inputs: `(lib/artkit.ps)
-run`, `findfont`, a table to build. The host decides when to call it (again
+run`, a font to `definefont`, a table to build. The host decides when to call it (again
 after an error it wants to recover from, say); nothing calls it twice on its
 own.
 
@@ -115,9 +115,11 @@ without the interpreter growing.
 strings, which `restore` does not roll back (a `(abc) 0 66 put` stays). The
 random-number state: `rand` carries on from one call to the next, so a program
 that draws noise seeds itself from its inputs (`seed srand`) to repeat. Files it
-writes, if the host let it. And work that loads things (`run`, `findfont`,
-`definefont`) is rolled back with the rest, so it is done again every call:
-put it in `/init`.
+writes, if the host let it. A library loaded with `run` (or a font made with
+`definefont`) inside `/redraw` is rolled back with the rest, so it is loaded
+again every call: put it in `/init`. (`findfont` of a built-in face only looks
+it up, which is why `gauge.ps` calls it in `/redraw`.) `quit` in `/redraw` ends
+that call only.
 
 **Do not call `showpage` or `copypage`.** The picture is the canvas as it
 stands. A page a call emits is kept by the interpreter (`pages()`), so a host
@@ -150,28 +152,14 @@ inside a host operator.
 - Set the font, line width and colour in `/redraw`; do not rely on a previous
   call.
 
-## What builds on this
+## What comes next
 
-The convention is the program's side of the contract. These pieces use it:
+Two planned pieces use this convention: a handle-based C interface that
+drives an interpreter from C, Swift, JavaScript or Python (#1562), and hit
+regions, which tell a host which named shape a point landed on (#1565). Neither
+is in pscat yet; the design note
+([`notes/1564-redraw-convention.md`](../../notes/1564-redraw-convention.md)) says how
+they would build on it. A WebAssembly build does not export `redraw` yet.
 
-- **A handle-based C ABI** (#1562). A handle owns one `Interp`. Its calls map
-  one for one: *open* is `Interp::with_page_scaled` plus `set_limits` and read
-  roots; *run a program* is `run_source`; *define a value* is `define_value`;
-  *call a procedure* is `redraw_init` and `redraw_named` (the name argument is
-  the `--call` name); *render and read RGBA* is `canvas_premultiplied_rgba8`
-  after the call; *read the error* is the `PsError` the call returned through
-  `error_details`; *close* drops the interpreter. A call that panics returns
-  `PsError::Panicked` and `poisoned()` says the handle is dead, which is the
-  ABI's panic rule.
-- **Hit regions** (#1565). An operator tags the current path with a name while
-  `/redraw` paints; the interpreter keeps the tagged paths of the page, and a
-  query takes a device point and returns the names that hold it. The tags
-  reset where the page does: `redraw` erases the page at the start of every
-  call, which is where a region table is cleared, so a host asks after a
-  call and sees that call's regions only.
-- **psanim's widgets.** psanim wraps its own movies in this contract: inputs
-  it sets are signals and parameters, the call is a frame. A widget written
-  against PSCat alone uses `redraw` directly.
-
-A browser build does not export `redraw` yet; the WebAssembly interface has
-one global program (`docs/guides/browser.md`) and gets handles with #1562.
+psanim runs its movies by time and signals, not by this convention; a widget
+written against pscat alone, with no timeline, uses `redraw` directly.
