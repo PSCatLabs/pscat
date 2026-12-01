@@ -191,11 +191,9 @@ this repo's own and survives regeneration.
    difference: a sub-pixel geometry difference from gs (under one device
    pixel), a coordinate exactly on a rounding boundary, a limit overshoot
    under 2x the memory cap or under a second past the clock, or an embedder
-   API sequence nothing uses. What still blocks: wrong output on realistic
-   input, a crash or panic, a security or data-loss defect (an exploitable
-   one, not a bounded overshoot), an unbounded limit bypass, or a
-   regression of behaviour that worked on main for
-   realistic input. The agent proposes each
+   API sequence nothing uses. What still blocks is the blocking-defect
+   list above; in pscat an exploitable security defect includes an
+   unbounded limit bypass, but not a bounded overshoot. The agent proposes each
    nitpick as a follow-up marked `codex-nitpick` with the reviewer's repro.
    The dispatcher files it as its own issue (label `codex-nitpick`,
    milestone `Backlog`) only when it meets the issue-filing rule in

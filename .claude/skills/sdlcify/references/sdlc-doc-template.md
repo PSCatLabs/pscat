@@ -69,7 +69,7 @@ read by the skills and written into the prose only.
 | `independent_review.codex_timing` | when that review happens: `before-merge`, `wave-batch` (PRs that are ready together share one combined review over an integration branch, before any of them merges; step 8's wave-batch paragraph) or `after-merge` (a daily batch over the development branch) | `before-merge` |
 | `independent_review.pre_merge_paths` | one-line JSON list: under `after-merge`, these still get the cross-family review before the merge (required with `after-merge`) | none |
 | `independent_review.pre_merge_diff_regex` | one JSON string: a diff line (added or removed) matching it makes the PR pre-merge too | none |
-| `independent_review.max_rounds` | review rounds before only real defects block | `2` |
+| `independent_review.max_rounds` | review rounds before only blocking defects block | `2` |
 | `independent_review.wave_batch_max_prs`, `.wave_batch_max_changed_lines`, `.stale_pr_days` | dispatcher batching | `5`, `2000`, `7` |
 | `dispatch_doc` | how a dispatcher runs many issues with agents (its "Review" section names the daily batch for `after-merge`) | none |
 | `release.process_doc` / `.environment` / `.tag_pattern` | the release procedure, the protected environment that publishes, the release tag pattern | none: no release section. A repo that wants the release model but has no release procedure or environment yet sets `release_branches` and `release.rc_policy` only; the Release lifecycle section then says the procedure doc and the publishing environment are still to be written, instead of naming them |
@@ -202,7 +202,8 @@ sync starts from that commit.
    a short-lived branch: bring `<development_branch>` into it with a plain
    `git merge` pushed directly (never a squash PR, which loses the shared
    history), and land it on `<development_branch>` once. The `work-issue`
-   skill names the branch `<feature prefix>/<N>-<slug>` and its worktree
+   skill names the branch `<feature prefix>/<N>-<slug>` (`<bug prefix>/...` for a
+   bug) and its worktree
    `../<repo folder>-issue-<N>`, and resumes a run by that suffix.
    <!-- Keep `<repo folder>` literal: it is the checkout's folder name on
    each machine. -->
@@ -251,8 +252,8 @@ sync starts from that commit.
    Every PR gets the same reviewer, whatever it touches
    (`independent_review.all_paths: true`):
    - **Cross-family** (a reviewer from another model family, e.g. Codex)
-     on every PR. A `bot_merge_authors` PR is exempt: green CI is its
-     review. A visible change still gets the perceptual review when
+     on every PR. <bot_merge_authors set: A `bot_merge_authors` PR is
+     exempt: green CI is its review.> A visible change still gets the perceptual review when
      `visible_change_review` is set.
    <!-- Write the one paragraph for codex_timing (before-merge when absent). -->
    **Before the merge** (`codex_timing: before-merge`): the cross-family
@@ -283,7 +284,7 @@ sync starts from that commit.
    limit, an auth failure, or its runtime down after the stale-runtime
    checks), its review is **deferred**, never a reason to stop: the PR gets
    an independent blank-context agent review instead (for limits code,
-   checked against the repo's limits checklist), merges on green CI plus
+   <limits_checklist set: checked against the repo's limits checklist>), merges on green CI plus
    that review, says "Codex review deferred (unavailable), batch review
    pending" in its body, and is labelled `<deferred_label>`
    (`independent_review.deferred_label`). When the reviewer is back, the
@@ -389,6 +390,8 @@ Every PR falls in one of tiers (a) to (c) below, checked in the order (c),
 is on `<development_branch>`, never from the PR's copy, so a PR cannot
 change the rule it is judged by.
 
+<!-- (a) as written when visible_change_review is set; otherwise its title is
+"(a) Everything else." and its first sentence "Any PR not in tier (c):". -->
 - **(a) No visible change.** A change that cannot alter what a user sees,
   or one a mechanical check proves does not: the agent merges it per
   `merge_policy.mode`, once CI is green and the independent review is clean.

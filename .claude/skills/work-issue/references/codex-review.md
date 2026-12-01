@@ -42,8 +42,8 @@ verbatim-report and disposition table, as policy, not as a fallback. Its
 blind spots matter less there: those diffs are cheap to fix after the fact
 (or Codex sees them within a day), and the perceptual review covers visible
 changes. In a dispatched wave the dispatcher runs the Codex review for
-cross-family PRs as one combined review (the repo's `dispatch_doc`,
-"Review").
+cross-family PRs as one combined review (`SDLC.md` step 8's wave-batch
+paragraph, and the repo's `dispatch_doc`, "Review", when it has one).
 
 **Tier without a hook.** When `work_issue.hooks.review_tier` is absent, decide
 by hand and fail closed: list the changed paths
