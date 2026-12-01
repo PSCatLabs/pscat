@@ -2738,7 +2738,9 @@ impl Gfx {
                 pdf.set_size(w, h);
             }
         }
-        self.pixmap.fill(self.background);
+        // The erase a new page device makes goes through the transfer, as in
+        // gs (#1267).
+        self.pixmap.fill(self.erase_fill());
         self.deep.clear();
         if let Some(svg) = &mut self.svg {
             svg.erase();
@@ -2750,6 +2752,7 @@ impl Gfx {
         self.state.device = device.clone();
         self.device = device;
         self.pending_erase = false;
+        self.pending_erase_fill = None;
         self.painted_since_page = false;
         self.dirty = true;
         self.device_changed = true;
@@ -4148,7 +4151,7 @@ impl Gfx {
             bbox.as_ref().map(|q| local(q)),
             probe,
         )?;
-        let transfer_work = self.transfer_layer(&mut layer, probe)?;
+        let transfer_work = self.transfer_layer(&mut layer, work, probe)?;
         let work = work.saturating_add(transfer_work);
         let shader = tiny_skia::Pattern::new(
             layer.as_ref(),
@@ -4200,19 +4203,20 @@ impl Gfx {
     fn transfer_layer(
         &self,
         layer: &mut Pixmap,
+        spent: u64,
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
         let Some(t) = &self.state.transfer else {
             return Ok(0);
         };
         let work = (layer.width() as u64).saturating_mul(layer.height() as u64);
-        probe.check(work / 1024)?;
+        probe.check(spent.saturating_add(work) / 1024)?;
         let mut done = 0u64;
         for chunk in layer.pixels_mut().chunks_mut(POLL_PIXELS) {
             t.apply_pixels(chunk);
             done += chunk.len() as u64;
             // The look after the last chunk is the one after all of it.
-            probe.check(done / 1024)?;
+            probe.check(spent.saturating_add(done) / 1024)?;
         }
         Ok(work)
     }
@@ -4284,7 +4288,7 @@ impl Gfx {
             before,
             probe,
         )?;
-        let work = before.saturating_add(self.transfer_layer(&mut layer, probe)?);
+        let work = before.saturating_add(self.transfer_layer(&mut layer, before, probe)?);
         let shader = tiny_skia::Pattern::new(
             layer.as_ref(),
             SpreadMode::Pad,
@@ -5788,6 +5792,7 @@ impl Gfx {
         deep.clear();
         let old = std::mem::replace(page, pixmap);
         self.pending_erase = false;
+        self.pending_erase_fill = None;
         self.painted_since_page = true;
         self.dirty = true;
         Ok(old)
@@ -9572,11 +9577,24 @@ mod tests {
         let mut layer = Pixmap::new(2048, 1536).expect("layer");
         let before = crate::limits::CHECKS.with(|c| c.get());
         let work = gfx
-            .transfer_layer(&mut layer, &crate::limits::LimitProbe::NONE)
+            .transfer_layer(&mut layer, 0, &crate::limits::LimitProbe::NONE)
             .expect("no limit");
         assert_eq!(work, 2048 * 1536);
         let looks = crate::limits::CHECKS.with(|c| c.get()) - before;
         assert!(looks >= 4, "one look ahead and one per chunk: {looks}");
+        // The work already spent counts: 100 steps left, 3000 spent by the
+        // shading, and the layer's own 3072 not yet done.
+        let spent_probe = crate::limits::LimitProbe {
+            steps_left: Some(4000),
+            ..crate::limits::LimitProbe::NONE
+        };
+        let mut layer = Pixmap::new(2048, 1536).expect("layer");
+        layer.fill(tiny_skia::Color::BLACK);
+        assert_eq!(
+            gfx.transfer_layer(&mut layer, 3_000_000, &spent_probe),
+            Err(PsError::StepsExceeded)
+        );
+        assert_eq!(layer.pixels()[0].red(), 0, "untouched");
         // A step cap below that work refuses before a pixel changes.
         let probe = crate::limits::LimitProbe {
             steps_left: Some(100),
@@ -9585,13 +9603,13 @@ mod tests {
         let mut layer = Pixmap::new(2048, 1536).expect("layer");
         layer.fill(tiny_skia::Color::BLACK);
         assert_eq!(
-            gfx.transfer_layer(&mut layer, &probe),
+            gfx.transfer_layer(&mut layer, 0, &probe),
             Err(PsError::StepsExceeded)
         );
         assert_eq!(layer.pixels()[0].red(), 0, "untouched");
         // And with no transfer there is no work and no look.
         let plain = Gfx::new(8, 8).expect("pixmap");
-        assert_eq!(plain.transfer_layer(&mut layer, &probe), Ok(0));
+        assert_eq!(plain.transfer_layer(&mut layer, 0, &probe), Ok(0));
     }
 
     /// One subpath of `n` lines, every point distinct.

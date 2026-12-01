@@ -402,6 +402,26 @@ fn a_new_page_is_erased_through_the_transfer() {
 }
 
 #[test]
+fn setpagedevice_erases_through_the_transfer() {
+    // gs: the new page of a setpagedevice is erased through the transfer, so
+    // an inverting one leaves it black behind the fill.
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.run_str(
+        "{1 exch sub} settransfer << /PageSize [100 100] >> setpagedevice \
+         1 0 0 setrgbcolor 10 10 10 10 rectfill showpage",
+    )
+    .expect("run");
+    let p = it
+        .gfx()
+        .pages()
+        .last()
+        .expect("page")
+        .pixel(60, 60)
+        .expect("pixel");
+    assert_eq!((p.red(), p.green(), p.blue()), (0, 0, 0));
+}
+
+#[test]
 fn images_go_through_the_transfer() {
     // gs: a 4 x 1 gray image <00 55 aa ff> under {1 exch sub}.
     let it = run(&format!(

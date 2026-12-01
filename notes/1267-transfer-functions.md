@@ -57,7 +57,8 @@ paint against gs where gs is installed.
 | shading patterns (`makepattern` PatternType 2) | **not transferred** | not | not |
 
 The vector exports bake the transfer into every colour they write, so the three outputs agree
-wherever the table applies; this is the choice the issue asked to be stated, and
+for every mark (the page's backdrop is the exception: the erase fill is a PNG-only matter, the SVG
+and PDF pages stay white; the erase a `setpagedevice` makes goes through the transfer too); this is the choice the issue asked to be stated, and
 `svg_and_pdf_carry_the_transferred_colours` and `svg_gradient_stops_are_transferred` pin it. (gs's
 `pdfwrite` writes a `/TR` entry instead and leaves the colours alone; a PDF that carries the curve
 for the viewer to apply is a different product, and pscat's PDF is read as the page.)
