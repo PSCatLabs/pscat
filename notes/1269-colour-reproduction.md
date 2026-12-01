@@ -77,6 +77,10 @@ returns the name and `true`, else `/DefaultColorRendering` and `false`. pscat's 
 | `/DefaultColorRendering` | cannot be undefined | `undefineresource` removes it (the default CRD stays what `currentcolorrendering` gives) |
 | the default CRD dictionary | read-only | writable (pscat does not model dictionary access); its arrays are read-only. `TransformPQR` is the PLRM's von Kries example in PostScript; gs's are C procedures |
 | `noaccess` and `executeonly` CRD dictionaries | `invalidaccess` and `typecheck` | not looked at (as for halftones, #1268) |
+| a BG or UCR procedure that fails (`{pop (a)}`, `{pop}`) | the table is zeroed and `currentblackgeneration` gives the new procedure (as `settransfer`, #1267) | nothing is installed: the old function and table stay |
+| a BG or UCR procedure that runs `gsave` | installs into the gstate the procedure left, so one `grestore` keeps it | installs into the current one (as `settransfer`) |
+| a `noaccess` procedure to `setblackgeneration` | `invalidaccess` | accepted (access is not modelled) |
+| `findcolorrendering` of a string of bytes that are not UTF-8 | each distinct bytes a distinct name | each invalid byte is U+FFFD, so two such intents name the same CRD |
 | `type` of the default functions | `packedarraytype` | `arraytype` (pscat's packed arrays are ordinary read-only ones) |
 | `wcheck` of a function after `setundercolorremoval` | `false` | `true` |
 

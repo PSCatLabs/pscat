@@ -180,10 +180,11 @@ fn check(it: &mut Interp, d: &Dict) -> Result<(), PsError> {
     let black = numbers(d, "BlackPoint", 3)?;
     // A missing white point is [0 0 0], which is refused as a bad one is.
     let w = white.unwrap_or_else(|| vec![0.0; 3]);
-    if !(w[0] > 0.0 && w[2] > 0.0 && w[1] as f32 == 1.0) {
+    // gs compares them as 32-bit reals (1e-50 is 0 there).
+    if !(w[0] as f32 > 0.0 && w[2] as f32 > 0.0 && w[1] as f32 == 1.0) {
         return Err(PsError::Rangecheck);
     }
-    if black.is_some_and(|b| b.iter().any(|v| v.is_nan() || *v < 0.0)) {
+    if black.is_some_and(|b| b.iter().any(|v| v.is_nan() || (*v as f32) < 0.0)) {
         return Err(PsError::Rangecheck);
     }
     numbers(d, "MatrixPQR", 9)?;

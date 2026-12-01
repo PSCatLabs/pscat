@@ -598,8 +598,7 @@ pub(crate) fn current_color_screen(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// `- currenthalftone dict`.
-/// The `/HalftoneName` of the halftone dictionary in force, if it has one
+/// The `/HalftoneName of the halftone dictionary in force, if it has one
 /// (`findcolorrendering` names a CRD after it, #1269).
 pub(crate) fn halftone_name(it: &Interp) -> Option<Object> {
     let h = current(it);
@@ -609,6 +608,7 @@ pub(crate) fn halftone_name(it: &Interp) -> Option<Object> {
     d.borrow().get("HalftoneName")
 }
 
+/// `- currenthalftone dict`.
 pub(crate) fn current_halftone(it: &mut Interp) -> Result<(), PsError> {
     let h = current(it);
     it.push(h.readback());
