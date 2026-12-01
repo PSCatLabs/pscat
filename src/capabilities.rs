@@ -722,6 +722,24 @@ static ENTRIES: &[Entry] = &[
         BUILTIN
     ),
     entry!(
+        "hitregion",
+        CapabilityKind::Operator,
+        "pscat extension, not PLRM and absent from Ghostscript. Names the current path (a name or string key) as a hit region of the page, in device space with the CTM applied, by the nonzero rule; the path is left for the fill that usually follows. A host asks which names hold a device point with Interp::hit_regions_at (topmost first) or pscat --hit X,Y. The regions belong to the page: erasepage, the next page after showpage and a new page device clear them; restore does not. Not recorded with an empty path, under nulldevice or inside a pattern's PaintProc.",
+        &[],
+        SYSTEMDICT,
+        "key hitregion -",
+        BUILTIN
+    ),
+    entry!(
+        "eohitregion",
+        CapabilityKind::Operator,
+        "pscat extension. hitregion by the even-odd rule, as eofill paints: a hole in the path is not part of the region.",
+        &[],
+        SYSTEMDICT,
+        "key eohitregion -",
+        BUILTIN
+    ),
+    entry!(
         "writereals",
         CapabilityKind::Operator,
         "pscat extension. Saves a numeric array as packed little-endian binary (f64 by default, /f32 optional). With a path it truncates the file and needs --allow-write; with an open output file (array file writereals) it writes at the file's position, so %stdout, append files and setfileposition work, and the bytes count against --max-write-bytes. There is no disk on wasm.",

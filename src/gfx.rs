@@ -2225,6 +2225,13 @@ pub struct Gfx {
     /// no serial repeats. At `u64::MAX` no serial is left: `begingroup` is
     /// `limitcheck` from then on (#1502), never a wrap.
     groups_opened: u64,
+    /// The named regions `hitregion` tagged on this page (#1565), oldest
+    /// first: paths in device space with their fill rule. Not graphics
+    /// state and not VM, so neither `grestore` nor `restore` touches them;
+    /// they belong to the page, and the erase that starts a new page
+    /// (`erasepage`, the erase `showpage` arms, a new page device) clears
+    /// them.
+    hit_regions: Vec<HitRegion>,
     /// The time and memory limits for a group that ends with no operator
     /// to charge it (a page boundary, a `restore`, the end of a program):
     /// its composite looks at them as it goes. Set by the interpreter.
@@ -2240,6 +2247,16 @@ const MAX_GROUP_DEPTH: usize = 64;
 /// Most layer pixels the open groups hold together (#1406): 1 GiB of
 /// RGBA, so deep nesting on a large page is refused without `--max-memory`.
 const MAX_GROUP_PIXELS: u64 = 1 << 28;
+
+/// One region `hitregion` tagged (#1565): a copy of the current path as it
+/// was then, in device space, the rule a fill of it uses, and its box (to
+/// pass over a region far from the point without scanning its path).
+struct HitRegion {
+    name: String,
+    path: PsPath,
+    rule: FillRule,
+    bbox: [f32; 4],
+}
 
 /// An open transparency group (#1406, `begingroup`): its marks go to a
 /// transparent layer of the canvas's size, composited at `endgroup`.
@@ -2526,6 +2543,7 @@ impl Gfx {
             next_capture: 0,
             groups: Vec::new(),
             groups_opened: 0,
+            hit_regions: Vec::new(),
             group_probe: crate::limits::LimitProbe::NONE,
             group_work: 0,
         })
@@ -2759,6 +2777,7 @@ impl Gfx {
         self.base_ctm = self.default_matrix_of(&device);
         self.state.device = device.clone();
         self.device = device;
+        self.hit_regions.clear();
         self.pending_erase = false;
         self.pending_erase_fill = None;
         self.painted_since_page = false;
@@ -3497,6 +3516,9 @@ impl Gfx {
     fn consume_pending_erase(&mut self) {
         if self.pending_erase {
             self.pending_erase = false;
+            // The regions belong to the page `showpage` emitted, as the
+            // pixels this erase clears do (#1565).
+            self.hit_regions.clear();
             self.pixmap
                 .fill(self.pending_erase_fill.take().unwrap_or(self.background));
             self.deep.clear();
@@ -5168,11 +5190,23 @@ impl Gfx {
         at: DevPoint,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(bool, u64), PsError> {
+        Self::path_inks(&self.state.path, rule, at, probe)
+    }
+
+    /// Whether `fill` (`rule`) of `path` would paint the device pixel the
+    /// device point `at` is in, and the work: `infill`'s answer, for any
+    /// device-space path.
+    fn path_inks(
+        path: &PsPath,
+        rule: FillRule,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(bool, u64), PsError> {
         let Some((px, py)) = Self::hit_pixel(at) else {
             return Ok((false, 0));
         };
-        let scanned = self.state.path.segs.len() as u64;
-        let near = self.state.path.near([px, py, px + 1.0, py + 1.0], probe)?;
+        let scanned = path.segs.len() as u64;
+        let near = path.near([px, py, px + 1.0, py + 1.0], probe)?;
         let Some(shifted) = near.to_skia_shifted(px, py, probe)? else {
             return Ok((false, scanned));
         };
@@ -5871,6 +5905,10 @@ impl Gfx {
         self.pending_erase = false;
         self.pending_erase_fill = None;
         self.painted_since_page = true;
+        // A new page has no regions yet (#1565). After the guard above: an
+        // `erasepage` that does not reach the page (a null device, a
+        // pattern's `PaintProc`) leaves the page's regions too.
+        self.hit_regions.clear();
         self.pixmap.fill(self.erase_fill());
         self.deep.clear();
         if let Some(svg) = &mut self.svg {
@@ -5923,6 +5961,100 @@ impl Gfx {
             pdf.end_page();
         }
         self.page_shown = true;
+    }
+
+    // --- hit regions (#1565) ----------------------------------------------
+
+    /// What `hitregion` would record now: `None` when it records nothing
+    /// (an empty path; painting off, as under `nulldevice`; inside a
+    /// pattern's `PaintProc`, whose device space is a tile's), else the
+    /// path's segments and the bytes a record asks of the heap: the copy of
+    /// the path, the name, and the table's new buffer if it must grow.
+    pub(crate) fn hit_region_cost(&self, name_len: usize) -> Option<(usize, usize)> {
+        if self.painting_off() || !self.captures.is_empty() || self.state.path.segs.is_empty() {
+            return None;
+        }
+        let segs = self.state.path.segs.len();
+        let table = &self.hit_regions;
+        let grow = if table.len() == table.capacity() {
+            table.capacity().saturating_mul(2).max(4)
+        } else {
+            0
+        };
+        let bytes = segs
+            .saturating_add(1)
+            .saturating_mul(std::mem::size_of::<Seg>())
+            .saturating_add(name_len)
+            .saturating_add(grow.saturating_mul(std::mem::size_of::<HitRegion>()));
+        Some((segs, bytes))
+    }
+
+    /// A copy of the current path, for [`push_hit_region`](Self::push_hit_region).
+    pub(crate) fn hit_region_path(&self) -> PsPath {
+        self.state.path.clone()
+    }
+
+    /// Put `path` (a copy of the current path) on top of the page's regions
+    /// as `name`, filled by `rule`. An erase `showpage` armed is done first,
+    /// so the region is the new page's and the next paint does not clear it.
+    pub(crate) fn push_hit_region(&mut self, name: String, path: PsPath, rule: FillRule) {
+        let Some(bbox) = path.device_bbox() else {
+            return;
+        };
+        self.consume_pending_erase();
+        self.hit_regions.push(HitRegion {
+            name,
+            path,
+            rule,
+            bbox,
+        });
+    }
+
+    /// Forget every region of the page.
+    pub(crate) fn clear_hit_regions(&mut self) {
+        self.hit_regions.clear();
+    }
+
+    /// How many regions the page holds (a name tagged twice counts twice).
+    pub(crate) fn hit_region_count(&self) -> usize {
+        self.hit_regions.len()
+    }
+
+    /// The names of the regions whose fill would paint the device pixel the
+    /// device point `at` is in, topmost (last tagged) first, each name once,
+    /// at its topmost place. Each region answers as `infill` of its path
+    /// would ([`path_inks`](Self::path_inks)); a region whose box misses
+    /// that pixel is passed over without a look at its path.
+    pub(crate) fn hit_regions_at(
+        &self,
+        at: DevPoint,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<Vec<String>, PsError> {
+        let mut names: Vec<String> = Vec::new();
+        let Some((px, py)) = Self::hit_pixel(at) else {
+            return Ok(names);
+        };
+        // The names found so far, for a dedupe that stays linear however
+        // many distinct names hold the point (agent review, PR #1600).
+        let mut found: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for region in self.hit_regions.iter().rev() {
+            let b = region.bbox;
+            // The test `near` makes of each subpath, on the whole path.
+            if b[0] > px + 1.0 || b[2] < px || b[1] > py + 1.0 || b[3] < py {
+                continue;
+            }
+            if found.contains(region.name.as_str()) {
+                continue;
+            }
+            let (hit, _) = Self::path_inks(&region.path, region.rule, at, probe)?;
+            if hit {
+                // The name, and room for it in the list and the set.
+                probe.check_alloc(region.name.len().saturating_add(64))?;
+                found.insert(region.name.as_str());
+                names.push(region.name.clone());
+            }
+        }
+        Ok(names)
     }
 
     /// Completed page snapshots, oldest first.

@@ -1,0 +1,94 @@
+%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 0 0 280 160
+%%Title: A dialog that names the shapes a click can land on
+% Hit regions (docs/guides/interactive-programs.md, "Hit regions"): while it
+% paints, the program names the shapes a person can point at with
+% `/name hitregion`, and the host asks which names hold a point. Drawn with
+% the /redraw convention, so the host also tells it which button is down:
+%
+%   pscat --call redraw --png dialog.png --hit 200,110 --hit 70,110 examples/buttons.ps
+%   pscat --call redraw --define pressed=ok --png down.png examples/buttons.ps
+%
+% --hit takes device pixels, x from the left and y down from the top; it
+% prints each point and the names that hold it, topmost first:
+%
+%   200,110: ok card
+%   70,110: cancel card
+%
+% The status ring is tagged with eohitregion, the even-odd rule, so its
+% hole is not part of it: a click there lands on the card alone.
+% Run without --call it paints nothing: setup only defines things.
+
+% Inputs, with the defaults a host's values replace.
+/pressed () def     % the button that is down: (ok), (cancel) or none
+/done 0.62 def      % how far round the status ring is, 0 to 1 (clamped)
+
+% A rounded rectangle as the current path: x y w h r -> -
+/roundbox {
+  5 dict begin
+  /r exch def /h exch def /w exch def /y exch def /x exch def
+  newpath
+  x r add y moveto
+  x w add y  x w add y h add  r arcto 4 { pop } repeat
+  x w add y h add  x y h add  r arcto 4 { pop } repeat
+  x y h add  x y  r arcto 4 { pop } repeat
+  x y  x w add y  r arcto 4 { pop } repeat
+  closepath
+  end
+} def
+
+% A button: name label x fill-r fill-g fill-b -> -. Tagged with its name;
+% when it is the pressed one it sits 2 points lower and darker.
+/button {
+  6 dict begin
+  /b exch def /g exch def /rr exch def /x exch def /label exch def /key exch def
+  % A host sends what a person typed: anything but a non-empty string is
+  % no button down.
+  /down pressed type /stringtype eq
+    { pressed length 0 gt { pressed cvn key eq } { false } ifelse }
+    { false } ifelse def
+  /y down { 32 } { 34 } ifelse def
+  down not {   % its shadow
+    0.06 0.07 0.10 setrgbcolor  x y 3 sub 104 36 8 roundbox fill
+  } if
+  x y 104 36 8 roundbox
+  key hitregion
+  down { rr 0.7 mul g 0.7 mul b 0.7 mul } { rr g b } ifelse setrgbcolor fill
+  /Helvetica-Bold findfont 15 scalefont setfont
+  1 1 1 setrgbcolor
+  x 52 add label stringwidth pop 2 div sub  y 13 add moveto label show
+  end
+} def
+
+/redraw {
+  /s done dup type dup /integertype eq exch /realtype eq or
+    { 0 max 1 min } { pop 0 } ifelse def
+
+  % Page, not a region: a click outside the card lands on nothing.
+  0.10 0.11 0.15 setrgbcolor  0 0 280 160 rectfill
+
+  % The card the dialog sits on.
+  16 16 248 128 14 roundbox
+  /card hitregion
+  0.20 0.22 0.29 setrgbcolor fill
+
+  % Title.
+  /Helvetica-Bold findfont 14 scalefont setfont
+  0.94 0.95 0.97 setrgbcolor
+  34 112 moveto (Deploy to production?) show
+  /Helvetica findfont 10 scalefont setfont
+  0.62 0.66 0.74 setrgbcolor
+  34 96 moveto (Checks are done; the release is ready.) show
+
+  % Status ring, top right: a disc with a hole, by the even-odd rule.
+  newpath 232 112 15 0 360 arc closepath  232 112 8 0 360 arc closepath
+  /status eohitregion
+  0.30 0.33 0.42 setrgbcolor eofill
+  s 0.003 gt {
+    0.25 0.78 0.45 setrgbcolor  3.5 setlinewidth  0 setlinecap
+    newpath 232 112 11.5 90 90 s 360 mul sub arcn stroke
+  } if
+
+  /cancel (Cancel) 30 0.42 0.45 0.53 button
+  /ok (Deploy) 146 0.22 0.62 0.38 button
+} def

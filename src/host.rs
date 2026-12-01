@@ -163,6 +163,20 @@
 //! `pscat --call redraw --define value=0.7 --png out.png program.ps` is the
 //! same sequence from the command line.
 //!
+//! # Hit regions
+//!
+//! A program names the shapes a person can point at while it paints, and
+//! the host asks afterwards which names hold a point (#1565): a button, a
+//! slider's knob, a stage of a diagram. `/ok hitregion` (or `/ok
+//! eohitregion`, by the even-odd rule) keeps the current path, in device
+//! space, as the region `ok`, and leaves the path for the `fill` that
+//! usually follows. [`Interp::hit_regions_at`] gives the names of the
+//! regions that hold a device point, topmost first. The regions belong to
+//! the page: an erase clears them, so with the `/redraw` convention each
+//! call's regions are that call's picture's. `pscat --hit X,Y` asks the
+//! same from the command line. The guide's "Hit regions" section has an
+//! example (`examples/buttons.ps`).
+//!
 //! # Panics
 //!
 //! A panic is a bug in pscat or in a host operator, never something a
@@ -195,7 +209,10 @@
 //! - **Not contained elsewhere.** The constructors, the page and output
 //!   readers ([`Interp::pages`](crate::Interp::pages),
 //!   [`swap_canvas`](crate::Interp::swap_canvas),
-//!   [`draw_page`](Interp::draw_page), the SVG and PDF writers) and the
+//!   [`draw_page`](Interp::draw_page), the SVG and PDF writers, the hit
+//!   region calls [`hit_regions_at`](Interp::hit_regions_at),
+//!   [`hit_region_count`](Interp::hit_region_count) and
+//!   [`clear_hit_regions`](Interp::clear_hit_regions)) and the
 //!   value methods here run no PostScript and are not wrapped: a panic in
 //!   one unwinds into the host as usual. A host that must never unwind
 //!   wraps those calls in its own `catch_unwind`, and treats that
@@ -1801,6 +1818,79 @@ impl Interp {
     }
 }
 
+impl Interp {
+    /// The names of the hit regions on the page that hold the device point
+    /// `(x, y)`, topmost (last tagged) first, each name once (#1565).
+    ///
+    /// A program names a region while it paints with `key hitregion` (or
+    /// `key eohitregion`, the even-odd rule): the current path, in device
+    /// space, is kept under that name. A region holds the point if `fill`
+    /// of its path would paint the device pixel the point is in, the answer
+    /// `infill` gives for the same path and point; the clip is not part of
+    /// it. Device space is the canvas's pixels: `x` from the left edge,
+    /// `y` down from the top (a click at pixel column `i`, row `j` is any
+    /// point in `i..i+1`, `j..j+1`). An empty list is a point no region
+    /// holds.
+    ///
+    /// The regions belong to the page, as its pixels do. `erasepage`, the
+    /// erase a `showpage` arms (done when the next page starts, so the
+    /// regions of the page a program ended with stay, as its picture does)
+    /// and a new page device clear them; each [`redraw`](Self::redraw) call
+    /// starts with none. `restore` and `grestore` do not touch them. A host
+    /// that draws frame after frame without erasing (layers it keeps, a
+    /// canvas it swaps in) clears them itself with
+    /// [`clear_hit_regions`](Self::clear_hit_regions). A tag made after a
+    /// `showpage` starts the next page: the shown picture is erased from the
+    /// canvas then (the emitted page and the outputs are not changed), as
+    /// the next paint would. [`swap_canvas`](crate::Interp::swap_canvas)
+    /// leaves the regions alone, including the regions of a page a
+    /// `showpage` finished, whose erase the swap cancels.
+    ///
+    /// A pure read: it runs no PostScript, and the step and time limits do
+    /// not apply (the regions were charged as they were tagged). The memory
+    /// limit does: the copies the test makes are asked of it first, and a
+    /// refusal is [`PsError::MemoryExceeded`]. Not contained (see
+    /// "Panics"). Its cost is a scan of each region whose box meets the
+    /// pixel, and a one-pixel rasterisation of the part of its path near
+    /// the pixel.
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::with_page(100, 100).expect("valid page size");
+    /// interp.run_str("
+    ///     /box { 4 2 roll moveto 1 index 0 rlineto 0 exch rlineto neg 0 rlineto closepath } def
+    ///     0 0 60 60 box /panel hitregion fill
+    ///     40 40 30 30 box /ok hitregion fill
+    /// ")?;
+    /// // Device y runs down: user (50, 50) is device (50, 50) on a 100-point page.
+    /// assert_eq!(interp.hit_regions_at(50.5, 49.5)?, ["ok", "panel"]);
+    /// assert_eq!(interp.hit_regions_at(10.5, 89.5)?, ["panel"]);
+    /// assert!(interp.hit_regions_at(90.5, 10.5)?.is_empty());
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn hit_regions_at(&self, x: f64, y: f64) -> Result<Vec<String>, PsError> {
+        let mut probe = self.limit_probe();
+        probe.steps_left = None;
+        probe.deadline_ns = None;
+        let at = crate::gfx::DevPoint {
+            x: x as f32,
+            y: y as f32,
+        };
+        self.gfx().hit_regions_at(at, &probe)
+    }
+
+    /// How many hit regions the page holds (a name tagged twice counts
+    /// twice). See [`hit_regions_at`](Self::hit_regions_at).
+    pub fn hit_region_count(&self) -> usize {
+        self.gfx().hit_region_count()
+    }
+
+    /// Forget the page's hit regions, for a host that draws again without
+    /// erasing the page. See [`hit_regions_at`](Self::hit_regions_at).
+    pub fn clear_hit_regions(&mut self) {
+        self.gfx_mut().clear_hit_regions();
+    }
+}
+
 /// The name a program's drawing procedure has by the `/redraw` convention.
 const REDRAW_PROCEDURE: &str = "redraw";
 
@@ -1946,6 +2036,9 @@ impl Interp {
         // to this one, so the next call finds it again.
         self.gfx_mut().init_graphics();
         self.gfx_mut().erase();
+        // Each call's regions are its own (#1565), whatever the erase did
+        // (it leaves the page alone under a null device).
+        self.gfx_mut().clear_hit_regions();
         let saved = crate::ops::vm::save_with_mode(self);
         let ran = self.run_procedure(procedure);
         // `restore` leaves the dictionary stack alone, and an uncaught

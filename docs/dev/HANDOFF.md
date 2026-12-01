@@ -948,6 +948,19 @@ exempt from the time limit).
   string contents or `rand`; pages a `showpage` emits are not dropped. `pscat --call NAME
   --define NAME=VALUE` is the same sequence in `run_headless`. The C ABI (#1562) and hit
   regions (#1565) build on it: see the note.
+  Hit regions (#1565, `src/ops/hitregion.rs`, `notes/1565-hit-regions.md`): `key
+  hitregion` / `key eohitregion` copy the current path (device space) into
+  `Gfx::hit_regions`, and `Interp::hit_regions_at(x, y)` (`host.rs`, with
+  `hit_region_count` and `clear_hit_regions`) answers per region with `infill`'s
+  geometry (`Gfx::path_inks`), topmost first, each name once. The table is page
+  state, not gstate or VM: cleared by `erase()` (after its nulldevice/capture
+  guard), by `consume_pending_erase` (so a `showpage`'s regions live as long as its
+  lazy-erased picture), by a page-device change and unconditionally in
+  `redraw_job`; `swap_canvas` leaves it (psanim's layers swap within a frame). A new
+  route that starts a page must clear it too. The tag asks `check_alloc` for the
+  copy, charges a step per 64 segments, and looks again before the push; the
+  pending erase is consumed only after every check, so a refusal leaves pixels
+  and regions alone. `pscat --hit X,Y` prints the answers after the run.
 - `gstate .sameclip bool` (issue #488) is a third pscat extension, dot-named
   because it is non-standard (gs has no `.sameclip`): true when the clip in
   force is the very clip chain the gstate holds (both none, or the same

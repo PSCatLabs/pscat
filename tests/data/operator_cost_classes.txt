@@ -144,6 +144,7 @@ end	O1	-	-
 endgroup	O1	-	-
 eoclip	O1	-	-
 eofill	O1	-	-
+eohitregion	O1	-	-
 eq	exempt (known gap)	N1+S0,S1+N0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
 erasepage	O1	-	-
 exch	O1	-	-
@@ -185,6 +186,7 @@ gsave	O1	-	-
 gstate	O1	-	-
 gt	exempt (known gap)	S1+S0	the comparison reads both strings (a 16 MiB memcmp, about 0.5 ms a call) uncharged
 handleerror	O1	-	-
+hitregion	O1	-	-
 identmatrix	O1	-	-
 idiv	O1	-	-
 idtransform	O1	-	-

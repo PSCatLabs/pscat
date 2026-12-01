@@ -293,6 +293,13 @@ More on the less obvious ones:
   It needs `--png`, `--svg`, `--pdf`, `--headless` or `-e`, and does not combine
   with `--bands`, `--sweep`, `--spool` or `--interactive`. See
   [Interactive programs](interactive-programs.md).
+- **Which shape holds a point.** `--hit X,Y` (repeatable) prints, after the run
+  and any `--call`, `X,Y:` and the names of the hit regions the program tagged
+  (`/name hitregion`) that hold the device point X,Y, in pixels from the left
+  and down from the top, topmost first: `pscat --call redraw --hit 200,110
+  --headless examples/buttons.ps` prints `200,110: ok card`. The same modes as
+  `--call` refuse it. See [Interactive programs](interactive-programs.md),
+  "Hit regions".
 - **Limits on every run.** `--max-steps N`, `--max-time SECS` and
   `--max-memory MIB` (0 = no limit, the default) apply to one program run, and
   `--spool` and the tool subcommands take them too (`pscat handwrite`,

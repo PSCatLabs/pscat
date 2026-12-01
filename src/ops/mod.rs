@@ -11,6 +11,7 @@ pub mod dict;
 pub mod file;
 pub mod font;
 pub mod graphics;
+pub mod hitregion;
 pub mod image;
 pub mod level2;
 pub mod logic;
@@ -65,6 +66,7 @@ pub fn install_all(dict: &mut Dict) {
     pdfmark::install(dict);
     upath::install(dict);
     ovals::install(dict);
+    hitregion::install(dict);
 
     // Constants: executing a name bound to a literal object pushes the
     // object, which is exactly the behavior `true`, `mark`, etc. need —
