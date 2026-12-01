@@ -38,6 +38,15 @@ are in [`notes/1580-perf-measure-kernel-texture.md`](../../notes/1580-perf-measu
 A change that does not touch those paths will not move a chalk render. The notes list the
 follow-ups that would: a native multi-ellipse path builder, and a kernel-built clip mask.
 
+**Many ellipses in one call: `.appendovals`** (#1587). `values stride kappa .appendovals -`
+appends one ellipse per row of a flat number array, each a moveto, four curvetos and a closepath,
+bit for bit the path paintkit's `pjoval` (stride 4: `cx cy rx ry`) or drykit's `dkoval` (stride 6:
+`cx cy ux uy a b`) builds with the same kappa. Collect the rows between `[` and `]` in the loop that
+used to call the procedure, then make one call. It is pscat-only: probe for it with
+`systemdict /.appendovals known` and keep the procedure as the fallback for Ghostscript and the
+kernel shim. On chalk-proof's poster it takes the interpreted ellipses (about a sixth of the render)
+out; the per-cell arithmetic around it stays (`notes/1587-native-multi-ellipse-path-builder.md`).
+
 ## Measuring a library change
 
 1. **Workloads.** Use

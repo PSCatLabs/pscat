@@ -17,6 +17,7 @@ pub mod logic;
 pub mod matrix;
 pub mod misc;
 pub mod noise;
+pub mod ovals;
 pub mod pagedevice;
 pub mod params;
 pub mod pdfmark;
@@ -63,6 +64,7 @@ pub fn install_all(dict: &mut Dict) {
     params::install(dict);
     pdfmark::install(dict);
     upath::install(dict);
+    ovals::install(dict);
 
     // Constants: executing a name bound to a literal object pushes the
     // object, which is exactly the behavior `true`, `mark`, etc. need —

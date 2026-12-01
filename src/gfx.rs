@@ -2840,6 +2840,26 @@ impl Gfx {
         self.state.path.move_to(p);
     }
 
+    /// The bytes [`path_reserve`](Self::path_reserve)`(segs)` may allocate:
+    /// nothing if the path has room, else the new store, which a `Vec`
+    /// makes at least twice its old capacity. Asked of the heap cap before
+    /// a path grows by many segments at once (`.appendovals`, #1587).
+    pub(crate) fn path_reserve_bytes(&self, segs: usize) -> usize {
+        let v = &self.state.path.segs;
+        let need = v.len().saturating_add(segs);
+        if need <= v.capacity() {
+            0
+        } else {
+            need.max(v.capacity().saturating_mul(2))
+                .saturating_mul(std::mem::size_of::<Seg>())
+        }
+    }
+
+    /// Make room for `segs` more path segments in one allocation.
+    pub(crate) fn path_reserve(&mut self, segs: usize) {
+        self.state.path.segs.reserve(segs);
+    }
+
     /// The path as it stands, to be given to [`path_finish`](Self::path_finish).
     pub(crate) fn path_mark(&self) -> PathMark {
         self.state.path.mark()

@@ -945,6 +945,20 @@ exempt from the time limit).
   re-clip with an identical path is false. Library code probes it with
   `systemdict /.sameclip known` (drykit's `dkPsameok`) and keeps the
   standard behaviour without it (`notes/488-sameclip.md`).
+- `values stride kappa .appendovals -` (issue #1587, `src/ops/ovals.rs`) is a
+  fourth dot-named pscat extension: one ellipse per row of a flat number array
+  appended to the current path (stride 4 `cx cy rx ry`, stride 6 `cx cy ux uy a
+  b`). Its arithmetic is paintkit's `pjoval` and drykit's `dkoval` term for
+  term, through `ops::arith`'s `num_add`/`num_sub`/`num_mul`/`num_neg` (the
+  operators' own integer and real rules, so `0 neg` stays an integer and a
+  -0.0 comes out where the procedure's would), and the points go through the
+  same `Gfx::moveto_checked`/`curveto`/`closepath` the operators use. A unit
+  test runs each procedure's body, read from the library source, against it
+  bit for bit; **changing either procedure's arithmetic means changing the
+  operator to match**, or the libraries' native path stops being identical to
+  their fallback. Limits: the path's growth is asked of `check_alloc` before a
+  single `reserve`, a step per ellipse polled every 1024, and a last look
+  before every return; `path_mark`/`path_finish` take a failed call back whole.
 - The noise operators (issue #734, `src/ops/noise.rs`: `noiseseed`,
   `gnoise2`/`gnoise3`, `vnoise2`/`vnoise3`, `gnoise2d`, `fbm2`/`fbm3`,
   `vfbm2`/`vfbm3`, `ridged2`/`ridged3`) are pscat extensions with a

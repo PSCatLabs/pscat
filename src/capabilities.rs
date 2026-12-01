@@ -713,6 +713,15 @@ static ENTRIES: &[Entry] = &[
         BUILTIN
     ),
     entry!(
+        ".appendovals",
+        CapabilityKind::Operator,
+        "pscat extension, not PLRM and absent from Ghostscript. Appends many ellipses to the current path in one call, each a moveto, four curvetos and a closepath. values is a flat array: stride 4 rows are cx cy rx ry (axis-aligned), stride 6 rows are cx cy ux uy a b (semi-axis a along the direction ux uy, b across it); kappa places the inner control points (0.5522847 for a circle's best fit). The path is bit for bit the one paintkit's pjoval (stride 4) and drykit's dkoval (stride 6) build, so a library can probe for it with where and keep its procedure as the fallback.",
+        &[],
+        SYSTEMDICT,
+        "values stride kappa .appendovals -",
+        BUILTIN
+    ),
+    entry!(
         "writereals",
         CapabilityKind::Operator,
         "pscat extension. Saves a numeric array as packed little-endian binary (f64 by default, /f32 optional). With a path it truncates the file and needs --allow-write; with an open output file (array file writereals) it writes at the file's position, so %stdout, append files and setfileposition work, and the bytes count against --max-write-bytes. There is no disk on wasm.",
