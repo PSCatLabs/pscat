@@ -283,8 +283,8 @@ sync starts from that commit.
    **When the cross-family reviewer is unavailable** (a quota or usage
    limit, an auth failure, or its runtime down after the stale-runtime
    checks), its review is **deferred**, never a reason to stop: the PR gets
-   an independent blank-context agent review instead (for limits code,
-   <limits_checklist set: checked against the repo's limits checklist>), merges on green CI plus
+   an independent blank-context agent review instead<limits_checklist set: (for
+   limits code, checked against the repo's limits checklist)>, merges on green CI plus
    that review, says "Codex review deferred (unavailable), batch review
    pending" in its body, and is labelled `<deferred_label>`
    (`independent_review.deferred_label`). When the reviewer is back, the
