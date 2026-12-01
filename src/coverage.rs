@@ -971,6 +971,56 @@ fn accumulate_at(acc: &mut Acc, stride: usize, by: usize, bh: usize, row0: usize
 
 #[cfg(test)]
 mod tests {
+    /// An edge a billion pixels long is cut to the rectangle in `f64` (#1522):
+    /// the pieces lie on the edge, where `f32` put them tens of pixels off.
+    #[test]
+    fn a_far_edge_is_cut_to_the_rectangle_on_the_edge() {
+        let cut = |l: Line| {
+            let mut out = Vec::new();
+            push_clipped(&mut out, l, 100.0, 80.0);
+            out
+        };
+        let diag = cut(Line {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 1e9,
+            y1: 1e9,
+        });
+        assert_eq!(diag.len(), 1);
+        let d = diag[0];
+        assert_eq!((d.x0, d.y0, d.x1, d.y1), (0.0, 0.0, 80.0, 80.0));
+        // Down the page from far above to far below, one column from its left
+        // edge: the whole height, nothing else.
+        let down = cut(Line {
+            x0: 1.0,
+            y0: -1e12,
+            x1: 1.0,
+            y1: 1e12,
+        });
+        assert_eq!(down.len(), 1);
+        assert_eq!((down[0].y0, down[0].y1), (0.0, 80.0));
+        // Left of the page, then right: it collapses onto the columns 0 and w.
+        let across = cut(Line {
+            x0: -1e9,
+            y0: 40.0,
+            x1: 1e9,
+            y1: 41.0,
+        });
+        assert_eq!(across.len(), 2);
+        assert_eq!(across[0].x0, 0.0);
+        assert_eq!(across[1].x1, 100.0);
+        // Above the page: nothing.
+        assert!(
+            cut(Line {
+                x0: 5.0,
+                y0: -2e9,
+                x1: 6.0,
+                y1: -1e9,
+            })
+            .is_empty()
+        );
+    }
+
     use super::*;
     use tiny_skia::{PathBuilder, Rect};
 
