@@ -151,6 +151,11 @@ pub(crate) struct ImageCtx {
     /// step limit when it was made, for the interpreter to charge once the
     /// image is done.
     pub(crate) layer_work: std::cell::Cell<u64>,
+    /// The transfer function in force when the image is painted (#1267),
+    /// set by `step` just before it rasterises and read by `rgb_at`, so
+    /// every sample reaches the page, the SVG and the PDF through it. `None`
+    /// (the initial identity) does no arithmetic.
+    transfer: Option<std::rc::Rc<crate::transfer::Transfer>>,
 }
 
 impl ImageCtx {
@@ -187,6 +192,7 @@ impl ImageCtx {
             op: None,
             probe: crate::limits::LimitProbe::NONE,
             layer_work: std::cell::Cell::new(0),
+            transfer: None,
         }
     }
 
@@ -344,6 +350,7 @@ impl ImageCtx {
         self.build_decode_lut();
         // The SVG and PDF recorders look at the limits once a row (#1188).
         let probe = self.probe;
+        self.transfer = gfx.transfer().cloned();
         self.rasterize(gfx, &probe)?;
         Ok(ImageStep::Done)
     }
@@ -593,7 +600,18 @@ impl ImageCtx {
         lerp(top, bottom, ty)
     }
 
+    /// The colour of sample cell `(ix, iy)` as the device is driven with it:
+    /// the decoded sample through the transfer function, if one is set.
+    #[inline]
     fn rgb_at(&self, ix: usize, iy: usize) -> (f32, f32, f32) {
+        let c = self.rgb_at_untransferred(ix, iy);
+        match &self.transfer {
+            None => c,
+            Some(t) => t.apply(c),
+        }
+    }
+
+    fn rgb_at_untransferred(&self, ix: usize, iy: usize) -> (f32, f32, f32) {
         match &self.color {
             ImageColor::Indexed(t) => {
                 // Decode maps the sample straight to an index (default
@@ -809,7 +827,8 @@ impl ImageCtx {
         let paint_rgb = if patterned {
             (1.0, 1.0, 1.0)
         } else {
-            gfx.rgb()
+            let (r, g, b) = gfx.paint_rgb();
+            (f64::from(r), f64::from(g), f64::from(b))
         };
         for iy in 0..self.height {
             probe.check(0)?;
@@ -1070,7 +1089,10 @@ impl ImageCtx {
         if patterned {
             return self.rasterize_patterned(gfx, inv, unit, rect, src);
         }
-        let paint_rgb = gfx.rgb();
+        let paint_rgb = {
+            let (r, g, b) = gfx.paint_rgb();
+            (f64::from(r), f64::from(g), f64::from(b))
+        };
         let comp = gfx.composite();
         let mask_data = gfx.clip_mask_data();
         let width = gfx.pixmap.width() as usize;

@@ -17,10 +17,6 @@
 #  * Not carried over from the PLRM: the 27 error names (typecheck, VMerror, ...) are not operators
 #    (handleerror is one of them and is also a systemdict procedure; the test does not check it); DeviceGray, DeviceRGB,
 #    DeviceCMYK and /Font are names inside signatures, not operators.
-missing	currenttransfer	#1267	transfer functions
-missing	settransfer	#1267	transfer functions
-missing	currentcolortransfer	#1267	transfer functions
-missing	setcolortransfer	#1267	transfer functions
 missing	sethalftone	#1268	screens and halftones
 missing	currenthalftone	#1268	screens and halftones
 missing	setscreen	#1268	screens and halftones

@@ -1,0 +1,12 @@
+%!PS
+%%BoundingBox: 0 0 288 128
+% Four rows of 16 swatches. Top to bottom: no transfer; an inverting transfer
+% (the issue's check); gamma 0.45; per-channel setcolortransfer on a hue ramp.
+/row { /y exch def 0 1 15 { dup 15 div setgray 18 mul y 18 18 rectfill } for } def
+/hues { /y exch def 0 1 15 { dup 15 div 0.9 0.9 sethsbcolor 18 mul y 18 18 rectfill } for } def
+gsave 0.6 setgray 0 0 288 128 rectfill grestore
+gsave 100 row grestore
+gsave {1 exch sub} settransfer 74 row grestore
+gsave {0.45 exp} settransfer 48 row grestore
+gsave {} {1 exch sub} {0.5 mul} {} setcolortransfer 6 hues grestore
+showpage

@@ -27,6 +27,75 @@ pub fn install(dict: &mut Dict) {
     op(dict, "currentcolor", currentcolor);
     op(dict, "makepattern", makepattern);
     op(dict, "setpattern", setpattern);
+    op(dict, "settransfer", settransfer);
+    op(dict, "currenttransfer", currenttransfer);
+    op(dict, "setcolortransfer", setcolortransfer);
+    op(dict, "currentcolortransfer", currentcolortransfer);
+}
+
+/// Whether `o` is a procedure `settransfer` takes: an executable array
+/// (a packed one too: `true setpacking` makes `{ }` one).
+fn is_proc(o: &Object) -> bool {
+    o.executable && matches!(o.value, Value::Array(_))
+}
+
+/// `proc settransfer -` (#1267). The procedure is called 256 times, with
+/// `k/255`, now; the transfer is the table those calls make (see
+/// `crate::transfer`), so the procedure never runs again. Checked before
+/// anything is taken: `typecheck` for an operand that is not an
+/// executable array, `stackunderflow` for none. Errors from the
+/// procedure or in collecting its results are the machine's, as in gs
+/// (`{pop} settransfer` is a `stackunderflow`, `{(a)}` a `typecheck`).
+fn settransfer(it: &mut Interp) -> Result<(), PsError> {
+    let top = it.ostack.last().ok_or(PsError::StackUnderflow)?;
+    if !is_proc(top) {
+        return Err(PsError::Typecheck);
+    }
+    it.check_alloc(std::mem::size_of::<crate::transfer::Run>())?;
+    let proc = it.pop()?;
+    it.begin_transfer(crate::transfer::Run::single(proc))
+}
+
+/// `red green blue gray setcolortransfer -` (#1267): four procedures,
+/// sampled gray first, then blue, green, red, as gs does. pscat's device is
+/// RGB, so the red, green and blue tables paint everything and the gray
+/// procedure is only read back.
+fn setcolortransfer(it: &mut Interp) -> Result<(), PsError> {
+    let len = it.ostack.len();
+    if len < 4 {
+        return Err(PsError::StackUnderflow);
+    }
+    if !it.ostack[len - 4..].iter().all(is_proc) {
+        return Err(PsError::Typecheck);
+    }
+    it.check_alloc(std::mem::size_of::<crate::transfer::Run>())?;
+    let gray = it.pop()?;
+    let blue = it.pop()?;
+    let green = it.pop()?;
+    let red = it.pop()?;
+    it.begin_transfer(crate::transfer::Run::color([red, green, blue, gray]))
+}
+
+/// `- currenttransfer proc`: the gray procedure; `{}` until one is set.
+fn currenttransfer(it: &mut Interp) -> Result<(), PsError> {
+    let proc = match it.gfx.transfer() {
+        Some(t) => t.procs()[3].clone(),
+        None => Object::procedure(Vec::new()),
+    };
+    it.push(proc);
+    Ok(())
+}
+
+/// `- currentcolortransfer red green blue gray`.
+fn currentcolortransfer(it: &mut Interp) -> Result<(), PsError> {
+    let procs: [Object; 4] = match it.gfx.transfer() {
+        Some(t) => t.procs().clone(),
+        None => std::array::from_fn(|_| Object::procedure(Vec::new())),
+    };
+    for p in procs {
+        it.push(p);
+    }
+    Ok(())
 }
 
 fn device_space(name: &str) -> Option<ColorSpace> {

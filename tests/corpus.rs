@@ -499,7 +499,9 @@ fn sweep_file(e: &Entry) -> Result<Option<Vec<u8>>, String> {
 }
 
 /// `%%BoundingBox:` width and height in points, when the file has numbers there.
+/// Of the PostScript section of a DOS EPS file, past its binary header.
 fn bounding_box(src: &[u8]) -> Option<(f64, f64)> {
+    let src = pscat::dos_eps::postscript_or_all(src);
     let text = String::from_utf8_lossy(&src[..src.len().min(1 << 20)]);
     let line = text
         .lines()
@@ -511,8 +513,12 @@ fn bounding_box(src: &[u8]) -> Option<(f64, f64)> {
     (n.len() == 4).then(|| (n[2] - n[0], n[3] - n[1]))
 }
 
-/// Does the header say EPSF? (A DOS EPS file has a 30-byte binary header first.)
+/// Does the header say EPSF? A DOS EPS file has a 30-byte binary header and a
+/// preview first, so its PostScript section is the one read (#1267: its four
+/// Photoshop files were compared against gs without `-dEPSCrop`, a page of
+/// 612x792 against pscat's bounding box).
 fn is_epsf(src: &[u8]) -> bool {
+    let src = pscat::dos_eps::postscript_or_all(src);
     let head = String::from_utf8_lossy(&src[..src.len().min(4096)]);
     head.lines()
         .any(|l| l.contains("%!PS-Adobe") && l.contains("EPSF"))

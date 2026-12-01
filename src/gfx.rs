@@ -1955,6 +1955,12 @@ pub struct GraphicsState {
     /// does (only `grestore` or `grestoreall` back to the initial state
     /// clears it).
     pub overprint: bool,
+    /// The transfer function `settransfer`/`setcolortransfer` set (#1267):
+    /// its procedures and the tables sampled from them. `None` is the
+    /// initial `{}` (identity), which does no arithmetic at all. A device
+    /// parameter, so `initgraphics` leaves it alone, as gs does; `gsave`,
+    /// `grestore` and gstate objects carry it (an `Rc`, so a copy is free).
+    transfer: Option<std::rc::Rc<crate::transfer::Transfer>>,
     /// `setsmoothness` value (#1270), 0.0..=1.0 (the operand is clamped),
     /// initially 0.02 as in gs 10.07.1. Stored and read back only: the
     /// rasteriser does not shade by it. `initgraphics` (so `showpage` and
@@ -2160,6 +2166,10 @@ pub struct Gfx {
     /// single-page programs keep their final image. Multi-page
     /// programs get the erase the moment page N+1's first mark lands.
     pending_erase: bool,
+    /// What the armed `showpage` erase fills with, when a transfer function
+    /// made white something else at `showpage` (#1267); `None` fills with
+    /// `background`, as it always did.
+    pending_erase_fill: Option<tiny_skia::Color>,
     /// Colour a fresh or erased page starts as: opaque white by default,
     /// fully transparent under `--transparent` (see `set_transparent_background`).
     background: tiny_skia::Color,
@@ -2493,6 +2503,7 @@ impl Gfx {
             completed: Vec::new(),
             completed_had_ink: Vec::new(),
             pending_erase: false,
+            pending_erase_fill: None,
             background: tiny_skia::Color::WHITE,
             painted_since_page: false,
             svg: None,
@@ -2727,7 +2738,9 @@ impl Gfx {
                 pdf.set_size(w, h);
             }
         }
-        self.pixmap.fill(self.background);
+        // The erase a new page device makes goes through the transfer, as in
+        // gs (#1267).
+        self.pixmap.fill(self.erase_fill());
         self.deep.clear();
         if let Some(svg) = &mut self.svg {
             svg.erase();
@@ -2739,6 +2752,7 @@ impl Gfx {
         self.state.device = device.clone();
         self.device = device;
         self.pending_erase = false;
+        self.pending_erase_fill = None;
         self.painted_since_page = false;
         self.dirty = true;
         self.device_changed = true;
@@ -3057,7 +3071,7 @@ impl Gfx {
 
     fn paint(&self) -> Paint<'static> {
         let mut paint = Paint::default();
-        let (r, g, b) = self.state.rgb;
+        let (r, g, b) = self.paint_rgb();
         // `alpha`/`blend` default to opaque source-over, so every
         // ordinary render composites exactly as it did before issue
         // #47 gave PostScript the operators that can move them.
@@ -3363,7 +3377,7 @@ impl Gfx {
     /// page's used in a `PaintProc`, or the other way round) carries
     /// where it paints here, as gs places it (#1300, `crate::pattern`).
     pub(crate) fn ink(&self) -> Option<crate::pattern::Ink> {
-        let rgb = self.state.rgb;
+        let rgb = self.paint_rgb();
         if !matches!(self.state.colorspace, ColorSpace::Pattern { .. }) {
             return Some(crate::pattern::Ink::Rgb(rgb));
         }
@@ -3453,7 +3467,8 @@ impl Gfx {
     fn consume_pending_erase(&mut self) {
         if self.pending_erase {
             self.pending_erase = false;
-            self.pixmap.fill(self.background);
+            self.pixmap
+                .fill(self.pending_erase_fill.take().unwrap_or(self.background));
             self.deep.clear();
             if let Some(svg) = &mut self.svg {
                 svg.erase();
@@ -3603,7 +3618,7 @@ impl Gfx {
         if !runs.is_empty() {
             let mut paint = self.paint_from(&pattern);
             paint.anti_alias = false;
-            let (r, g, b) = self.state.rgb;
+            let (r, g, b) = self.paint_rgb();
             let rgb8 = [to_u8(r), to_u8(g), to_u8(b)];
             let src = crate::deep::Source::new(
                 rgb8,
@@ -3740,6 +3755,15 @@ impl Gfx {
         if self.painting_off() || self.capturing_uncolored() {
             return Ok(0);
         }
+        // Through the transfer function (#1267): the ramp is cut into
+        // pieces and each stop mapped, for the raster and both recorders.
+        let shading = match self.state.transfer.clone() {
+            None => shading,
+            Some(t) => crate::shading::Shading {
+                stops: t.apply_stops(&shading.stops),
+                ..shading
+            },
+        };
         // An end that does not extend, but whose far side the painted
         // region never reaches, is painted as if it did: the same pixels,
         // and an opaque shader, which tiny-skia paints several times faster
@@ -3958,7 +3982,7 @@ impl Gfx {
                 probe.check_alloc((pw * ph).saturating_mul(4))?;
                 let mut copy = self.pixmap.clone();
                 if self.pending_erase {
-                    copy.fill(self.background);
+                    copy.fill(self.pending_erase_fill.unwrap_or(self.background));
                 }
                 Some(copy)
             };
@@ -4119,7 +4143,7 @@ impl Gfx {
             (inv[0] * u + inv[2] * v, inv[1] * u + inv[3] * v)
         };
         let local = |q: &[(f64, f64)]| q.iter().map(|&(x, y)| (x - bx0, y - by0)).collect();
-        let layer = function_layer(
+        let mut layer = function_layer(
             &shading,
             (bx0, by0, bw, bh),
             to_shading,
@@ -4127,6 +4151,8 @@ impl Gfx {
             bbox.as_ref().map(|q| local(q)),
             probe,
         )?;
+        let transfer_work = self.transfer_layer(&mut layer, work, probe)?;
+        let work = work.saturating_add(transfer_work);
         let shader = tiny_skia::Pattern::new(
             layer.as_ref(),
             SpreadMode::Pad,
@@ -4166,6 +4192,31 @@ impl Gfx {
                 pdf.shfill_function(&shading, ctm, bbox_path.as_ref(), comp, &chain);
             }
             self.dirty = true;
+        }
+        Ok(work)
+    }
+
+    /// A shading's raster layer through the transfer function, if one is
+    /// set (#1267). Returns the work done: a unit per pixel, which the caller
+    /// adds to what it returns (a step per 1024, as `shfill_work` counts
+    /// painting the layer), held against the limits first.
+    fn transfer_layer(
+        &self,
+        layer: &mut Pixmap,
+        spent: u64,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<u64, PsError> {
+        let Some(t) = &self.state.transfer else {
+            return Ok(0);
+        };
+        let work = (layer.width() as u64).saturating_mul(layer.height() as u64);
+        probe.check(spent.saturating_add(work) / 1024)?;
+        let mut done = 0u64;
+        for chunk in layer.pixels_mut().chunks_mut(POLL_PIXELS) {
+            t.apply_pixels(chunk);
+            done += chunk.len() as u64;
+            // The look after the last chunk is the one after all of it.
+            probe.check(spent.saturating_add(done) / 1024)?;
         }
         Ok(work)
     }
@@ -4228,7 +4279,7 @@ impl Gfx {
         probe.check_alloc(bw.saturating_mul(bh).saturating_mul(8))?;
         let local: Option<Vec<(f64, f64)>> =
             bbox.map(|q| q.iter().map(|&(x, y)| (x - bx0, y - by0)).collect());
-        let layer = crate::mesh::mesh_layer(
+        let mut layer = crate::mesh::mesh_layer(
             shading,
             &mesh,
             &t,
@@ -4237,7 +4288,7 @@ impl Gfx {
             before,
             probe,
         )?;
-        let work = before;
+        let work = before.saturating_add(self.transfer_layer(&mut layer, before, probe)?);
         let shader = tiny_skia::Pattern::new(
             layer.as_ref(),
             SpreadMode::Pad,
@@ -5741,6 +5792,7 @@ impl Gfx {
         deep.clear();
         let old = std::mem::replace(page, pixmap);
         self.pending_erase = false;
+        self.pending_erase_fill = None;
         self.painted_since_page = true;
         self.dirty = true;
         Ok(old)
@@ -5762,14 +5814,34 @@ impl Gfx {
         }
     }
 
+    /// White as the transfer function in force makes it (#1267), for an
+    /// erase on an opaque page: gs fills `erasepage` and the page after a
+    /// `showpage` with gray 1 through the transfer, so an inverting one
+    /// leaves a black page. `None` with no transfer, or a transparent
+    /// background, which is not white to begin with.
+    fn transferred_white(&self) -> Option<tiny_skia::Color> {
+        let t = self.state.transfer.as_ref()?;
+        if self.background.alpha() < 1.0 {
+            return None;
+        }
+        let (r, g, b) = t.apply((1.0, 1.0, 1.0));
+        tiny_skia::Color::from_rgba(r, g, b, 1.0)
+    }
+
+    /// What `erasepage` fills with now.
+    fn erase_fill(&self) -> tiny_skia::Color {
+        self.transferred_white().unwrap_or(self.background)
+    }
+
     pub fn erase(&mut self) {
         if self.painting_off() || !self.captures.is_empty() {
             return;
         }
         self.end_page_groups();
         self.pending_erase = false;
+        self.pending_erase_fill = None;
         self.painted_since_page = true;
-        self.pixmap.fill(self.background);
+        self.pixmap.fill(self.erase_fill());
         self.deep.clear();
         if let Some(svg) = &mut self.svg {
             svg.erase();
@@ -5802,6 +5874,7 @@ impl Gfx {
         }
         self.page_shown = true;
         self.pending_erase = true;
+        self.pending_erase_fill = self.transferred_white();
         self.painted_since_page = false;
     }
 
@@ -6005,7 +6078,7 @@ impl Gfx {
         // a colour image's own samples need no colour.
         let ink = match (&data, self.ink()) {
             (crate::pdf::ImageData::Mask { .. }, Some(ink)) => ink,
-            _ => crate::pattern::Ink::Rgb(self.state.rgb),
+            _ => crate::pattern::Ink::Rgb(self.paint_rgb()),
         };
         let comp = self.composite();
         let chain = self.state.clip.as_ref().map(|c| c.node.clone());
@@ -6341,6 +6414,7 @@ impl Gfx {
         let clip_stack = std::mem::take(&mut self.state.clip_stack);
         let stroke_adjust = self.state.stroke_adjust;
         let overprint = self.state.overprint;
+        let transfer = self.state.transfer.take();
         // The device is not part of what initgraphics resets (#739): under
         // `nulldevice` the default matrix is identity and stays so.
         let null_device = self.state.null_device;
@@ -6349,6 +6423,7 @@ impl Gfx {
             clip_stack,
             stroke_adjust,
             overprint,
+            transfer,
             null_device,
             ..Self::initial_state(self.base_ctm(), self.device.clone())
         };
@@ -6376,6 +6451,7 @@ impl Gfx {
             spot: 0.0,
             stroke_adjust: true,
             overprint: false,
+            transfer: None,
             smoothness: 0.02,
             alpha: 1.0,
             blend: BlendMode::Normal,
@@ -6484,6 +6560,28 @@ impl Gfx {
         self.saved.clear();
         self.state = self.job_initial_state();
         self.sync_device();
+    }
+
+    /// The current colour as the device is driven with it: the colour the
+    /// program set, through the transfer function if one is set (#1267).
+    /// Every place a colour is painted or recorded reads this, never
+    /// `state.rgb` (the colour as set, which the readbacks give).
+    #[inline]
+    pub(crate) fn paint_rgb(&self) -> (f32, f32, f32) {
+        match &self.state.transfer {
+            None => self.state.rgb,
+            Some(t) => t.apply(self.state.rgb),
+        }
+    }
+
+    /// The transfer function in force, `None` for the initial identity.
+    pub(crate) fn transfer(&self) -> Option<&std::rc::Rc<crate::transfer::Transfer>> {
+        self.state.transfer.as_ref()
+    }
+
+    /// `settransfer`/`setcolortransfer` once their procedures are sampled.
+    pub(crate) fn set_transfer(&mut self, t: std::rc::Rc<crate::transfer::Transfer>) {
+        self.state.transfer = Some(t);
     }
 
     pub fn set_rgb(&mut self, r: f64, g: f64, b: f64) {
@@ -6815,7 +6913,7 @@ impl Gfx {
         }
         // Text is written in a colour (`svg_text_wanted`/`pdf_text_wanted`
         // turn it off under a pattern), so this ink is always one.
-        let ink = crate::pattern::Ink::Rgb(self.state.rgb);
+        let ink = crate::pattern::Ink::Rgb(self.paint_rgb());
         let skia = path.to_skia();
         if skia.is_none() && self.pending_erase {
             // A blank glyph opening a page would otherwise land on the old
@@ -6829,7 +6927,7 @@ impl Gfx {
             *work = work.saturating_add(self.fill_coverage_limited(p, FillRule::Winding, probe)?);
         }
         let comp = self.composite();
-        let rgb = self.state.rgb;
+        let rgb = self.paint_rgb();
         let chain = self.state.clip.as_ref().map(|c| c.node.clone());
         if let Some(svg) = &mut self.svg {
             match svg_text {
@@ -9454,6 +9552,64 @@ mod tests {
 
     fn pt(x: f32, y: f32) -> DevPoint {
         DevPoint { x, y }
+    }
+
+    /// A transfer that inverts, in a graphics state.
+    fn inverting() -> Gfx {
+        let mut gfx = Gfx::new(8, 8).expect("pixmap");
+        let mut map = [0.0f32; crate::transfer::SAMPLES];
+        for (k, v) in map.iter_mut().enumerate() {
+            *v = 1.0 - k as f32 / (crate::transfer::SAMPLES - 1) as f32;
+        }
+        let p = crate::object::Object::procedure(Vec::new());
+        gfx.set_transfer(std::rc::Rc::new(crate::transfer::Transfer::new(
+            [p.clone(), p.clone(), p.clone(), p],
+            [map, map, map],
+        )));
+        gfx
+    }
+
+    #[test]
+    fn a_shading_layer_through_the_transfer_is_held_against_the_limits() {
+        // 2048 x 1536 pixels: three million, so a step per 1024 is 3072, and
+        // three-odd chunks of POLL_PIXELS each followed by a look (#1267).
+        let gfx = inverting();
+        let mut layer = Pixmap::new(2048, 1536).expect("layer");
+        let before = crate::limits::CHECKS.with(|c| c.get());
+        let work = gfx
+            .transfer_layer(&mut layer, 0, &crate::limits::LimitProbe::NONE)
+            .expect("no limit");
+        assert_eq!(work, 2048 * 1536);
+        let looks = crate::limits::CHECKS.with(|c| c.get()) - before;
+        assert!(looks >= 4, "one look ahead and one per chunk: {looks}");
+        // The work already spent counts: 100 steps left, 3000 spent by the
+        // shading, and the layer's own 3072 not yet done.
+        let spent_probe = crate::limits::LimitProbe {
+            steps_left: Some(4000),
+            ..crate::limits::LimitProbe::NONE
+        };
+        let mut layer = Pixmap::new(2048, 1536).expect("layer");
+        layer.fill(tiny_skia::Color::BLACK);
+        assert_eq!(
+            gfx.transfer_layer(&mut layer, 3_000_000, &spent_probe),
+            Err(PsError::StepsExceeded)
+        );
+        assert_eq!(layer.pixels()[0].red(), 0, "untouched");
+        // A step cap below that work refuses before a pixel changes.
+        let probe = crate::limits::LimitProbe {
+            steps_left: Some(100),
+            ..crate::limits::LimitProbe::NONE
+        };
+        let mut layer = Pixmap::new(2048, 1536).expect("layer");
+        layer.fill(tiny_skia::Color::BLACK);
+        assert_eq!(
+            gfx.transfer_layer(&mut layer, 0, &probe),
+            Err(PsError::StepsExceeded)
+        );
+        assert_eq!(layer.pixels()[0].red(), 0, "untouched");
+        // And with no transfer there is no work and no look.
+        let plain = Gfx::new(8, 8).expect("pixmap");
+        assert_eq!(plain.transfer_layer(&mut layer, 0, &probe), Ok(0));
     }
 
     /// One subpath of `n` lines, every point distinct.

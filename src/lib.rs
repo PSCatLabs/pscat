@@ -257,6 +257,7 @@ pub mod spool;
 #[doc(hidden)]
 pub mod svg;
 pub(crate) mod textrun;
+pub(crate) mod transfer;
 // A stdout/stderr write the run's deadline can stop (#1457): `poll(2)`.
 #[cfg(unix)]
 pub(crate) mod timed_write;
