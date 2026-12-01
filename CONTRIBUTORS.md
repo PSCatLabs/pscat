@@ -1,7 +1,7 @@
 # Contributors
 
-Everyone who has had a pull request merged into pscat, with what they
-contributed. Entries are ordered by first merge. A maintainer adds a person
+Everyone from outside the maintainers who has had a pull request merged into
+pscat, with what they contributed. Entries are ordered by first merge. A maintainer adds a person
 when their first PR merges, and no later than the next release (the release
 checklist in [`docs/dev/RELEASING.md`](docs/dev/RELEASING.md) has the step).
 Each release's [`CHANGELOG.md`](CHANGELOG.md) entry also carries a "Thanks to"

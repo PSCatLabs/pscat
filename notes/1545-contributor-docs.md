@@ -23,6 +23,11 @@ Two numbers are the author's choice and open to change: the 5 working days
 target for a first response, and the 7 days of silence after which a
 maintainer may push a small fix to a contributor's branch.
 
+`CONTRIBUTING.md` states the owner's merge decision (agents and maintainers
+merge reviewed, green PRs, manifests included). `SDLC.md`'s "Who merges" and
+`.github/CODEOWNERS`'s header still describe the old owner-merge rule until
+#1547 lands; that is #1547's lane, not this ticket's.
+
 Not done here: `.github/ISSUE_TEMPLATE/release.yml` mirrors the release
 checklist and does not have the new line (it is outside this ticket's lane); `sdlcify`'s `sdlc-doc-template.md` regenerates `SDLC.md`
 and would drop the new section until the template carries it (#1547's lane).

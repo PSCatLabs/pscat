@@ -128,7 +128,7 @@ can go in. See [`docs/dev/FONTS.md`](docs/dev/FONTS.md) and
 
 ## What happens to your pull request
 
-This is what to expect after you open a PR from a fork.
+This is what to expect after you open a PR (usually from a fork).
 
 - **Why your CI is waiting.** GitHub holds the workflow runs of a
   first-time contributor until a maintainer approves them (the repository's
@@ -142,13 +142,14 @@ This is what to expect after you open a PR from a fork.
 - **Where the review shows up.** On your PR, as comments. Some of our review
   runs outside GitHub (an independent agent, and for engine and release code
   a second model family), but the findings that need action from you are
-  posted on the PR by a maintainer, so you never have to look anywhere else.
+  posted on the PR by a maintainer, so you do not need to look anywhere else.
   The aim is a first response within 5 working days. If you hear nothing for
   longer, a comment on the PR is welcome.
 - **Maintainer edits.** Leave **Allow edits by maintainers** ticked when you
-  open the PR (it is the default for a fork). A maintainer may then push a
+  open the PR (it is the default for a fork owned by your user account;
+  GitHub does not offer it for a fork owned by an organisation). A maintainer may then push a
   small fix to your branch, so the work merges as your PR with your name on it.
-  We do this with your agreement (say so on the PR), or, for a small fix that
+  We do this with your agreement (a maintainer asks on the PR first), or, for a small fix that
   is holding up an otherwise good PR, after 7 days without a reply. If a PR has
   to be carried in one of our own branches instead, your commits stay
   unchanged, so your authorship is kept, and a `Co-authored-by:` line is added
@@ -169,8 +170,9 @@ This is what to expect after you open a PR from a fork.
 pscat can stop a runaway program: `--max-steps`, `--max-time` and
 `--max-memory` ([`docs/guides/getting-started.md`](docs/guides/getting-started.md),
 "Limits on every run"). The limits are **opt-in**: the default is 0, no limit,
-so they are not a ceiling on how heavy a program may be. The rule they come
-with is:
+so they are not a ceiling on how heavy a program may be. (That is the default
+for the `pscat` command; a host such as the MCP server may set its own.) The
+rule they come with is:
 
 > **When a user sets a limit, every operator honours it.**
 
