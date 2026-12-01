@@ -391,3 +391,19 @@ GitHub still requests the owner's review as a notification, but step 8.10 no lon
 is now only a real judgement call (a design choice the owner has to make, or a visible change that failed
 its perceptual review twice), and a Decision block is written only for that. Rule (d) still holds, and now
 also covers the two owner-only steps: the `release` environment approval and announcement emails.
+
+## Added in #1547 (item 2): one skill for every repo
+
+The owner wants one SDLC across all their projects ("make sdlcify generic"); psanim is the first other
+repo. So this skill and sdlcify read every repo-specific value from `SDLC.md`'s frontmatter (step 0's
+table; the full list with defaults is sdlcify's `references/sdlc-doc-template.md`, "Frontmatter
+reference") and copy unchanged into another repo. The development branch is `<DEV>`, the gate
+`<GATE>`; repo scripts the skill used to call by path (`scripts/review_tier.py`,
+`scripts/codeowners_check.py`, `scripts/pr_body_lint.py`, `scripts/worktree_target.sh`) are now
+`work_issue.hooks`, each with a stated fallback when absent; and the pscat-only material (the step-5
+checklist with the identity check, the first-pass limits checklist, render DPIs, what counts as a
+visible render change, demo surfaces) moved to `docs/dev/work-issue/`, named by
+`work_issue.references`. The skill keeps the general rules and points at the repo's file at the step
+that needs it. Codex timing became a per-repo setting (`independent_review.codex_timing`), so step
+8.1 understands a third tier answer, `after-merge`. The 8.12 merge-readiness line is unchanged
+byte for byte: `scripts/pr_merge.sh` and `test-merge-ready.sh` extract it from this file.
