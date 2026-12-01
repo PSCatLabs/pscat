@@ -1,7 +1,23 @@
-# Slow renders: `--bands` and `--profile`
+# Slow renders: performance, `--bands` and `--profile`
 
 Read this when a render is slow, or when the user asks where the time goes.
 Back to [SKILL.md](../SKILL.md).
+
+## Performance: measure, then pick the cheaper form
+
+Measure before changing anything: CPU time (`/usr/bin/time -p pscat --png
+out.png f.ps`, `user` + `sys`, best of three; wall time moves with the
+machine's load), then `--profile` (below) for where it went. In the art libraries
+69-96% of the time is the interpreter running PostScript and only 2-23% is
+painting (glow- and blend-heavy pieces are dominated by compositing instead), so the cheaper forms are: `} bind def` on procedures called in loops;
+fewer, larger marks (a small fill costs as much as 20-50 operators, a stroke
+about twice a fill); one clip per group, never per mark; no `<< >>` or `dict`
+per mark. Per-pixel pictures belong in `kernelimage` (compiled, every core,
+same bytes; `docs/guides/kernels.md`), not in a `colorimage` procedure; it
+cannot draw geometry. Costs, the art libraries' numbers and animation advice:
+`docs/guides/performance.md` in the
+[pscat repository](https://github.com/PSCatLabs/pscat), and the `psart`
+skill's `references/performance.md`.
 
 ## `--bands`: render on several threads
 

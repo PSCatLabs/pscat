@@ -1,0 +1,11 @@
+% perf1580: one 600 pt pkdry stroke. BRISTLES 0 = the preset's default.
+/BRISTLES where { pop } { /BRISTLES 0 def } ifelse
+/REPEAT where { pop } { /REPEAT 1 def } ifelse  % >1 only to profile
+(lib/artkit.ps) run (lib/paintkit.ps) run
+0.97 0.95 0.9 setrgbcolor clippath fill 0.2 0.3 0.6 setrgbcolor
+REPEAT { gsave
+1 srand
+newpath 60 240 moveto 260 400 460 80 660 240 curveto
+BRISTLES 0 gt { << /Width 24 /Bristles BRISTLES >> } { << /Width 24 >> } ifelse pkdry
+grestore } repeat
+showpage

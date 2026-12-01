@@ -1,0 +1,12 @@
+% perf1580: chalk-proof's board alone (its frame-0 cost before any chalk).
+(lib/artkit.ps) run (lib/paintkit.ps) run (lib/drykit.ps) run
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/drychalk.ps) run
+(lib/mathkit.ps) run
+/ghost {
+  (\\int_0^1 x^2 \\, dx = \\frac{1}{3}) 830 180 << /Size 40 /Seed 4 >> mkpath
+  (so the limit exists) 560 105 << /Size 30 >> sgpath
+  1090 250 moveto 970 250 120 0 300 arc
+} def
+0.20 0.13 0.08 setrgbcolor clippath fill
+28 40 1224 652 << /Surface /greenboard /Tray 14 /Ghost /ghost load >> dcboard
+showpage

@@ -32,6 +32,7 @@ Open the guide that matches the job.
 - [Dry media](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/dry-media.md): chalk, crayon, charcoal, single-stroke glyphs, and LaTeX math on a chalkboard (`pscat chalk`)
 - [Functional PostScript](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/functional.md): map, filter and fold over lists of records, composed procedures, and wrappers that count or trace calls
 - [Compiled per-pixel kernels](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/kernels.md): `kernelimage` and `kernelarray` compile a per-pixel PostScript procedure to native code on every core, byte for byte what the interpreter gives, for ray tracers, fractals, noise landscapes and image filters
+- [Fast PostScript in pscat](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/performance.md): measuring a render, what operations and the art libraries cost, `bind`, when `kernelimage` and `--bands` pay off, and animation
 - [pscat with an image model](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/pscat-with-image-models.md): the image model paints the background once, pscat sets the exact layer on top
 - [All guides](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/README.md): the index of the guides, grouped by topic
 

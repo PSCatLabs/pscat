@@ -1,0 +1,15 @@
+% perf1580: a growing chalk stroke, psanim-style. FRAMES frames of one
+% 400 pt curve, frame k drawing /From 0 /To k/FRAMES on a fresh board
+% region (the film redraws the stroke so far every frame). FRAMES 1 is the
+% whole stroke once. Page 720x480 at 72 dpi.
+/FRAMES where { pop } { /FRAMES 25 def } ifelse
+(lib/artkit.ps) run (lib/paintkit.ps) run (lib/drykit.ps) run
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/drychalk.ps) run
+0 0 720 480 << /Surface /greenboard >> dcboard
+/white dcchalkcolor
+/curve { newpath 120 160 moveto 220 380 420 60 600 300 curveto } def
+1 1 FRAMES {
+  FRAMES div /t exch def
+  curve << /Width 2.6 /Hand 0.6 /Seed 7 /From 0 /To t >> dcchalk
+} for
+showpage

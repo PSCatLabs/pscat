@@ -24,6 +24,7 @@ on it with them. For conventions start with [`AGENTS.md`](../../AGENTS.md) and
 | [`CAPABILITIES.md`](CAPABILITIES.md) | The machine-readable art catalog that `pscat --capabilities` prints. |
 | [`OPERATOR_COSTS.md`](OPERATOR_COSTS.md) | Charging an operator's work against the limits, and classifying a new operator for the cost conformance test. |
 | [`PS_LIBRARY_COUPLING.md`](PS_LIBRARY_COUPLING.md) | What a PostScript-only change must touch, and how that list was shortened. |
+| [`LIB_PERFORMANCE.md`](LIB_PERFORMANCE.md) | Keeping `lib/` fast: `bind`, where library time goes, measuring a library change and proving it renders the same. |
 | [`SELFTEST.md`](SELFTEST.md) | Checking a PostScript-only change without writing Rust. |
 | [`GS_CHECK_INVENTORY.md`](GS_CHECK_INVENTORY.md) | Every Ghostscript cross-check test, and what each one asserts. |
 | [`DOCS_PLAN.md`](DOCS_PLAN.md) | How the documentation is organized, and why. |

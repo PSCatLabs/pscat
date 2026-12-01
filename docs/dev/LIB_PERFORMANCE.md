@@ -1,0 +1,66 @@
+# Keeping `lib/` fast
+
+For anyone changing the PostScript libraries (`lib/*.ps`). The user-facing guide is
+[`docs/guides/performance.md`](../guides/performance.md). This page covers the rules for library
+code and how to show that an optimisation changed nothing it shouldn't. The measurements behind it
+are in [`notes/1580-perf-measure-kernel-texture.md`](../../notes/1580-perf-measure-kernel-texture.md).
+
+## Rules
+
+- **`} bind def`** for every procedure in `artkit`, `paintkit`, `drykit`, `drychalk` and
+  `drycharcoal` (AGENTS.md; `tests/libbind.rs` enforces it). Tunables and procedures meant to be
+  overridden stay names: `bind` only replaces operators, so `dkbudget` and other library names stay
+  late-bound.
+- **`//name` only for helpers nobody overrides.** `//pjheight exec` saves a lookup per call, but an
+  `//` reference is fixed at load time. A prototype or a test that redefines the helper is
+  silently ignored. Leave a hook (`dcbuildfield`, `dcpaintfield`) as a plain name.
+- **No per-mark dictionaries or option lookups.** Read options once, at the top of a preset, into
+  names. A `<< >>` per mark costs as much as a dozen operators.
+- **Clip once per group, not per mark.** A clip costs several fills.
+- **Keep pure per-cell work pure.** A height, hash or field that depends only on the cell can later
+  move into a `kernelarray`. A function that reads a running `rand` stream or a memo dict cannot
+  move without a rewrite.
+- **Avoid `getinterval`, strings and dicts inside a per-cell function** you may want to compile. They
+  are not in the kernel subset ([kernels guide](../guides/kernels.md#what-compiles)). `aload pop pop`
+  gives the same numbers as `0 n getinterval aload pop` when the array's length m is known: `aload`
+  then m - n `pop`s.
+
+## Where library time goes
+
+- **The interpreter.** Interpreting library PostScript is 69 to 96% of every drykit and paintkit
+  workload measured (86 to 96% for strokes). Rasterising is 2 to 23%.
+- **Chalk.** 94% of a chalk stroke is `dkcatch`:
+  - the swept-band walk (`dkcell`, a dict write per cell visited);
+  - the per-cell arithmetic in `dkemit`;
+  - one interpreted ellipse path per knuckle (`dkoval`).
+- **Paint.** `pjcatch` is the same cost in paintkit: 70% of a `/Touch` stroke on a `pkcanvas`.
+
+A change that does not touch those paths will not move a chalk render. The notes list the
+follow-ups that would: a native multi-ellipse path builder, and a kernel-built clip mask.
+
+## Measuring a library change
+
+1. **Workloads.** Use
+   [`docs/dev/design/drymedia/prototypes/perf1580/`](design/drymedia/prototypes/perf1580/): a full
+   board, a growing stroke, one stroke per paintkit preset, and, one directory up, the #283 proxy
+   (`surface_cost.ps`). Add your own beside them if none exercises the path you changed.
+2. **CPU time, best of N, interleaved.** For two library trees, `perf1580/bench.py` gives the best of
+   N CPU times per workload. For two binaries, use `scripts/bench_compare.sh` (it adds an
+   identical-binary control as the noise floor). With other agents on the machine, a gap under
+   about 5% is noise.
+3. **Where it went.** Run `pscat --profile`, and `--profile-ops` for operator time. For the
+   interpreter's own split, use `sample` (macOS) and `perf1580/split.py`.
+4. **Same pixels.**
+   - An optimisation must render byte-identically unless the issue says otherwise:
+     `scripts/identity_check.sh BASE_WORKTREE --loader lib/<name>.ps` (header: the base tree, the
+     control).
+   - A kernel rewrite also needs `/strict .kernelmode` (a fallback is an error) and `.kernelstats`
+     (compiled, partly interpreted, interpreted).
+   - `perf1580/identity.sh` is the pattern for a prototype loaded on top of the library.
+   - A change that cannot be byte-identical needs a stated tolerance and a perceptual review
+     (`docs/dev/work-issue/visible-change.md`).
+5. **Write it down.** Put the numbers, the method, the load average and the commit in the issue's
+   `notes/` file.
+
+Performance is below correctness and output quality in this repo's goals (AGENTS.md). Never trade a
+render's look for speed without the issue asking for it.

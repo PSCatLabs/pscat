@@ -94,7 +94,8 @@ plain `.ps` file gets 612x792 unless you pass `--bbox`. MCP: leave out
 `width`/`height` for the same rule, `bbox: true` for `--bbox`.
 
 Slow render? `--profile` shows where the time goes and `--bands N` splits it
-over threads: [references/bands-profile.md](references/bands-profile.md).
+over threads; which forms are cheap, and when `kernelimage` and `--bands` pay
+off: [references/bands-profile.md](references/bands-profile.md).
 
 ## Show the result to the user
 
@@ -289,7 +290,7 @@ Each line says when to open which reference file in `references/`.
 - **Seed or parameter sweeps, contact sheets, labelled review sheets** comparing
   files or sizes (`pscat sheet`, `review_sheet`):
   [references/sheets.md](references/sheets.md).
-- **A slow render** (`--profile`, `--bands`):
+- **A slow render, or performance** (measuring, cheap forms, `kernelimage`, `--profile`, `--bands`):
   [references/bands-profile.md](references/bands-profile.md).
 - **pscat-only operators and small tools**: `setalpha` / `setblendmode`,
   `begingroup` / `endgroup` (fade a whole drawing as one),

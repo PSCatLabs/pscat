@@ -1,0 +1,9 @@
+% perf1580: one pkwash over most of a 720x480 page.
+/REPEAT where { pop } { /REPEAT 1 def } ifelse  % >1 only to profile
+(lib/artkit.ps) run (lib/paintkit.ps) run
+0.97 0.95 0.9 setrgbcolor clippath fill 0.25 0.4 0.7 setrgbcolor
+REPEAT { gsave
+newpath 40 40 moveto 680 60 lineto 660 440 lineto 60 420 lineto closepath
+<< /Seed 3 >> pkwash
+grestore } repeat
+showpage
