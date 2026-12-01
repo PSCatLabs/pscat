@@ -46,21 +46,90 @@ fn languagelevel_is_two() {
     assert_eq!(top_repr(&mut it), "2");
 }
 
+/// Issue #1573: `languagelevel` is an integer value in systemdict, as in
+/// Ghostscript, so a prolog's `systemdict /languagelevel get 2 ge` works.
+/// Every Illustrator 5.5 prolog (the Tk and ImageMagick logos) does that.
 #[test]
-fn identity_operators_name_pscat_and_its_version() {
+fn languagelevel_is_an_integer_in_systemdict() {
+    let mut it = run("systemdict /languagelevel get type
+         systemdict /languagelevel get 2 ge
+         systemdict /languagelevel get languagelevel eq
+         languagelevel xcheck
+         /languagelevel load type");
+    assert_eq!(top_repr(&mut it), "integertype");
+    assert_eq!(top_repr(&mut it), "false", "a value, so not executable");
+    assert_eq!(top_repr(&mut it), "true");
+    assert_eq!(top_repr(&mut it), "true");
+    assert_eq!(top_repr(&mut it), "integertype");
+}
+
+/// Issue #1574: `version` is a string `cvr` parses (Ghostscript's `(3010)`),
+/// not pscat's crate version, which `cvr` rejects as a syntax error. At
+/// Level 2 it is `(2017)`; the Level 3 value is `(3010)`.
+#[test]
+fn version_is_a_string_cvr_parses() {
+    let mut it = run("version
+         version cvr
+         version cvi
+         systemdict /version get type
+         version wcheck
+         version xcheck
+         /version load type
+         { version cvr 2012 ge } stopped");
+    assert_eq!(top_repr(&mut it), "false", "stopped: no error");
+    assert_eq!(top_repr(&mut it), "true", "2017 is at least 2012");
+    assert_eq!(top_repr(&mut it), "stringtype");
+    assert_eq!(top_repr(&mut it), "false", "not executable");
+    assert_eq!(top_repr(&mut it), "false", "read-only, as in Ghostscript");
+    assert_eq!(top_repr(&mut it), "stringtype");
+    assert_eq!(top_repr(&mut it), "2017");
+    assert_eq!(top_repr(&mut it), "2017.0");
+    assert_eq!(top_repr(&mut it), "(2017)");
+}
+
+/// The Level 3 switch (#1280) is one constant: `version` follows
+/// `languagelevel`, 2 with `(2017)` or 3 with `(3010)`, so a program that
+/// gates on either never sees them disagree.
+#[test]
+fn version_agrees_with_languagelevel() {
+    let mut it = run("languagelevel 3 ge version cvr 3000 ge eq");
+    assert_eq!(top_repr(&mut it), "true");
+}
+
+#[test]
+fn identity_operators_name_pscat_and_its_revision() {
     // Issue #1048: PLRM `product`, `version`, `revision`, `serialnumber`.
-    let mut it = run("product version revision serialnumber");
+    // `product` and `revision` are values, as in Ghostscript (#1573, #1574);
+    // pscat's own release is `revision`, not `version`.
+    let mut it = run("product revision serialnumber");
     assert_eq!(top_repr(&mut it), "0");
     let major: i64 = env!("CARGO_PKG_VERSION_MAJOR").parse().expect("major");
     let minor: i64 = env!("CARGO_PKG_VERSION_MINOR").parse().expect("minor");
     let patch: i64 = env!("CARGO_PKG_VERSION_PATCH").parse().expect("patch");
     let revision = major * 10000 + minor * 100 + patch;
     assert_eq!(top_repr(&mut it), revision.to_string());
-    assert_eq!(
-        top_repr(&mut it),
-        format!("({})", env!("CARGO_PKG_VERSION"))
-    );
     assert_eq!(top_repr(&mut it), "(pscat)");
+}
+
+#[test]
+fn product_and_revision_are_values_in_systemdict() {
+    let mut it = run("systemdict /product get type
+         systemdict /revision get type
+         systemdict /serialnumber get type
+         product wcheck");
+    assert_eq!(top_repr(&mut it), "false");
+    assert_eq!(top_repr(&mut it), "operatortype", "as in Ghostscript");
+    assert_eq!(top_repr(&mut it), "integertype");
+    assert_eq!(top_repr(&mut it), "stringtype");
+}
+
+/// A value is not bound as an operator: a bound procedure that keeps `version`
+/// as a local variable name finds the local, as the PLRM says it does.
+#[test]
+fn a_bound_procedure_can_use_version_as_a_local_name() {
+    let mut it = run("/p { 4 dict begin /version exch def version end } bind def
+         (local) p");
+    assert_eq!(top_repr(&mut it), "(local)");
 }
 
 #[test]
