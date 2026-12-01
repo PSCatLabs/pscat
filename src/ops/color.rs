@@ -151,6 +151,8 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
         Value::Array(a) => {
             let family = match a.get(0).as_ref().map(|o| &o.value) {
                 Some(Value::Name(n)) => n.clone(),
+                // gs: an empty array is a rangecheck.
+                None => return Err(PsError::Rangecheck),
                 _ => return Err(PsError::Typecheck),
             };
             match &*family {
@@ -203,7 +205,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                             let b = a.get(1).expect("len checked");
                             let name = match &b.value {
                                 Value::Name(n) => n.clone(),
-                                Value::Array(inner) if inner.len() == 1 => {
+                                Value::Array(inner) if !inner.is_empty() => {
                                     match inner.get(0).map(|o| o.value) {
                                         Some(Value::Name(n)) => n,
                                         _ => return Err(PsError::Typecheck),

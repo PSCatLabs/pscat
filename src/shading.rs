@@ -7,7 +7,8 @@
 //! holds); `notes/1039-function-based-shading.md`. Otherwise:
 //!
 //! Scoped to `ShadingType` 2 (axial) and 3 (radial), `ColorSpace`
-//! `/DeviceGray`/`/DeviceRGB`/`/DeviceCMYK`, and `FunctionType` 2
+//! `/DeviceGray`/`/DeviceRGB`/`/DeviceCMYK` (a name, or the one-element array
+//! form, #1575), and `FunctionType` 2
 //! (exponential interpolation) and 3 (stitching — what makes
 //! multi-stop gradients possible). That combination is deliberate, not
 //! just the easy 20%: Types 2 and 3 are pure arithmetic over dict
@@ -962,11 +963,21 @@ fn parse_sampled(d: &Dict) -> Result<Sampled, PsError> {
     })
 }
 
+/// A shading's `/ColorSpace`: a device space as a name or as the one-element
+/// array form the PLRM also allows (`[/DeviceRGB]`; #1575). As gs 10.07.1
+/// reads the array, an empty one is `rangecheck`, one whose first element is
+/// not a name `typecheck`, and elements after the first are ignored.
 fn parse_colorspace(obj: &crate::object::Object) -> Result<CsKind, PsError> {
-    let Value::Name(n) = &obj.value else {
-        return Err(PsError::Typecheck);
+    let n = match &obj.value {
+        Value::Name(n) => n.clone(),
+        Value::Array(a) => match a.get(0).as_ref().map(|o| &o.value) {
+            Some(Value::Name(n)) => n.clone(),
+            Some(_) => return Err(PsError::Typecheck),
+            None => return Err(PsError::Rangecheck),
+        },
+        _ => return Err(PsError::Typecheck),
     };
-    match &**n {
+    match &*n {
         "DeviceGray" => Ok(CsKind::Gray),
         "DeviceRGB" => Ok(CsKind::Rgb),
         "DeviceCMYK" => Ok(CsKind::Cmyk),

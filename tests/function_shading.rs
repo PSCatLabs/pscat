@@ -208,6 +208,93 @@ fn function_arrays_and_other_colour_spaces() {
     near(at(&it, 100.0, 100.0), [0.0, 255.0, 255.0], 1.0, "cyan");
 }
 
+/// `/ColorSpace [/DeviceRGB]`, the array form of a device space, reads as the
+/// name does, in types 1 to 3 and in a pattern's `/Background` (#1575; the
+/// meshes are in `tests/mesh_shading.rs`); the errors are gs 10.07.1's.
+#[test]
+fn a_device_space_may_be_an_array() {
+    let axial = |cs: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace {cs} /Coords [0 0 200 0] /Extend [true true]
+               /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> shfill"
+        )
+    };
+    let radial = |cs: &str| {
+        format!(
+            "<< /ShadingType 3 /ColorSpace {cs} /Coords [100 100 0 100 100 90]
+               /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 1 0] /N 1 >> >> shfill"
+        )
+    };
+    let function = |cs: &str| {
+        format!(
+            "<< /ShadingType 1 /ColorSpace {cs} /Matrix [100 0 0 100 50 50] /Function {S0} >> shfill"
+        )
+    };
+    let pattern = |cs: &str| {
+        format!(
+            "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace {cs} /Coords [0 0 100 0]
+                 /Background [0 0 1] /BBox [0 0 200 200]
+                 /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 1 0] /N 1 >> >> >>
+             matrix makepattern setpattern 0 0 200 200 rectfill"
+        )
+    };
+    for (what, make) in [
+        ("axial", &axial as &dyn Fn(&str) -> String),
+        ("radial", &radial),
+        ("function", &function),
+        ("pattern with a background", &pattern),
+    ] {
+        let name = render(&make("/DeviceRGB"));
+        for cs in ["[/DeviceRGB]", "[/DeviceRGB /ignored]", "[/DeviceRGB] cvx"] {
+            let array = render(&make(cs));
+            assert_eq!(
+                array.gfx().pixmap.data(),
+                name.gfx().pixmap.data(),
+                "{what} {cs}"
+            );
+        }
+        assert_ne!(at(&name, 100.0, 100.0), [0, 0, 0], "{what} painted");
+    }
+    // The other two device spaces, as an array and as a name.
+    let gray = |cs: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace {cs} /Coords [0 0 200 0]
+               /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> shfill"
+        )
+    };
+    let cmyk = |cs: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace {cs} /Coords [0 0 200 0]
+               /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0 0] /C1 [0 1 0 0] /N 1 >> >> shfill"
+        )
+    };
+    for (name, array, make) in [
+        (
+            "/DeviceGray",
+            "[/DeviceGray]",
+            &gray as &dyn Fn(&str) -> String,
+        ),
+        ("/DeviceCMYK", "[/DeviceCMYK]", &cmyk),
+    ] {
+        let want = render(&make(name));
+        let got = render(&make(array));
+        assert_eq!(got.gfx().pixmap.data(), want.gfx().pixmap.data(), "{array}");
+        assert_ne!(at(&got, 100.0, 100.0), [0, 0, 0], "{array} painted");
+    }
+    for (cs, want) in [
+        ("[]", PsError::Rangecheck),
+        ("[[/DeviceRGB]]", PsError::Typecheck),
+        ("[(DeviceRGB)]", PsError::Typecheck),
+        ("[1]", PsError::Typecheck),
+        ("[/Indexed /DeviceRGB 1 <000000ffffff>]", PsError::Typecheck),
+        // The array's space decides the function's arity, as for a name.
+        ("[/DeviceCMYK]", PsError::Rangecheck),
+        ("[/DeviceGray]", PsError::Rangecheck),
+    ] {
+        assert_eq!(run_err(&axial(cs)), Err(want), "{cs}");
+    }
+}
+
 /// 1, 2, 4, 12, 16 and 32 bits a sample read the same table.
 #[test]
 fn every_bits_per_sample_reads_the_table() {

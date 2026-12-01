@@ -930,3 +930,24 @@ fn work_before_an_error_is_charged() {
         );
     }
 }
+
+/// `/ColorSpace [/DeviceRGB]`, the array form, reads as the name does in every
+/// mesh type (#1575; matplotlib's pcolormesh EPS is a type 4 with it).
+#[test]
+fn a_device_space_may_be_an_array() {
+    let bodies = [TRIANGLE.to_string(), LATTICE.to_string(), coons(SQUARE)];
+    for body in &bodies {
+        let name = render(body);
+        let array = render(&body.replace("/ColorSpace /DeviceRGB", "/ColorSpace [/DeviceRGB]"));
+        assert_ne!(
+            *name.gfx().pixmap.data(),
+            *render("").gfx().pixmap.data(),
+            "{body}"
+        );
+        assert_eq!(
+            array.gfx().pixmap.data(),
+            name.gfx().pixmap.data(),
+            "{body}"
+        );
+    }
+}
