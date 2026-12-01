@@ -934,8 +934,8 @@ exempt from the time limit).
   (milliseconds). psanim replaced both operators with the movie's time; this is the
   setting that makes that unnecessary. Only the two operators read it: the run's time
   limit (`run_clock`), the profiler and `--spool` pacing stay on real time, and a
-  frozen source must never reach them. `ClockSource`'s representation is private
-  (pscat-mcp and psanim build on the three constructors). `pscat --clock
+  frozen source must never reach them. `ClockSource`'s representation is private;
+  the three constructors (`wall`, `fixed`, `host`) are the surface. `pscat --clock
   wall|fixed:MS` sets it in `Options::new_interp`, which every plain, sweep and band
   interpreter goes through.
 - `gstate .sameclip bool` (issue #488) is a third pscat extension, dot-named

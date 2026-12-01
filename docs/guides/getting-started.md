@@ -279,7 +279,7 @@ More on the less obvious ones:
 - **A fixed clock.** `--clock fixed:MS` makes `realtime` and `usertime` both
   return MS milliseconds (a whole number, negative allowed) on every read, so a
   program that seeds from the clock (`realtime srand`) renders the same page
-  every time, and the same across `--bands`, `--sweep` frames and machines.
+  every time with one build, and the same across `--bands` and `--sweep` frames.
   `--clock wall` is the default. Time stands still under it: a program that
   waits for the clock to move runs until `--max-time`, which still counts real
   time. It does not combine with `--spool`, and the tool subcommands do not
