@@ -39,7 +39,7 @@ read by the skills and written into the prose only.
 | Field | Meaning | Default when absent |
 |---|---|---|
 | `sdlcify_version` | template version | `1` |
-| `repo` | `owner/name` on GitHub | from `gh repo view` |
+| `repo` | `owner/name` on GitHub | from `gh repo view`; a local-only repo writes `local/<folder name>` until it has a remote |
 | `default_branch` | GitHub's default branch | from `gh repo view` |
 | `generated` | date of the last apply | today |
 | `development_branch` | the branch every PR targets | `default_branch` |
@@ -59,14 +59,15 @@ read by the skills and written into the prose only.
 | `merge_policy.bot_merge_authors` | bot PR authors (as `gh` reports them, e.g. `app/dependabot`) whose own unmodified PRs merge on green CI, CI being their review | none |
 | `merge_policy.owner_only` | the steps only the owner takes, as plain sentences | `["approve the release environment (publishing)", "approve sending any announcement email"]` |
 | `merge_policy.visible_change_review.taste_doc` / `.review_log` | turns on tier (b): a visible change merges after an independent perceptual review against `taste_doc`, logged under `review_log` for the owner's read before a release | none: visible changes merge like any other |
-| `independent_review.cross_family_paths` | one-line JSON list, CODEOWNERS syntax: PRs touching these get a cross-family (another model family) review | none: every PR gets the agent review |
+| `independent_review.cross_family_paths` | one-line JSON list, CODEOWNERS syntax: PRs touching these get a cross-family (another model family) review | none: every PR gets the agent review (also when the `independent_review` block exists without this key) |
+| `independent_review.codex_model` | the model the cross-family review pins (`--model`) | `gpt-6.1-sol` (the work-issue skill's pin) |
 | `independent_review.codex_timing` | when that review happens: `before-merge`, `wave-batch` (batched per dispatched wave, before merge) or `after-merge` (a daily batch over the development branch plus a full pass before each RC) | `before-merge` |
 | `independent_review.pre_merge_paths` | one-line JSON list: under `after-merge`, these still get the cross-family review before the merge (required with `after-merge`) | none |
 | `independent_review.pre_merge_diff_regex` | one JSON string: a diff line (added or removed) matching it makes the PR pre-merge too | none |
 | `independent_review.max_rounds` | review rounds before only real defects block | `2` |
 | `independent_review.wave_batch_max_prs`, `.wave_batch_max_changed_lines`, `.stale_pr_days` | dispatcher batching | `5`, `2000`, `7` |
 | `dispatch_doc` | how a dispatcher runs many issues with agents (its "Review" section names the daily batch for `after-merge`) | none |
-| `release.process_doc` / `.environment` / `.tag_pattern` | the release procedure, the protected environment that publishes, the release tag pattern | none: no release section |
+| `release.process_doc` / `.environment` / `.tag_pattern` | the release procedure, the protected environment that publishes, the release tag pattern | none: no release section. A repo that wants the release model but has no release procedure or environment yet sets `release_branches` and `release.rc_policy` only; the Release lifecycle section then says the procedure doc and the publishing environment are still to be written, instead of naming them |
 | `release.rc_policy` | `major-only` (every `X.Y.0` gets at least one `-rc.N`; before 1.0 a minor bump is "major"; patches skip unless risky), `always`, `never` | `major-only` |
 | `release.rc_gate` | what must be green before the final tag after a candidate | none |
 | `work_issue.branch_prefixes.feature` / `.bug` | feature branch prefixes | `feature`, `fix` |
@@ -230,6 +231,15 @@ this repo's own and survives regeneration.
    When a finding turns on how a reference implementation behaves, run it
    and quote the output in the response instead of arguing it over another
    round.
+   **Nitpicks don't block.** From round 2 on, a finding the agent doing the
+   work judges a nitpick does not block, even if it is technically a
+   correctness defect the PR introduced. A nitpick is an edge case that only
+   crafted input reaches and does no harm beyond a small, bounded
+   difference. What still blocks: wrong output on realistic input, a crash
+   or panic, an exploitable security or data-loss defect, or a regression of
+   behaviour that worked before for realistic input. The agent proposes each
+   nitpick as a follow-up marked `codex-nitpick` with the reviewer's repro,
+   and may instead fix one whose fix is one line and pinned by a test.
    <!-- Include this sentence only when dispatch_doc is also set. -->
    In a dispatched wave, the dispatcher runs one combined cross-family
    review per batch, over a branch that merges them all (`<dispatch_doc>`,

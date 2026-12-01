@@ -140,7 +140,7 @@ rm -f <SCRATCH>/codex-review-<N>.json && \
   bash "$WORKTREE_DIR/.claude/skills/work-issue/scripts/heartbeat.sh" <N> && \
   cd "$WORKTREE_DIR" && git fetch origin main && \
   test "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" && \
-  node "$CODEX_SCRIPT" review --wait --json --model gpt-6.1-sol \
+  node "$CODEX_SCRIPT" review --wait --json --model <CODEX_MODEL> \
   --scope branch --base origin/main \
   > <SCRATCH>/codex-review-<N>.json
 ```
@@ -160,7 +160,8 @@ cwd/variable reset — see Pitfalls) leaves *no* file behind rather than
 leaving a prior round's stale review sitting at that path where the
 posting step below would read and post it as if it were current.
 
-The review model is pinned explicitly with `--model gpt-6.1-sol` rather
+The review model is pinned explicitly with `--model <CODEX_MODEL>` (`independent_review.codex_model`,
+default `gpt-6.1-sol`; SKILL.md step 0) rather
 than inherited from `~/.codex/config.toml`, which can be stale or differ
 per machine. The companion's `review` subcommand accepts no `--effort`
 flag (only `task` does), so reasoning effort (`high`) still comes from
@@ -364,17 +365,18 @@ If eligible, merge:
 gh pr view <PR#> --json mergeable,mergeStateStatus,statusCheckRollup
 ```
 
-`BEHIND` does not block merging: `SDLC.md` sets `require_up_to_date: false`
-(`strict: false` on GitHub, #257), so a PR behind `main` merges on its last
-green CI run and you do not update the branch or re-run CI for it. Only
+When `SDLC.md` sets `require_up_to_date: false` (`strict: false` on GitHub,
+#257), `BEHIND` does not block merging: a PR behind the development branch
+merges on its last green CI run and you do not update the branch or re-run CI
+for it. With `true` (the default), update the branch and wait for CI again. Only
 `DIRTY` (real conflicts) needs a local merge of `main` (pitfalls.md "Rebase
 and merge rules"), then a fresh CI wait. The merge decision is SKILL.md step
 8.12's query, which also requires `mergeable == "MERGEABLE"` (so `UNKNOWN` does
 not pass).
 
 Then merge using the shape recorded in `SDLC.md`'s `merge_button`
-block (this repo: squash; `delete_branch_on_merge: true` makes GitHub
-delete the remote branch itself):
+block (`squash_merge: true` is `--squash`; with `delete_branch_on_merge: true`
+GitHub deletes the remote branch itself):
 
 ```sh
 gh pr merge <PR#> --squash

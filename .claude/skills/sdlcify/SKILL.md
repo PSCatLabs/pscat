@@ -52,7 +52,7 @@ non-recursive is enough for the common case):
 |---|---|---|---|
 | `Cargo.toml` | Rust | `cargo build && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check` | `dtolnay/rust-toolchain@stable` + `Swatinem/rust-cache@v2` |
 | `package.json` | Node/TS | `npm ci && npm run build --if-present && npm test --if-present && npm run lint --if-present` | `actions/setup-node@v4` |
-| `pyproject.toml` / `requirements.txt` | Python | `pip install -e .[dev] && pytest && ruff check . && ruff format --check .` | `actions/setup-python@v5` |
+| `pyproject.toml` / `requirements.txt` (or top-level `*.py` files with no other marker) | Python | `pip install -e .[dev] && pytest && ruff check . && ruff format --check .` | `actions/setup-python@v5` |
 | `go.mod` | Go | `go build ./... && go test ./... && go vet ./... && test -z "$(gofmt -l .)"` | `actions/setup-go@v5` |
 
 The quality-gate column is only the *default starting* command. If
@@ -64,7 +64,10 @@ repo's CI can run a different sequence (a PS self-check script,
 
 More than one marker present (rare) → ask which is primary rather than
 guessing. No marker at all → docs-only repo; skip the CI/linter phases
-entirely (nothing to build or test), everything else still applies.
+entirely (nothing to build or test), everything else still applies — unless
+the user gives a `quality_gate`, in which case a CI job running it is still
+generated (the generated CI always runs `quality_gate` when it is set, not
+the table's default).
 
 Full profile details (gitignore lines, CI job skeletons per language)
 are in `references/language-profiles.md` — read it once you know which
@@ -109,7 +112,7 @@ not as unilateral choices:
    rather than guessing. Within that workflow, the check name is the
    job's `name:` field if it has one, **otherwise the job key itself**
    (e.g. a job written as `jobs: test:` with no `name:` registers its
-   check as `test` — that's this repo's `ci.yml` today).
+   check as `test`).
 3. **Admin bypass on branch protection** — on (recommended for a
    solo/small-team repo; lets you self-rescue) or off (protection binds
    everyone, no exceptions).
@@ -257,9 +260,20 @@ diff — don't print anything yet, don't mutate anything yet.
   target is "append the block," leaving all existing content untouched.
   If the block exists, target is "block content matches the current
   template" — diff just the block's contents, never anything outside
-  the markers. **If the file already has hand-authored SDLC content
-  outside where the block would go** (e.g. this repo's `AGENTS.md` has
-  a full "Software development lifecycle" section) — don't let the
+  the markers. The block's text, for each file:
+
+  ```markdown
+  <!-- sdlcify:managed:start -->
+  ## Development process
+
+  This repo's lifecycle (issue → branch from `<development_branch>` → PR →
+  review → merge → cleanup), who may merge, and the release process are in
+  [`SDLC.md`](SDLC.md), the authoritative source. Day-to-day issue work uses
+  the `work-issue` skill.
+  <!-- sdlcify:managed:end -->
+  ``` **If the file already has hand-authored SDLC content
+  outside where the block would go** (e.g. an `AGENTS.md` with
+  its own "Software development lifecycle" section) — don't let the
   managed block create a second, competing description. The block
   should say `SDLC.md` is the authoritative source, and Phase 5's
   report must flag the pre-existing section by name so the user can
@@ -370,7 +384,7 @@ Only the items with a nonempty diff, in this order:
    must come from `SDLC.md`: a hardcoded `strict` silently reverts a
    repo that turned it off (#257). Substitute the field as a JSON
    boolean (`true`/`false`), never a quoted string.
-   **Confirmed working** (`jeromebanks/postscript_interpreter`,
+   **Confirmed working** (on the repo this skill was first written for,
    2026-07-31): this exact payload shape applies cleanly —
    `required_approving_review_count: 0` survives without coercion or
    rejection, `enforce_admins: false` round-trips correctly for
@@ -403,8 +417,8 @@ Only the items with a nonempty diff, in this order:
    difference, replace it with `gh api -X PUT repos/{o}/{r}/rulesets/<id>
    --input -` (existence is not compliance: a frontmatter change must reach the
    release branches too). GET it back and diff, as for branch protection. A
-   GitHub-API change: confirm it like branch protection. `docs/dev/RELEASING.md`
-   in pscat has a worked payload.
+   GitHub-API change: confirm it like branch protection. A worked payload: the "Release branches get the same protection" step of
+   the release process doc of the repo this skill came from (pscat's `docs/dev/RELEASING.md`).
 9. **Merge button + description** —
    ```sh
    gh repo edit --enable-squash-merge=<policy> --enable-merge-commit=<policy> \

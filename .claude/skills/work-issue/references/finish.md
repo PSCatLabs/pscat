@@ -29,7 +29,9 @@ gh issue view <N> --json comments --jq '[.comments[].body | select(test("^## (Co
 # as SDLC.md's frontmatter has it (single quotes inside it: use '\''), or leave HOOK_RM empty if unset.
 HOOK_RM=''
 for W in "$WORKTREE_DIR" "${EXTRA_WORKTREES[@]}"; do [ -n "$HOOK_RM" ] && [ -d "$W" ] && bash -c "${HOOK_RM//\{worktree\}/$W}"; done
-git worktree remove "$WORKTREE_DIR" 2>&1 || true
+# A tree that will not go (untracked build output, local edits) stops the block HERE, before the branch,
+# the remote branch and the lock go, so nothing is left orphaned: look at it, then rerun.
+[ ! -d "$WORKTREE_DIR" ] || git worktree remove "$WORKTREE_DIR" || { echo "worktree $WORKTREE_DIR not removed: git -C it status; then git worktree remove --force it if nothing in it matters, and rerun"; exit 1; }
 # Extra step-5 worktrees: only the exact paths in EXTRA_WORKTREES above, never a pattern over
 # `git worktree list` (other agents' `-issue-<M>` trees sit in it). --force: a base tree may carry a
 # scratch edit. A no-op when the array is empty.

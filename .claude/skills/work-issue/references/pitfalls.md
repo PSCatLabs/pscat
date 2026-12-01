@@ -54,10 +54,11 @@ of general pitfalls.
   let "label already exists" abort the run.
 - **If the gate's formatter or linter check fails**, fix it before
   opening the PR — don't open a PR you know CI will reject.
-- **`BEHIND` is not a blocker and not a reason to `update-branch`** (#257).
-  `main` no longer requires branches to be up to date (`require_up_to_date:
-  false` in SDLC.md, `strict: false` on GitHub), so a PR behind `main`
-  merges on its last green CI run. The old update-and-rerun loop cost one
+- **When `require_up_to_date` is `false`, `BEHIND` is not a blocker and not a reason to `update-branch`** (#257).
+  Such a repo does not require branches to be up to date (`strict: false` on
+  GitHub), so a PR behind the development branch merges on its last green CI
+  run. (With `true`, the default, GitHub blocks a `BEHIND` PR: update the
+  branch and wait for CI again.) The old update-and-rerun loop cost one
   full CI run per PR when several agents merged in parallel. The safety
   net is "Main CI after merge" below. Only `DIRTY` (real conflicts) needs a
   branch update, done by merging locally ("Rebase and merge rules").
@@ -247,7 +248,7 @@ of general pitfalls.
   until it is pulled.** Skills load from the checkout the session runs
   in; merging updates `origin/main` only.
 - **Quote globs in shell examples** (`grep -r --include='*.md' ...`).
-  zsh, this repo's shell, aborts an unquoted `*.md` that matches nothing
+  zsh (macOS's default shell) aborts an unquoted `*.md` that matches nothing
   with "no matches found" (#208).
 - **`gh pr merge --delete-branch` always printed a harmless local-branch
   error** while the branch was checked out in a worktree (it tries to
@@ -406,11 +407,12 @@ cleanup, in a fresh Bash call, with `SHA` from `gh pr view <PR#> --json
 mergeCommit --jq .mergeCommit.oid`, wait for that run. **Run it with
 `run_in_background: true`** (#709): the loop below can last up to 20 minutes, past the
 600 s cap on a foreground Bash call, which would kill it halfway (~3 min for
-`test`; `perf-regression` is `pull_request` only):
+the required check; a pull-request-only job never runs here). `<CI>` is the workflow that
+runs the `required_status_checks` jobs (its file name, e.g. `ci`):
 
 ```sh
 SHA=<SHA>; for i in $(seq 1 60); do
-  R=$(gh run list --workflow ci --branch main --commit "$SHA" --json databaseId,status,conclusion --jq '.[0] // empty | "\(.databaseId) \(.status) \(.conclusion)"')
+  R=$(gh run list --workflow <CI> --branch <DEV> --commit "$SHA" --json databaseId,status,conclusion --jq '.[0] // empty | "\(.databaseId) \(.status) \(.conclusion)"')
   case "$R" in *" completed "*) break;; esac
   python3 -c 'import time; time.sleep(20)'
 done; echo "run=$R"

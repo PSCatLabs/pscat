@@ -47,8 +47,10 @@ git fetch -q origin && DEFAULT=$(gh repo view --json defaultBranchRef --jq .defa
   || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||') && \
   git show "origin/${DEFAULT:?no default branch found}:SDLC.md" | awk 'NR==1 && /^---$/ {f=1; next} f && /^---$/ {exit} f'
 ```
-(It prints the frontmatter of `SDLC.md` on the default branch. No `origin` at all, a local-only repo: read the
-checkout's own `SDLC.md`, and skip every step that needs GitHub.) Note these values for the whole run, from the policy on the
+(It prints the frontmatter of `SDLC.md` on the default branch. `SDLC.md` not committed there yet (a fresh
+`sdlcify` run leaves it uncommitted): commit it to the default branch first, through a PR, since every later step
+reads the policy from there. No `origin`, or an origin that is not GitHub (`gh repo view` fails): a local-only run;
+read the checkout's own `SDLC.md`, and skip every `gh` command: labels, the open-PR scan, PR, CI watch and merge.) Note these values for the whole run, from the policy on the
 development branch (re-read them from `git show origin/<DEV>:SDLC.md` at step 8, never from the PR's copy):
 
 | Value | Frontmatter field | Default when absent |
@@ -61,6 +63,7 @@ development branch (re-read them from `git show origin/<DEV>:SDLC.md` at step 8,
 | hooks | `work_issue.hooks.*` (`worktree_created`, `worktree_removing`, `pr_body_lint`, `review_tier`, `risk_paths`) | none |
 | references | `work_issue.references.*` (`checklist`, `limits_checklist`, `visible_change`, `demo_surfaces`) | none |
 | `<MAXR>` | `independent_review.max_rounds` | 2 |
+| `<CODEX_MODEL>` | `independent_review.codex_model` | `gpt-6.1-sol` |
 
 No `SDLC.md` at all: stop and say the repo needs `sdlcify` first.
 
@@ -237,7 +240,7 @@ gh issue comment <N> --body "Opened <PR URL>."
      bash "$WORKTREE_DIR/.claude/skills/work-issue/scripts/heartbeat.sh" <N> && \
      cd "$WORKTREE_DIR" && git fetch origin <DEV> && \
      test "$(git rev-parse --abbrev-ref HEAD)" = "$BRANCH" && \
-     node "$CODEX_SCRIPT" review --wait --json --model gpt-6.1-sol \
+     node "$CODEX_SCRIPT" review --wait --json --model <CODEX_MODEL> \
      --scope branch --base origin/<DEV> \
      > <SCRATCH>/codex-review-<N>.json
    ```

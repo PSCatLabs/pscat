@@ -195,7 +195,8 @@ then re-created with `mkdir`. That arbitrates *names*, not objects, which cost t
 
 ### Ages, thresholds and the grace window
 
-`stat -f %i` / `stat -f %m` are BSD/macOS syntax (this repo's environment). If
+The script tries GNU `stat -c %i` / `stat -c %Y` first and falls back to BSD/macOS
+`stat -f %i` / `stat -f %m` (on Linux `stat -f` is a filesystem stat, so GNU goes first). If
 the age stat of the newest generation fails, its mtime is taken as "now", so
 it reads as in flight (live). If the container's inode stat fails, the script
 reports `lost` and touches nothing. That's deliberate: when the age can't be
