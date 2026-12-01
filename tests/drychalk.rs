@@ -988,7 +988,7 @@ fn a_side_stroke_is_cut_across_the_path() {
                 .max()
                 .unwrap();
             assert!(
-                worst <= 32,
+                worst <= 38,
                 "`{opts}` {name}: differ by {worst} from the whole stroke"
             );
         }

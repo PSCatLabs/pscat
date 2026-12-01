@@ -412,12 +412,11 @@
     dcpmr
 } bind def
 
-% q -> s   (a place q along the stroke's path, in path lengths, as a place s
-% along the lane: the point of the lane across the path from it, so every
-% lane of a mark is cut by the same line. Reads dcpmc and dcpml, the arc
-% lengths of the path and the lane at their points.)
+% q -> i u   (a place q along the path, in path lengths, as the segment i that
+% holds it and how far through it, 0 to 1. Reads dcpmc, the path's cumulative
+% arc length at each of its points.)
 % @internal
-/dcpmpos {
+/dcpmseg {
     /dcpmq exch def
     /dcpmi 0 def
     {
@@ -425,13 +424,27 @@
         dcpmc dcpmi 1 add get dcpmq gt { exit } if
         /dcpmi dcpmi 1 add def
     } loop
+    dcpmi
     dcpmc length 2 lt {
-        0
+        pop 0 0
     } {
         dcpmc dcpmi 1 add get dcpmc dcpmi get sub dup 1e-9 gt {
             dcpmq dcpmc dcpmi get sub exch div 0 dcmax 1 dcmin
         } { pop 0 } ifelse
-        dcpml dcpmi 1 add get dcpml dcpmi get sub mul dcpml dcpmi get add
+    } ifelse
+} bind def
+
+% i u -> s   (the place on the lane across the path from the point that is a
+% share u of the way through segment i: the lane's points pair with the
+% path's. Reads dcpml, the lane's cumulative arc length at each of its points,
+% so every lane of a mark is cut by the same line.)
+% @internal
+/dcpmat {
+    /dcpmu exch def /dcpmi exch def
+    dcpmu 0 le {
+        dcpml dcpmi get
+    } {
+        dcpml dcpmi get dcpml dcpmi 1 add get dcpml dcpmi get sub dcpmu mul add
     } ifelse
 } bind def
 
@@ -459,7 +472,12 @@
     /dcfs dcfh 2 mul dck 2 sub div def
     dcpts 0 get dcpts 1 get dcposseed dcSeedOn { pop dcSeed dcSi 7919 mul add } if
     dcsrand dcrand pop
-    dcPart { /dcpmc dcpts dcpmcum def } if
+    dcPart {
+        % where each cut falls on the path (the lanes share it)
+        /dcpmc dcpts dcpmcum def
+        dcPfrom dcL mul dcpmseg /dcpmu0 exch def /dcpmi0 exch def
+        dcPto dcL mul dcpmseg /dcpmu1 exch def /dcpmi1 exch def
+    } if
     0 1 dck 1 sub {
         /dcli exch def
         /dcedge dcli 0 eq dcli dck 1 sub eq or def
@@ -520,8 +538,8 @@
             % are cut along one line and a lane's ragged end shows when the
             % pen reaches it
             /dcpmlt dclp dcplen def
-            dcPfrom dcL mul dcpmpos dcpmt0 sub dcpmlt div 0 dcmax 1 dcmin /dcpmf exch def
-            dcPto dcL mul dcpmpos dcpmt0 sub dcpmlt div 0 dcmax 1 dcmin /dcpmg exch def
+            dcpmi0 dcpmu0 dcpmat dcpmt0 sub dcpmlt div 0 dcmax 1 dcmin /dcpmf exch def
+            dcpmi1 dcpmu1 dcpmat dcpmt0 sub dcpmlt div 0 dcmax 1 dcmin /dcpmg exch def
             dcPto 1 ge { /dcpmg 1 def } if
             dcPfrom 0 le { /dcpmf 0 def } if
             dcpmf dcpmg lt {
