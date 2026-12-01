@@ -28,6 +28,7 @@ body:
         - label: "The repository variable PSCAT_MCP_PROD_URL is the production pscat-mcp https://<host>/mcp, not a run.app address (#1253)"
         - label: "`release-X.Y` exists (`scripts/release.sh cut X.Y` from main) and carries the fixes for this release (cherry-picked with `-x`)"
         - label: "X.Y.0 only: at least one release candidate shipped from release-X.Y, and pscat-mcp's bump PR for the last one is green"
+        - label: "No merged PR in this release's range still carries the codex-deferred label (#1571; DISPATCH.md \"When Codex is unavailable\")"
         - label: "`scripts/release.sh X.Y.Z` on release-X.Y opened the release PR; CI is green, including `semver`"
         - label: The MCP safety tests (tests/mcp.rs) and the mcp workflow's Inspector check pass
         - label: README's install section lists only the channels this release ships
