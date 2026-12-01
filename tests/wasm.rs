@@ -112,6 +112,62 @@ console.log('WASM_OK ' + blue);
     );
 }
 
+/// A DOS EPS file (binary header `C5 D0 D3 C6`, #1572) given to the browser
+/// build runs its PostScript section alone, and a header that lies is the
+/// first `step`'s PostScript error, not a program run from the header's bytes.
+#[test]
+fn wasm_runs_the_postscript_section_of_a_dos_eps_file() {
+    if !wasm_ready() {
+        return;
+    }
+    let root = root();
+    let driver = format!(
+        r#"
+import {{ readFileSync }} from 'node:fs';
+import {{ Pscat }} from 'file://{lib}';
+const ps = await Pscat.instantiate(readFileSync('{wasm}'));
+const fail = (m) => {{ console.error(m); process.exit(1); }};
+const section = Buffer.from('%!PS-Adobe-3.0 EPSF-3.0\n0 1 0 setrgbcolor 0 0 100 100 rectfill showpage\n');
+const preview = Buffer.from('II*\0 1 0 0 setrgbcolor 0 0 100 100 rectfill');
+function dosEps(off, len, tail) {{
+  const h = Buffer.alloc(30);
+  Buffer.from([0xC5, 0xD0, 0xD3, 0xC6]).copy(h);
+  h.writeUInt32LE(off, 4); h.writeUInt32LE(len, 8); h.writeUInt16LE(0xFFFF, 28);
+  return Buffer.concat([h, preview, section, tail]);
+}}
+const ok = dosEps(30 + preview.length, section.length, Buffer.from('trailing preview'));
+if (ps.run(new Uint8Array(ok), 100, 100) !== 0) fail('good file failed: ' + ps.error);
+const px = ps.pixels();
+if (!(px[4 * (50 * 100 + 50) + 1] > 200 && px[4 * (50 * 100 + 50)] < 50)) fail('the section did not draw green');
+for (const [off, len, trunc] of [[30, 100000, 0], [0xFFFFFFFF, 0xFFFFFFFF, 0], [30 + preview.length, section.length, 20]]) {{
+  let bad = dosEps(off, len, Buffer.alloc(0));
+  if (trunc) bad = bad.subarray(0, trunc);
+  const rc = ps.run(new Uint8Array(bad), 100, 100);
+  if (rc !== -1) fail('expected -1, got ' + rc);
+  if (!ps.error.includes('DOS EPS header')) fail('error not named: ' + ps.error);
+}}
+// Still usable afterwards.
+if (ps.run('0 0 10 10 rectfill', 100, 100) !== 0) fail('not reusable');
+console.log('WASM_DOS_OK');
+"#,
+        lib = root.join("web/pscat.js").display(),
+        wasm = root.join("web/pscat.wasm").display(),
+    );
+    let dir = common::scratch_dir("pscat-wasm-dos");
+    let script = dir.join("dos.mjs");
+    std::fs::write(&script, driver).expect("write driver");
+    let out = Command::new("node")
+        .arg(&script)
+        .output_deadline()
+        .expect("run node");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("WASM_DOS_OK"),
+        "node DOS EPS driver failed\nstdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// Programs the wasm build must render as the native build does: fills
 /// and curves, strokes under rotation (trig), a built-in font, an
 /// embedded library, and a scaled (144 dpi) page. (width, height,

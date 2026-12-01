@@ -162,6 +162,7 @@ pub enum DeclaredPages {
 /// down would otherwise adopt the *embedded* count and compare it
 /// against the outer document's output (Codex review, round 1).
 pub fn scan_declared_pages(source: &[u8]) -> DeclaredPages {
+    let source = crate::dos_eps::postscript_or_all(source);
     for raw_line in source.split(|&b| b == b'\n') {
         let line = String::from_utf8_lossy(raw_line);
         let line = line.trim_end_matches('\r');
@@ -353,6 +354,7 @@ pub struct LintAllows {
 /// to the deliberate `def` it excuses, or in the header. Names this does
 /// not know are ignored, so a typo does not silence anything else.
 pub fn scan_lint_allows(source: &[u8]) -> LintAllows {
+    let source = crate::dos_eps::postscript_or_all(source);
     let mut allows = LintAllows::default();
     for raw_line in source.split(|&b| b == b'\n') {
         let line = String::from_utf8_lossy(raw_line);

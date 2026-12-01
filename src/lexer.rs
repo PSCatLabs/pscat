@@ -91,6 +91,11 @@ pub struct Lexer {
     /// it, as in Ghostscript; the main program, a `run` file and an eexec
     /// stream are source boundaries that stop it (#1321).
     pub(crate) exit_through: bool,
+    /// An error this scanner reports when it reaches the end of its (empty)
+    /// source instead of `Ok(None)`: a program that could not be queued, as a
+    /// DOS EPS file whose header lies (#1572). Checked only at the end of the
+    /// source, so a normal token costs nothing.
+    fail_at_end: Option<Box<PsError>>,
 }
 
 const fn is_whitespace(b: u8) -> bool {
@@ -126,6 +131,7 @@ impl Lexer {
             binary_tokens: true,
             limits: None,
             exit_through: false,
+            fail_at_end: None,
         }
     }
 
@@ -142,6 +148,19 @@ impl Lexer {
             binary_tokens: true,
             limits: None,
             exit_through: false,
+            fail_at_end: None,
+        }
+    }
+
+    /// A top-level program that holds no source and fails with `error` the
+    /// first time it is asked for a token: what `begin_source` queues for
+    /// input it cannot run (#1572), so the failure comes out of the normal
+    /// error path (`$error`, `error_report`, a stepped host) and not out of
+    /// a function that cannot return one.
+    pub(crate) fn failing(error: PsError) -> Self {
+        Lexer {
+            fail_at_end: Some(Box::new(error)),
+            ..Lexer::main_program(Vec::new())
         }
     }
 
@@ -159,6 +178,7 @@ impl Lexer {
             binary_tokens: true,
             limits: None,
             exit_through: false,
+            fail_at_end: None,
         }
     }
 
@@ -330,7 +350,10 @@ impl Lexer {
 
     fn dispatch_token(&mut self) -> Result<Option<Token>, PsError> {
         let Some(b) = self.peek()? else {
-            return Ok(None);
+            return match self.fail_at_end.take() {
+                Some(error) => Err(*error),
+                None => Ok(None),
+            };
         };
         // A token that starts with 128 to 131 is a binary object sequence.
         // (Inside a name such a byte is still an ordinary character.)

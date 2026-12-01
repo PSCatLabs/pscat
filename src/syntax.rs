@@ -132,6 +132,20 @@ impl std::error::Error for SyntaxError {}
 /// Cost is linear in the size of `source`; nothing is executed, nothing is
 /// read from disk and no interpreter is created.
 pub fn check_syntax(source: &[u8]) -> Result<SyntaxSummary, SyntaxError> {
+    // A DOS EPS file is checked as its PostScript section (offsets are
+    // within it); a header that cannot be used is the first error (#1572).
+    let source = match crate::dos_eps::postscript_section(source) {
+        Ok(section) => section,
+        Err(e) => {
+            return Err(SyntaxError {
+                kind: SyntaxErrorKind::Lexical,
+                message: e.to_string(),
+                offset: 0,
+                line: 1,
+                tokens: 0,
+            });
+        }
+    };
     // `main_program` rather than `Lexer::new`: only the main program's
     // scanner reports source lines.
     let mut lexer = Lexer::main_program(source.to_vec());

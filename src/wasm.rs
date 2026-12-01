@@ -11,6 +11,10 @@
 //! - `ps_alloc`/`ps_dealloc` — scratch buffers for passing sources in;
 //! - `ps_begin(src, len, w, h)` — fresh page, program queued; 0 = ok,
 //!   -1 = unusable page size;
+//!   A source that is a DOS EPS file (binary header `C5 D0 D3 C6`) runs its
+//!   PostScript section alone; a header that is cut short or points
+//!   outside the source is reported as a PostScript error by the first
+//!   `ps_step` (-1, #1572);
 //! - `ps_step(n)` — run up to n objects: 1 = more work, 0 = done,
 //!   -1 = a PostScript error (report via `ps_error_*`; the machine is
 //!   unwound but page and operand stack survive, REPL-style),

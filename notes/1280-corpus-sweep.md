@@ -3,18 +3,20 @@
 Second bullet of #1280: grow the Ghostscript-pinned corpus beyond `tests/corpus` with real-world EPS and
 PS files, and track the pass rate here. `languagelevel` stays 2 (see "What is left" below).
 
-**Pass rate, 2026-11-30** (gs 10.07.1, pscat at `92dbb728`; rerun `scripts/corpus_sweep.sh --table`):
+**Pass rate, 2026-11-30** (gs 10.07.1; rerun `scripts/corpus_sweep.sh --table`). After #1572 (pscat at the
+#1572 branch; before it was `92dbb728` with 4 `differs` and 16 `error`):
 
 | set | files | pass | differs | error | no gs reference |
 |---|---|---|---|---|---|
-| sweep (this ticket) | 44 | 22 | 4 | 16 | 2 |
+| sweep (this ticket) | 44 | 22 | 5 | 15 | 2 |
 | round 2 (`corpus_round2_matches_ghostscript`, the ghostpdl examples) | 7 | 5 | 2 (rand-driven art) | 0 | 0 |
-| **both, gs reference only** | 49 | **27 (55%)** | 6 | 16 | 2 |
+| **both, gs reference only** | 49 | **27 (55%)** | 7 | 15 | 2 |
 
-The sweep's own rate is 22 of 42 (52%): the two files gs draws nothing for are not counted.
+The sweep's own rate is 22 of 42 (52%): the two files gs draws nothing for are not counted. Skipping the
+DOS EPS header (#1572) did not move the rate: each of its files met the next gap in its own file (below).
 `waterfal.ps` stays out of round 2 (it reads gs's `QUIET` define). The rate is low on purpose:
-real files find what the hand-written suite does not, and 12 of the 16 errors come from three causes
-(below: the DOS EPS header, `languagelevel`, `version`), each a small piece of interpreter work, so the
+real files find what the hand-written suite does not, and most of the errors come from a few causes
+(below: `languagelevel`, `version`, `settransfer`), each a small piece of interpreter work, so the
 rate should climb in steps.
 
 ### How it works
@@ -57,18 +59,19 @@ rate should climb in steps.
 
 | Cause | Files | Where it is tracked |
 |---|---|---|
-| DOS EPS binary header (`C5D0D3C6`, a TIFF or WMF preview) is run as PostScript: `undefined` | xmlgraphics_tiff_preview, pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map, pillow_illu10_preview, pillow_illuCS6_preview | proposed follow-up (1) |
+| ~~DOS EPS binary header (`C5D0D3C6`, a TIFF or WMF preview) is run as PostScript: `undefined`~~ fixed in #1572 (`src/dos_eps.rs`): each file now meets the next cause, in its own row | xmlgraphics_tiff_preview (now `differs`: the CMYK conversion, #1276), pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map (now `undefined settransfer`, #1267), pillow_illu10_preview, pillow_illuCS6_preview (now the `version` cause, next row) | #1572 |
+| `settransfer` undefined (a Photoshop prolog calls it): the four Photoshop EPS files above | pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map | #1267 |
 | `systemdict /languagelevel get` leaves an operator, gs an integer: `languagelevel 2 ge` is a `typecheck` (every Illustrator 5.5 prolog) | tk_logo, tk_pwrdlogo, imagemagick_logo | proposed follow-up (2) |
-| `version` returns `(0.7.1)`; `version cvr` is a syntax error (gs: `(3010)`); the Illustrator 10 and CS6 prologs leave the stack wrong and `setpacking` is a `typecheck` | pillow_illu10_no_preview, pillow_illuCS6_no_preview | proposed follow-up (3) |
+| `version` returns `(0.7.1)`; `version cvr` is a syntax error (gs: `(3010)`); the Illustrator 10 and CS6 prologs leave the stack wrong and `setpacking` is a `typecheck` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | proposed follow-up (3) |
 | `shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`; `/DeviceRGB` works | matplotlib_pcolormesh | proposed follow-up (4) |
 | `colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code | fop_logo (GIMP's PostScript plug-in) | proposed follow-up (5) |
 | `currentblackgeneration` undefined | matplotlib_usetex_rotation | #1269 |
 | `setscreen` undefined | ghostpdl_ridt91 | #1268 |
 | `%%BoundingBox` edge cases: a blank line before the first comment (pscat misses the box), `(atend)` (neither follows the trailer) | pillow_zero_bb_emptyline, pillow_zero_bb_eof_before_boundingbox, pillow_zero_bb_trailer | `differs`, here only |
 | Palatino-Italic stands in as TeX Gyre Pagella here and URW P052 in gs: the glyphs match, the punctuation spacing differs | ghostpdl_alphabet | `differs`, here only |
-| gs draws no page (no `showpage`; DOS header) | pillow_reqd_showpage, pillow_timeout | `noref` |
+| gs draws no page (no `showpage`; a DOS header whose section runs past the end of the file, so pscat stops with a clear error too) | pillow_reqd_showpage, pillow_timeout | `noref` |
 
-The five numbered ones are wrong output on realistic input (the filing bar in
+The numbered ones (the DOS header, (1), is done) are wrong output on realistic input (the filing bar in
 `docs/dev/DISPATCH.md`) and none has an issue yet: the repros are the vendored or fetched files
 and these one-liners, with gs 10.07.1's answers:
 
@@ -78,8 +81,8 @@ version ==                          % pscat: (0.7.1); gs: (3010)
 version cvr ==                      % pscat: syntaxerror; gs: 3010.0
 ```
 
-Once the DOS header is skipped, the Illustrator `*_preview` files will meet the `version` and
-`languagelevel` causes too, so expect them to move in steps. The PLRM allows any colour space in a
+The DOS header is skipped since #1572, and the Illustrator `*_preview` files did meet the `version` cause
+at once, as expected. The PLRM allows any colour space in a
 shading dictionary's `ColorSpace`, in its name or its array form.
 
 ### What is left for #1280
