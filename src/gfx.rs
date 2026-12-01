@@ -1961,6 +1961,21 @@ pub struct GraphicsState {
     /// parameter, so `initgraphics` leaves it alone, as gs does; `gsave`,
     /// `grestore` and gstate objects carry it (an `Rc`, so a copy is free).
     transfer: Option<std::rc::Rc<crate::transfer::Transfer>>,
+    /// The black-generation and undercolor-removal functions
+    /// `setblackgeneration` and `setundercolorremoval` set (#1269). `None` is
+    /// the initial `{pop 0}` of both: no black is generated and no ink
+    /// removed, which is what `Gfx::cmyk` always did. They apply where an RGB
+    /// colour is converted to CMYK (`currentcmykcolor`); gs's `png16m` paints
+    /// the same pixels under any. Device parameters, so `initgraphics` leaves
+    /// them alone; `gsave`, `grestore` and gstate objects carry them.
+    black_generation: Option<std::rc::Rc<crate::transfer::Table>>,
+    undercolor_removal: Option<std::rc::Rc<crate::transfer::Table>>,
+    /// The colour rendering dictionary `setcolorrendering` set (#1269), the
+    /// program's own dictionary (gs hands back the very object). `None` is
+    /// the default CRD, which the interpreter builds when it is asked for.
+    /// Stored and read back only: pscat has no CIE colour spaces to render
+    /// (#1274). A device parameter, as above.
+    color_rendering: Option<crate::object::Object>,
     /// The screen or halftone `setscreen`, `setcolorscreen` and `sethalftone`
     /// set (#1268). `None` is the device's default screen, which is read back
     /// from the page resolution and costs nothing here. A device parameter,
@@ -6577,6 +6592,9 @@ impl Gfx {
         let stroke_adjust = self.state.stroke_adjust;
         let overprint = self.state.overprint;
         let transfer = self.state.transfer.take();
+        let black_generation = self.state.black_generation.take();
+        let undercolor_removal = self.state.undercolor_removal.take();
+        let color_rendering = self.state.color_rendering.take();
         let halftone = self.state.halftone.take();
         // The device is not part of what initgraphics resets (#739): under
         // `nulldevice` the default matrix is identity and stays so.
@@ -6587,6 +6605,9 @@ impl Gfx {
             stroke_adjust,
             overprint,
             transfer,
+            black_generation,
+            undercolor_removal,
+            color_rendering,
             halftone,
             null_device,
             ..Self::initial_state(self.base_ctm(), self.device.clone())
@@ -6616,6 +6637,9 @@ impl Gfx {
             stroke_adjust: true,
             overprint: false,
             transfer: None,
+            black_generation: None,
+            undercolor_removal: None,
+            color_rendering: None,
             halftone: None,
             smoothness: 0.02,
             alpha: 1.0,
@@ -6742,6 +6766,35 @@ impl Gfx {
     /// The transfer function in force, `None` for the initial identity.
     pub(crate) fn transfer(&self) -> Option<&std::rc::Rc<crate::transfer::Transfer>> {
         self.state.transfer.as_ref()
+    }
+
+    /// The black-generation function in force (#1269), `None` for `{pop 0}`.
+    pub(crate) fn black_generation(&self) -> Option<&std::rc::Rc<crate::transfer::Table>> {
+        self.state.black_generation.as_ref()
+    }
+
+    /// The undercolor-removal function in force (#1269), `None` for `{pop 0}`.
+    pub(crate) fn undercolor_removal(&self) -> Option<&std::rc::Rc<crate::transfer::Table>> {
+        self.state.undercolor_removal.as_ref()
+    }
+
+    /// `setblackgeneration` once its procedure is sampled.
+    pub(crate) fn set_black_generation(&mut self, t: std::rc::Rc<crate::transfer::Table>) {
+        self.state.black_generation = Some(t);
+    }
+
+    /// `setundercolorremoval` once its procedure is sampled.
+    pub(crate) fn set_undercolor_removal(&mut self, t: std::rc::Rc<crate::transfer::Table>) {
+        self.state.undercolor_removal = Some(t);
+    }
+
+    /// The colour rendering dictionary `setcolorrendering` set (#1269).
+    pub(crate) fn color_rendering(&self) -> Option<&crate::object::Object> {
+        self.state.color_rendering.as_ref()
+    }
+
+    pub(crate) fn set_color_rendering(&mut self, crd: crate::object::Object) {
+        self.state.color_rendering = Some(crd);
     }
 
     /// The screen or halftone in force (#1268), `None` for the device default.
@@ -8971,8 +9024,33 @@ impl Gfx {
         match self.state.cmyk {
             Some(c) if native_ok => c.map(f64::from),
             _ if gray_like => [0.0, 0.0, 0.0, 1.0 - r],
-            _ => [1.0 - r, 1.0 - g, 1.0 - b, 0.0],
+            _ => self.rgb_to_cmyk(r, g, b),
         }
+    }
+
+    /// RGB to CMYK as the PLRM does it (#1269), through the black-generation
+    /// and undercolor-removal functions in force: `k = BG(min(c, m, y))`, and
+    /// each of c, m, y is reduced by `UCR(min(c, m, y))` and clamped to 0..1
+    /// (a negative removal adds ink). The initial `{pop 0}` for both gives
+    /// `1-r, 1-g, 1-b, 0`, the only conversion there was before.
+    fn rgb_to_cmyk(&self, r: f64, g: f64, b: f64) -> [f64; 4] {
+        let (c, m, y) = (1.0 - r, 1.0 - g, 1.0 - b);
+        if self.state.black_generation.is_none() && self.state.undercolor_removal.is_none() {
+            return [c, m, y, 0.0];
+        }
+        let min = c.min(m).min(y).clamp(0.0, 1.0) as f32;
+        let k = self
+            .state
+            .black_generation
+            .as_ref()
+            .map_or(0.0, |t| f64::from(t.lookup(min)));
+        let ucr = self
+            .state
+            .undercolor_removal
+            .as_ref()
+            .map_or(0.0, |t| f64::from(t.lookup(min)));
+        let [c, m, y] = [c, m, y].map(|v| (v - ucr).clamp(0.0, 1.0));
+        [c, m, y, k]
     }
 
     pub fn line_width(&self) -> f64 {

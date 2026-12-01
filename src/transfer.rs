@@ -19,7 +19,7 @@
 //! program that never calls `settransfer` renders as it always did.
 
 use crate::error::PsError;
-use crate::object::Object;
+use crate::object::{Object, Value};
 
 /// Samples in a transfer table, as in gs (`transfer_map_size`).
 pub(crate) const SAMPLES: usize = 256;
@@ -136,16 +136,68 @@ impl Transfer {
     }
 }
 
+/// A black-generation or undercolor-removal function (#1269): the procedure
+/// as the program gave it (for `currentblackgeneration` and
+/// `currentundercolorremoval`) and the 256 samples gs keeps of it. They apply
+/// where an RGB colour is converted to CMYK, which here is
+/// `currentcmykcolor` (`Gfx::cmyk`); nothing painted goes through them.
+pub(crate) struct Table {
+    proc: Object,
+    map: [f32; SAMPLES],
+    /// The procedure is `{}`. gs treats an empty procedure as the identity
+    /// and passes the value through exactly, where any other procedure is
+    /// looked up in its 256 samples.
+    identity: bool,
+}
+
+impl Table {
+    /// The procedure as set.
+    pub(crate) fn proc(&self) -> &Object {
+        &self.proc
+    }
+
+    /// The sample nearest `v` (0..1). gs looks a value up in its 256-entry map
+    /// without interpolating: 0.1 through `{dup mul}` reads back 0.010409, the
+    /// 26th sample squared, where a line between samples 25 and 26 gives 0.0100.
+    pub(crate) fn lookup(&self, v: f32) -> f32 {
+        let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        if self.identity {
+            return v;
+        }
+        self.map[((v * (SAMPLES - 1) as f32).round() as usize).min(SAMPLES - 1)]
+    }
+}
+
+/// What a sampling run is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// `settransfer` and `setcolortransfer`: results clamped to 0..1.
+    Transfer,
+    /// `setblackgeneration`: results clamped to 0..1.
+    BlackGeneration,
+    /// `setundercolorremoval`: results clamped to -1..1 (a negative one adds
+    /// ink).
+    UndercolorRemoval,
+}
+
+/// What a run installs when its last procedure has run.
+pub(crate) enum Done {
+    Transfer(std::rc::Rc<Transfer>),
+    BlackGeneration(std::rc::Rc<Table>),
+    UndercolorRemoval(std::rc::Rc<Table>),
+}
+
 /// What a transfer run asks of the machine next.
 pub(crate) enum Step {
     /// Call `proc` with this one operand.
     Call(f64, Object),
-    /// All procedures sampled: the transfer to install.
-    Done(std::rc::Rc<Transfer>),
+    /// All procedures sampled: what to install.
+    Done(Done),
 }
 
-/// `settransfer` or `setcolortransfer` sampling its procedures: the state
-/// of the loop the interpreter keeps on its execution stack (`PostOp::Transfer`).
+/// `settransfer`, `setcolortransfer`, `setblackgeneration` or
+/// `setundercolorremoval` sampling its procedures: the state of the loop the
+/// interpreter keeps on its execution stack (`PostOp::Transfer`).
 ///
 /// It follows gs: each procedure is called 256 times with `k/255`, its
 /// results left on the operand stack as they come, and once the 256 calls
@@ -168,6 +220,7 @@ pub(crate) struct Run {
     base: usize,
     /// Tables collected so far (the gray one is sampled and dropped).
     tables: [[f32; SAMPLES]; 3],
+    mode: Mode,
 }
 
 /// The order `setcolortransfer` samples in, as indexes into `given`.
@@ -183,6 +236,23 @@ impl Run {
             k: 0,
             base: 0,
             tables: [[0.0; SAMPLES]; 3],
+            mode: Mode::Transfer,
+        }
+    }
+
+    /// `setblackgeneration` (#1269): sampled as `settransfer` is.
+    pub(crate) fn black_generation(proc: Object) -> Self {
+        Run {
+            mode: Mode::BlackGeneration,
+            ..Self::single(proc)
+        }
+    }
+
+    /// `setundercolorremoval` (#1269).
+    pub(crate) fn undercolor_removal(proc: Object) -> Self {
+        Run {
+            mode: Mode::UndercolorRemoval,
+            ..Self::single(proc)
         }
     }
 
@@ -195,6 +265,7 @@ impl Run {
             k: 0,
             base: 0,
             tables: [[0.0; SAMPLES]; 3],
+            mode: Mode::Transfer,
         }
     }
 
@@ -236,16 +307,35 @@ impl Run {
                 return Err(PsError::StackUnderflow);
             }
             let top = &ostack[len - SAMPLES..];
+            let low = if self.mode == Mode::UndercolorRemoval {
+                -1.0
+            } else {
+                0.0
+            };
             let mut table = [0.0f32; SAMPLES];
             for (slot, o) in table.iter_mut().zip(top) {
                 let v = o.num().ok_or(PsError::Typecheck)?.to_f64();
                 *slot = if v.is_nan() {
                     0.0
                 } else {
-                    v.clamp(0.0, 1.0) as f32
+                    v.clamp(low, 1.0) as f32
                 };
             }
             ostack.truncate(len - SAMPLES);
+            if self.mode != Mode::Transfer {
+                let proc = self.given[0].clone();
+                let identity = matches!(&proc.value, Value::Array(a) if a.is_empty());
+                let t = std::rc::Rc::new(Table {
+                    proc,
+                    map: table,
+                    identity,
+                });
+                return Ok(Step::Done(if self.mode == Mode::BlackGeneration {
+                    Done::BlackGeneration(t)
+                } else {
+                    Done::UndercolorRemoval(t)
+                }));
+            }
             if self.single {
                 self.tables = [table; 3];
             } else if index < 3 {
@@ -254,10 +344,10 @@ impl Run {
             self.which += 1;
             self.k = 0;
             if self.which == self.count() {
-                return Ok(Step::Done(std::rc::Rc::new(Transfer::new(
+                return Ok(Step::Done(Done::Transfer(std::rc::Rc::new(Transfer::new(
                     self.given.clone(),
                     self.tables,
-                ))));
+                )))));
             }
         }
     }

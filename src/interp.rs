@@ -777,6 +777,13 @@ pub struct Interp {
     /// Non-Font resource categories (ops/level2.rs). Font shares
     /// FontDirectory instead.
     resources: crate::ops::level2::CategoryMap,
+    /// The default colour rendering dictionary (#1269), built when first
+    /// asked for: what `currentcolorrendering` gives with none set and the
+    /// `/DefaultColorRendering` instance of the `ColorRendering` category.
+    pub(crate) default_crd: Option<Object>,
+    /// The initial black-generation and undercolor-removal procedure
+    /// (`{pop 0}`), one object for both, built when first read back (#1269).
+    pub(crate) default_bg_ucr: Option<Object>,
     /// Patterns `makepattern` made (#1038), by the address of the pattern
     /// dictionary it returned. The weak reference tells a live entry from
     /// one whose dictionary is gone (and whose address may be reused);
@@ -1119,6 +1126,8 @@ impl Interp {
             clock: crate::clock::Clock::start(),
             clock_source: crate::clock::ClockSource::wall(),
             resources: Default::default(),
+            default_crd: None,
+            default_bg_ucr: None,
             patterns: Default::default(),
             form_depth: 0,
             keep_dicts_on_drop: false,
@@ -3251,8 +3260,16 @@ impl Interp {
                         crate::transfer::Step::Call(input, proc) => {
                             Action::ExecWith(vec![Object::real(input)], proc)
                         }
-                        crate::transfer::Step::Done(t) => {
-                            gfx.set_transfer(t);
+                        crate::transfer::Step::Done(done) => {
+                            match done {
+                                crate::transfer::Done::Transfer(t) => gfx.set_transfer(t),
+                                crate::transfer::Done::BlackGeneration(t) => {
+                                    gfx.set_black_generation(t)
+                                }
+                                crate::transfer::Done::UndercolorRemoval(t) => {
+                                    gfx.set_undercolor_removal(t)
+                                }
+                            }
                             Action::Pop
                         }
                     },
@@ -4294,10 +4311,21 @@ impl Interp {
     /// The instance dict for a non-Font resource category, created on
     /// first touch.
     pub(crate) fn resource_category(&mut self, category: &Rc<str>) -> Rc<RefCell<Dict>> {
-        self.resources
-            .entry(category.clone())
-            .or_insert_with(|| Rc::new(RefCell::new(Dict::new())))
-            .clone()
+        if let Some(d) = self.resources.get(category) {
+            return d.clone();
+        }
+        let mut dict = Dict::new();
+        // gs defines the default colour rendering dictionary as an instance of
+        // its category (#1269).
+        if &**category == "ColorRendering" {
+            dict.put(
+                "DefaultColorRendering".into(),
+                crate::colorrendering::default_crd(self),
+            );
+        }
+        let d = Rc::new(RefCell::new(dict));
+        self.resources.insert(category.clone(), d.clone());
+        d
     }
 
     // --- dictionary-stack access for the dict operators -----------------

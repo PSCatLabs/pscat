@@ -2388,6 +2388,17 @@ exempt from the time limit).
   `/Thresholds` file is read at set time, charged a step per KiB. `notes/1268-screens-and-halftones.md`
   has every deviation from gs; `tests/screens.rs` pins the errors and readbacks against gs (a
   parity test runs 55 programs through both).
+- **Colour reproduction (#1269).** `setblackgeneration`, `setundercolorremoval`, `setcolorrendering`,
+  `findcolorrendering` and the readbacks. BG and UCR reuse #1267's sampling (`transfer::Run` with a
+  `Mode`; 256 calls, a `Table` of samples; `GraphicsState::black_generation`, `undercolor_removal`,
+  `None` is `{pop 0}`). They apply where RGB converts to CMYK, which here is `Gfx::rgb_to_cmyk`, read by
+  `currentcmykcolor`; nothing painted changes (gs `png16m` is byte-identical under any of them). A CRD is
+  `GraphicsState::color_rendering` (the program's own dictionary, validated in gs's order in
+  `src/colorrendering.rs`, read back by `eq`; `None` is the default sRGB CRD, built lazily into
+  `Interp::default_crd` and seeded as `/DefaultColorRendering` in the `ColorRendering` resource category
+  by `resource_category`). No CIE space uses it until #1274. `findcolorrendering` is native (gs's is
+  PostScript over a `ProcSet`). `notes/1269-colour-reproduction.md` has every deviation;
+  `tests/colour_reproduction.rs` pins them, and runs 895 programs through gs and pscat.
 - **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs
   10.07.1 shows the same constructs (`frame_shape` / `frame_entries` at the end of `src/interp.rs`:
   a procedure as its read-only unexecuted rest, a loop as its control values, body and the loop

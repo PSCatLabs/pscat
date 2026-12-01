@@ -826,6 +826,35 @@ state, so `gsave`, `grestore` and gstate objects carry it; `initgraphics` and
 The `--halftone` render mode is its own look and does not read these.
 `sethalftonephase` and `currenthalftonephase` are not defined, as in gs.
 
+## Black generation, undercolor removal and colour rendering
+
+Print prologs set how an RGB colour becomes CMYK with `setblackgeneration` and
+`setundercolorremoval` (a procedure each, taking the smallest of c, m, y and
+leaving a number), and name a CIE colour rendering dictionary with
+`setcolorrendering`. They run, check what they are given as Ghostscript does,
+and are read back with `currentblackgeneration`, `currentundercolorremoval`
+and `currentcolorrendering`. **None of them changes a pixel**: the output is
+RGB, and on Ghostscript's `png16m` the same pixels come out under any of them.
+They do change one answer, `currentcmykcolor` of a colour that was not set as
+CMYK, as the PLRM says (the black is `BG(min)`, and each of c, m, y loses
+`UCR(min)`):
+
+```postscript
+0.2 0.4 0.6 setrgbcolor currentcmykcolor     % 0.8 0.6 0.4 0.0
+{} setblackgeneration {} setundercolorremoval
+0.2 0.4 0.6 setrgbcolor currentcmykcolor     % 0.4 0.2 0.0 0.4
+```
+
+Each procedure is called 256 times when it is set, and the table that makes is
+used, so a procedure with side effects runs 256 times and then never again.
+`setcolorrendering` takes a type 1 dictionary (`TransformPQR` is required, a
+`WhitePoint` with Y = 1) and keeps it; `currentcolorrendering` gives it back,
+or gs's sRGB one, which is also `/DefaultColorRendering /ColorRendering
+findresource`. `intent findcolorrendering` gives a `ColorRendering` resource
+name for an intent and `true`, or `/DefaultColorRendering` and `false`. CIE
+colour spaces are not there yet, so a dictionary is stored and nothing renders
+through it.
+
 ## Drawing a form more than once
 
 A form is a dictionary with a `/FormType 1`, a `/BBox`, a `/Matrix` and a

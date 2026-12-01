@@ -83,10 +83,12 @@ countexecstack	O1	-	-
 counttomark	O1	-	-
 cshow	O1	-	-
 currentalpha	O1	-	-
+currentblackgeneration	O1	-	-
 currentblendmode	O1	-	-
 currentcacheparams	O1	-	-
 currentcmykcolor	O1	-	-
 currentcolor	O1	-	-
+currentcolorrendering	O1	-	-
 currentcolorscreen	O1	-	-
 currentcolorspace	O1	-	-
 currentcolortransfer	O1	-	-
@@ -119,6 +121,7 @@ currentsmoothness	O1	-	-
 currentstrokeadjust	O1	-	-
 currentsystemparams	O1	-	-
 currenttransfer	O1	-	-
+currentundercolorremoval	O1	-	-
 currentuserparams	O1	-	-
 curveto	O1	-	-
 cvi	linear	S@0	-
@@ -162,6 +165,7 @@ filenameforall	exempt	*	not probed: walks the file system
 fileposition	O1	-	-
 fill	O1	-	-
 filter	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
+findcolorrendering	linear	N@0,S@0	-
 findfont	exempt (known gap)	S@0	a string key is made a name first: its whole text is hashed and interned, about 10 ms a call for 16 MiB, uncharged
 findresource	exempt (known gap)	A1+N0,D1+N0,N@0,N1+N0,P1+N0,S@1,S1+N0	a large string or name as a resource key or category is converted and looked up uncharged (about 5-15 ms a call)
 flattenpath	O1	-	-
@@ -289,6 +293,7 @@ selectfont	exempt (known gap)	S@1	a string key is made a name first: its whole t
 serialnumber	O1	-	-
 setalpha	O1	-	-
 setbbox	O1	-	-
+setblackgeneration	exempt	P@0	the procedure is called 256 times (gs samples it, #1269), so a 1M-object one is 256M steps a call: charged step for step like any procedure, but too slow for the harness to catch a hundred calls (a loaded machine times out first)
 setblendmode	O1	-	-
 setcachedevice	O1	-	-
 setcachedevice2	O1	-	-
@@ -297,6 +302,7 @@ setcacheparams	linear	K,Km	-
 setcharwidth	O1	-	-
 setcmykcolor	O1	-	-
 setcolor	O1	-	-
+setcolorrendering	O1	-	-
 setcolorscreen	O1	-	-
 setcolorspace	exempt (known gap)	N@0	the text of a 16 MiB name is read (looked up, compared or printed) uncharged, under 1 ms a call
 setcolortransfer	O1	-	-
@@ -328,6 +334,7 @@ setstrokeadjust	O1	-	-
 setsystemparams	O1	-	-
 settransfer	exempt	P@0	the procedure is called 256 times (gs samples it, #1267), so a 1M-object one is 256M steps a call: charged step for step like any procedure, but too slow for the harness to catch a hundred calls (a loaded machine times out first)
 setucacheparams	linear	K,Km	-
+setundercolorremoval	exempt	P@0	the procedure is called 256 times (gs samples it, #1269), so a 1M-object one is 256M steps a call: charged step for step like any procedure, but too slow for the harness to catch a hundred calls (a loaded machine times out first)
 setuserparams	O1	-	-
 setvmthreshold	O1	-	-
 shfill	O1	-	-

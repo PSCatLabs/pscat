@@ -57,6 +57,12 @@ The sweep's rate is 28 of 42 (67%), up from 26 of 42 (62%), and with round 2's s
 `matplotlib_pcolormesh` and `imagemagick_logo` both pass: the array form was the only thing stopping them
 (see `notes/1575-shfill-colorspace-array.md`).
 
+**After #1269** (black generation, undercolor removal, colour rendering): 28 of 42 (67%) still, the rate #1575 left; no file moves (measured: the sweep matched the manifest's classes; "before" is #1575's recorded 28, not a second run). The only
+file that stopped at one of these operators, `matplotlib_usetex_rotation` (`currentblackgeneration`), runs past it and now
+stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; gs has it). The four Illustrator 10 and CS6 files read
+`currentblackgeneration` and `currentundercolorremoval` after `/Generic /Category findresource` (#1602) and so still stop
+there; they will meet no `undefined` for these operators once #1602 lets them through.
+
 ### How it works
 
 - **One engine.** `tests/corpus.rs` owns fetching, checksums, rendering, comparing and the report.
@@ -103,7 +109,7 @@ The sweep's rate is 28 of 42 (67%), up from 26 of 42 (62%), and with round 2's s
 | ~~`version` returns `(0.7.1)`~~ fixed in #1574: `(2017)`, a string `cvr` reads (gs: `(3010)`); the four Illustrator 10 and CS6 files now stop at `currentscreen` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | #1574, then #1268 |
 | ~~`shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`~~ fixed in #1575: `pass` | matplotlib_pcolormesh, imagemagick_logo | #1575 |
 | `colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code | fop_logo (GIMP's PostScript plug-in) | proposed follow-up (5) |
-| `currentblackgeneration` undefined | matplotlib_usetex_rotation | #1269 |
+| ~~`currentblackgeneration` undefined~~ fixed in #1269: the file now stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; proposed follow-up) | matplotlib_usetex_rotation | #1269 |
 | ~~`setscreen` undefined~~ fixed in #1268: `pass` | ghostpdl_ridt91 | #1268 |
 | ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files now stop at `/Generic /Category findresource` (`undefinedresource`; pscat has no `Category` category), imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
 | `%%BoundingBox` edge cases: a blank line before the first comment (pscat misses the box), `(atend)` (neither follows the trailer) | pillow_zero_bb_emptyline, pillow_zero_bb_eof_before_boundingbox, pillow_zero_bb_trailer | `differs`, here only |
@@ -126,8 +132,8 @@ shading dictionary's `ColorSpace`, in its name or its array form.
 
 ### What is left for #1280
 
-Live state of the issue's list (the checkboxes in the issue body are stale). 12 PLRM operators are
-still `missing` (22 before #1267 and #1268) in `tests/data/plrm_operator_gaps.txt`.
+Live state of the issue's list (the checkboxes in the issue body are stale). 5 PLRM operators are
+still `missing` (22 before #1267, #1268 and #1269) in `tests/data/plrm_operator_gaps.txt`.
 
 Operators and resources:
 - [x] #1264 hit-testing and user-path operators (closed 2026-11-30)
@@ -135,7 +141,7 @@ Operators and resources:
 - [x] #1266 `reversepath`
 - [x] #1267 transfer functions (4 operators, 2026-12-01)
 - [x] #1268 screens and halftones (6 operators, 2026-12-01)
-- [ ] #1269 black generation, undercolor removal, colour rendering (7 operators)
+- [x] #1269 black generation, undercolor removal, colour rendering (7 operators, 2026-12-01)
 - [x] #1270 parameter, cache, job-control, overprint and smoothness operators (closed 2026-11-30)
 - [x] #1271 `execform`
 - [ ] #1272 composite fonts (4 operators)
