@@ -10,8 +10,10 @@ PostScript section, as Ghostscript does. `src/dos_eps.rs` owns the rule.
   every subcommand that runs a program. This is the one funnel; nothing else needs the check.
 - The CLI's `read_source` (a file, or `-` for stdin) and the `--interactive` prelude cut the section
   first, so the `%%BoundingBox` page choice, `--lint` and the `--pdf` title read the section and not the
-  preview, and a bad header exits 1 with `pscat: <file>: DOS EPS header ...`. Cutting twice is harmless:
-  the section starts `%!`.
+  preview, and a bad header exits 1 with `pscat: <file>: DOS EPS header ...`. The CLI cuts in `read_source` and
+  `begin_source` checks the magic again, so on the CLI a section that itself starts with the magic (a nested
+  DOS EPS file, never a real one) is cut twice and everywhere else once; both cuts are bounds-checked, so it
+  is a difference, not a hazard.
 - The `run` operator, in `src/ops/file.rs`. Ghostscript strips the header for `run` and not for `file`
   (`(f.eps) (r) file read` gives 197, the magic's first byte); so do we. The cut is in place, charged as
   a scan (a step per KiB).
