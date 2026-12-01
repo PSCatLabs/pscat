@@ -8,7 +8,8 @@
 #   2. makes (or reuses) the review worktree DIR/rev-PR, detached at the PR head. Run again after
 #      the agent pushes a fix and it moves to the new head, if the tree is clean;
 #   3. runs scripts/review_tier.py and scripts/codeowners_check.py against origin/<base> in that
-#      tree and prints their answers (codeowners exit 1 is an answer, not a failure);
+#      tree and prints their answers (codeowners exit 1 is an answer, not a failure; since #1547 it
+#      is informational: CODEOWNERS paths get the cross-family review, not an owner merge);
 #   4. when a worktree has the PR's branch checked out AND sits at the PR head, builds
 #      `cargo build --release --bin pscat` there (its target/ should link into
 #      PSCAT_TARGET_ROOT on the external drive; a missing link is made with worktree_target.sh)
@@ -86,9 +87,9 @@ OWNERS=$(cd "$REV" && python3 "$HERE/codeowners_check.py" --base "origin/$BASE" 
 OWNERS_RC=$?
 set -e
 case "$OWNERS_RC" in
-  0) OWNER_LINE="none (the dispatcher may merge, tier a/b)" ;;
-  1) OWNER_LINE="OWNER MERGE (CODEOWNERS paths below)" ;;
-  *) OWNER_LINE="ERROR (exit $OWNERS_RC): never merge on this" ;;
+  0) OWNER_LINE="none" ;;
+  1) OWNER_LINE="CODEOWNERS paths below (informational since #1547: the owner is notified, the merge is not gated)" ;;
+  *) OWNER_LINE="ERROR (exit $OWNERS_RC): look before merging" ;;
 esac
 STAT=$(git diff --shortstat "origin/$BASE...$HEAD_SHA" 2>/dev/null || true)
 
@@ -137,7 +138,7 @@ echo "head sha:          $HEAD_SHA"
 echo "diff:              ${STAT:-none}"
 echo "review tier:       $(printf '%s\n' "$TIER" | head -1)"
 printf '%s\n' "$TIER" | sed -n '2,$p' | sed 's/^/                   /'
-echo "owner merge:       $OWNER_LINE"
+echo "codeowners:        $OWNER_LINE"
 if [ -n "$OWNERS" ]; then printf '%s\n' "$OWNERS" | sed 's/^/                   /'; fi
 echo "review worktree:   $REV ($REV_NOTE)"
 echo "issue worktree:    ${ISSUE_WT:-none}"

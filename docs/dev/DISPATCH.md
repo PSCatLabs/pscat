@@ -117,12 +117,11 @@ until they say otherwise, and have tests (`scripts/test_pr_merge.sh`,
 | `SCRATCH=<dir> scripts/pr_review_prep.sh <PR> [--no-build]` | Fetches the PR, makes (or reuses) the detached review worktree `<dir>/rev-<PR>` at its head, prints the head sha, base, review tier and CODEOWNERS answer, and builds the head binary in the issue worktree when that worktree sits at the head. Safe to run again after a push. |
 | `python3 scripts/codex_review_prompt.py <PR> --tier src\|lib` | Prints the standard Codex review prompt: head sha, worktree and binary paths, gs path, the limits checklist above, spot-check counts. Its wording is "correctness and robustness"; see its header for the words OpenAI's content filter refuses. |
 | `python3 scripts/post_round.py <PR> --round <R> --head <sha> --findings FILE` | Renders `## Codex review, round <R> (PR <URL>, reviewed head <sha>)` from a findings table and posts it on the PR and its issue. `--dry-run` prints it. |
-| `SCRATCH=<dir> scripts/pr_merge.sh <PR> [--comment FILE] [--dry-run] [--cleanup-only] [--extra-worktree PATH]` | Merges one PR and cleans up. It refuses any base that is not `feature/*` (never `main`), never uses `--admin`, refuses a PR with a conflict, a pending or red check, or a head that moved, and keeps a branch with commits that were not merged, and removes only the review and issue worktrees (`--extra-worktree` adds an identity-base tree), the local and remote branch, the lock, and the exact target dirs `/Volumes/T7/pscat-target/issue-<N>` and `idbase-<N>`. |
+| `SCRATCH=<dir> scripts/pr_merge.sh <PR> [--comment FILE] [--dry-run] [--cleanup-only] [--extra-worktree PATH]` | Merges one PR and cleans up. It accepts a base of `main`, `release-X.Y` or `feature/<name>` and refuses any other, never uses `--admin`, refuses a PR with a conflict, a pending or red check, or a head that moved, and keeps a branch with commits that were not merged, and removes only the review and issue worktrees (`--extra-worktree` adds an identity-base tree), the local and remote branch, the lock, and the exact target dirs `/Volumes/T7/pscat-target/issue-<N>` and `idbase-<N>`. |
 
 Use `--dry-run` (on an open PR, or a merged one to see its cleanup) to see what a run would do without touching anything; it exits 0 when a real run would go ahead and 1 when it would refuse. If `codex_review_prompt.py --prior` stops on a refused word quoted in an earlier finding, reword that word in the file by hand. A PR that
-touches a CODEOWNERS path merges like any other since #1547; `pr_review_prep.sh` names its paths so the
-review covers them. Until the #1547 script change lands, `pr_merge.sh` still refuses base `main`: merge a
-`main` PR with `gh pr merge <PR> --squash` after the same checks (SKILL.md 8.12-8.13).
+touches a CODEOWNERS path merges like any other since #1547; `pr_review_prep.sh` lists its paths on its
+`codeowners:` line (informational) so the review covers them.
 
 ## Merges
 
