@@ -302,8 +302,9 @@ const POLLED_CLIP_WORK: u64 = 1 << 25;
 /// the shift: a path reaching 2^29 (about 5e8) pixels drops its ink, and one
 /// reaching a few times that panics on an `unwrap` in its `alpha_runs.rs`. A
 /// path at or beyond this (2^28, half the first failure) goes to
-/// [`crate::coverage`], which clips in `f32` and has no such range; every
-/// ordinary page is far inside it, so its pixels are tiny-skia's, unchanged.
+/// [`crate::coverage`], which clips each edge to the canvas and, for a far one,
+/// does so in `f64`; every ordinary page is far inside this range, so its
+/// pixels are tiny-skia's, unchanged.
 const RASTER_SAFE_COORD: f32 = 268_435_456.0;
 
 /// The widest pen the raster draws, in device pixels (2^24). Past it `f32` can
