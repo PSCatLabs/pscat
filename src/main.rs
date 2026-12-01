@@ -196,6 +196,13 @@ struct Options {
     /// many milliseconds. `None` is the wall clock. A plain integer, not a
     /// `ClockSource` (which holds an `Rc`), so the options cross threads.
     clock_fixed: Option<i64>,
+    /// `--call NAME` (#1564): after the program has run, run its procedure
+    /// `NAME` as one job of the `/redraw` convention (its `/init` first).
+    call: Option<String>,
+    /// `--define NAME=VALUE`, repeatable (#1564): the inputs `--call` sets.
+    /// Plain data, not `host::Value` (which holds an `Rc`), so the options
+    /// cross threads.
+    defines: Vec<(String, InputValue)>,
     /// `--allow-write DIR`, repeatable (issue #740): the directories a
     /// program may write files in. None by default.
     allow_write: Vec<String>,
@@ -278,6 +285,8 @@ impl Options {
             grid: None,
             limits: Limits::none(),
             clock_fixed: None,
+            call: None,
+            defines: Vec::new(),
             allow_write: Vec::new(),
             max_write_bytes: None,
             read_roots: None,
@@ -615,6 +624,10 @@ fn run_cli() -> ExitCode {
     // setting to pass it.
     if options.clock_fixed.is_some() && options.spool.is_some() {
         eprintln!("pscat: --clock doesn't combine with --spool");
+        return ExitCode::FAILURE;
+    }
+    if let Err(msg) = check_call_options(&options) {
+        eprintln!("pscat: {msg}");
         return ExitCode::FAILURE;
     }
     // A spool job's canvas is made per job by the window; it takes no cap.
@@ -1015,6 +1028,77 @@ fn parse_clock(value: &str) -> Result<Option<i64>, String> {
         })
 }
 
+/// A name `--sweep`, `--define` and `--call` accept: a letter, then letters,
+/// digits and underscores, so it is one PostScript name and never needs
+/// quoting.
+fn is_identifier(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// What `--define NAME=VALUE` sets (#1564): the integer or real the text
+/// reads as, else the text itself as a string, as psanim's `--param` reads
+/// its value.
+#[derive(Clone, Debug, PartialEq)]
+enum InputValue {
+    Int(i64),
+    Real(f64),
+    Text(String),
+}
+
+impl InputValue {
+    fn parse(text: &str) -> InputValue {
+        if let Ok(i) = text.parse::<i64>() {
+            InputValue::Int(i)
+        // `inf` and `nan` parse as reals but are words here, not numbers.
+        } else if let Some(r) = text.parse::<f64>().ok().filter(|r| r.is_finite()) {
+            InputValue::Real(r)
+        } else {
+            InputValue::Text(text.to_string())
+        }
+    }
+
+    fn to_value(&self) -> pscat::host::Value {
+        match self {
+            InputValue::Int(i) => pscat::host::Value::Int(*i),
+            InputValue::Real(r) => pscat::host::Value::Real(*r),
+            InputValue::Text(t) => pscat::host::Value::String(t.as_bytes().to_vec()),
+        }
+    }
+}
+
+/// `--define`'s value: `NAME=VALUE`, the name an identifier, the value
+/// anything (empty gives the empty string).
+fn parse_define(spec: &str) -> Result<(String, InputValue), String> {
+    let (name, value) = spec
+        .split_once('=')
+        .ok_or_else(|| format!("invalid --define value: {spec} (expected NAME=VALUE)"))?;
+    if !is_identifier(name) {
+        return Err(format!(
+            "invalid --define name: {name:?} (expected an identifier)"
+        ));
+    }
+    Ok((name.to_string(), InputValue::parse(value)))
+}
+
+/// `--call` (#1564): the program has run, so now set the `--define` inputs,
+/// run its `/init` if it has one, then draw one frame with the procedure
+/// `name`, as a host does with [`Interp::redraw_init`] and
+/// [`Interp::redraw_named`]. The picture is the canvas, which the outputs
+/// are written from.
+fn run_call(interp: &mut Interp, options: &Options) -> Result<(), pscat::PsError> {
+    let Some(name) = &options.call else {
+        return Ok(());
+    };
+    let inputs: Vec<(&str, pscat::host::Value)> = options
+        .defines
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.to_value()))
+        .collect();
+    interp.redraw_init(&inputs)?;
+    interp.redraw_named(name, &inputs)
+}
+
 /// `--exit-with-parent`'s value (also taken by `pscat handwrite`).
 fn parent_pid_arg(n: &str) -> Result<u32, String> {
     n.parse()
@@ -1069,6 +1153,52 @@ fn run_progress(interp: &mut Interp, source: &[u8]) -> Result<(), pscat::PsError
             return Ok(());
         }
     }
+}
+
+/// `--call` and `--define` (#1564) draw one frame of a program headlessly,
+/// so they need an output (or `-e`) and a single plain run: the window,
+/// `--interactive`, `--spool`, a sweep and `--bands` each run the program
+/// their own way and would never reach the call.
+fn check_call_options(options: &Options) -> Result<(), String> {
+    if options.call.is_none() {
+        if options.defines.is_empty() {
+            return Ok(());
+        }
+        return Err("--define needs --call".to_string());
+    }
+    let others: [(bool, &str); 7] = [
+        (options.bands.is_some(), "--bands"),
+        (options.sweep_seed.is_some(), "--sweep-seed"),
+        (options.sweep_param.is_some(), "--sweep"),
+        (options.contact_sheet.is_some(), "--contact-sheet"),
+        (options.spool.is_some(), "--spool"),
+        (options.interactive, "--interactive"),
+        (
+            options.selftest.is_some() || options.selftest_list.is_some(),
+            "--selftest",
+        ),
+    ];
+    if let Some((_, flag)) = others.iter().find(|(on, _)| *on) {
+        return Err(format!(
+            "--call draws one frame of a headless run; it doesn't combine with {flag}"
+        ));
+    }
+    if options.file.is_none() && options.eval.is_none() {
+        return Err("--call needs a program: a file, - or -e".to_string());
+    }
+    let headless = options.headless
+        || options.eval.is_some()
+        || options.png.is_some()
+        || options.svg.is_some()
+        || options.pdf.is_some()
+        || options.lint;
+    if !headless {
+        return Err(
+            "--call needs --headless, --png, --svg, --pdf or -e (a window would never run it)"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// `--profile` reports after a headless run of one program, so it refuses
@@ -1182,6 +1312,7 @@ fn run_headless(interp: &mut Interp, source: &[u8], options: &Options) -> bool {
     } else {
         interp.run_source(source)
     };
+    let run = run.and_then(|()| run_call(interp, options));
     let ok = match run {
         Ok(()) => true,
         // A reader that went away (`| head`) is not the program's fault: its
@@ -2385,6 +2516,22 @@ fn parse_args() -> Result<Options, String> {
                 let v = args.next().ok_or("missing value after --clock")?;
                 options.clock_fixed = parse_clock(&v)?;
             }
+            "--call" => {
+                let name = args.next().ok_or("missing procedure name after --call")?;
+                if options.call.is_some() {
+                    return Err("--call given twice (one procedure per run)".to_string());
+                }
+                if !is_identifier(&name) {
+                    return Err(format!(
+                        "invalid --call name: {name:?} (expected an identifier)"
+                    ));
+                }
+                options.call = Some(name);
+            }
+            "--define" => {
+                let spec = args.next().ok_or("missing NAME=VALUE after --define")?;
+                options.defines.push(parse_define(&spec)?);
+            }
             "--max-pixels" => {
                 let n = args.next().ok_or("missing value after --max-pixels")?;
                 let max: u64 = n.parse().map_err(|_| {
@@ -2497,9 +2644,7 @@ fn parse_args() -> Result<Options, String> {
                 let (name, rest) = spec
                     .split_once('=')
                     .ok_or_else(|| format!("invalid --sweep value: {spec} (expected NAME=SPEC)"))?;
-                let valid_name = name.starts_with(|c: char| c.is_ascii_alphabetic())
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if !valid_name {
+                if !is_identifier(name) {
                     return Err(format!(
                         "invalid --sweep name: {name:?} (expected an identifier)"
                     ));
@@ -2630,6 +2775,15 @@ fn print_usage() {
     println!("                      (also across --bands). Time stands still: a program that");
     println!("                      waits for the clock to move runs until --max-time, which");
     println!("                      still counts real time. Not with --spool");
+    println!("      --call NAME     after the program runs, draw one frame of it: set the");
+    println!("                      --define inputs, run its /init if it has one, then its");
+    println!("                      procedure NAME (usually `redraw`) on a fresh page, save and");
+    println!("                      restore around it (docs/guides/interactive-programs.md).");
+    println!("                      Needs --png, --svg, --pdf, --headless or -e. The program,");
+    println!("                      /init and the call each get the --max-* budget");
+    println!("      --define NAME=VALUE  with --call, an input the program reads as /NAME: an");
+    println!("                      integer or real if VALUE reads as one, else a string");
+    println!("                      (repeatable; set after the program's own defaults)");
     println!("      --max-pixels N  refuse a page of more than N device pixels, the first one");
     println!("                      or one the program's setpagedevice asks for (0 = no limit)");
     println!("      --max-memory MIB  stop a program that grows the heap by more than MIB");
@@ -3159,5 +3313,46 @@ mod clock_flag_tests {
         ] {
             assert!(parse_clock(bad).is_err(), "{bad:?} should be refused");
         }
+    }
+}
+
+#[cfg(test)]
+mod call_flag_tests {
+    use super::{InputValue, is_identifier, parse_define};
+
+    #[test]
+    fn define_reads_an_integer_a_real_or_text_and_keeps_the_name() {
+        let cases = [
+            ("n=3", InputValue::Int(3)),
+            ("n=-3", InputValue::Int(-3)),
+            ("n=+3", InputValue::Int(3)),
+            ("n=3.5", InputValue::Real(3.5)),
+            ("n=1e3", InputValue::Real(1000.0)),
+            ("n=.5", InputValue::Real(0.5)),
+            ("n=", InputValue::Text(String::new())),
+            ("n=abc", InputValue::Text("abc".into())),
+            ("n=a=b", InputValue::Text("a=b".into())),
+            ("n=nan", InputValue::Text("nan".into())),
+            ("n=-inf", InputValue::Text("-inf".into())),
+            ("n=infinity", InputValue::Text("infinity".into())),
+            ("n=1e999", InputValue::Text("1e999".into())),
+            // Past an i64 it is a real, as psanim's `--param` reads it.
+            ("n=99999999999999999999", InputValue::Real(1e20)),
+            ("n= 3", InputValue::Text(" 3".into())),
+        ];
+        for (spec, want) in cases {
+            assert_eq!(parse_define(spec), Ok(("n".to_string(), want)), "{spec}");
+        }
+    }
+
+    #[test]
+    fn define_and_call_names_are_identifiers() {
+        for bad in ["", "1x=3", "a b=3", "a-b=3", "=3", "a.b=3", "é=3", "/a=3"] {
+            assert!(parse_define(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_define("no_equals").is_err());
+        assert!(parse_define("a_1=2").is_ok());
+        assert!(is_identifier("redraw") && is_identifier("a_1"));
+        assert!(!is_identifier("") && !is_identifier("_a") && !is_identifier("a b"));
     }
 }

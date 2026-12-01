@@ -4,7 +4,7 @@
 //! The rest of the supported API runs a program and reads its pages. This
 //! module is for a host that does more than that: an animation engine that
 //! calls one procedure per frame, an editor that feeds a program live input,
-//! a server that gives programs a few operators of its own. It has twelve
+//! a server that gives programs a few operators of its own. It has thirteen
 //! parts, all methods on [`Interp`]:
 //!
 //! - **Operators.** [`Interp::register_operator`] adds an operator backed by
@@ -59,6 +59,12 @@
 //!   `realtime` read: the wall clock (the default), one fixed value, or a
 //!   closure of the host's, so a host does not register operators of those
 //!   names to give a program its own time. See [`ClockSource`].
+//! - **Redraw.** [`Interp::redraw`] runs a program's `/redraw` procedure once
+//!   with named inputs the host sets, on a fresh page, and gives the page
+//!   back; [`Interp::redraw_init`] runs its optional `/init` first. Any host
+//!   with inputs and no timeline (a widget, a form, an editor preview) can
+//!   draw the same program the same way. See "The `/redraw` convention"
+//!   below.
 //!
 //! Like the rest of the crate API, all of it is Experimental
 //! ([`docs/STABILITY.md`](https://github.com/PSCatLabs/pscat/blob/main/docs/STABILITY.md)):
@@ -88,6 +94,74 @@
 //! assert_eq!(interp.pop_f64()?, 45.0);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! # The `/redraw` convention
+//!
+//! A program that a host draws again and again with different inputs (a
+//! gauge, a button, a form field) is written the same way for every host
+//! (#1564). The guide is
+//! [`docs/guides/interactive-programs.md`](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/interactive-programs.md);
+//! the contract, as the three methods keep it:
+//!
+//! - **Setup.** The host runs the program once ([`Interp::run_str`] or
+//!   [`Interp::run_source`]). It defines `/redraw`, a procedure that takes
+//!   no operands and leaves none, and may define `/init` and defaults for
+//!   its inputs. Setup does not paint.
+//! - **Inputs** are names in the program's dictionary, set by the host
+//!   with [`Interp::define_value`] before every call:
+//!   `redraw(&[("value", 0.7.into())])` defines `/value`. They are set
+//!   after setup, so they override the program's own defaults, and they
+//!   stay defined between calls.
+//! - **`/init`**, if the program has one, is run by the host with
+//!   [`Interp::redraw_init`] after the inputs' first values and before the
+//!   first redraw. It runs as plain PostScript: what it defines stays, and
+//!   it paints nothing. It is the place for work that does not depend on
+//!   the inputs (loading a library, a font, a table).
+//! - **One call is one job.** [`Interp::redraw`] sets the inputs, then
+//!   resets the graphics state (`initgraphics`, which keeps the current font)
+//!   and the page (`erasepage`), then runs `/redraw` between a `save` and a `restore`. So the program
+//!   starts every call from the same page and graphics state, and what it
+//!   did to VM, to the graphics state and to the `gsave` and dictionary
+//!   stacks is undone afterwards: a counter it `def`s in `userdict`, an
+//!   array it fills, a `gsave` or `begin` it forgets to close. The picture
+//!   is a function of the inputs and of the state `/init` left, which is
+//!   what a second call with the same inputs relies on. Leave the page as
+//!   the picture; do not call `showpage` or `copypage` (a page they emit
+//!   stays in [`pages`](Interp::pages), and a long-lived host adds one per
+//!   call).
+//! - **What a restore does not undo:** the pixels (the next call erases
+//!   them), string contents (`restore` does not roll those back), the
+//!   random-number state (`rand` carries on from one call to the next: a
+//!   program that draws noise seeds itself with `srand` from its inputs),
+//!   and anything outside the interpreter, such as a file it wrote.
+//!   A library loaded with `run` (or a font made with `definefont`) inside
+//!   `/redraw` is rolled back with the rest and so loaded again every
+//!   call: do it in `/init`. `quit` in `/redraw` ends that call only.
+//! - **Errors.** The call returns the program's [`PsError`], with the
+//!   details from [`Interp::error_details`] as for any run. A missing
+//!   procedure is `Undefined(name)` and a name that is not a procedure is
+//!   `Typecheck`; a refused call (these, or an input that cannot be
+//!   converted) changes nothing: no input is set and the page is not
+//!   touched. Their [`Interp::error_details`] are the previous run's, since
+//!   no program ran. After an error in the program the state is cleaned up
+//!   as after a success (VM, graphics, `gsave` and dictionary stacks, the
+//!   last put back as it was even if the program `end`ed more than it
+//!   `begin`ed; the page keeps the partial picture), with one
+//!   exception: the operands the failed job left stay on the operand
+//!   stack, so a host can show them (`pscat --pstack-on-error` does); a
+//!   host that retries calls [`Interp::clear_operands`] first. On success
+//!   the operand stack is cut back to its depth before the call.
+//! - **Limits and panics** are those of a run: each call has the step
+//!   count and time of one `run_str`, and a panic comes back as
+//!   [`PsError::Panicked`] and poisons the interpreter (see "Panics").
+//!   The call is for the host between completed runs: not while a
+//!   [`begin_source`](Interp::begin_source) program is part way through, and
+//!   not from inside a host operator. Each call is a new program, so it
+//!   replaces the diagnostics of the run before it (the last error's
+//!   details, the lint traces).
+//!
+//! `pscat --call redraw --define value=0.7 --png out.png program.ps` is the
+//! same sequence from the command line.
 //!
 //! # Panics
 //!
@@ -1724,6 +1798,230 @@ impl Interp {
     /// ```
     pub fn gsave_depth(&self) -> usize {
         self.gfx().gsave_depth()
+    }
+}
+
+/// The name a program's drawing procedure has by the `/redraw` convention.
+const REDRAW_PROCEDURE: &str = "redraw";
+
+/// The name of the optional setup procedure of the same convention.
+const INIT_PROCEDURE: &str = "init";
+
+impl Interp {
+    /// Run the program's `/init`, if it has one, after setting `inputs`:
+    /// `Ok(true)` if it ran, `Ok(false)` if the program defines no `init`.
+    /// The host calls it once, after setup and before the first
+    /// [`redraw`](Self::redraw), with the inputs' first values.
+    ///
+    /// `/init` is plain PostScript, not a job: the page and graphics state
+    /// are not reset, and what it defines or changes stays (that is its
+    /// point: load a library or a table once). A name `init` that is not a
+    /// procedure is `typecheck`. On success the operand and dictionary
+    /// stacks are cut back to their depth before the call; on error the
+    /// operands stay, as for [`redraw`](Self::redraw). The inputs are
+    /// atomic as for `redraw`.
+    ///
+    /// See the module's "The `/redraw` convention".
+    ///
+    /// ```
+    /// use pscat::host::Value;
+    /// let mut interp = pscat::Interp::with_page(20, 20).expect("valid page size");
+    /// interp.run_str("/init { /table [ 0 1 2 ] def } def")?;
+    /// assert!(interp.redraw_init(&[("size", Value::Int(3))])?);
+    /// assert!(interp.lookup("table").is_some());
+    /// // A program with no `/init` is not an error.
+    /// assert!(!pscat::Interp::new().redraw_init(&[])?);
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn redraw_init(&mut self, inputs: &[(&str, Value)]) -> Result<bool, PsError> {
+        self.contained(|me| {
+            let objects = me.input_objects(inputs)?;
+            let procedure = match me.load(INIT_PROCEDURE) {
+                None => {
+                    me.define_objects(objects);
+                    return Ok(false);
+                }
+                Some(_) => me.procedure_named(INIT_PROCEDURE)?,
+            };
+            me.define_objects(objects);
+            let (operands, dicts) = (me.ostack.len(), me.dict_stack().to_vec());
+            let ran = me.run_procedure(procedure);
+            me.restore_dicts(&dicts);
+            ran?;
+            me.ostack.truncate(operands);
+            Ok(true)
+        })
+    }
+
+    /// Draw one frame: set `inputs`, then run the program's `/redraw` on a
+    /// fresh page, and return the page. The page is a copy of the canvas
+    /// (charged to `--max-memory` before it is made); a host that draws
+    /// frame after frame reads the canvas in place with
+    /// [`canvas_premultiplied_rgba8`](Self::canvas_premultiplied_rgba8)
+    /// after [`redraw_named`](Self::redraw_named) instead.
+    ///
+    /// This is `redraw_named("redraw", inputs)` plus the copy; the module's
+    /// "The `/redraw` convention" says what a call does and what the
+    /// program may assume.
+    ///
+    /// ```
+    /// use pscat::host::Value;
+    /// let mut interp = pscat::Interp::with_page(20, 10).expect("valid page size");
+    /// interp.run_str(
+    ///     "/value 0 def  /redraw { 0 0 value 20 mul 10 rectfill } def",
+    /// )?;
+    /// let half = interp.redraw(&[("value", Value::Real(0.5))])?;
+    /// let full = interp.redraw(&[("value", Value::Real(1.0))])?;
+    /// // 10 of 20 columns are black, then all 20.
+    /// let black = |p: &pscat::Page| p.rgba8().chunks(4).filter(|px| px[0] == 0).count();
+    /// assert_eq!((black(&half), black(&full)), (100, 200));
+    /// // The same inputs again give the same pixels.
+    /// let again = interp.redraw(&[("value", Value::Real(0.5))])?;
+    /// assert_eq!(again.rgba8(), half.rgba8());
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn redraw(&mut self, inputs: &[(&str, Value)]) -> Result<crate::Page, PsError> {
+        self.contained(|me| {
+            me.redraw_job(REDRAW_PROCEDURE, inputs)?;
+            // The copy is an allocation the program's limits cover.
+            me.check_alloc(me.canvas_premultiplied_rgba8().len())?;
+            Ok(crate::Page::new(
+                me.gfx().page_pixmap().clone(),
+                me.gfx().scale(),
+            ))
+        })
+    }
+
+    /// [`redraw`](Self::redraw) for a drawing procedure of another name,
+    /// leaving the picture on the canvas (read it with
+    /// [`canvas_premultiplied_rgba8`](Self::canvas_premultiplied_rgba8)
+    /// or [`page`](Self::page)) instead of copying a page out. The CLI's
+    /// `--call NAME` is this.
+    ///
+    /// The steps, in order: every input is converted (a refused one,
+    /// `invalidaccess` for a [`Value::Other`] of another interpreter, stops
+    /// the call here); `procedure` is looked up (`undefined` if there is no
+    /// such name, `typecheck` if it is not a procedure; so an input cannot
+    /// supply the procedure); only then are the inputs defined in the
+    /// current dictionary, so a refused call has set none; the graphics
+    /// state and page are reset; the job runs between a `save` and a
+    /// `restore`; and the dictionary stack is put back as it was. The last
+    /// three are also done after an error, which
+    /// is returned in preference to a failure of the cleanup (an
+    /// `invalidrestore` when the program restored a `save` older than the
+    /// job's, which leaves that older state in force).
+    ///
+    /// ```
+    /// use pscat::PsError;
+    /// let mut interp = pscat::Interp::with_page(20, 20).expect("valid page size");
+    /// interp.run_str("/paint { 1 0 0 setrgbcolor 0 0 20 20 rectfill } def /n 3 def")?;
+    /// interp.redraw_named("paint", &[])?;
+    /// assert_eq!(&interp.canvas_premultiplied_rgba8()[..4], &[255, 0, 0, 255]);
+    /// assert_eq!(
+    ///     interp.redraw_named("nosuchproc", &[]),
+    ///     Err(PsError::Undefined("nosuchproc".into()))
+    /// );
+    /// assert_eq!(interp.redraw_named("n", &[]), Err(PsError::Typecheck));
+    /// # Ok::<(), PsError>(())
+    /// ```
+    pub fn redraw_named(
+        &mut self,
+        procedure: &str,
+        inputs: &[(&str, Value)],
+    ) -> Result<(), PsError> {
+        self.contained(|me| me.redraw_job(procedure, inputs))
+    }
+
+    /// One job of the convention; the public entries wrap it in
+    /// [`contained`](Self::contained).
+    fn redraw_job(&mut self, procedure: &str, inputs: &[(&str, Value)]) -> Result<(), PsError> {
+        // Every refusal comes before anything is changed: the inputs are
+        // converted and the procedure found first, then the inputs set.
+        let objects = self.input_objects(inputs)?;
+        let procedure = self.procedure_named(procedure)?;
+        self.define_objects(objects);
+        let (operands, dicts) = (self.ostack.len(), self.dict_stack().to_vec());
+        // A job starts from the same page and graphics state every time,
+        // as a PostScript job does; the restore below puts the state back
+        // to this one, so the next call finds it again.
+        self.gfx_mut().init_graphics();
+        self.gfx_mut().erase();
+        let saved = crate::ops::vm::save_with_mode(self);
+        let ran = self.run_procedure(procedure);
+        // `restore` leaves the dictionary stack alone, and an uncaught
+        // error does not unwind it either.
+        self.restore_dicts(&dicts);
+        let restored = crate::ops::vm::restore_with_mode(self, &saved);
+        ran?;
+        restored?;
+        self.ostack.truncate(operands);
+        Ok(())
+    }
+
+    /// Convert every input: one that cannot be converted refuses the lot.
+    fn input_objects(&self, inputs: &[(&str, Value)]) -> Result<Vec<(String, Object)>, PsError> {
+        let owner = self.host_id;
+        inputs
+            .iter()
+            .map(|(name, value)| Ok((name.to_string(), value.to_object(owner)?)))
+            .collect()
+    }
+
+    /// Define converted inputs in the current dictionary.
+    fn define_objects(&mut self, objects: Vec<(String, Object)>) {
+        for (name, object) in objects {
+            self.define(&name, object);
+        }
+    }
+
+    /// The procedure `name` is bound to: `undefined` if nothing is,
+    /// `typecheck` if it is not an executable array.
+    fn procedure_named(&self, name: &str) -> Result<Object, PsError> {
+        match self.load(name) {
+            None => Err(PsError::Undefined(name.to_string())),
+            Some(o) if o.executable && matches!(o.value, Raw::Array(_)) => Ok(o),
+            Some(_) => Err(PsError::Typecheck),
+        }
+    }
+
+    /// Run a procedure object with `exec`, as a program of its own: the
+    /// step count and clock restart, and the host's limits and interrupt
+    /// flag apply as to any [`run_str`](Self::run_str).
+    ///
+    /// A run that stops before `exec` starts (a raised interrupt flag) leaves
+    /// the procedure itself on the stack: it is taken off again, so it is
+    /// never mistaken for something the program left.
+    fn run_procedure(&mut self, procedure: Object) -> Result<(), PsError> {
+        let depth = self.ostack.len();
+        self.ostack.push(procedure.clone());
+        let ran = self.run_str("exec");
+        if ran.is_err()
+            && self.ostack.len() == depth + 1
+            && let (Raw::Array(on_stack), Raw::Array(ours)) =
+                (&self.ostack[depth].value, &procedure.value)
+            && on_stack.same_object(ours)
+        {
+            self.ostack.pop();
+        }
+        ran
+    }
+
+    /// Put the dictionary stack back as it was at entry: close what the job
+    /// opened (`end`) and reopen what it closed, so a program that `end`s
+    /// more than it `begin`s cannot take the host's dictionary with it.
+    fn restore_dicts(&mut self, entry: &[Rc<std::cell::RefCell<Dict>>]) {
+        // The longest prefix the stack still shares with the entry's: what is
+        // above it is the job's (or replaced), what is missing is put back.
+        let common = self
+            .dict_stack()
+            .iter()
+            .zip(entry)
+            .take_while(|(now, then)| Rc::ptr_eq(now, then))
+            .count();
+        while self.dict_stack_len() > common && self.pop_dict().is_ok() {}
+        for dict in entry.iter().skip(self.dict_stack_len()) {
+            self.push_dict(dict.clone());
+        }
     }
 }
 

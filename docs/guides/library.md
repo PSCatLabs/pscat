@@ -302,6 +302,28 @@ wall clock reads 0, as before; a fixed or host source works there, since it
 reads no platform clock. The command line takes `pscat --clock fixed:MS` (or
 `--clock wall`) for the same thing.
 
+**Draw one program many times.** A program with inputs that a host draws again
+whenever one changes (a gauge, a button, a form field) follows the `/redraw`
+convention: it defines `/redraw` and reads its inputs as names. `redraw` sets
+the inputs, runs the procedure on a fresh page and graphics state between a
+`save` and a `restore`, and returns the page:
+
+```rust
+use pscat::host::Value;
+
+let mut interp = pscat::Interp::with_page(260, 176).expect("valid page size");
+interp.run_source(&std::fs::read("examples/gauge.ps")?)?;   // setup: defines /redraw
+interp.redraw_init(&[])?;                                    // runs /init, if any
+let page = interp.redraw(&[("value", Value::Real(0.7))])?;   // one frame
+```
+
+What the program may assume, what a call undoes and what it does not, and how
+errors, limits and panics are reported are in
+[Interactive programs](interactive-programs.md). `redraw_named` takes another
+procedure's name and leaves the picture on the canvas, for a host that reads
+the pixels in place. The command line takes `pscat --call redraw --define
+value=0.7 --png out.png program.ps`.
+
 The interpreter looks at its limits (`--max-steps`, `--max-time`,
 `--max-memory`, as `Limits`) and the interrupt flag between objects, so an
 operator that does a lot of work in one call, such as a loop whose count comes
