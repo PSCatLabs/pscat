@@ -461,12 +461,21 @@ fn sweep_file(e: &Entry) -> Result<Option<Vec<u8>>, String> {
             return Ok(None);
         }
         let _ = std::fs::create_dir_all(FETCHED_DIR);
-        let ok = Command::new("curl")
+        let status = Command::new("curl")
             .args(["-sfL", "--connect-timeout", "10", "-m", "60", "-o"])
             .arg(&path)
             .arg(&e.source)
-            .status()
-            .is_ok_and(|s| s.success());
+            .status();
+        let ok = status.as_ref().is_ok_and(|s| s.success());
+        // curl exit 22 is an HTTP error (a dead pinned URL): that is the
+        // manifest's fault and fails. Anything else is taken as no network.
+        if status.as_ref().is_ok_and(|s| s.code() == Some(22)) {
+            let _ = std::fs::remove_file(&path);
+            return Err(format!(
+                "{}: the pinned URL answered an HTTP error: {}",
+                e.name, e.source
+            ));
+        }
         if !ok {
             eprintln!(
                 "corpus sweep: cannot fetch {}; skipping the files not cached",
@@ -575,7 +584,7 @@ fn run_one(name: &str, src: &[u8], path: &Path) -> (Class, String, Option<f64>) 
                 .chars()
                 .map(|c| if c.is_ascii_graphic() { c } else { '?' })
                 .collect();
-            Some((format!("{err} {op}"), err == "limitexceeded"))
+            Some((format!("{err} {op}"), err.starts_with("limitexceeded")))
         })
     };
 
@@ -659,8 +668,8 @@ fn run_one(name: &str, src: &[u8], path: &Path) -> (Class, String, Option<f64>) 
     }
     // gs rounds the hi-res box and pscat the integer one, so the two pages can
     // sit a pixel or two apart; compare at the best of the nearby alignments.
-    let w = (ours.width().min(theirs.width()) - 2 * SHIFT) / BLOCK * BLOCK;
-    let h = (ours.height().min(theirs.height()) - 2 * SHIFT) / BLOCK * BLOCK;
+    let w = ours.width().min(theirs.width()).saturating_sub(2 * SHIFT) / BLOCK * BLOCK;
+    let h = ours.height().min(theirs.height()).saturating_sub(2 * SHIFT) / BLOCK * BLOCK;
     if w == 0 || h == 0 {
         return (
             Class::Differs,
@@ -748,8 +757,15 @@ fn corpus_sweep_matches_ghostscript() {
             (want, got) if want == got => {
                 // An error stays the error the note names (a changed error is a changed gap).
                 if got == Class::Error {
-                    let err = detail.split_whitespace().next().unwrap_or("");
-                    if !e.note.contains(err) {
+                    let mut words = detail.split_whitespace();
+                    let err = words.next().unwrap_or("");
+                    // The offending operator too when it is a plain name (not a
+                    // binary header or data run as code), so a different gap
+                    // that raises the same error is noticed.
+                    let op = words
+                        .last()
+                        .filter(|w| w.bytes().all(|b| b.is_ascii_alphanumeric()));
+                    if !e.note.contains(err) || op.is_some_and(|op| !e.note.contains(op)) {
                         failures.push(format!(
                             "{}: pscat now fails with `{detail}`, the note says `{}`",
                             e.name, e.note
