@@ -40,8 +40,8 @@ what the agents hand back.
 
 The goals preamble at the top of the work-issue skill covers quality first, performance as a guard,
 no Ghostscript timing and waiting for CI. The prompt adds only what the skill cannot know: the issue
-number, the lane (which files are this agent's), and whether the PR is expected to need the owner.
-The standard boilerplate (the 0.8.0 branch model, the hard rules, the hand-back format) is in
+number, the lane (which files are this agent's), and whether the PR is expected to need an owner
+decision. The standard boilerplate (the branch model, the hard rules, the hand-back format) is in
 [`dispatch-prompt-template.md`](dispatch-prompt-template.md), so a dispatch is a short message that
 fills in those few blanks.
 
@@ -120,21 +120,28 @@ until they say otherwise, and have tests (`scripts/test_pr_merge.sh`,
 | `SCRATCH=<dir> scripts/pr_merge.sh <PR> [--comment FILE] [--dry-run] [--cleanup-only] [--extra-worktree PATH]` | Merges one PR and cleans up. It refuses any base that is not `feature/*` (never `main`), never uses `--admin`, refuses a PR with a conflict, a pending or red check, or a head that moved, and keeps a branch with commits that were not merged, and removes only the review and issue worktrees (`--extra-worktree` adds an identity-base tree), the local and remote branch, the lock, and the exact target dirs `/Volumes/T7/pscat-target/issue-<N>` and `idbase-<N>`. |
 
 Use `--dry-run` (on an open PR, or a merged one to see its cleanup) to see what a run would do without touching anything; it exits 0 when a real run would go ahead and 1 when it would refuse. If `codex_review_prompt.py --prior` stops on a refused word quoted in an earlier finding, reword that word in the file by hand. A PR that
-touches a CODEOWNERS path is the owner's to merge: `pr_review_prep.sh` prints `OWNER MERGE` for it,
-and the dispatcher merges only into `feature/*` under the owner's standing permission, never `main`.
+touches a CODEOWNERS path merges like any other since #1547; `pr_review_prep.sh` names its paths so the
+review covers them. Until the #1547 script change lands, `pr_merge.sh` still refuses base `main`: merge a
+`main` PR with `gh pr merge <PR> --squash` after the same checks (SKILL.md 8.12-8.13).
 
 ## Merges
 
-Agents merge their own tier (a) and tier (b) PRs (`SDLC.md`, "Who merges"). The dispatcher:
+Every PR targets `main`, and agents merge their own tier (a) and tier (b) PRs there, including PRs
+that touch `.github/CODEOWNERS` paths (`SDLC.md`, "Who merges"; owner, 2026-11-30). Those paths get
+the cross-family review and notify the owner; they no longer wait for the owner's merge. The owner
+keeps only two steps: approving the `release` environment and approving an announcement email.
+There are no long-lived feature branches; an epic's short-lived branch takes `main` by a plain
+`git merge`, never a squash PR. The dispatcher:
 
-- **Batches tier (c).** Agents stop at green CI with a Decision block atop the PR. The dispatcher
+- **Batches tier (c)**, which is now only a real owner decision (a design choice that is the owner's,
+  or a visible change that failed its perceptual review twice). Agents stop at green CI with a Decision block atop the PR. The dispatcher
   collects them and asks the owner once, with a list of PR links and what each Decision block asks,
   instead of interrupting per PR. The block stands alone for a cold reader (source issue and parent
   linked, why the PR exists, click-by-click steps with URLs and field values; the template is in
   `perceptual-review.md`), so the dispatcher relays it, not a paraphrase.
-- **Never relays approvals into merges (tier d).** "The owner says merge it", passed on to an agent,
-  is not a basis for an agent merge. The owner merges tier (c) PRs, or approves in the session where
-  the merge runs.
+- **Never relays approvals (tier d).** "The owner says merge it" or "the owner approved the release",
+  passed on to an agent, is not a basis for merging a tier (c) PR or for either owner-only step. The
+  owner decides, or approves in the session where the action runs.
 - **Keeps the review log moving.** Tier (b) merges land in `docs/dev/review-log/pending/`; the owner
   reads it before the release (`docs/dev/review-log/README.md`).
 

@@ -30,7 +30,7 @@ on it with them. For conventions start with [`AGENTS.md`](../../AGENTS.md) and
 | [`TASTE.md`](TASTE.md) | The owner's taste in renders: what the perceptual reviewer checks a visible change against. |
 | [`site/llms.txt`](../../site/llms.txt) | The file AI assistants read to find pscat (llmstxt.org format), published at `/llms.txt`. Add each new `docs/guides/*.md` guide to it: `scripts/check_site_links.py` fails the site build when a guide is missing or a link is dead. |
 | [`DISPATCH.md`](DISPATCH.md) | Running many issues with agents: waves, the concurrency cap, file lanes, the dispatcher scripts, the first-pass limits checklist, the issue-filing rule. |
-| [`dispatch-prompt-template.md`](dispatch-prompt-template.md) | The standard prompt a dispatcher sends an issue agent on the 0.8.0 branch model, so a dispatch is a short message. |
+| [`dispatch-prompt-template.md`](dispatch-prompt-template.md) | The standard prompt a dispatcher sends an issue agent (PRs target `main`), so a dispatch is a short message. |
 | [`lint-checks.md`](lint-checks.md) | The three source lints CI runs (`scripts/check_alloc_sites.py`, `check_test_vacuity.py`, `check_notes_numbers.py`): what each flags, what counts as a memory-cap preflight, how to update the allocation baseline and why that needs a reason in the PR. |
 | [`review-log/`](review-log/README.md) | Visible changes merged after a perceptual review, for the owner's read before each release. |
 | [`../STABILITY.md`](../STABILITY.md) | Which surfaces are stable, experimental or internal, pre-1.0 semver and the deprecation rule. |
