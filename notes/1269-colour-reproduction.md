@@ -5,7 +5,7 @@
 (`matplotlib_usetex_rotation` stopped at `currentblackgeneration`, and the Adobe Illustrator prolog's
 `get_gstate` reads it and `currentundercolorremoval` once #1602 lets it past `/Generic /Category findresource`).
 Everything below was measured on Ghostscript 10.07.1 (`gs_lev2.ps` and `gs_init.ps` read for the PostScript parts) and
-pinned in `tests/colour_reproduction.rs`; `ghostscript_gives_the_same_answers` runs 895 programs
+pinned in `tests/colour_reproduction.rs`; `ghostscript_gives_the_same_answers` runs 975 programs
 (`tests/data/colour_reproduction_cases.txt`) through gs and pscat and compares the verdict and the top of the
 operand stack of each, line for line.
 
@@ -34,11 +34,12 @@ colour stays what was set). Painting reads the RGB, so nothing painted changes.
   A non-procedure (or a literal array, an operator, no operand) is `typecheck` / `stackunderflow` and the operand stays. The
   results are clamped to 0..1 for BG and -1..1 for UCR. pscat reuses #1267's `Run` (`src/transfer.rs`, a `Mode`), so the
   step and time limits charge and poll the 256 calls like any procedure and a stopped run installs nothing.
-- **Lookup is nearest-sample, and `{}` is exact.** gs reads its 256 samples without interpolating (0.1 through `{dup mul}`
-  is 0.010409, the 26th sample squared; a line between samples 25 and 26 gives 0.0100), except for an empty procedure,
-  which it treats as the identity and passes through exactly (`{}` BG at 0.1 is 0.1000, not 0.1020). pscat does both.
-  gs's own index rounds a little differently near the edges of a step (about one sample), so a step function is
-  right to within a sample, which `tests/colour_reproduction.rs` keeps away from.
+- **Lookup is one sample, by gs's index, and `{}` is exact.** gs reads its 256 samples without interpolating (0.1
+  through `{dup mul}` is 0.010409, the 26th sample squared; a line between samples 25 and 26 gives 0.0100), with the
+  value as a 15-bit fraction and the index `(fraction + 64) >> 7`, so entry j answers from j/256, not j/255 (0.75
+  through `{dup mul}` is 0.5669, entry 192, where the nearest entry to 0.75 is 191). An empty procedure it treats as the
+  identity and passes through exactly (`{}` BG at 0.1 is 0.1000, not 0.1020). pscat does both, and the data file has
+  every probed value from 0.1 to 1.0 through four functions.
 - **State.** `GraphicsState::black_generation`, `undercolor_removal` (each an `Option<Rc<Table>>`) and `color_rendering`
   (the program's own dictionary). `gsave`/`grestore`, `save`/`restore` and gstate objects carry them; `initgraphics`,
   `showpage`, `erasepage` and `setpagedevice` leave them alone (gs, measured: they are device parameters).
@@ -69,10 +70,9 @@ returns the name and `true`, else `/DefaultColorRendering` and `false`. pscat's 
 | | gs 10.07.1 | pscat |
 |---|---|---|
 | `ColorRenderingType` 101 (a device CRD) | accepted | `rangecheck` (no device) |
-| a missing `/WhitePoint` | `rangecheck`, but `ok` after certain earlier calls in the same run (a leftover in its CRD builder; not reproduced on a fresh interpreter) | always `rangecheck` |
+| a missing `/WhitePoint` | `rangecheck` on a fresh interpreter, but `ok` after certain earlier calls in the same run (it has no default for it and likely reads what a freed CRD left behind: nondeterministic; no case in the data file omits it) | always `rangecheck` (the PLRM requires it) |
 | `/Intent /Perceptual` (and the other three intent names) in a CRD | `undefined` (its own `.setrenderingintent` plumbing) | ignored, like any other key |
-| BG/UCR lookup near a step's edge | its own 15-bit index, off by up to one sample from the nearest | the nearest of 256 samples |
-| BG/UCR values | 15-bit fractions (a clamped UCR of 1.0 reads 0.999969) | `f64`, to about 1e-4 of gs |
+| BG/UCR values | 15-bit fractions (a clamped UCR of 1.0 reads 0.999969) | `f64`: the same samples, but not rounded to 15 bits, so a result can be 3e-5 off |
 | the `ColorRendering` procedure set | `findcolorrendering` calls `GetPageDeviceName`, `GetHalftoneName` and `GetSubstituteCRD` from `/ColorRendering /ProcSet`, so a program can replace them | native; the procedure set is not a resource here, and a program's own is not called |
 | `/DefaultColorRendering` | cannot be undefined | `undefineresource` removes it (the default CRD stays what `currentcolorrendering` gives) |
 | the default CRD dictionary | read-only | writable (pscat does not model dictionary access); its arrays are read-only. `TransformPQR` is the PLRM's von Kries example in PostScript; gs's are C procedures |
@@ -84,9 +84,9 @@ returns the name and `true`, else `/DefaultColorRendering` and `false`. pscat's 
 
 `setblackgeneration` and `setundercolorremoval` are `exempt P@0` in `tests/data/operator_cost_classes.txt`, as
 `settransfer` is: the procedure is called 256 times and charged step for step, too slow for the harness to catch a hundred
-calls. `setcolorrendering` charges its `RenderTable` walk (`charge_slots`, 64 slots a step, after the table's length
+calls. `setcolorrendering` charges its `RenderTable` walk (a step per 64 slots, after the table's length
 equals `Na`, before the walk: `a_render_table_walk_is_charged`, mutation-checked) and every other check reads a fixed
-number of entries. `findcolorrendering` charges the name it builds as a copy (`charge_copy`).
+number of entries. `findcolorrendering` charges the name it builds (`charge_copy`, six times its length: it is joined, then interned, and a string of bytes that are not UTF-8 grows threefold) before making any of it, and looks again before publishing; the walk of a `RenderTable` polls the limits (`poll_limits`, a step per 64 slots) rather than asking the memory cap for a copy it does not make.
 
 ### Sweep
 
@@ -94,6 +94,10 @@ See `notes/1280-corpus-sweep.md`.
 
 ### Proposed follow-ups
 
+- `/SubFileDecode` (a PLRM filter pscat lacks; gs has it): the next gap of `matplotlib_usetex_rotation`, wrong output
+  on a realistic file, meets the filing bar.
+- `[/DeviceN [...] /DeviceRGB proc] setcolorspace` is `undefined` in pscat (gs has DeviceN, a Level 3 space): found
+  testing the conversion for Separation and DeviceN alternates.
 - A `ProcSet` category with the `ColorRendering` set in it, and `findcolorrendering` calling its members (nothing in the
   sweep needs it).
 - `--halftone`-style output through a CRD is #1274's, once there are CIE spaces.

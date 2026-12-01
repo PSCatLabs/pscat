@@ -143,7 +143,9 @@ fn check_render_table(it: &mut Interp, d: &Dict) -> Result<(), PsError> {
     if table.len() as i64 != na {
         return Err(PsError::Rangecheck);
     }
-    it.charge_slots(table.len())?;
+    // A walk over `table.len()` slots, a step per 64: no copy is made, so the
+    // memory cap is not asked.
+    it.poll_limits((table.len() / 64) as u64)?;
     let want = nb.saturating_mul(nc).saturating_mul(m);
     for i in 0..table.len() {
         match table.get(i).map(|o| o.value) {
@@ -348,13 +350,15 @@ fn text_len(o: &Object) -> Result<usize, PsError> {
     }
 }
 
-/// The text of a name or string, `typecheck` for anything else.
-fn text_of(o: &Object) -> Result<String, PsError> {
+/// Append the text of a name or string (a string's bytes as UTF-8, lossily),
+/// `typecheck` for anything else.
+fn push_text(out: &mut String, o: &Object) -> Result<(), PsError> {
     match &o.value {
-        Value::Name(n) => Ok(n.to_string()),
-        Value::String(s) => Ok(s.text()),
-        _ => Err(PsError::Typecheck),
+        Value::Name(n) => out.push_str(&n.text_rc()),
+        Value::String(s) => out.push_str(&String::from_utf8_lossy(&s.borrow_bytes())),
+        _ => return Err(PsError::Typecheck),
     }
+    Ok(())
 }
 
 /// `intent findcolorrendering crdname found`.
@@ -371,23 +375,27 @@ fn text_of(o: &Object) -> Result<String, PsError> {
 pub(crate) fn find_color_rendering(it: &mut Interp) -> Result<(), PsError> {
     let top = it.ostack.last().ok_or(PsError::StackUnderflow)?.clone();
     let halftone = crate::screen::halftone_name(it);
-    // The text is copied and joined below: charged first, as a copy of the
-    // lengths, before any of it is made (and a bad operand costs nothing).
+    // The name is joined and then interned: two copies of the text, each up to
+    // three times its length when a string holds bytes that are not UTF-8 (each
+    // becomes U+FFFD): charged before either is made (a bad operand costs nothing).
     let intent_len = text_len(&top)?;
     let halftone_len = match &halftone {
         Some(o) => text_len(o)?,
         None => "none".len(),
     };
-    it.charge_copy(intent_len.saturating_add(halftone_len).saturating_add(8))?;
-    let intent = text_of(&top)?;
-    let halftone = match &halftone {
-        Some(o) => text_of(o)?,
-        None => "none".to_string(),
-    };
-    let crdname = format!("{intent}.none.{halftone}");
+    let total = intent_len.saturating_add(halftone_len).saturating_add(8);
+    it.charge_copy(total.saturating_mul(6))?;
+    let mut crdname = String::with_capacity(total);
+    push_text(&mut crdname, &top)?;
+    crdname.push_str(".none.");
+    match &halftone {
+        Some(o) => push_text(&mut crdname, o)?,
+        None => crdname.push_str("none"),
+    }
     let category: Rc<str> = "ColorRendering".into();
     let key = Object::name(&crdname);
     let found = it.resource_category(&category).borrow().known(&key)?;
+    it.look_before_publish(total)?;
     it.pop()?;
     if found {
         it.push(key);

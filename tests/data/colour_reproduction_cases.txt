@@ -1,5 +1,5 @@
 # Cases run by tests/colour_reproduction.rs through gs and pscat: each prints the verdict and the top of the operand stack.
-# One program per line. Generated from probes of gs 10.07.1; see notes/1269-colour-reproduction.md.
+# No case omits /WhitePoint (gs's answer there depends on what ran before). One program per line. Generated from probes of gs 10.07.1; see notes/1269-colour-reproduction.md.
 ## colour rendering dictionaries
 crd /ColorRenderingType 2 w setcolorrendering
 crd /ColorRenderingType 0 w setcolorrendering
@@ -897,3 +897,84 @@ true setpacking {pop 0.5} setundercolorremoval currentundercolorremoval xcheck
 {pop 0.5} setblackgeneration 0.2 0.4 0.6 setrgbcolor currentrgbcolor
 {pop 0.5} setblackgeneration 0.2 0.4 0.6 setrgbcolor currentgray
 {pop 0.5} setblackgeneration 0.2 0.4 0.6 setrgbcolor currenthsbcolor
+## the upper half of the table (the index gs reads is (fraction + 64) >> 7)
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.1 0.1 0.1 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.1 0.1 0.1 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.25 0.25 0.25 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.25 0.25 0.25 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.4 0.4 0.4 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.4 0.4 0.4 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.5 0.5 0.5 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.5 0.5 0.5 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.6 0.6 0.6 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.6 0.6 0.6 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.75 0.75 0.75 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.75 0.75 0.75 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.9 0.9 0.9 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.9 0.9 0.9 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.95 0.95 0.95 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.95 0.95 0.95 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0.99 0.99 0.99 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0.99 0.99 0.99 A3
+{dup mul} setblackgeneration {pop 0} setundercolorremoval 0 0 0 A3
+{pop 0} setblackgeneration {dup mul} setundercolorremoval 0 0 0 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.1 0.1 0.1 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.1 0.1 0.1 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.25 0.25 0.25 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.25 0.25 0.25 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.4 0.4 0.4 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.4 0.4 0.4 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.5 0.5 0.5 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.5 0.5 0.5 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.6 0.6 0.6 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.6 0.6 0.6 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.75 0.75 0.75 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.75 0.75 0.75 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.9 0.9 0.9 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.9 0.9 0.9 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.95 0.95 0.95 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.95 0.95 0.95 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0.99 0.99 0.99 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0.99 0.99 0.99 A3
+{1 exch sub} setblackgeneration {pop 0} setundercolorremoval 0 0 0 A3
+{pop 0} setblackgeneration {1 exch sub} setundercolorremoval 0 0 0 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.1 0.1 0.1 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.1 0.1 0.1 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.25 0.25 0.25 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.25 0.25 0.25 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.4 0.4 0.4 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.4 0.4 0.4 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.5 0.5 0.5 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.5 0.5 0.5 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.6 0.6 0.6 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.6 0.6 0.6 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.75 0.75 0.75 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.75 0.75 0.75 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.9 0.9 0.9 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.9 0.9 0.9 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.95 0.95 0.95 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.95 0.95 0.95 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0.99 0.99 0.99 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0.99 0.99 0.99 A3
+{sqrt} setblackgeneration {pop 0} setundercolorremoval 0 0 0 A3
+{pop 0} setblackgeneration {sqrt} setundercolorremoval 0 0 0 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.1 0.1 0.1 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.1 0.1 0.1 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.25 0.25 0.25 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.25 0.25 0.25 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.4 0.4 0.4 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.4 0.4 0.4 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.5 0.5 0.5 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.5 0.5 0.5 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.6 0.6 0.6 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.6 0.6 0.6 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.75 0.75 0.75 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.75 0.75 0.75 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.9 0.9 0.9 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.9 0.9 0.9 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.95 0.95 0.95 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.95 0.95 0.95 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0.99 0.99 0.99 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0.99 0.99 0.99 A3
+{0.5 lt {0} {1} ifelse} setblackgeneration {pop 0} setundercolorremoval 0 0 0 A3
+{pop 0} setblackgeneration {0.5 lt {0} {1} ifelse} setundercolorremoval 0 0 0 A3

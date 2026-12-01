@@ -156,15 +156,21 @@ impl Table {
         &self.proc
     }
 
-    /// The sample nearest `v` (0..1). gs looks a value up in its 256-entry map
-    /// without interpolating: 0.1 through `{dup mul}` reads back 0.010409, the
-    /// 26th sample squared, where a line between samples 25 and 26 gives 0.0100.
+    /// The sample gs reads for `v` (0..1). gs looks a value up in its 256
+    /// entries without interpolating, with `v` as a 15-bit fraction and the
+    /// index `(fraction + 64) >> 7`: so entry j answers from `v` = j/256, not
+    /// j/255 (0.1 through `{dup mul}` is 0.010409, entry 26 squared; 0.75 is
+    /// 0.5669, entry 192 squared, where the nearest entry to 0.75 is 191;
+    /// 0.99 through `{1 exch sub}` is 0.00784, entry 253, and 1.0 is entry
+    /// 255). Probed on gs 10.07.1 at 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9,
+    /// 0.95, 0.99 and 1.0. An empty procedure is exact (below).
     pub(crate) fn lookup(&self, v: f32) -> f32 {
         let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
         if self.identity {
             return v;
         }
-        self.map[((v * (SAMPLES - 1) as f32).round() as usize).min(SAMPLES - 1)]
+        let frac = (f64::from(v) * 32767.0).round() as usize;
+        self.map[((frac + 64) >> 7).min(SAMPLES - 1)]
     }
 }
 

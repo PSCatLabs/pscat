@@ -2398,7 +2398,7 @@ exempt from the time limit).
   `Interp::default_crd` and seeded as `/DefaultColorRendering` in the `ColorRendering` resource category
   by `resource_category`). No CIE space uses it until #1274. `findcolorrendering` is native (gs's is
   PostScript over a `ProcSet`). `notes/1269-colour-reproduction.md` has every deviation;
-  `tests/colour_reproduction.rs` pins them, and runs 895 programs through gs and pscat.
+  `tests/colour_reproduction.rs` pins them, and runs 975 programs through gs and pscat.
 - **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs
   10.07.1 shows the same constructs (`frame_shape` / `frame_entries` at the end of `src/interp.rs`:
   a procedure as its read-only unexecuted rest, a loop as its control values, body and the loop
