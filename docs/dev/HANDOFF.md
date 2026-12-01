@@ -1442,7 +1442,7 @@ exempt from the time limit).
    drykit walks the whole lane, so halves/thirds differ by under ~60 on a few pixels and a
    growing `/Tilt` stroke keeps every drawn pixel (`notes/1420-drychalk-tilt-whole-lanes.md`).
    #1420 part 2: lanes are cut by the stroke's position, not by each lane's trimmed length
-   (`dcpmcum`/`dcpmpos`: a cut at `f` is the lane's point across the path from `f * dcL`), so
+   (`dcpmcum`/`dcpmseg`/`dcpmat`: a cut at `f` is the lane's point across the path from `f * dcL`), so
    one line cuts every lane and a growing tip is square across the mark; pixels over 32 from
    the whole at halves/thirds fell about 8x on long strokes (about 2x on 10 to 40pt ones), a
    dab shorter than its own width loses a little weight
