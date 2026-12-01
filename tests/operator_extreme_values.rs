@@ -164,7 +164,9 @@ fn gaps() -> Vec<Gap> {
 /// Run `f` on `it`; true if it panicked (and `it` is then replaced).
 fn panicked(it: &mut Interp, f: impl FnOnce(&mut Interp)) -> bool {
     let r = catch_unwind(AssertUnwindSafe(|| f(it)));
-    if r.is_err() {
+    // A panic inside a run comes back as `PsError::Panicked` and poisons
+    // the interpreter (#1560); one outside a run still unwinds.
+    if r.is_err() || it.poisoned().is_some() {
         *it = fresh();
         true
     } else {
