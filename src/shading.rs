@@ -544,19 +544,23 @@ fn stitch_index(x: f64, domain: (f64, f64), bounds: &[f64]) -> (usize, f64, f64)
     (bounds.len(), lo, domain.1)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum CsKind {
     Gray,
     Rgb,
     Cmyk,
+    /// A DeviceN space (#1275): its components through the tint transform's
+    /// function to the alternate space.
+    DeviceN(std::rc::Rc<crate::tint::DeviceN>),
 }
 
 impl CsKind {
-    pub(crate) fn ncomp(self) -> usize {
+    pub(crate) fn ncomp(&self) -> usize {
         match self {
             CsKind::Gray => 1,
             CsKind::Rgb => 3,
             CsKind::Cmyk => 4,
+            CsKind::DeviceN(dn) => dn.n,
         }
     }
 
@@ -569,9 +573,10 @@ impl CsKind {
     /// (reachable from an Exponential function's C0/C1 or an N that
     /// extrapolates past them) changes the *other* channels' results
     /// too, not just its own.
-    pub(crate) fn to_rgb(self, c: &[f64]) -> (f64, f64, f64) {
+    pub(crate) fn to_rgb(&self, c: &[f64]) -> (f64, f64, f64) {
         let clamp = |v: f64| v.clamp(0.0, 1.0);
         match self {
+            CsKind::DeviceN(dn) => dn.rgb(c),
             CsKind::Gray => (clamp(c[0]), clamp(c[0]), clamp(c[0])),
             CsKind::Rgb => (clamp(c[0]), clamp(c[1]), clamp(c[2])),
             CsKind::Cmyk => {
@@ -967,7 +972,20 @@ fn parse_sampled(d: &Dict) -> Result<Sampled, PsError> {
 /// array form the PLRM also allows (`[/DeviceRGB]`; #1575). As gs 10.07.1
 /// reads the array, an empty one is `rangecheck`, one whose first element is
 /// not a name `typecheck`, and elements after the first are ignored.
-fn parse_colorspace(obj: &crate::object::Object) -> Result<CsKind, PsError> {
+///
+/// A DeviceN space (#1275) is the one the operator made ready (`devn`, from
+/// `ops::shading::shading_devicen`, which samples its tint transform first
+/// when it must).
+fn parse_colorspace(
+    obj: &crate::object::Object,
+    devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+) -> Result<CsKind, PsError> {
+    if crate::tint::is_devicen(obj) {
+        return devn
+            .cloned()
+            .map(CsKind::DeviceN)
+            .ok_or(PsError::Rangecheck);
+    }
     let n = match &obj.value {
         Value::Name(n) => n.clone(),
         Value::Array(a) => match a.get(0).as_ref().map(|o| &o.value) {
@@ -986,7 +1004,7 @@ fn parse_colorspace(obj: &crate::object::Object) -> Result<CsKind, PsError> {
 }
 
 pub(crate) fn build_stops(
-    cs: CsKind,
+    cs: &CsKind,
     function: &PsFunction,
     range: Option<&[(f64, f64)]>,
     shading_domain: (f64, f64),
@@ -1105,7 +1123,7 @@ fn get_required(d: &Dict, key: &str) -> Result<crate::object::Object, PsError> {
 /// one-input function on a Type 1 shading).
 pub(crate) fn parse_shading_function(
     func_obj: &crate::object::Object,
-    cs: CsKind,
+    cs: &CsKind,
     nin: usize,
 ) -> Result<PsFunction, PsError> {
     let _scope = SampleDataScope::enter();
@@ -1313,7 +1331,7 @@ impl FunctionShading {
 /// here and are not read, and `/Background` is ignored by `shfill`.
 fn parse_function_shading(d: &Dict, cs: CsKind) -> Result<FunctionShading, PsError> {
     let func_obj = get_required(d, "Function")?;
-    let function = parse_shading_function(&func_obj, cs, 2)?;
+    let function = parse_shading_function(&func_obj, &cs, 2)?;
     let range = parse_function_range(&func_obj, function.ncomp())?;
     let domain = match d.get("Domain") {
         None => [0.0, 1.0, 0.0, 1.0],
@@ -1407,8 +1425,11 @@ pub(crate) fn parse_bbox(d: &Dict) -> Result<Option<(f64, f64, f64, f64)>, PsErr
 /// (inside the `/BBox`). As gs 10.07.1 reads it: a value that is not an
 /// array is ignored, an array of the wrong length is `rangecheck`, a
 /// non-number in it `typecheck`, and a component out of range is clamped.
-pub(crate) fn parse_background(d: &Dict) -> Result<Option<(f32, f32, f32)>, PsError> {
-    let cs = parse_colorspace(&get_required(d, "ColorSpace")?)?;
+pub(crate) fn parse_background(
+    d: &Dict,
+    devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+) -> Result<Option<(f32, f32, f32)>, PsError> {
+    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, devn)?;
     match d.get("Background") {
         Some(o) if matches!(o.value, Value::Array(_)) => {}
         _ => return Ok(None),
@@ -1425,12 +1446,18 @@ pub(crate) fn parse_background(d: &Dict) -> Result<Option<(f32, f32, f32)>, PsEr
 pub(crate) fn parse_shading_dict(
     d: &Dict,
     probe: &crate::limits::LimitProbe,
+    devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
 ) -> Result<ParsedShading, PsError> {
     let shading_type = match get_required(d, "ShadingType")?.value {
         Value::Integer(n) => n,
         _ => return Err(PsError::Typecheck),
     };
-    let cs = parse_colorspace(&get_required(d, "ColorSpace")?)?;
+    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, devn)?;
+    // A function-based or mesh shading holds at most four components a
+    // colour; a DeviceN space with more is refused there (gs takes it).
+    if cs.ncomp() > 4 && (shading_type == 1 || (4..=7).contains(&shading_type)) {
+        return Err(PsError::Rangecheck);
+    }
     if shading_type == 1 {
         return parse_function_shading(d, cs).map(ParsedShading::Function);
     }
@@ -1439,7 +1466,7 @@ pub(crate) fn parse_shading_dict(
     }
     let coords = get_farray(d, "Coords")?;
     let func_obj = get_required(d, "Function")?;
-    let function = parse_shading_function(&func_obj, cs, 1)?;
+    let function = parse_shading_function(&func_obj, &cs, 1)?;
     let range = parse_function_range(&func_obj, function.ncomp())?;
     let shading_domain = match d.get("Domain") {
         None => (0.0, 1.0),
@@ -1492,7 +1519,7 @@ pub(crate) fn parse_shading_dict(
         _ => return Err(PsError::Rangecheck),
     };
     let bbox = parse_bbox(d)?;
-    let stops = build_stops(cs, &function, range.as_deref(), shading_domain)?;
+    let stops = build_stops(&cs, &function, range.as_deref(), shading_domain)?;
     Ok(ParsedShading::Gradient(Shading {
         kind,
         stops,
@@ -1519,7 +1546,7 @@ mod tests {
         )
         .expect("builds the function");
         let obj = it.pop().expect("the function dict");
-        let f = parse_shading_function(&obj, CsKind::Gray, 1).expect("parses");
+        let f = parse_shading_function(&obj, &CsKind::Gray, 1).expect("parses");
         let PsFunction::Stitching { functions, .. } = &f else {
             panic!("a stitching function");
         };
@@ -1700,7 +1727,7 @@ mod tests {
             bounds: vec![0.5],
             encode: vec![(0.0, 1.0), (0.0, 1.0)],
         };
-        let stops = build_stops(CsKind::Rgb, &f, None, (0.0, 1.0)).expect("valid");
+        let stops = build_stops(&CsKind::Rgb, &f, None, (0.0, 1.0)).expect("valid");
         // Every stop strictly left of the bound must still be pure
         // red; every stop strictly right must be pure blue.
         for &(pos, r, g, b) in &stops {
@@ -1737,7 +1764,7 @@ mod tests {
             n: 1.0,
         };
         assert!(f.is_piecewise_linear());
-        let stops = build_stops(CsKind::Cmyk, &f, None, (0.0, 1.0)).expect("valid");
+        let stops = build_stops(&CsKind::Cmyk, &f, None, (0.0, 1.0)).expect("valid");
         assert!(
             stops.len() > 10,
             "CMYK must use dense sampling, not the 2-stop fast path: {} stops",
@@ -1765,7 +1792,7 @@ mod tests {
         };
         assert!(f.is_piecewise_linear());
         let range = [(0.0, 0.5)];
-        let stops = build_stops(CsKind::Gray, &f, Some(&range), (0.0, 1.0)).expect("valid");
+        let stops = build_stops(&CsKind::Gray, &f, Some(&range), (0.0, 1.0)).expect("valid");
         assert!(
             stops.len() > 10,
             "Range must disable the 2-stop fast path: {} stops",

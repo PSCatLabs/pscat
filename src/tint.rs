@@ -1,0 +1,1377 @@
+//! `DeviceN` colour spaces (#1275): `[/DeviceN names alternate tintTransform]`
+//! and Level 3's `[/DeviceN names alternate tintTransform attributes]`.
+//!
+//! A DeviceN colour has one component per name; the tint transform maps the
+//! components to a colour in the alternate space, which is what pscat paints
+//! (its device has no separations; keeping them in PDF output is #1276).
+//! This follows Ghostscript 10.07.1, measured; `notes/1275-devicen.md` has the
+//! probes and the deviations.
+//!
+//! gs keeps two forms of the tint transform:
+//!
+//! - **`setcolor` runs the procedure**, once, through the machine (a
+//!   `PostOp::SeparationColor` continuation, as Separation does), so a fill
+//!   gets the exact colour.
+//! - **Everything else reads a function made from it at `setcolorspace`**:
+//!   the initial colour, an image's samples, a shading's colours and an
+//!   Indexed space's entries. A procedure that uses only what a PostScript
+//!   calculator function (`FunctionType` 4) can hold, plus gs's own `repeat`,
+//!   becomes that function and is evaluated exactly ([`Calc`]), without
+//!   running the procedure at all. Any other procedure is sampled on a grid
+//!   ([`Sampled`]: 512 points for one input, fewer per axis as inputs and
+//!   outputs grow, about 4096 numbers in all), by calling it once per point
+//!   through the machine ([`Run`]), and then interpolated. gs refuses to
+//!   sample more than 16 inputs (`rangecheck`); a calculator function takes up
+//!   to 64.
+//!
+//! A space whose names are all `/None` or `/All` takes its `setcolor` colour
+//! from the function too (gs does not call the procedure there), and the
+//! single-colorant `[/All]` paints as `1 - tint` gray whatever the
+//! procedure says, as gs paints it on an RGB device.
+
+use std::rc::Rc;
+
+use crate::error::PsError;
+use crate::object::{Object, Value};
+
+/// Most colorants a DeviceN space may name (gs: `limitcheck` beyond).
+pub(crate) const MAX_COLORANTS: usize = 64;
+
+/// Most inputs gs samples a procedure for (`rangecheck` beyond).
+pub(crate) const MAX_SAMPLED_INPUTS: usize = 16;
+
+/// The numbers gs's sampled function holds, at most: the grid shrinks per
+/// axis until points times outputs fit (but never below 2 points an axis).
+const SAMPLE_BUDGET: usize = 4096;
+
+/// Calculator operations one evaluation may run before it is given up (its
+/// colour is then the alternate space's zero). gs has no such cap; a tint
+/// transform that needs more than this is not a colour function.
+const CALC_BUDGET: usize = 4096;
+
+/// Deepest nesting of procedures a calculator function may have.
+const CALC_MAX_DEPTH: usize = 32;
+
+/// Deepest a calculator function's operand stack may grow (gs: 100).
+const CALC_MAX_STACK: usize = 100;
+
+/// What the colorant names say about how the space paints.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Special {
+    /// Ordinary colorants: `setcolor` runs the tint transform.
+    Normal,
+    /// Every name is `/None` or `/All`: `setcolor` takes its colour from the
+    /// function, not the procedure.
+    NoCall,
+    /// Exactly `[/All]`: paints as `1 - tint` gray.
+    All,
+}
+
+/// A checked DeviceN array, before its tint transform has a function.
+pub(crate) struct Spec {
+    pub n: usize,
+    pub alt_ncomp: usize,
+    pub tint: Object,
+    pub special: Special,
+}
+
+/// What a DeviceN colour space holds (shared by the graphics states that
+/// copy it).
+pub(crate) struct DeviceN {
+    pub n: usize,
+    pub alt_ncomp: usize,
+    pub tint: Object,
+    pub special: Special,
+    pub func: TintFn,
+}
+
+/// The function form of a tint transform.
+#[derive(Clone)]
+pub(crate) enum TintFn {
+    Calc(Rc<Calc>),
+    Sampled(Rc<Sampled>),
+}
+
+impl TintFn {
+    /// The alternate-space colour of `x` (n components, each clamped to
+    /// 0..1), or `None` when a calculator function fails on it.
+    pub(crate) fn eval(&self, x: &[f64], m: usize) -> Option<[f64; 4]> {
+        match self {
+            TintFn::Calc(c) => c.eval(x, m).map(|(v, _)| v),
+            TintFn::Sampled(s) => Some(s.eval(x)),
+        }
+    }
+}
+
+impl DeviceN {
+    /// The alternate-space components of the colour `x`, clamped to 0..1;
+    /// zero where the function fails. For `[/All]`, a gray of `1 - tint`
+    /// (one component, whatever the alternate).
+    pub(crate) fn alt_components(&self, x: &[f64]) -> [f64; 4] {
+        let mut out = self.func.eval(x, self.alt_ncomp).unwrap_or([0.0; 4]);
+        for v in &mut out {
+            *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        }
+        out
+    }
+
+    /// The colour `x` paints, as RGB.
+    pub(crate) fn rgb(&self, x: &[f64]) -> (f64, f64, f64) {
+        if self.special == Special::All {
+            let g = 1.0 - x.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            return (g, g, g);
+        }
+        alt_rgb(self.alt_ncomp, &self.alt_components(x))
+    }
+}
+
+/// An alternate-space colour as RGB (the conversion `setcmykcolor` and the
+/// image path use).
+pub(crate) fn alt_rgb(m: usize, c: &[f64; 4]) -> (f64, f64, f64) {
+    match m {
+        1 => (c[0], c[0], c[0]),
+        3 => (c[0], c[1], c[2]),
+        _ => (
+            (1.0 - c[0]) * (1.0 - c[3]),
+            (1.0 - c[1]) * (1.0 - c[3]),
+            (1.0 - c[2]) * (1.0 - c[3]),
+        ),
+    }
+}
+
+// ------------------------------------------------------------ validation
+
+fn device_ncomp(name: &str) -> Option<usize> {
+    match name {
+        "DeviceGray" => Some(1),
+        "DeviceRGB" => Some(3),
+        "DeviceCMYK" => Some(4),
+        _ => None,
+    }
+}
+
+/// The text of a name or a string colorant.
+fn colorant_text(o: &Object) -> Option<String> {
+    match &o.value {
+        Value::Name(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.text()),
+        _ => None,
+    }
+}
+
+/// The alternate space: a device space, as a name or a one-element array.
+/// gs: an unknown name is `undefined`; a Separation `rangecheck`; any other
+/// special space, a non-name, or an empty array `typecheck` (the empty array
+/// `rangecheck`).
+fn alternate_ncomp(o: &Object) -> Result<usize, PsError> {
+    let name = match &o.value {
+        Value::Name(n) => n.to_string(),
+        Value::Array(a) => match a.get(0).map(|e| e.value) {
+            None => return Err(PsError::Rangecheck),
+            Some(Value::Name(n)) => {
+                if &*n == "Separation" {
+                    return Err(PsError::Rangecheck);
+                }
+                n.to_string()
+            }
+            Some(_) => return Err(PsError::Typecheck),
+        },
+        _ => return Err(PsError::Typecheck),
+    };
+    if let Some(m) = device_ncomp(&name) {
+        return Ok(m);
+    }
+    match name.as_str() {
+        "Indexed" | "Separation" | "DeviceN" | "Pattern" => Err(PsError::Typecheck),
+        _ => Err(PsError::Undefined(name)),
+    }
+}
+
+fn is_proc(o: &Object) -> bool {
+    o.executable && matches!(o.value, Value::Array(_))
+}
+
+/// A colour space named inside the attributes dictionary (a `/Colorants`
+/// entry, or `/Process`'s `/ColorSpace`): checked, not used. A device space
+/// as a name or an array, a Separation array whose alternate is one, or a
+/// DeviceN array (checked as one); an unknown name is `undefined`, anything
+/// else `typecheck`.
+fn check_named_space(o: &Object, depth: usize) -> Result<(), PsError> {
+    let (name, arr) = match &o.value {
+        Value::Name(n) => (n.to_string(), None),
+        Value::Array(a) => match a.get(0).map(|e| e.value) {
+            Some(Value::Name(n)) => (n.to_string(), Some(a.clone())),
+            None => return Err(PsError::Rangecheck),
+            Some(_) => return Err(PsError::Typecheck),
+        },
+        _ => return Err(PsError::Typecheck),
+    };
+    if device_ncomp(&name).is_some() {
+        return Ok(());
+    }
+    match (name.as_str(), arr) {
+        ("Separation", Some(a)) => {
+            if a.len() != 4 {
+                return Err(PsError::Rangecheck);
+            }
+            let alt = a.get(2).ok_or(PsError::Rangecheck)?;
+            let tint = a.get(3).ok_or(PsError::Rangecheck)?;
+            if !is_proc(&tint) {
+                return Err(PsError::Typecheck);
+            }
+            alternate_ncomp(&alt).map(|_| ())
+        }
+        ("DeviceN", Some(_)) if depth < 4 => parse(o, depth + 1).map(|_| ()),
+        ("Separation" | "DeviceN" | "Indexed" | "Pattern", _) => Err(PsError::Typecheck),
+        _ => Err(PsError::Undefined(name)),
+    }
+}
+
+/// The attributes dictionary (Level 3), checked as gs checks it and
+/// otherwise ignored (gs paints through the tint transform on an RGB
+/// device): `/Subtype` a name or a string; `/Colorants` a dictionary of
+/// colour spaces; `/Process` a dictionary with a `/ColorSpace` and a
+/// `/Components` array. Returns the entries walked, for the step charge.
+fn check_attributes(o: &Object, depth: usize) -> Result<usize, PsError> {
+    let Value::Dict(d) = &o.value else {
+        return Err(PsError::Typecheck);
+    };
+    let d = d.borrow();
+    if let Some(s) = d.get("Subtype")
+        && !matches!(s.value, Value::Name(_) | Value::String(_))
+    {
+        return Err(PsError::Typecheck);
+    }
+    let mut walked = 0;
+    if let Some(c) = d.get("Colorants") {
+        let Value::Dict(cd) = &c.value else {
+            return Err(PsError::Typecheck);
+        };
+        for (_, space) in cd.borrow().pairs() {
+            walked += 1;
+            check_named_space(&space, depth)?;
+        }
+    }
+    if let Some(p) = d.get("Process") {
+        let Value::Dict(pd) = &p.value else {
+            return Err(PsError::Typecheck);
+        };
+        let pd = pd.borrow();
+        let cs = pd
+            .get("ColorSpace")
+            .ok_or_else(|| PsError::Undefined("ColorSpace".into()))?;
+        let comps = pd
+            .get("Components")
+            .ok_or_else(|| PsError::Undefined("Components".into()))?;
+        check_named_space(&cs, depth)?;
+        if !matches!(comps.value, Value::Array(_)) {
+            return Err(PsError::Typecheck);
+        }
+    }
+    Ok(walked)
+}
+
+/// Check a `[/DeviceN names alt tint attrs?]` array in gs's order: the
+/// length, the names (an array of names or strings, not empty, at most
+/// [`MAX_COLORANTS`]), the tint transform (a procedure), the alternate
+/// space, then the attributes dictionary. A sixth element is ignored.
+pub(crate) fn parse(obj: &Object, depth: usize) -> Result<Spec, PsError> {
+    let Value::Array(a) = &obj.value else {
+        return Err(PsError::Typecheck);
+    };
+    if a.len() < 4 {
+        return Err(PsError::Rangecheck);
+    }
+    let get = |i: usize| a.get(i).ok_or(PsError::Rangecheck);
+    let names = get(1)?;
+    let Value::Array(names) = &names.value else {
+        return Err(PsError::Typecheck);
+    };
+    if names.is_empty() {
+        return Err(PsError::Typecheck);
+    }
+    if names.len() > MAX_COLORANTS {
+        return Err(PsError::Limitcheck);
+    }
+    let mut texts = Vec::with_capacity(names.len());
+    for i in 0..names.len() {
+        let o = names.get(i).ok_or(PsError::Rangecheck)?;
+        texts.push(colorant_text(&o).ok_or(PsError::Typecheck)?);
+    }
+    let tint = get(3)?;
+    if !is_proc(&tint) {
+        return Err(PsError::Typecheck);
+    }
+    let alt_ncomp = alternate_ncomp(&get(2)?)?;
+    if let Some(attrs) = a.get(4) {
+        check_attributes(&attrs, depth)?;
+    }
+    let special = if texts.len() == 1 && texts[0] == "All" {
+        Special::All
+    } else if texts.iter().all(|t| t == "None" || t == "All") {
+        Special::NoCall
+    } else {
+        Special::Normal
+    };
+    Ok(Spec {
+        n: texts.len(),
+        alt_ncomp,
+        tint,
+        special,
+    })
+}
+
+/// Whether `obj` is a DeviceN array (its first element the name `DeviceN`).
+pub(crate) fn is_devicen(obj: &Object) -> bool {
+    match &obj.value {
+        Value::Array(a) => {
+            matches!(a.get(0).map(|e| e.value), Some(Value::Name(n)) if &*n == "DeviceN")
+        }
+        _ => false,
+    }
+}
+
+/// Whether two colour-space operands are the same by content (gs does not
+/// sample again for a space equal to the one in force): the same types and
+/// values, arrays element by element. `budget` bounds the walk; running out
+/// answers `false`. Counts the elements compared into `walked`.
+pub(crate) fn same_content(a: &Object, b: &Object, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    if a.executable != b.executable {
+        return false;
+    }
+    match (&a.value, &b.value) {
+        (Value::Integer(x), Value::Integer(y)) => x == y,
+        (Value::Real(x), Value::Real(y)) => x.to_bits() == y.to_bits(),
+        (Value::Boolean(x), Value::Boolean(y)) => x == y,
+        (Value::Null, Value::Null) | (Value::Mark, Value::Mark) => true,
+        (Value::Name(x), Value::Name(y)) => x == y,
+        (Value::String(x), Value::String(y)) => {
+            x.same_object(y) || *x.borrow_bytes() == *y.borrow_bytes()
+        }
+        (Value::Operator(x), Value::Operator(y)) => x.name == y.name,
+        (Value::Dict(x), Value::Dict(y)) => Rc::ptr_eq(x, y),
+        (Value::Array(x), Value::Array(y)) => {
+            if x.same_object(y) {
+                return true;
+            }
+            if x.len() != y.len() {
+                return false;
+            }
+            (0..x.len()).all(|i| match (x.get(i), y.get(i)) {
+                (Some(p), Some(q)) => same_content(&p, &q, budget),
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+// ------------------------------------------------------------ calculator
+
+#[derive(Clone, Copy, Debug)]
+enum Val {
+    Int(i64),
+    Real(f64),
+    Bool(bool),
+}
+
+impl Val {
+    fn num(self) -> Option<f64> {
+        match self {
+            Val::Int(i) => Some(i as f64),
+            Val::Real(r) => Some(r),
+            Val::Bool(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum CalcOp {
+    Abs,
+    Add,
+    And,
+    Atan,
+    Bitshift,
+    Ceiling,
+    Copy,
+    Cos,
+    Cvi,
+    Cvr,
+    Div,
+    Dup,
+    Eq,
+    Exch,
+    Exp,
+    Floor,
+    Ge,
+    Gt,
+    Idiv,
+    Index,
+    Le,
+    Ln,
+    Log,
+    Lt,
+    Mod,
+    Mul,
+    Ne,
+    Neg,
+    Not,
+    Or,
+    Pop,
+    Roll,
+    Round,
+    Sin,
+    Sqrt,
+    Sub,
+    Truncate,
+    Xor,
+}
+
+fn calc_op(name: &str) -> Option<CalcOp> {
+    use CalcOp::*;
+    Some(match name {
+        "abs" => Abs,
+        "add" => Add,
+        "and" => And,
+        "atan" => Atan,
+        "bitshift" => Bitshift,
+        "ceiling" => Ceiling,
+        "copy" => Copy,
+        "cos" => Cos,
+        "cvi" => Cvi,
+        "cvr" => Cvr,
+        "div" => Div,
+        "dup" => Dup,
+        "eq" => Eq,
+        "exch" => Exch,
+        "exp" => Exp,
+        "floor" => Floor,
+        "ge" => Ge,
+        "gt" => Gt,
+        "idiv" => Idiv,
+        "index" => Index,
+        "le" => Le,
+        "ln" => Ln,
+        "log" => Log,
+        "lt" => Lt,
+        "mod" => Mod,
+        "mul" => Mul,
+        "ne" => Ne,
+        "neg" => Neg,
+        "not" => Not,
+        "or" => Or,
+        "pop" => Pop,
+        "roll" => Roll,
+        "round" => Round,
+        "sin" => Sin,
+        "sqrt" => Sqrt,
+        "sub" => Sub,
+        "truncate" => Truncate,
+        "xor" => Xor,
+        _ => return None,
+    })
+}
+
+#[derive(Debug)]
+enum Item {
+    Push(Val),
+    Op(CalcOp),
+    If(Vec<Item>),
+    IfElse(Vec<Item>, Vec<Item>),
+    Repeat(Vec<Item>),
+}
+
+/// A tint transform held as a calculator function.
+pub(crate) struct Calc {
+    body: Vec<Item>,
+}
+
+/// The name an element of a procedure stands for, if it is an operator or
+/// an executable name.
+fn exec_name(o: &Object) -> Option<String> {
+    match &o.value {
+        Value::Operator(op) => Some(op.name.to_string()),
+        Value::Name(n) if o.executable => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+impl Calc {
+    /// The calculator form of `proc`, or `None` if it uses anything a
+    /// calculator function cannot hold: numbers, booleans, the `FunctionType`
+    /// 4 operators by name (an operator object or an executable name), and
+    /// nested procedures only before `if`, `ifelse` or `repeat`. Counts the
+    /// elements read into `walked`.
+    pub(crate) fn compile(proc: &Object, walked: &mut usize) -> Option<Calc> {
+        Self::compile_body(proc, 0, walked).map(|body| Calc { body })
+    }
+
+    fn compile_body(proc: &Object, depth: usize, walked: &mut usize) -> Option<Vec<Item>> {
+        if depth > CALC_MAX_DEPTH || !is_proc(proc) {
+            return None;
+        }
+        let Value::Array(a) = &proc.value else {
+            return None;
+        };
+        let elems = a.snapshot();
+        *walked = walked.saturating_add(elems.len());
+        let mut out = Vec::with_capacity(elems.len());
+        let mut i = 0;
+        while i < elems.len() {
+            let e = &elems[i];
+            if is_proc(e) {
+                let first = Self::compile_body(e, depth + 1, walked)?;
+                let next = elems.get(i + 1).and_then(exec_name);
+                match next.as_deref() {
+                    Some("if") => {
+                        out.push(Item::If(first));
+                        i += 2;
+                    }
+                    Some("repeat") => {
+                        out.push(Item::Repeat(first));
+                        i += 2;
+                    }
+                    _ => {
+                        let second = elems.get(i + 1).filter(|o| is_proc(o))?;
+                        if elems.get(i + 2).and_then(exec_name).as_deref() != Some("ifelse") {
+                            return None;
+                        }
+                        let second = Self::compile_body(second, depth + 1, walked)?;
+                        out.push(Item::IfElse(first, second));
+                        i += 3;
+                    }
+                }
+                continue;
+            }
+            match &e.value {
+                Value::Integer(n) => out.push(Item::Push(Val::Int(*n))),
+                Value::Real(r) => out.push(Item::Push(Val::Real(*r))),
+                Value::Boolean(b) => out.push(Item::Push(Val::Bool(*b))),
+                _ => {
+                    let name = exec_name(e)?;
+                    match name.as_str() {
+                        "true" => out.push(Item::Push(Val::Bool(true))),
+                        "false" => out.push(Item::Push(Val::Bool(false))),
+                        _ => out.push(Item::Op(calc_op(&name)?)),
+                    }
+                }
+            }
+            i += 1;
+        }
+        Some(out)
+    }
+
+    /// Run the function on `x` (each input clamped to 0..1, as the function's
+    /// `Domain`) and take the top `m` results. `None` on an error (an operand
+    /// of the wrong type, too few results, an undefined result, more than
+    /// [`CALC_BUDGET`] operations). Also gives the operations run.
+    pub(crate) fn eval(&self, x: &[f64], m: usize) -> Option<([f64; 4], usize)> {
+        let mut st: Vec<Val> = x
+            .iter()
+            .map(|v| Val::Real(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }))
+            .collect();
+        let mut ops = 0usize;
+        run_items(&self.body, &mut st, &mut ops)?;
+        if st.len() < m || m > 4 {
+            return None;
+        }
+        let mut out = [0.0; 4];
+        for (slot, v) in out.iter_mut().zip(&st[st.len() - m..]) {
+            *slot = v.num()?;
+        }
+        Some((out, ops))
+    }
+}
+
+fn run_items(items: &[Item], st: &mut Vec<Val>, ops: &mut usize) -> Option<()> {
+    for item in items {
+        *ops += 1;
+        if *ops > CALC_BUDGET || st.len() > CALC_MAX_STACK {
+            return None;
+        }
+        match item {
+            Item::Push(v) => st.push(*v),
+            Item::Op(op) => run_op(*op, st)?,
+            Item::If(body) => {
+                if let Val::Bool(b) = st.pop()? {
+                    if b {
+                        run_items(body, st, ops)?;
+                    }
+                } else {
+                    return None;
+                }
+            }
+            Item::IfElse(a, b) => {
+                let Val::Bool(c) = st.pop()? else {
+                    return None;
+                };
+                run_items(if c { a } else { b }, st, ops)?;
+            }
+            Item::Repeat(body) => {
+                let Val::Int(n) = st.pop()? else {
+                    return None;
+                };
+                if n < 0 {
+                    return None;
+                }
+                for _ in 0..n {
+                    run_items(body, st, ops)?;
+                    *ops += 1;
+                    if *ops > CALC_BUDGET {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+fn real(v: f64) -> Option<Val> {
+    v.is_finite().then_some(Val::Real(v))
+}
+
+fn int_or_real(i: Option<i64>, r: f64) -> Option<Val> {
+    match i {
+        Some(i) => Some(Val::Int(i)),
+        None => real(r),
+    }
+}
+
+fn run_op(op: CalcOp, st: &mut Vec<Val>) -> Option<()> {
+    use CalcOp::*;
+    let pop = |st: &mut Vec<Val>| st.pop();
+    let num = |v: Val| v.num();
+    let int = |v: Val| match v {
+        Val::Int(i) => Some(i),
+        _ => None,
+    };
+    let out = match op {
+        Dup => *st.last()?,
+        Pop => {
+            pop(st)?;
+            return Some(());
+        }
+        Exch => {
+            let b = pop(st)?;
+            let a = pop(st)?;
+            st.push(b);
+            a
+        }
+        Copy => {
+            let n = int(pop(st)?)?;
+            let n = usize::try_from(n).ok()?;
+            if n > st.len() || st.len() + n > CALC_MAX_STACK {
+                return None;
+            }
+            let from = st.len() - n;
+            st.extend_from_within(from..);
+            return Some(());
+        }
+        Index => {
+            let n = usize::try_from(int(pop(st)?)?).ok()?;
+            if n >= st.len() {
+                return None;
+            }
+            st[st.len() - 1 - n]
+        }
+        Roll => {
+            let j = int(pop(st)?)?;
+            let n = usize::try_from(int(pop(st)?)?).ok()?;
+            if n > st.len() {
+                return None;
+            }
+            if n > 0 {
+                let from = st.len() - n;
+                let k = j.rem_euclid(n as i64) as usize;
+                st[from..].rotate_right(k);
+            }
+            return Some(());
+        }
+        Abs | Neg | Ceiling | Floor | Round | Truncate => {
+            let v = pop(st)?;
+            match v {
+                Val::Int(i) => match op {
+                    Abs => int_or_real(i.checked_abs(), (i as f64).abs())?,
+                    Neg => int_or_real(i.checked_neg(), -(i as f64))?,
+                    _ => Val::Int(i),
+                },
+                Val::Real(r) => real(match op {
+                    Abs => r.abs(),
+                    Neg => -r,
+                    Ceiling => r.ceil(),
+                    Floor => r.floor(),
+                    Round => (r + 0.5).floor(),
+                    _ => r.trunc(),
+                })?,
+                Val::Bool(_) => return None,
+            }
+        }
+        Add | Sub | Mul => {
+            let b = pop(st)?;
+            let a = pop(st)?;
+            match (a, b) {
+                (Val::Int(x), Val::Int(y)) => {
+                    let (i, r) = match op {
+                        Add => (x.checked_add(y), x as f64 + y as f64),
+                        Sub => (x.checked_sub(y), x as f64 - y as f64),
+                        _ => (x.checked_mul(y), x as f64 * y as f64),
+                    };
+                    int_or_real(i, r)?
+                }
+                _ => {
+                    let (x, y) = (num(a)?, num(b)?);
+                    real(match op {
+                        Add => x + y,
+                        Sub => x - y,
+                        _ => x * y,
+                    })?
+                }
+            }
+        }
+        Div => {
+            let b = num(pop(st)?)?;
+            let a = num(pop(st)?)?;
+            if b == 0.0 {
+                return None;
+            }
+            real(a / b)?
+        }
+        Idiv | Mod => {
+            let b = int(pop(st)?)?;
+            let a = int(pop(st)?)?;
+            if b == 0 {
+                return None;
+            }
+            Val::Int(if matches!(op, Idiv) {
+                a.checked_div(b)?
+            } else {
+                a.checked_rem(b)?
+            })
+        }
+        Atan => {
+            let den = num(pop(st)?)?;
+            let numr = num(pop(st)?)?;
+            if numr == 0.0 && den == 0.0 {
+                return None;
+            }
+            let mut d = crate::fmath::atan2(numr, den).to_degrees();
+            if d < 0.0 {
+                d += 360.0;
+            }
+            real(d)?
+        }
+        Cos | Sin => {
+            let a = num(pop(st)?)?.to_radians();
+            real(if matches!(op, Cos) {
+                crate::fmath::cos(a)
+            } else {
+                crate::fmath::sin(a)
+            })?
+        }
+        Sqrt => {
+            let a = num(pop(st)?)?;
+            if a < 0.0 {
+                return None;
+            }
+            real(a.sqrt())?
+        }
+        Ln | Log => {
+            let a = num(pop(st)?)?;
+            if a <= 0.0 {
+                return None;
+            }
+            real(if matches!(op, Ln) {
+                crate::fmath::ln(a)
+            } else {
+                crate::fmath::log10(a)
+            })?
+        }
+        Exp => {
+            let e = num(pop(st)?)?;
+            let b = num(pop(st)?)?;
+            real(crate::fmath::powf(b, e))?
+        }
+        Cvi => match pop(st)? {
+            Val::Int(i) => Val::Int(i),
+            Val::Real(r) => {
+                let t = r.trunc();
+                if !(i32::MIN as f64..=i32::MAX as f64).contains(&t) {
+                    return None;
+                }
+                Val::Int(t as i64)
+            }
+            Val::Bool(_) => return None,
+        },
+        Cvr => real(num(pop(st)?)?)?,
+        Eq | Ne => {
+            let b = pop(st)?;
+            let a = pop(st)?;
+            let same = match (a, b) {
+                (Val::Bool(x), Val::Bool(y)) => x == y,
+                (Val::Bool(_), _) | (_, Val::Bool(_)) => false,
+                _ => num(a)? == num(b)?,
+            };
+            Val::Bool(if matches!(op, Eq) { same } else { !same })
+        }
+        Gt | Ge | Lt | Le => {
+            let b = num(pop(st)?)?;
+            let a = num(pop(st)?)?;
+            Val::Bool(match op {
+                Gt => a > b,
+                Ge => a >= b,
+                Lt => a < b,
+                _ => a <= b,
+            })
+        }
+        And | Or | Xor => {
+            let b = pop(st)?;
+            let a = pop(st)?;
+            match (a, b) {
+                (Val::Bool(x), Val::Bool(y)) => Val::Bool(match op {
+                    And => x && y,
+                    Or => x || y,
+                    _ => x ^ y,
+                }),
+                (Val::Int(x), Val::Int(y)) => Val::Int(match op {
+                    And => x & y,
+                    Or => x | y,
+                    _ => x ^ y,
+                }),
+                _ => return None,
+            }
+        }
+        Not => match pop(st)? {
+            Val::Bool(b) => Val::Bool(!b),
+            Val::Int(i) => Val::Int(!i),
+            Val::Real(_) => return None,
+        },
+        Bitshift => {
+            let s = int(pop(st)?)?;
+            let v = int(pop(st)?)? as i32;
+            Val::Int(i64::from(if s >= 32 || s <= -32 {
+                0
+            } else if s >= 0 {
+                v.wrapping_shl(s as u32)
+            } else {
+                ((v as u32) >> (-s) as u32) as i32
+            }))
+        }
+    };
+    st.push(out);
+    Some(())
+}
+
+// ------------------------------------------------------------ sampling
+
+/// Points per axis gs samples a procedure of `n` inputs and `m` outputs at:
+/// 512 for one input, at most 50 otherwise, fewer until the points times
+/// the outputs fit [`SAMPLE_BUDGET`], never fewer than 2 (measured on gs
+/// 10.07.1 for 1 to 16 inputs and each device alternate).
+pub(crate) fn grid_size(n: usize, m: usize) -> usize {
+    let mut s = if n == 1 { 512 } else { 50 };
+    while s > 2 && points(s, n).saturating_mul(m) > SAMPLE_BUDGET {
+        s -= 1;
+    }
+    s
+}
+
+fn points(s: usize, n: usize) -> usize {
+    (0..n).fold(1usize, |acc, _| acc.saturating_mul(s))
+}
+
+/// A tint transform sampled on a grid of `s` points per input, the last
+/// input varying fastest (gs's order), each value a 16-bit fraction (as gs
+/// keeps them). Evaluated by multilinear interpolation; with more than 8
+/// inputs (2 points an axis, 2^n corners) by simplex interpolation, which
+/// takes n + 1 of them.
+pub(crate) struct Sampled {
+    n: usize,
+    m: usize,
+    s: usize,
+    data: Vec<f32>,
+}
+
+/// The sample input `i / (s - 1)` as gs hands it to the procedure: a 32-bit
+/// real.
+fn grid_input(i: usize, s: usize) -> f64 {
+    f64::from(i as f32 / (s - 1) as f32)
+}
+
+/// A result as gs keeps it: clamped to 0..1 and rounded to 16 bits.
+fn quantize(v: f64) -> f32 {
+    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    ((v * 65535.0).round() / 65535.0) as f32
+}
+
+impl Sampled {
+    fn at(&self, index: usize, k: usize) -> f64 {
+        f64::from(self.data.get(index * self.m + k).copied().unwrap_or(0.0))
+    }
+
+    pub(crate) fn eval(&self, x: &[f64]) -> [f64; 4] {
+        let n = self.n;
+        let top = (self.s - 1) as f64;
+        // Each axis: its lower grid index and the fraction above it.
+        let mut base = [0usize; 64];
+        let mut frac = [0f64; 64];
+        for k in 0..n {
+            let v = x.get(k).copied().unwrap_or(0.0);
+            let g = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) } * top;
+            let i = (g.floor() as usize).min(self.s - 2);
+            base[k] = i;
+            frac[k] = g - i as f64;
+        }
+        let mut stride = [0usize; 64];
+        let mut step = 1;
+        for k in (0..n).rev() {
+            stride[k] = step;
+            step *= self.s;
+        }
+        let mut out = [0.0; 4];
+        let origin: usize = (0..n).map(|k| base[k] * stride[k]).sum();
+        if n <= 8 {
+            for corner in 0..(1usize << n) {
+                let mut w = 1.0;
+                let mut idx = origin;
+                for (k, (&f, &st)) in frac.iter().zip(&stride).take(n).enumerate() {
+                    if corner & (1 << k) != 0 {
+                        w *= f;
+                        idx += st;
+                    } else {
+                        w *= 1.0 - f;
+                    }
+                    if w == 0.0 {
+                        break;
+                    }
+                }
+                if w != 0.0 {
+                    for (j, o) in out.iter_mut().enumerate().take(self.m) {
+                        *o += w * self.at(idx, j);
+                    }
+                }
+            }
+        } else {
+            // Simplex: walk from the base corner, stepping along the axes in
+            // falling order of their fractions.
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by(|&a, &b| frac[b].total_cmp(&frac[a]));
+            let mut idx = origin;
+            let mut prev = 1.0;
+            for &k in &order {
+                let w = prev - frac[k];
+                for (j, o) in out.iter_mut().enumerate().take(self.m) {
+                    *o += w * self.at(idx, j);
+                }
+                idx += stride[k];
+                prev = frac[k];
+            }
+            for (j, o) in out.iter_mut().enumerate().take(self.m) {
+                *o += prev * self.at(idx, j);
+            }
+        }
+        out
+    }
+}
+
+/// What a finished sampling run makes.
+pub(crate) enum Then {
+    /// `setcolorspace` of a DeviceN space: install it.
+    Space { spec: Spec, src: Object },
+    /// `setcolorspace` of an Indexed space over a DeviceN one: convert the
+    /// lookup table's entries and install the Indexed space.
+    Indexed {
+        spec: Spec,
+        hival: u32,
+        lookup: Vec<u8>,
+        src: Object,
+    },
+    /// A shading's DeviceN space (`shfill`, `makepattern`): leave the
+    /// function for the operator, which runs again next.
+    Pending,
+}
+
+/// What a sampling run asks of the machine next.
+pub(crate) enum Step {
+    /// Call the procedure with these operands.
+    Call(Vec<Object>, Object),
+    /// Every point sampled.
+    Done(Rc<Sampled>),
+}
+
+/// A procedure being sampled: the state of the loop the interpreter keeps
+/// on its execution stack (`PostOp::Tint`). Each call's results are taken
+/// as gs takes them: the top `m` operands, which must be numbers
+/// (`typecheck`; too few is one too, as in gs, whose own operands lie under
+/// them), clamped to 0..1; anything else the call left is dropped. Nothing
+/// is installed until the last point is in, so an error leaves the colour
+/// space as it was.
+pub(crate) struct Run {
+    pub(crate) proc: Object,
+    n: usize,
+    m: usize,
+    s: usize,
+    k: usize,
+    total: usize,
+    base: usize,
+    data: Vec<f32>,
+    /// The `setcolorspace` operand lies under the calls, as in gs: taken
+    /// off when the run is done, left there by an error.
+    keep_operand: bool,
+    pub(crate) then: Then,
+}
+
+impl Run {
+    /// The bytes the run's table takes, for the memory check made before it
+    /// is created.
+    pub(crate) fn table_bytes(n: usize, m: usize) -> usize {
+        points(grid_size(n, m), n)
+            .saturating_mul(m)
+            .saturating_mul(std::mem::size_of::<f32>())
+    }
+
+    pub(crate) fn new(proc: Object, n: usize, m: usize, then: Then) -> Run {
+        let s = grid_size(n, m);
+        let total = points(s, n);
+        Run {
+            proc,
+            n,
+            m,
+            s,
+            k: 0,
+            total,
+            base: 0,
+            data: Vec::with_capacity(total.saturating_mul(m)),
+            keep_operand: false,
+            then,
+        }
+    }
+
+    /// The run's operand (a `setcolorspace` array) is on the stack under it.
+    pub(crate) fn keeping_operand(mut self) -> Run {
+        self.keep_operand = true;
+        self
+    }
+
+    /// The next call, or the finished table. An error leaves the operand
+    /// stack as the call left it.
+    pub(crate) fn step(&mut self, ostack: &mut Vec<Object>) -> Result<Step, PsError> {
+        if self.k == 0 {
+            self.base = ostack.len();
+        } else {
+            let len = ostack.len();
+            if len < self.base + self.m {
+                return Err(if len < self.m {
+                    PsError::StackUnderflow
+                } else {
+                    PsError::Typecheck
+                });
+            }
+            let top = &ostack[len - self.m..];
+            for o in top {
+                let v = o.num().ok_or(PsError::Typecheck)?.to_f64();
+                self.data.push(quantize(v));
+            }
+            ostack.truncate(self.base);
+        }
+        if self.k == self.total {
+            if self.keep_operand {
+                ostack.truncate(self.base.saturating_sub(1));
+            }
+            let data = std::mem::take(&mut self.data);
+            return Ok(Step::Done(Rc::new(Sampled {
+                n: self.n,
+                m: self.m,
+                s: self.s,
+                data,
+            })));
+        }
+        let mut rest = self.k;
+        let mut inputs = vec![Object::real(0.0); self.n];
+        for slot in inputs.iter_mut().rev() {
+            *slot = Object::real(grid_input(rest % self.s, self.s));
+            rest /= self.s;
+        }
+        self.k += 1;
+        Ok(Step::Call(inputs, self.proc.clone()))
+    }
+}
+
+/// The DeviceN space of a finished calculator compile or sampling run.
+pub(crate) fn device_n(spec: Spec, func: TintFn) -> Rc<DeviceN> {
+    Rc::new(DeviceN {
+        n: spec.n,
+        alt_ncomp: spec.alt_ncomp,
+        tint: spec.tint,
+        special: spec.special,
+        func,
+    })
+}
+
+/// The lookup table of an Indexed space over `dn`: each entry's `n` bytes
+/// (0..255 as 0..1) through the tint transform's function, kept as the
+/// alternate's components. Gives the calculator operations run.
+pub(crate) fn convert_entries(dn: &DeviceN, hival: u32, lookup: &[u8]) -> (Vec<f32>, usize) {
+    let n = dn.n;
+    let mut out = Vec::with_capacity((hival as usize + 1) * dn.alt_ncomp);
+    let mut ops = 0;
+    let mut x = vec![0.0; n];
+    for e in 0..=hival as usize {
+        for (k, slot) in x.iter_mut().enumerate() {
+            *slot = f64::from(lookup.get(e * n + k).copied().unwrap_or(0)) / 255.0;
+        }
+        let c = if dn.special == Special::All {
+            [1.0 - x[0], 0.0, 0.0, 0.0]
+        } else {
+            match &dn.func {
+                TintFn::Calc(c) => match c.eval(&x, dn.alt_ncomp) {
+                    Some((v, k)) => {
+                        ops += k;
+                        v
+                    }
+                    None => {
+                        ops += CALC_BUDGET;
+                        [0.0; 4]
+                    }
+                },
+                TintFn::Sampled(s) => s.eval(&x),
+            }
+        };
+        for v in &c[..if dn.special == Special::All {
+            1
+        } else {
+            dn.alt_ncomp
+        }] {
+            out.push(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) } as f32);
+        }
+    }
+    (out, ops)
+}
+
+/// Make `x` the current colour of `dn`'s space: the alternate's colour from
+/// the function (not the procedure), or `[/All]`'s gray.
+pub(crate) fn apply_color(gfx: &mut crate::gfx::Gfx, dn: &DeviceN, x: &[f64]) {
+    if dn.special == Special::All {
+        let g = 1.0 - x.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        gfx.set_rgb(g, g, g);
+        return;
+    }
+    let c = dn.alt_components(x);
+    match dn.alt_ncomp {
+        1 => gfx.set_rgb(c[0], c[0], c[0]),
+        3 => gfx.set_rgb(c[0], c[1], c[2]),
+        _ => gfx.set_cmyk(c[0], c[1], c[2], c[3]),
+    }
+}
+
+/// Install `dn` as the colour space, with its initial colour: every
+/// component 1.0, coloured through the function as gs colours it.
+pub(crate) fn install(gfx: &mut crate::gfx::Gfx, dn: Rc<DeviceN>, src: Object) {
+    let ones = vec![1.0; dn.n];
+    apply_color(gfx, &dn, &ones);
+    gfx.set_devn(Rc::from(vec![1.0f32; dn.n]));
+    gfx.set_colorspace(crate::gfx::ColorSpace::DeviceN { dn, src });
+}
+
+/// Install an Indexed space whose entries are `table`'s, with index 0 as its
+/// colour (the PLRM's initial colour).
+pub(crate) fn install_indexed(
+    gfx: &mut crate::gfx::Gfx,
+    table: Rc<crate::gfx::IndexedTable>,
+    src: Object,
+) {
+    let (r, g, b) = table.rgb_at(0);
+    gfx.set_rgb(f64::from(r), f64::from(g), f64::from(b));
+    if let Some(cmyk) = table.cmyk_at(0) {
+        gfx.set_native_cmyk(cmyk);
+    }
+    gfx.set_spot(0.0);
+    gfx.set_colorspace(crate::gfx::ColorSpace::Indexed { table, src });
+}
+
+/// The Indexed table over `dn` for `lookup` (the bytes as given, `n` an
+/// entry), its entries converted. Gives the calculator operations run.
+pub(crate) fn indexed_table(
+    dn: &DeviceN,
+    hival: u32,
+    lookup: Vec<u8>,
+) -> (crate::gfx::IndexedTable, usize) {
+    let (conv, ops) = convert_entries(dn, hival, &lookup);
+    let m = if dn.special == Special::All {
+        1
+    } else {
+        dn.alt_ncomp
+    };
+    (
+        crate::gfx::IndexedTable {
+            base_ncomp: dn.n as u32,
+            hival,
+            lookup,
+            alt: Some((m as u32, conv)),
+        },
+        ops,
+    )
+}
+
+/// A sampling run is done: do what it was for.
+pub(crate) fn finish(gfx: &mut crate::gfx::Gfx, run: &mut Run, sampled: Rc<Sampled>) {
+    let then = std::mem::replace(&mut run.then, Then::Pending);
+    match then {
+        Then::Space { spec, src } => install(gfx, device_n(spec, TintFn::Sampled(sampled)), src),
+        Then::Indexed {
+            spec,
+            hival,
+            lookup,
+            src,
+        } => {
+            let dn = device_n(spec, TintFn::Sampled(sampled));
+            let (table, _) = indexed_table(&dn, hival, lookup);
+            install_indexed(gfx, Rc::new(table), src);
+        }
+        Then::Pending => gfx.pending_tint = Some((run.proc.clone(), sampled)),
+    }
+}
+
+/// The function sampled for the operator now running again, if it is
+/// `spec`'s: the same procedure object, inputs and outputs. The slot is
+/// emptied either way.
+pub(crate) fn take_pending(gfx: &mut crate::gfx::Gfx, spec: &Spec) -> Option<Rc<Sampled>> {
+    let (proc, sampled) = gfx.pending_tint.take()?;
+    let same = match (&proc.value, &spec.tint.value) {
+        (Value::Array(a), Value::Array(b)) => a.same_object(b),
+        _ => false,
+    };
+    (same && sampled.n == spec.n && sampled.m == spec.alt_ncomp).then_some(sampled)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_is_gss() {
+        // gs 10.07.1's call counts at setcolorspace, per inputs and outputs.
+        let cases = [
+            (1, 1, 512),
+            (1, 3, 512),
+            (1, 4, 512),
+            (2, 1, 2500),
+            (2, 3, 1296),
+            (2, 4, 1024),
+            (3, 1, 4096),
+            (3, 3, 1331),
+            (3, 4, 1000),
+            (4, 1, 4096),
+            (4, 3, 1296),
+            (4, 4, 625),
+            (5, 1, 3125),
+            (5, 3, 1024),
+            (5, 4, 1024),
+            (6, 1, 4096),
+            (6, 3, 729),
+            (7, 1, 2187),
+            (7, 3, 128),
+            (7, 4, 128),
+            (8, 1, 256),
+            (9, 1, 512),
+            (13, 3, 8192),
+            (16, 1, 65536),
+        ];
+        for (n, m, calls) in cases {
+            assert_eq!(points(grid_size(n, m), n), calls, "n={n} m={m}");
+        }
+    }
+
+    fn calc(src: &[Object]) -> Option<Calc> {
+        let mut walked = 0;
+        Calc::compile(&Object::procedure(src.to_vec()), &mut walked)
+    }
+
+    fn name(n: &str) -> Object {
+        Object::exec(Value::Name(crate::name::intern(n)))
+    }
+
+    #[test]
+    fn a_calculator_function_runs_its_operators() {
+        // {add 2 div dup 0.5 mul}
+        let c = calc(&[
+            name("add"),
+            Object::int(2),
+            name("div"),
+            name("dup"),
+            Object::real(0.5),
+            name("mul"),
+        ])
+        .expect("converts");
+        let (v, _) = c.eval(&[0.5, 0.25], 2).expect("runs");
+        assert_eq!(v[..2], [0.375, 0.1875]);
+    }
+
+    #[test]
+    fn anything_else_is_not_a_calculator_function() {
+        assert!(calc(&[name("min")]).is_none());
+        assert!(calc(&[Object::name("add")]).is_none());
+        assert!(calc(&[Object::string(b"a".to_vec())]).is_none());
+        assert!(calc(&[Object::procedure(vec![]), name("exec")]).is_none());
+        assert!(calc(&[Object::procedure(vec![]), name("if")]).is_some());
+        assert!(calc(&[Object::int(2), Object::procedure(vec![]), name("repeat")]).is_some());
+    }
+
+    #[test]
+    fn a_runaway_repeat_is_given_up() {
+        let c = calc(&[
+            Object::int(1_000_000),
+            Object::procedure(vec![Object::int(1), name("pop")]),
+            name("repeat"),
+        ])
+        .expect("converts");
+        assert!(c.eval(&[0.5], 1).is_none());
+    }
+
+    #[test]
+    fn a_sampled_function_interpolates_between_its_points() {
+        // f(a, b) = a * b on a 3 x 3 grid: multilinear interpolation of a
+        // bilinear function is exact.
+        let s = 3;
+        let mut data = Vec::new();
+        for i in 0..s {
+            for j in 0..s {
+                data.push(quantize(grid_input(i, s) * grid_input(j, s)));
+            }
+        }
+        let f = Sampled {
+            n: 2,
+            m: 1,
+            s,
+            data,
+        };
+        let v = f.eval(&[0.3, 0.7])[0];
+        assert!((v - 0.21).abs() < 1e-4, "{v}");
+    }
+
+    #[test]
+    fn simplex_interpolation_reproduces_a_linear_function() {
+        let n = 9;
+        let s = 2;
+        let mut data = Vec::new();
+        for k in 0..points(s, n) {
+            // Inputs from the index, last fastest: f = their sum / n.
+            let mut rest = k;
+            let mut sum = 0.0;
+            for _ in 0..n {
+                sum += (rest % s) as f64;
+                rest /= s;
+            }
+            data.push(quantize(sum / n as f64));
+        }
+        let f = Sampled { n, m: 1, s, data };
+        let x = [0.1, 0.9, 0.5, 0.3, 0.7, 0.2, 0.0, 1.0, 0.4];
+        let want: f64 = x.iter().sum::<f64>() / n as f64;
+        let v = f.eval(&x)[0];
+        assert!((v - want).abs() < 1e-4, "{v} {want}");
+    }
+}

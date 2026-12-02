@@ -247,7 +247,18 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     if a.len() != 4 {
                         return Err(PsError::Rangecheck);
                     }
-                    let base = base_ncomp(&a.get(1).expect("len checked"))?;
+                    let base_obj = a.get(1).expect("len checked");
+                    // A DeviceN base (#1275): its entries go through the
+                    // tint transform once, now.
+                    let devn = if crate::tint::is_devicen(&base_obj) {
+                        Some(crate::tint::parse(&base_obj, 0)?)
+                    } else {
+                        None
+                    };
+                    let base = match &devn {
+                        Some(spec) => spec.n as u32,
+                        None => base_ncomp(&base_obj)?,
+                    };
                     let hival = match a.get(2).as_ref().map(|o| &o.value) {
                         Some(Value::Integer(n)) if (0..=4095).contains(n) => *n as u32,
                         Some(Value::Integer(_)) => return Err(PsError::Rangecheck),
@@ -261,22 +272,20 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     if lookup.len() < ((hival + 1) * base) as usize {
                         return Err(PsError::Rangecheck);
                     }
+                    if let Some(spec) = devn {
+                        return set_indexed_devicen(it, spec, hival, lookup, obj);
+                    }
                     let table = Rc::new(IndexedTable {
                         base_ncomp: base,
                         hival,
                         lookup,
+                        alt: None,
                     });
                     // Initial color for Indexed is index 0, per the PLRM.
-                    let (r, g, b) = table.rgb_at(0);
-                    it.gfx.set_rgb(f64::from(r), f64::from(g), f64::from(b));
-                    if let Some(cmyk) = table.cmyk_at(0) {
-                        it.gfx.set_native_cmyk(cmyk);
-                    }
-                    it.gfx.set_spot(0.0);
-                    it.gfx
-                        .set_colorspace(ColorSpace::Indexed { table, src: obj });
+                    crate::tint::install_indexed(&mut it.gfx, table, obj);
                     Ok(())
                 }
+                "DeviceN" => set_devicen(it, obj),
                 // `[/Pattern]` or `[/Pattern base]` (#1038): the colour is
                 // the null pattern until `setcolor` gives one. The base,
                 // an uncoloured pattern's component space, is a device
@@ -373,6 +382,20 @@ fn currentcolor(it: &mut Interp) -> Result<(), PsError> {
             .collect(),
         ColorSpace::Indexed { .. } => vec![Object::int(it.gfx.spot() as i64)],
         ColorSpace::Separation { .. } => vec![Object::real(f32_readback(f64::from(it.gfx.spot())))],
+        ColorSpace::DeviceN { dn, .. } => {
+            let n = dn.n;
+            let comps = it.gfx.devn().cloned();
+            (0..n)
+                .map(|k| {
+                    let v = comps
+                        .as_ref()
+                        .and_then(|c| c.get(k))
+                        .copied()
+                        .unwrap_or(1.0);
+                    Object::real(f32_readback(f64::from(v)))
+                })
+                .collect()
+        }
         // The pattern dictionary, after an uncoloured pattern's components
         // in the base space; `null` for the null pattern (gs).
         ColorSpace::Pattern { base, .. } => match it.gfx.pattern() {
@@ -402,6 +425,7 @@ fn currentcolorspace(it: &mut Interp) -> Result<(), PsError> {
         ColorSpace::Cmyk => Object::array(vec![Object::name("DeviceCMYK")]),
         ColorSpace::Indexed { src, .. }
         | ColorSpace::Separation { src, .. }
+        | ColorSpace::DeviceN { src, .. }
         | ColorSpace::Pattern { src, .. } => src.clone(),
     };
     it.push(obj);
@@ -457,8 +481,174 @@ fn setcolor(it: &mut Interp) -> Result<(), PsError> {
                 &tint_proc,
             )
         }
+        ColorSpace::DeviceN { dn, .. } => set_devicen_color(it, dn),
         ColorSpace::Pattern { base, .. } => set_pattern_color(it, base.as_deref()),
     }
+}
+
+/// The steps a walk of `elements` procedure or attribute elements is charged.
+fn walk_steps(elements: usize) -> u64 {
+    (elements / 64 + 1) as u64
+}
+
+/// The calculator form of a DeviceN space's tint transform, or `None` when
+/// it must be sampled; the walk is charged.
+fn compile_tint(
+    it: &mut Interp,
+    spec: &crate::tint::Spec,
+) -> Result<Option<crate::tint::Calc>, PsError> {
+    let mut walked = 0;
+    let calc = crate::tint::Calc::compile(&spec.tint, &mut walked);
+    it.poll_limits(walk_steps(walked))?;
+    Ok(calc)
+}
+
+/// `[/DeviceN names alt tint attrs?] setcolorspace` (#1275). A tint transform
+/// that is a calculator function is installed at once; any other is sampled
+/// first, by a run of calls through the machine (`crate::tint::Run`), with
+/// the operand left on the stack under them as gs leaves it, and installed
+/// when the run is done. A space equal by content to the DeviceN space in
+/// force reuses its samples, as gs does (it does not call the procedure
+/// again); the colour is still reset to its initial value.
+fn set_devicen(it: &mut Interp, obj: Object) -> Result<(), PsError> {
+    let spec = crate::tint::parse(&obj, 0)?;
+    it.poll_limits(walk_steps(spec.n))?;
+    if let Some(calc) = compile_tint(it, &spec)? {
+        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)));
+        crate::tint::install(&mut it.gfx, dn, obj);
+        return Ok(());
+    }
+    if spec.n > crate::tint::MAX_SAMPLED_INPUTS {
+        return Err(PsError::Rangecheck);
+    }
+    if let Some(dn) = same_sampled_space(it, &obj)? {
+        crate::tint::install(&mut it.gfx, dn, obj);
+        return Ok(());
+    }
+    begin_sampling(it, spec, obj, |spec, src| crate::tint::Then::Space {
+        spec,
+        src,
+    })
+}
+
+/// The DeviceN space in force, when it is sampled and `obj` names the same
+/// colorants, alternate and tint transform (by content).
+fn same_sampled_space(
+    it: &mut Interp,
+    obj: &Object,
+) -> Result<Option<Rc<crate::tint::DeviceN>>, PsError> {
+    let ColorSpace::DeviceN { dn, src } = it.gfx.colorspace() else {
+        return Ok(None);
+    };
+    if !matches!(dn.func, crate::tint::TintFn::Sampled(_)) {
+        return Ok(None);
+    }
+    let (Value::Array(a), Value::Array(b)) = (&obj.value, &src.value) else {
+        return Ok(None);
+    };
+    const BUDGET: usize = 1 << 16;
+    let mut budget = BUDGET;
+    let same = (0..4).all(|i| match (a.get(i), b.get(i)) {
+        (Some(x), Some(y)) => crate::tint::same_content(&x, &y, &mut budget),
+        _ => false,
+    });
+    let dn = dn.clone();
+    it.poll_limits(walk_steps(BUDGET - budget))?;
+    Ok(same.then_some(dn))
+}
+
+/// Start sampling `spec`'s tint transform for `setcolorspace`: `obj` goes
+/// back on the stack, under the calls, and `then` says what is installed.
+fn begin_sampling(
+    it: &mut Interp,
+    spec: crate::tint::Spec,
+    obj: Object,
+    then: impl FnOnce(crate::tint::Spec, Object) -> crate::tint::Then,
+) -> Result<(), PsError> {
+    let (n, m) = (spec.n, spec.alt_ncomp);
+    it.check_alloc(crate::tint::Run::table_bytes(n, m))?;
+    let proc = spec.tint.clone();
+    let run = crate::tint::Run::new(proc, n, m, then(spec, obj.clone())).keeping_operand();
+    it.push(obj);
+    if let Err(e) = it.begin_tint(run, None) {
+        it.pop()?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// `[/Indexed [/DeviceN ...] hival lookup] setcolorspace` (#1275): each
+/// entry through the tint transform's function, now (a calculator function
+/// at once; a procedure once sampled).
+fn set_indexed_devicen(
+    it: &mut Interp,
+    spec: crate::tint::Spec,
+    hival: u32,
+    lookup: Vec<u8>,
+    obj: Object,
+) -> Result<(), PsError> {
+    it.poll_limits(walk_steps(spec.n))?;
+    if let Some(calc) = compile_tint(it, &spec)? {
+        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)));
+        it.check_alloc(
+            (hival as usize + 1)
+                .saturating_mul(dn.alt_ncomp)
+                .saturating_mul(std::mem::size_of::<f32>()),
+        )?;
+        let (table, ops) = crate::tint::indexed_table(&dn, hival, lookup);
+        it.poll_limits(ops as u64 + walk_steps(hival as usize + 1))?;
+        crate::tint::install_indexed(&mut it.gfx, Rc::new(table), obj);
+        return Ok(());
+    }
+    if spec.n > crate::tint::MAX_SAMPLED_INPUTS {
+        return Err(PsError::Rangecheck);
+    }
+    it.check_alloc(
+        (hival as usize + 1)
+            .saturating_mul(spec.alt_ncomp)
+            .saturating_mul(std::mem::size_of::<f32>()),
+    )?;
+    begin_sampling(it, spec, obj, |spec, src| crate::tint::Then::Indexed {
+        spec,
+        hival,
+        lookup,
+        src,
+    })
+}
+
+/// `setcolor` in a DeviceN space (#1275): n numbers, checked before any is
+/// taken (`stackunderflow`, `typecheck`), each clamped to 0..1. The tint
+/// transform runs on them, as Separation's does; a space whose names are
+/// all `/None` or `/All` takes the colour from its function instead, as gs
+/// does.
+fn set_devicen_color(it: &mut Interp, dn: Rc<crate::tint::DeviceN>) -> Result<(), PsError> {
+    let n = dn.n;
+    let len = it.ostack.len();
+    if len < n {
+        return Err(PsError::StackUnderflow);
+    }
+    let mut comps = Vec::with_capacity(n);
+    for o in &it.ostack[len - n..] {
+        let v = o.num().ok_or(PsError::Typecheck)?.to_f64();
+        comps.push(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
+    }
+    for _ in 0..n {
+        it.pop()?;
+    }
+    it.gfx
+        .set_devn(comps.iter().map(|&v| v as f32).collect::<Vec<_>>().into());
+    if dn.special != crate::tint::Special::Normal {
+        crate::tint::apply_color(&mut it.gfx, &dn, &comps);
+        return Ok(());
+    }
+    let operands = comps.into_iter().map(Object::real).collect();
+    it.begin_postop(
+        PostOp::SeparationColor {
+            alt_ncomp: dn.alt_ncomp as u32,
+        },
+        operands,
+        &dn.tint,
+    )
 }
 
 /// The current colour's components in a device `base` space, as
@@ -661,6 +851,22 @@ fn make_shading_pattern(
     d: &Rc<std::cell::RefCell<Dict>>,
     matrix: tiny_skia::Transform,
 ) -> Result<(), PsError> {
+    // A DeviceN `/ColorSpace` (#1275) is made ready first: sampling its tint
+    // transform runs `makepattern` again after, its operands as they were.
+    let shading = d.borrow().get("Shading");
+    let devn = match shading.as_ref().map(|o| &o.value) {
+        Some(Value::Dict(sd)) => {
+            let retry = crate::object::Operator {
+                name: "makepattern",
+                func: makepattern,
+            };
+            match super::shading::shading_devicen(it, sd, retry)? {
+                None => return Ok(()),
+                Some(devn) => devn,
+            }
+        }
+        _ => None,
+    };
     let probe = it.limit_probe();
     let (shading, background) = {
         let dict = d.borrow();
@@ -672,8 +878,8 @@ fn make_shading_pattern(
         };
         let sd = sd.borrow();
         (
-            crate::shading::parse_shading_dict(&sd, &probe)?,
-            crate::shading::parse_background(&sd)?,
+            crate::shading::parse_shading_dict(&sd, &probe, devn.as_ref())?,
+            crate::shading::parse_background(&sd, devn.as_ref())?,
         )
     };
     let copy = pattern_copy(d)?;

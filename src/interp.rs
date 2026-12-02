@@ -378,6 +378,10 @@ pub(crate) enum PostOp {
     /// functions (#1268): stays on the execution stack, making the next call
     /// each time it is reached. The screen is installed when the last has run.
     Screen(Box<crate::screen::Run>),
+    /// A DeviceN tint transform being sampled (#1275): stays on the
+    /// execution stack, making the next call each time it is reached, and
+    /// does what the run is for when the last point is in.
+    Tint(Box<crate::tint::Run>),
 }
 
 /// A `PaintProc` running at a pattern's first use (#1341).
@@ -3281,6 +3285,13 @@ impl Interp {
                             Action::Pop
                         }
                     },
+                    Frame::PostOp(PostOp::Tint(run)) => match run.step(ostack)? {
+                        crate::tint::Step::Call(operands, proc) => Action::ExecWith(operands, proc),
+                        crate::tint::Step::Done(sampled) => {
+                            crate::tint::finish(gfx, run, sampled);
+                            Action::Pop
+                        }
+                    },
                     Frame::PostOp(PostOp::Screen(run)) => match run.step(ostack)? {
                         crate::screen::Step::Call(x, y, spot) => {
                             Action::ExecWith(vec![Object::real(x), Object::real(y)], spot)
@@ -3292,7 +3303,7 @@ impl Interp {
                     },
                     Frame::PostOp(op) => {
                         match op {
-                            PostOp::Transfer(_) | PostOp::Screen(_) => {
+                            PostOp::Transfer(_) | PostOp::Screen(_) | PostOp::Tint(_) => {
                                 unreachable!("matched above")
                             }
                             PostOp::SeparationColor { alt_ncomp } => {
@@ -4018,6 +4029,27 @@ impl Interp {
     /// ordinary machine as the procedures run.
     pub(crate) fn begin_transfer(&mut self, run: crate::transfer::Run) -> Result<(), PsError> {
         self.push_frame(Frame::PostOp(PostOp::Transfer(Box::new(run))))
+    }
+
+    /// Start sampling a DeviceN tint transform (#1275), parked on the
+    /// execution stack like a transfer run. With `retry`, that operator runs
+    /// again once the run is done (a shading's space, sampled for `shfill`
+    /// or `makepattern`, which find it then).
+    pub(crate) fn begin_tint(
+        &mut self,
+        run: crate::tint::Run,
+        retry: Option<crate::object::Operator>,
+    ) -> Result<(), PsError> {
+        if self.estack.len() + 2 > EXEC_STACK_LIMIT {
+            return Err(PsError::ExecStackOverflow);
+        }
+        if let Some(op) = retry {
+            self.push_frame(Frame::Proc {
+                body: PsArray::from_vec(vec![Object::exec(Value::Operator(op))]),
+                pc: 0,
+            })?;
+        }
+        self.push_frame(Frame::PostOp(PostOp::Tint(Box::new(run))))
     }
 
     /// Start sampling a screen's spot functions (#1268), parked on the

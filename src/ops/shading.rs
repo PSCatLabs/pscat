@@ -22,12 +22,28 @@ pub fn install(dict: &mut Dict) {
 }
 
 fn shfill(it: &mut Interp) -> Result<(), PsError> {
+    // A DeviceN space is made ready first, the dictionary still on the
+    // stack: sampling its tint transform runs `shfill` again after.
+    let devn = match it.ostack.last().map(|o| &o.value) {
+        Some(Value::Dict(d)) => {
+            let d = d.clone();
+            let retry = crate::object::Operator {
+                name: "shfill",
+                func: shfill,
+            };
+            match shading_devicen(it, &d, retry)? {
+                None => return Ok(()),
+                Some(devn) => devn,
+            }
+        }
+        _ => None,
+    };
     let obj = it.pop()?;
     let Value::Dict(d) = &obj.value else {
         return Err(PsError::Typecheck);
     };
     let probe = it.limit_probe();
-    let spec = crate::shading::parse_shading_dict(&d.borrow(), &probe)?;
+    let spec = crate::shading::parse_shading_dict(&d.borrow(), &probe, devn.as_ref())?;
     let work = match spec {
         crate::shading::ParsedShading::Gradient(g) => it.gfx.shfill_limited(g, &probe)?,
         crate::shading::ParsedShading::Function(f) => it.gfx.shfill_function_limited(f, &probe)?,
@@ -37,4 +53,47 @@ fn shfill(it: &mut Interp) -> Result<(), PsError> {
     // was painted (#1219), so this only counts them.
     it.charge_probed_steps(work / 1024);
     Ok(())
+}
+
+/// A shading dictionary's DeviceN `/ColorSpace` (#1275), made ready for
+/// parsing: `Some(None)` when the space is not DeviceN, `Some(Some(space))`
+/// when it is and its tint transform has a function (a calculator function,
+/// or one sampled for this operator), and `None` when the tint transform is
+/// being sampled now: `retry` runs again when that is done (the operands are
+/// left as they are), and the operator returns at once. The space is checked
+/// as `setcolorspace` checks it.
+pub(crate) fn shading_devicen(
+    it: &mut Interp,
+    d: &std::rc::Rc<std::cell::RefCell<Dict>>,
+    retry: crate::object::Operator,
+) -> Result<Option<Option<std::rc::Rc<crate::tint::DeviceN>>>, PsError> {
+    let cs = d.borrow().get("ColorSpace");
+    let Some(cs) = cs.filter(crate::tint::is_devicen) else {
+        return Ok(Some(None));
+    };
+    let spec = crate::tint::parse(&cs, 0)?;
+    it.poll_limits((spec.n / 64 + 1) as u64)?;
+    let mut walked = 0;
+    let calc = crate::tint::Calc::compile(&spec.tint, &mut walked);
+    it.poll_limits((walked / 64 + 1) as u64)?;
+    if let Some(calc) = calc {
+        let func = crate::tint::TintFn::Calc(std::rc::Rc::new(calc));
+        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+    }
+    if spec.n > crate::tint::MAX_SAMPLED_INPUTS {
+        return Err(PsError::Rangecheck);
+    }
+    if let Some(sampled) = crate::tint::take_pending(&mut it.gfx, &spec) {
+        let func = crate::tint::TintFn::Sampled(sampled);
+        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+    }
+    it.check_alloc(crate::tint::Run::table_bytes(spec.n, spec.alt_ncomp))?;
+    let run = crate::tint::Run::new(
+        spec.tint.clone(),
+        spec.n,
+        spec.alt_ncomp,
+        crate::tint::Then::Pending,
+    );
+    it.begin_tint(run, Some(retry))?;
+    Ok(None)
 }

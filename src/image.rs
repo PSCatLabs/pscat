@@ -37,7 +37,14 @@ pub(crate) enum ImageColor {
     /// pixel through the machine is not feasible; most separations
     /// are dark inks, for which this is close).
     SeparationApprox,
+    /// Samples are DeviceN components (#1275), through the tint transform's
+    /// function to the alternate space; the cell last converted is kept, as
+    /// a device pixel's neighbours mostly fall in the same cell.
+    DeviceN(std::rc::Rc<crate::tint::DeviceN>, CellMemo),
 }
+
+/// The DeviceN image's last converted cell: its position and colour.
+pub(crate) type CellMemo = std::cell::Cell<Option<(usize, usize, (f32, f32, f32))>>;
 
 pub(crate) enum ImageSource {
     /// A procedure returning strings; empty string = end of data.
@@ -708,6 +715,25 @@ impl ImageCtx {
                         None => self.decoded(ix, iy, 0),
                     };
                 return (g, g, g);
+            }
+            ImageColor::DeviceN(dn, memo) => {
+                if let Some((x, y, c)) = memo.get()
+                    && (x, y) == (ix, iy)
+                {
+                    return c;
+                }
+                let n = dn.n;
+                let mut v = [0f64; crate::tint::MAX_COLORANTS];
+                for (comp, slot) in v.iter_mut().enumerate().take(n) {
+                    *slot = f64::from(match self.lut.as_deref() {
+                        Some(lut) => self.decoded_by(lut, ix, iy, comp),
+                        None => self.decoded(ix, iy, comp),
+                    });
+                }
+                let (r, g, b) = dn.rgb(&v[..n]);
+                let c = (r as f32, g as f32, b as f32);
+                memo.set(Some((ix, iy, c)));
+                return c;
             }
             ImageColor::Direct => {}
         }
