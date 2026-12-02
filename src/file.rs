@@ -724,11 +724,13 @@ pub struct SubFileState {
 }
 
 impl SubFileState {
-    /// The extra heap [`Self::new`] takes for an EODString of `len` bytes:
-    /// the copy of the string and its table. The caller asks the memory cap
-    /// before building one.
+    /// The heap a filter over an EODString of `len` bytes can take: the
+    /// copy of the string, its table (4 bytes a byte), and the run of
+    /// output a failed partial match releases at once (up to the string
+    /// again). The caller asks the memory cap for all of it before
+    /// building one, so no pull needs to ask for a run.
     pub(crate) fn heap_for(len: usize) -> usize {
-        len.saturating_mul(1 + std::mem::size_of::<u32>())
+        len.saturating_mul(2 + std::mem::size_of::<u32>())
     }
 
     pub(crate) fn new(eod: Vec<u8>, count: u64) -> Self {
@@ -749,22 +751,6 @@ impl SubFileState {
             count,
             k: 0,
         }
-    }
-
-    /// Hand `bytes` to the consumer, asking the memory cap first when the
-    /// run is longer than one byte (a partial match released at once).
-    fn emit(
-        out: &mut VecDeque<u8>,
-        bytes: &[u8],
-        budget: Option<&DecodeBudget>,
-    ) -> Result<(), PsError> {
-        if bytes.len() > 1
-            && let Some(b) = budget
-        {
-            b.check_alloc(bytes.len())?;
-        }
-        out.extend(bytes);
-        Ok(())
     }
 
     /// Read source bytes until at least one is ready to pass, the filter
@@ -804,7 +790,7 @@ impl SubFileState {
                 // bytes that fall out of the match are plain data.
                 while self.k > 0 && self.eod[self.k] != b {
                     let kept = self.fail[self.k - 1] as usize;
-                    Self::emit(out, &self.eod[..self.k - kept], budget)?;
+                    out.extend(&self.eod[..self.k - kept]);
                     self.k = kept;
                 }
                 if self.eod[self.k] == b {
@@ -818,7 +804,7 @@ impl SubFileState {
                         *eod = true;
                         return Ok(());
                     }
-                    Self::emit(out, &self.eod, budget)?;
+                    out.extend(&self.eod);
                     self.count -= 1;
                     if self.count == 0 {
                         *eod = true;

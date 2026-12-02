@@ -689,7 +689,9 @@ fn subfile_params(it: &mut Interp) -> Result<(PsString, u64), PsError> {
             let count = match count.as_ref().map(|o| &o.value) {
                 None => 0,
                 Some(Value::Integer(n)) if (0..=MAX_COUNT).contains(n) => *n as u64,
-                Some(Value::Real(r)) if r.fract() == 0.0 && (0.0..=MAX_COUNT as f64).contains(r) => {
+                Some(Value::Real(r))
+                    if r.fract() == 0.0 && (0.0..=MAX_COUNT as f64).contains(r) =>
+                {
                     *r as u64
                 }
                 Some(Value::Integer(_) | Value::Real(_)) => return Err(PsError::Rangecheck),
