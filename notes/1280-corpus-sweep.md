@@ -63,6 +63,18 @@ stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; gs has it). The f
 `currentblackgeneration` and `currentundercolorremoval` after `/Generic /Category findresource` (#1602) and so still stop
 there; they will meet no `undefined` for these operators once #1602 lets them through.
 
+**After #1603** (`SubFileDecode`; pscat at the #1603 branch, on #1269): measured on `4027680f` (28 of 42, 67%) and
+again after the change (29 of 42, 69%); with round 2's seven files (5 pass) 34 of 49 (69%), from 33 of 49 (67%).
+
+| set | files | pass | differs | error | no gs reference |
+|---|---|---|---|---|---|
+| sweep | 44 | 29 | 8 | 5 | 2 |
+
+`matplotlib_usetex_rotation` is `pass` (mean 0.70). It is a `ps2write` file whose embedded PDF reader executes every
+page stream through a `SubFileDecode` over `currentfile`, so it needed a drain that stops at that filter as well as
+the filter (`notes/1603-subfiledecode.md`). `fop_logo` is still `undefined !SVShIK`: its GIMP prolog reads
+`currentfile /ASCII85Decode filter /RunLengthDecode filter`, not a `SubFileDecode`.
+
 ### How it works
 
 - **One engine.** `tests/corpus.rs` owns fetching, checksums, rendering, comparing and the report.
@@ -109,7 +121,7 @@ there; they will meet no `undefined` for these operators once #1602 lets them th
 | ~~`version` returns `(0.7.1)`~~ fixed in #1574: `(2017)`, a string `cvr` reads (gs: `(3010)`); the four Illustrator 10 and CS6 files now stop at `currentscreen` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | #1574, then #1268 |
 | ~~`shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`~~ fixed in #1575: `pass` | matplotlib_pcolormesh, imagemagick_logo | #1575 |
 | `colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code | fop_logo (GIMP's PostScript plug-in) | proposed follow-up (5) |
-| ~~`currentblackgeneration` undefined~~ fixed in #1269: the file now stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; proposed follow-up) | matplotlib_usetex_rotation | #1269 |
+| ~~`currentblackgeneration` undefined~~ fixed in #1269, then ~~`undefined SubFileDecode`~~ fixed in #1603: `pass` | matplotlib_usetex_rotation | #1269, #1603 |
 | ~~`setscreen` undefined~~ fixed in #1268: `pass` | ghostpdl_ridt91 | #1268 |
 | ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files now stop at `/Generic /Category findresource` (`undefinedresource`; pscat has no `Category` category), imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
 | `%%BoundingBox` edge cases: a blank line before the first comment (pscat misses the box), `(atend)` (neither follows the trailer) | pillow_zero_bb_emptyline, pillow_zero_bb_eof_before_boundingbox, pillow_zero_bb_trailer | `differs`, here only |

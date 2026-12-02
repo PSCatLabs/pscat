@@ -1721,6 +1721,75 @@ mod tests {
         );
     }
 
+    /// What a `SubFileDecode` filter over `src` passes, and how far into
+    /// `src` it read (`EODCount` 0 means no limit for an empty string).
+    fn subfile(src: &[u8], eod: &[u8], count: u64) -> (Vec<u8>, usize) {
+        let source = PsFile::from_bytes(src.to_vec());
+        let f = PsFile::filtered(source.clone(), Decoder::subfile(eod.to_vec(), count));
+        let out = drain(&f);
+        let at = source.borrow().pos();
+        (out, at)
+    }
+
+    /// The source is left exactly after the filter's last byte: the
+    /// EODString consumed (count 0) or passed (count n), nothing more, so
+    /// the scanner resumes on the next byte.
+    #[test]
+    fn subfile_stops_exactly_at_its_end() {
+        assert_eq!(subfile(b"abcEODdefEOD", b"EOD", 0), (b"abc".to_vec(), 6));
+        assert_eq!(subfile(b"abcEODdefEOD", b"EOD", 1), (b"abcEOD".to_vec(), 6));
+        assert_eq!(
+            subfile(b"abcEODdefEOD", b"EOD", 2),
+            (b"abcEODdefEOD".to_vec(), 12)
+        );
+        assert_eq!(subfile(b"0123456789", b"", 4), (b"0123".to_vec(), 4));
+        assert_eq!(subfile(b"0123", b"", 0), (b"0123".to_vec(), 4));
+    }
+
+    /// One byte out, one byte in: a consumer that stops early has taken
+    /// from the source only what it was given (a partial match aside).
+    #[test]
+    fn subfile_reads_the_source_on_demand() {
+        let source = PsFile::from_bytes(b"abcdefEOD".to_vec());
+        let f = PsFile::filtered(source.clone(), Decoder::subfile(b"EOD".to_vec(), 0));
+        for (i, want) in [b'a', b'b', b'c'].into_iter().enumerate() {
+            assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(want));
+            assert_eq!(source.borrow().pos(), i + 1);
+        }
+        // `E` is held back as the start of a match until `x` rules it out.
+        let source = PsFile::from_bytes(b"aEx".to_vec());
+        let f = PsFile::filtered(source.clone(), Decoder::subfile(b"EOD".to_vec(), 0));
+        assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(b'a'));
+        assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(b'E'));
+        assert_eq!(source.borrow().pos(), 3);
+    }
+
+    /// Matches never overlap, a partial match is released as plain data
+    /// when it fails, and is dropped when the source ends inside it (gs).
+    #[test]
+    fn subfile_matches_like_ghostscript() {
+        assert_eq!(subfile(b"xaaay", b"aa", 1).0, b"xaa");
+        assert_eq!(subfile(b"xaaay", b"aa", 2).0, b"xaaay");
+        assert_eq!(subfile(b"aaabaaabaab", b"aab", 0).0, b"a");
+        assert_eq!(subfile(b"abababcab", b"ababc", 0).0, b"ab");
+        assert_eq!(subfile(b"abcEO", b"EOD", 0).0, b"abc");
+        assert_eq!(subfile(b"abcdef", b"abcdefg", 0).0, b"");
+    }
+
+    /// A string that is all one byte makes the failure table's fallback
+    /// walk its longest chain: it must stay linear, and still right.
+    #[test]
+    fn subfile_table_handles_a_repetitive_string() {
+        let eod = vec![b'a'; 1000];
+        let mut src = vec![b'a'; 999];
+        src.push(b'b');
+        src.extend(vec![b'a'; 1000]);
+        src.extend(b"tail");
+        let (out, at) = subfile(&src, &eod, 0);
+        assert_eq!(out.len(), 1000);
+        assert_eq!(at, 999 + 1 + 1000);
+    }
+
     /// `read_into` against a `read_byte` loop (#896), through
     /// [`crate::fuzzing::filters`], which builds the chain twice and panics
     /// on any difference in bytes, error, byte and line counts or the
@@ -1763,6 +1832,13 @@ mod tests {
             &[3, b'\r', b'\n', b'\r', b'x', 252, b'\n', 128, b'\r'],
         );
         check(one(5), &lzw_pack(&[256, 13, 10, 13, 258, 259, 10, 257]));
+        // SubFileDecode is the bottom decoder when the first code is 7: the
+        // payload's first byte is the EODString's length (top two bits) and
+        // the EODCount (low three), then the string, then the data.
+        check(one(7), b"\xc1EODabc\r\nEODdef\rEODghi");
+        check(one(7), b"\xc0EODabcEODdef");
+        check(one(7), b"\x03abcdefgh\n");
+        check(7 | (1 << 3), b"\xc0>>616263>EODdef");
         {
             use std::io::Write;
             let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
