@@ -476,6 +476,56 @@
     closepath
 } bind def
 
+% q ci cj d -> cx cy ex ey ea eb   (one knuckle that passed, d > 0)
+% The knuckle of cell (ci, cj), the catch's q-th cell, as dkoval and
+% `.appendovals` take it: centre, unit axis, semi-axes. Reads dkSB (the
+% cells' nearest segments), dkuxs and dkuys as tables and touches nothing else, so dkemit's compiled
+% kernel and its interpreted loop share it (#1608).
+% @internal
+/dkknuckle {
+    % q ci cj d -> q ci cj s
+    0.3 div dup 1 gt { pop 1 } if 0.5 mul 0.6 add dkgrow mul dkW mul
+    % cx and cy
+    2 index 0.5 add 3 index 3 index 2 //pjhash exec 0.5 sub 0.3 mul add dkW mul
+    2 index 0.5 add 4 index 4 index 3 //pjhash exec 0.5 sub 0.3 mul add dkW mul
+    % ea, then the nearest segment g
+    2 index 0.8 mul dkcs mul
+    dkSB 7 index get
+    dup 0 ge {
+        % ex ey along the segment, eb across it
+        dkuxs 1 index get exch dkuys exch get
+        3 -1 roll
+        5 index 0.42 mul
+    } {
+        % whole-page test cells: a disc as long as the longest
+        % knuckle, so it reaches as far as any orientation could
+        pop 1 0 3 -1 roll dup
+    } ifelse
+    % q ci cj s cx cy ex ey ea eb -> cx cy ex ey ea eb
+    10 6 roll pop pop pop pop
+} bind def
+
+% i j -> cx cy ex ey ea eb 1, or seven 0s   (dkemit's kernel, cell i)
+% The catch's i-th cell as a `kernelarray` row: the knuckle and a 1 when it
+% passes, zeros when it does not. pjhpure is pjheight without the memo, the
+% same value. Reads dkKB (the cells' keys), dkSB, dkuxs, dkuys and pjp as
+% tables.
+% @internal
+/dkkrow {
+    pop
+    dup dkKB exch get
+    dup 32768 idiv dki0 add
+    exch 32768 mod dkj0 add
+    2 copy //pjhpure exec dkct add 1 sub
+    dup 0 gt { //dkknuckle exec 1 } { pop pop pop pop 0 0 0 0 0 0 0 } ifelse
+} bind def
+
+% Whether dkemit computes the knuckles with `kernelarray` (#1608). The
+% probe reads systemdict, so lib/kernel.ps's shim (in the current dict) and
+% Ghostscript take the interpreted loop. A test sets it false to compare.
+% @internal
+/dkKern systemdict /kernelarray known systemdict /.appendovals known and def
+
 % -   (builds the knuckles the band pass recorded and clips to them)
 % Cells are built in the order they were first seen, never in dict order,
 % so the clip path -- and an SVG or PDF of it -- is the same on every run.
@@ -490,6 +540,9 @@
 % A knuckle's values ride on the stack, with no `def` per knuckle (#1604):
 % q ci cj (and d, then s) under the six numbers a knuckle is, which a roll
 % lifts out. The arithmetic is term for term what the named form was.
+% With dkKern, one `kernelarray` computes every cell's row (dkkrow), and the
+% rows that passed are gathered in order for `.appendovals` (#1608). The
+% kernel matches the interpreter bit for bit, so the path is the same.
 % @internal
 /dkemit {
     /dkPao systemdict /.appendovals known def
@@ -497,42 +550,43 @@
     dkcm setmatrix
     newpath
     /dkk 0 def
-    dkPao { [ } if
-    0 1 dkn 1 sub {
-        dup dkkeybuf exch get
-        dup 32768 idiv dki0 add
-        exch 32768 mod dkj0 add
-        2 copy //pjheight exec dkct add 1 sub
-        dup 0 gt {
-            % q ci cj d -> q ci cj s
-            0.3 div dup 1 gt { pop 1 } if 0.5 mul 0.6 add dkgrow mul dkW mul
-            % cx and cy
-            2 index 0.5 add 3 index 3 index 2 //pjhash exec 0.5 sub 0.3 mul add dkW mul
-            2 index 0.5 add 4 index 4 index 3 //pjhash exec 0.5 sub 0.3 mul add dkW mul
-            % ea, then the nearest segment g
-            2 index 0.8 mul dkcs mul
-            dksegbuf 7 index get
-            dup 0 ge {
-                % ex ey along the segment, eb across it
-                dkuxs 1 index get exch dkuys exch get
-                3 -1 roll
-                5 index 0.42 mul
-            } {
-                % whole-page test cells: a disc as long as the longest
-                % knuckle, so it reaches as far as any orientation could
-                pop 1 0 3 -1 roll dup
-            } ifelse
-            % q ci cj s cx cy ex ey ea eb -> cx cy ex ey ea eb
-            10 6 roll pop pop pop pop
-            dkPao { } {
-                /dkeb exch def /dkea exch def /dkey exch def
-                /dkex exch def /dkcy exch def /dkcx exch def
-                dkoval
-                /dkk dkk 1 add def
-            } ifelse
-        } { pop pop pop pop } ifelse
-    } for
-    dkPao { ] dup length /dkk exch def 6 0.5523 .appendovals } if
+    dkKern dkn 0 gt and dkn 2396745 le and {
+        % the buffers' first dkn entries only, so the kernel's table
+        % snapshots are dkn long (the buffers are kept between catches)
+        /dkKB dkkeybuf 0 dkn getinterval def
+        /dkSB dksegbuf 0 dkn getinterval def
+        /pjhr userdict /pjR get def
+        /pjhw userdict /pjW get def
+        /pjhM userdict /pjM get def
+        dkn 1 /dkkrow load 7 kernelarray
+        /dkKA exch def
+        [
+            0 7 dkKA length 1 sub {
+                dkKA exch 7 getinterval aload pop
+                0 eq { pop pop pop pop pop pop } if
+            } for
+        ]
+        dup length /dkk exch def 6 0.5523 .appendovals
+    } {
+        /dkSB dksegbuf def
+        dkPao { [ } if
+        0 1 dkn 1 sub {
+            dup dkkeybuf exch get
+            dup 32768 idiv dki0 add
+            exch 32768 mod dkj0 add
+            2 copy //pjheight exec dkct add 1 sub
+            dup 0 gt {
+                //dkknuckle exec
+                dkPao { } {
+                    /dkeb exch def /dkea exch def /dkey exch def
+                    /dkex exch def /dkcy exch def /dkcx exch def
+                    dkoval
+                    /dkk dkk 1 add def
+                } ifelse
+            } { pop pop pop pop } ifelse
+        } for
+        dkPao { ] dup length /dkk exch def 6 0.5523 .appendovals } if
+    } ifelse
     % dkk is 0 when no knuckle passed (under pscat, it counts their numbers)
     dkk 0 eq { 0 0 moveto 0 0 lineto } if
     /.setfilladjust2 where { pop 0 0 .setfilladjust2 } if
