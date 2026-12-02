@@ -635,6 +635,7 @@ fn set_devicen_color(it: &mut Interp, dn: Rc<crate::tint::DeviceN>) -> Result<()
     if len < n {
         return Err(PsError::StackUnderflow);
     }
+    // alloc-checked: n is at most MAX_COLORANTS (64).
     let mut comps = Vec::with_capacity(n);
     for o in &it.ostack[len - n..] {
         let v = o.num().ok_or(PsError::Typecheck)?.to_f64();
@@ -643,6 +644,7 @@ fn set_devicen_color(it: &mut Interp, dn: Rc<crate::tint::DeviceN>) -> Result<()
     for _ in 0..n {
         it.pop()?;
     }
+    // alloc-checked: n is at most MAX_COLORANTS (64).
     it.gfx
         .set_devn(comps.iter().map(|&v| v as f32).collect::<Vec<_>>().into());
     if dn.special != crate::tint::Special::Normal {

@@ -4,7 +4,7 @@
 `undefined` (the #1269 agent met `[/DeviceN [...] /DeviceRGB proc] setcolorspace` testing the BG/UCR conversion).
 DeviceN now works in `setcolorspace`, `setcolor`, `currentcolor` and `currentcolorspace`, in images, as a shading's
 `/ColorSpace` (`shfill` and shading patterns) and as an Indexed space's base. Everything below was measured on
-Ghostscript 10.07.1 and is pinned in `tests/devicen.rs`: `ghostscript_gives_the_same_answers` runs the 175 programs
+Ghostscript 10.07.1 and is pinned in `tests/devicen.rs`: `ghostscript_gives_the_same_answers` runs the 174 programs
 of `tests/data/devicen_cases.txt` through gs and pscat and compares the verdict and the top of the stack line for
 line, and `ghostscript_paints_the_same` compares pixels for fills, images (two, three and four components), an
 Indexed image, axial shadings and the special colorants. The code is `src/tint.rs`, with the operators in
@@ -90,6 +90,11 @@ components (`IndexedTable::alt`). `setcolor` then calls nothing, as in gs.
 | Indexed over Separation | accepted | `typecheck` (unchanged; Separation has no sampled form yet) |
 | DeviceN with more than 4 components in a function-based (type 1) or mesh (4-7) shading | accepted | `rangecheck` (those hold four components a colour); axial and radial take any number |
 | sampled interpolation with more than 8 inputs | multilinear (2^n corners) | simplex (n + 1 corners), equal for a linear function |
+| a 16-input sampled space over gray (65 536 calls) | 10.07.1 samples it; the older gs CI installs on Linux is `VMerror` (left out of the cases file) | samples it |
+| a function-based or mesh shading over a calculator-function tint transform | evaluated exactly a pixel | sampled on gs's grid first (within 8 levels of gs at 72 dpi) |
+| more than 65 536 names and attribute entries to check (nested `/Colorants` spaces) | walked, however long | `limitcheck` |
+| after a tint transform fails in `setcolor` | `currentcolor` gives the old components | the new ones (as for Separation's tint) |
+| a sampling call that clears its own operands (`{clear 0.3}`) | `undefinedresult` | `typecheck` |
 | `currentcolorspace eq` the operand | `false` (a copy) | `true` (as for Separation) |
 | the same-space comparison of a procedure nested more than 32 deep | compared | not the same: sampled again |
 | a DeviceN mesh shading without a `/Function` in PDF output | (gs writes no PDF here) | the vertex colours blended in RGB by the reader, as for CMYK: a nonlinear tint transform differs from the raster inside a triangle |
@@ -111,23 +116,33 @@ profile; #1276).
 
 ### Limits
 
-- **`setcolorspace`, the check walks.** It charges its walk of the names and the attribute dictionary (a step per
-  64), and the same-space comparison (bounded at 65 536 elements and 32 deep).
-- **The calculator compile.** It charges the top level's length before it reads the procedure, and the elements
-  read after, a step per 64. It reads the elements in place (no copy) and gives up past 65 536 of them, so its list
-  is bounded.
-- **The sampled table.** It is asked of the memory limit before the run starts (`check_alloc`, at most 1 MiB for 16
-  inputs over CMYK; `tests/devicen_memory.rs`). The calls are charged step for step by the machine like any
-  procedure.
+- **Checking the space.** Colorant strings are compared in place (never copied: 64 copies of a 16 MB string were
+  a gigabyte under any cap). The names and attribute entries read, nested `/Colorants` spaces included, are counted
+  as they are read and refused past 65 536 (`limitcheck`). gs has no such cap: a dictionary of DeviceN spaces of
+  dictionaries of them takes it minutes. They are charged a step per 64, as is the same-space comparison (bounded at
+  65 536 elements and 32 deep).
+- **The calculator compile** charges the top level's length before it reads the procedure, and the elements read
+  after, a step per 64. It reads them in place (no copy) and gives up past 65 536, so its list is bounded.
+- **The sampled table** is asked of the memory limit before the run starts (`check_alloc`, at most 1 MiB for 16
+  inputs over CMYK). The calls are charged step for step by the machine like any procedure.
 - **An Indexed conversion** charges its calculator operations as it goes, a step each, polling every 64 entries.
-- **An image.** Its cells' calculator operations are counted and charged a step each when the image is done (as a
-  shading pattern's layer work is), on top of the cap of 1024 operations an evaluation.
-- **Shadings** evaluate their stops, grid points or vertices without a per-operation charge (their work is
-  charged per pixel as before), each evaluation bounded by the same cap.
-- **Tests.** Each limit test sets one and asserts `steps_used() > 0`. Deleting the Indexed charge, the compile
-  charge, the image charge or the table's `check_alloc` fails its test (mutation-checked). The same-space
-  comparison of a 100 000-deep procedure overflowed the stack without its depth cap; that repro is
-  `a_deep_procedure_is_compared_without_deep_recursion`.
+- **An image's cells** are converted once each before the image is painted, not once a device pixel. The table's
+  size is asked of the memory limit first. The function's work (calculator operations; a sampled function's corners)
+  is held against the step limit and the clock a row at a time, and charged when the image is done. A
+  page-sized 1024² image whose tint transform runs 1000 operations a colour stops at once under `--max-steps` and at
+  2 s under `--max-time 2`; before this it ran 6.5 s.
+- **Shadings that colour each device pixel** (types 1 and 4 to 7) take a calculator function sampled on gs's grid,
+  charged a step an operation and polled every 64 points, so a pixel costs only the interpolation. Axial and radial
+  shadings evaluate it exactly at their stops, a bounded number.
+- **Tests.**
+  - Each limit test sets one and asserts `steps_used() > 0`: the sampling run, the Indexed conversion, the compile,
+    the image and the function shading.
+  - Mutation-checked: deleting the Indexed charge, the compile charge, the image's poll and charge, the shading's
+    sampling poll, the walk cap or the table's `check_alloc` fails its test.
+  - Memory tests (`tests/devicen_memory.rs`, one test at a time): the table is refused under a small cap, and a
+    16 MB string colorant is not copied.
+  - The review repros are tests: the 100 000-deep comparison (`a_deep_procedure_is_compared_without_deep_recursion`)
+    and the colorant fan (`a_fan_of_nested_colorant_spaces_is_refused_not_walked`).
 - **Cost class.** `setcolorspace` keeps its class in `tests/data/operator_cost_classes.txt`; the conformance test
   passes.
 

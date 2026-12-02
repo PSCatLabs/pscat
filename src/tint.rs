@@ -139,7 +139,7 @@ impl DeviceN {
                 Some(r) => r,
                 None => ([0.0; 4], CALC_BUDGET),
             },
-            TintFn::Sampled(s) => (s.eval(x), 0),
+            TintFn::Sampled(s) => (s.eval(x), s.cost()),
         };
         for v in &mut c {
             *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
@@ -173,13 +173,42 @@ fn device_ncomp(name: &str) -> Option<usize> {
     }
 }
 
-/// The text of a name or a string colorant.
-fn colorant_text(o: &Object) -> Option<String> {
+/// What a colorant is: `/All`, `/None` or another, from a name or a string
+/// compared in place (a string colorant is never copied); `None` for
+/// anything else.
+fn colorant_kind(o: &Object) -> Option<Colorant> {
+    let of = |b: &[u8]| match b {
+        b"All" => Colorant::All,
+        b"None" => Colorant::None,
+        _ => Colorant::Other,
+    };
     match &o.value {
-        Value::Name(n) => Some(n.to_string()),
-        Value::String(s) => Some(s.text()),
+        Value::Name(n) => Some(of((**n).as_bytes())),
+        Value::String(s) => Some(of(&s.borrow_bytes())),
         _ => None,
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Colorant {
+    All,
+    None,
+    Other,
+}
+
+/// Most names and attribute entries one check of a DeviceN space reads, its
+/// nested `/Colorants` spaces included (`limitcheck` past it; gs has no cap,
+/// and a dictionary of DeviceN spaces of dictionaries of them takes it
+/// minutes).
+pub(crate) const MAX_WALK: usize = 1 << 16;
+
+/// Count `n` more elements read; `limitcheck` past [`MAX_WALK`].
+fn walk(walked: &mut usize, n: usize) -> Result<(), PsError> {
+    *walked = walked.saturating_add(n);
+    if *walked > MAX_WALK {
+        return Err(PsError::Limitcheck);
+    }
+    Ok(())
 }
 
 /// The alternate space: a device space, as a name or a one-element array.
@@ -219,7 +248,8 @@ fn is_proc(o: &Object) -> bool {
 /// as a name or an array, a Separation array whose alternate is one, or a
 /// DeviceN array (checked as one); an unknown name is `undefined`, anything
 /// else `typecheck`.
-fn check_named_space(o: &Object, depth: usize) -> Result<(), PsError> {
+fn check_named_space(o: &Object, depth: usize, walked: &mut usize) -> Result<(), PsError> {
+    walk(walked, 1)?;
     let (name, arr) = match &o.value {
         Value::Name(n) => (n.to_string(), None),
         Value::Array(a) => match a.get(0).map(|e| e.value) {
@@ -244,7 +274,7 @@ fn check_named_space(o: &Object, depth: usize) -> Result<(), PsError> {
             }
             alternate_ncomp(&alt).map(|_| ())
         }
-        ("DeviceN", Some(_)) if depth < 4 => parse(o, depth + 1).map(|_| ()),
+        ("DeviceN", Some(_)) if depth < 4 => parse_walk(o, depth + 1, walked).map(|_| ()),
         ("Separation" | "DeviceN" | "Indexed" | "Pattern", _) => Err(PsError::Typecheck),
         _ => Err(PsError::Undefined(name)),
     }
@@ -255,7 +285,7 @@ fn check_named_space(o: &Object, depth: usize) -> Result<(), PsError> {
 /// device): `/Subtype` a name or a string; `/Colorants` a dictionary of
 /// colour spaces; `/Process` a dictionary with a `/ColorSpace` and a
 /// `/Components` array. Returns the entries walked, for the step charge.
-fn check_attributes(o: &Object, depth: usize) -> Result<usize, PsError> {
+fn check_attributes(o: &Object, depth: usize, walked: &mut usize) -> Result<(), PsError> {
     let Value::Dict(d) = &o.value else {
         return Err(PsError::Typecheck);
     };
@@ -265,15 +295,12 @@ fn check_attributes(o: &Object, depth: usize) -> Result<usize, PsError> {
     {
         return Err(PsError::Typecheck);
     }
-    let mut walked = 0;
     if let Some(c) = d.get("Colorants") {
         let Value::Dict(cd) = &c.value else {
             return Err(PsError::Typecheck);
         };
-        let cd = cd.borrow();
-        walked += cd.len();
-        for space in cd.name_values() {
-            check_named_space(space, depth)?;
+        for space in cd.borrow().name_values() {
+            check_named_space(space, depth, walked)?;
         }
     }
     if let Some(p) = d.get("Process") {
@@ -287,12 +314,12 @@ fn check_attributes(o: &Object, depth: usize) -> Result<usize, PsError> {
         let comps = pd
             .get("Components")
             .ok_or_else(|| PsError::Undefined("Components".into()))?;
-        check_named_space(&cs, depth)?;
+        check_named_space(&cs, depth, walked)?;
         if !matches!(comps.value, Value::Array(_)) {
             return Err(PsError::Typecheck);
         }
     }
-    Ok(walked)
+    Ok(())
 }
 
 /// Check a `[/DeviceN names alt tint attrs?]` array in gs's order: the
@@ -300,6 +327,12 @@ fn check_attributes(o: &Object, depth: usize) -> Result<usize, PsError> {
 /// [`MAX_COLORANTS`]), the tint transform (a procedure), the alternate
 /// space, then the attributes dictionary. A sixth element is ignored.
 pub(crate) fn parse(obj: &Object, depth: usize) -> Result<Spec, PsError> {
+    let mut walked = 0;
+    parse_walk(obj, depth, &mut walked)
+}
+
+/// [`parse`], counting what it reads into `walked` (nested spaces too).
+fn parse_walk(obj: &Object, depth: usize, walked: &mut usize) -> Result<Spec, PsError> {
     let Value::Array(a) = &obj.value else {
         return Err(PsError::Typecheck);
     };
@@ -317,30 +350,31 @@ pub(crate) fn parse(obj: &Object, depth: usize) -> Result<Spec, PsError> {
     if names.len() > MAX_COLORANTS {
         return Err(PsError::Limitcheck);
     }
-    let mut texts = Vec::with_capacity(names.len());
+    walk(walked, names.len())?;
+    // alloc-checked: at most MAX_COLORANTS (64) small values.
+    let mut kinds = Vec::with_capacity(names.len());
     for i in 0..names.len() {
         let o = names.get(i).ok_or(PsError::Rangecheck)?;
-        texts.push(colorant_text(&o).ok_or(PsError::Typecheck)?);
+        kinds.push(colorant_kind(&o).ok_or(PsError::Typecheck)?);
     }
     let tint = get(3)?;
     if !is_proc(&tint) {
         return Err(PsError::Typecheck);
     }
     let alt_ncomp = alternate_ncomp(&get(2)?)?;
-    let mut walked = texts.len();
     if let Some(attrs) = a.get(4) {
-        walked += check_attributes(&attrs, depth)?;
+        check_attributes(&attrs, depth, walked)?;
     }
-    let special = if texts.len() == 1 && texts[0] == "All" {
+    let special = if kinds == [Colorant::All] {
         Special::All
-    } else if texts.iter().all(|t| t == "None" || t == "All") {
+    } else if kinds.iter().all(|&k| k != Colorant::Other) {
         Special::NoCall
     } else {
         Special::Normal
     };
     Ok(Spec {
-        n: texts.len(),
-        walked,
+        n: kinds.len(),
+        walked: *walked,
         alt_ncomp,
         tint,
         special,
@@ -953,6 +987,45 @@ fn quantize(v: f64) -> f32 {
 }
 
 impl Sampled {
+    /// The work of one evaluation, in operations: the corners it reads.
+    pub(crate) fn cost(&self) -> usize {
+        if self.n <= 8 { 1 << self.n } else { self.n + 1 }
+    }
+
+    /// `calc` sampled on gs's grid (#1275), for a shading that evaluates its
+    /// colour space once a device pixel (`ShadingType` 1, 4 to 7): there a
+    /// calculator function of up to [`CALC_BUDGET`] operations a pixel would
+    /// be work no step charge sees. `poll` is given the operations run, a
+    /// step each, every 64 points.
+    pub(crate) fn of_calc(
+        calc: &Calc,
+        n: usize,
+        m: usize,
+        poll: &mut dyn FnMut(usize) -> Result<(), PsError>,
+    ) -> Result<Sampled, PsError> {
+        let s = grid_size(n, m);
+        let total = points(s, n);
+        // alloc-checked: Run::table_bytes(n, m), asked by the caller.
+        let mut data = Vec::with_capacity(total.saturating_mul(m));
+        let mut x = vec![0.0; n];
+        let mut ops = 0;
+        for k in 0..total {
+            let mut rest = k;
+            for slot in x.iter_mut().rev() {
+                *slot = grid_input(rest % s, s);
+                rest /= s;
+            }
+            let (v, used) = calc.eval(&x, m).unwrap_or(([0.0; 4], CALC_BUDGET));
+            ops += used;
+            data.extend(v[..m].iter().map(|&c| quantize(c)));
+            if k % 64 == 63 {
+                poll(std::mem::take(&mut ops) + 64)?;
+            }
+        }
+        poll(ops)?;
+        Ok(Sampled { n, m, s, data })
+    }
+
     fn at(&self, index: usize, k: usize) -> f64 {
         f64::from(self.data.get(index * self.m + k).copied().unwrap_or(0.0))
     }

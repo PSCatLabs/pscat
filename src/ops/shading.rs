@@ -36,7 +36,10 @@ fn shfill(it: &mut Interp) -> Result<(), PsError> {
                 Some(devn) => devn,
             }
         }
-        _ => None,
+        _ => {
+            it.gfx.pending_tint = None;
+            None
+        }
     };
     let obj = it.pop()?;
     let Value::Dict(d) = &obj.value else {
@@ -69,12 +72,31 @@ pub(crate) fn shading_devicen(
 ) -> Result<Option<Option<std::rc::Rc<crate::tint::DeviceN>>>, PsError> {
     let cs = d.borrow().get("ColorSpace");
     let Some(cs) = cs.filter(crate::tint::is_devicen) else {
+        // A function left by a run whose operator then failed before it
+        // got here is not for this one.
+        it.gfx.pending_tint = None;
         return Ok(Some(None));
     };
     let spec = crate::tint::parse(&cs, 0)?;
     it.poll_limits((spec.walked / 64 + 1) as u64)?;
     if let Some(calc) = super::color::compile_tint(it, &spec)? {
-        let func = crate::tint::TintFn::Calc(std::rc::Rc::new(calc));
+        // A shading that colours each device pixel (types 1 and 4 to 7)
+        // takes the calculator function sampled on gs's grid, so the work a
+        // pixel costs stays the interpolation's (a deviation: gs evaluates
+        // it exactly).
+        let per_pixel = matches!(
+            d.borrow().get("ShadingType").map(|o| o.value),
+            Some(Value::Integer(1 | 4..=7))
+        );
+        let func = if per_pixel && spec.n <= 4 {
+            it.check_alloc(crate::tint::Run::table_bytes(spec.n, spec.alt_ncomp))?;
+            let sampled = crate::tint::Sampled::of_calc(&calc, spec.n, spec.alt_ncomp, &mut |k| {
+                it.poll_limits(k as u64)
+            })?;
+            crate::tint::TintFn::Sampled(std::rc::Rc::new(sampled))
+        } else {
+            crate::tint::TintFn::Calc(std::rc::Rc::new(calc))
+        };
         return Ok(Some(Some(crate::tint::device_n(spec, func))));
     }
     if spec.n > crate::tint::MAX_SAMPLED_INPUTS {

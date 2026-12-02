@@ -38,19 +38,11 @@ pub(crate) enum ImageColor {
     /// are dark inks, for which this is close).
     SeparationApprox,
     /// Samples are DeviceN components (#1275), through the tint transform's
-    /// function to the alternate space; the cell last converted is kept, as
-    /// a device pixel's neighbours mostly fall in the same cell.
-    DeviceN(
-        std::rc::Rc<crate::tint::DeviceN>,
-        CellMemo,
-        std::cell::Cell<u64>,
-    ),
+    /// function to the alternate space. Every cell is converted once, before
+    /// the image is painted ([`ImageCtx::convert_devicen`]), with the limits
+    /// looked at as it goes; painting reads the colours from the table.
+    DeviceN(std::rc::Rc<crate::tint::DeviceN>, Vec<(f32, f32, f32)>),
 }
-
-/// The DeviceN image's last converted cell: its position and colour. (The
-/// variant's last field counts the calculator operations its cells took, a
-/// step each, charged when the image is done.)
-pub(crate) type CellMemo = std::cell::Cell<Option<(usize, usize, (f32, f32, f32))>>;
 
 pub(crate) enum ImageSource {
     /// A procedure returning strings; empty string = end of data.
@@ -376,15 +368,8 @@ impl ImageCtx {
         // The SVG and PDF recorders look at the limits once a row (#1188).
         let probe = self.probe;
         self.transfer = gfx.transfer().cloned();
-        let painted = self.rasterize(gfx, &probe);
-        // A DeviceN image's calculator operations, a step each (the layer
-        // work is charged a step per 1024 units).
-        if let ImageColor::DeviceN(_, _, ops) = &self.color {
-            let work = ops.take().saturating_mul(1024);
-            self.layer_work
-                .set(self.layer_work.get().saturating_add(work));
-        }
-        painted?;
+        self.convert_devicen(&probe)?;
+        self.rasterize(gfx, &probe)?;
         Ok(ImageStep::Done)
     }
 
@@ -606,11 +591,55 @@ impl ImageCtx {
         (d0 + v * (d1 - d0)).clamp(0.0, 1.0)
     }
 
+    /// A DeviceN image's cells through the tint transform's function, each
+    /// once (#1275), into the table painting reads. Its size is asked of the
+    /// memory limit first; the function's work (a calculator function's
+    /// operations, a sampled one's inputs) is held against the step limit a
+    /// row at a time, with the clock, and added to the work the interpreter
+    /// charges when the image is done.
+    fn convert_devicen(&mut self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
+        let ImageColor::DeviceN(dn, cells) = &self.color else {
+            return Ok(());
+        };
+        let dn = dn.clone();
+        let total = self.width.saturating_mul(self.height);
+        if !cells.is_empty() || total == 0 {
+            return Ok(());
+        }
+        probe.check_alloc(total.saturating_mul(std::mem::size_of::<(f32, f32, f32)>()))?;
+        let n = dn.n;
+        let mut out = Vec::with_capacity(total);
+        let mut work = 0u64;
+        let mut v = [0f64; crate::tint::MAX_COLORANTS];
+        for iy in 0..self.height {
+            for ix in 0..self.width {
+                for (comp, slot) in v.iter_mut().enumerate().take(n) {
+                    *slot = f64::from(match self.lut.as_deref() {
+                        Some(lut) => self.decoded_by(lut, ix, iy, comp),
+                        None => self.decoded(ix, iy, comp),
+                    });
+                }
+                let ((r, g, b), ops) = dn.rgb_counted(&v[..n]);
+                work = work.saturating_add(ops as u64 + 1);
+                out.push((r as f32, g as f32, b as f32));
+            }
+            probe.check(work)?;
+        }
+        self.layer_work.set(
+            self.layer_work
+                .get()
+                .saturating_add(work.saturating_mul(1024)),
+        );
+        self.color = ImageColor::DeviceN(dn, out);
+        Ok(())
+    }
+
     /// Fill [`ImageCtx::lut`] (#835) for a colour image of 8 bits or fewer
     /// per sample. Built whatever the image's size: the per-pixel cost
     /// scales with the device pixels painted, not the samples, so even a
     /// 2x2 image stretched over a page pays for its table at once, and the
-    /// table is at most 4 x 256 entries.
+    /// table is at most 64 x 256 entries (a DeviceN image's 64 components,
+    /// #1275; 4 x 256 for a device space): 64 KiB, a fixed bound.
     fn build_decode_lut(&mut self) {
         let entries = 1usize << self.bits;
         if self.bits > 8 || self.mask.is_some() || matches!(self.color, ImageColor::Indexed(_)) {
@@ -730,25 +759,11 @@ impl ImageCtx {
                     };
                 return (g, g, g);
             }
-            ImageColor::DeviceN(dn, memo, ops) => {
-                if let Some((x, y, c)) = memo.get()
-                    && (x, y) == (ix, iy)
-                {
-                    return c;
-                }
-                let n = dn.n;
-                let mut v = [0f64; crate::tint::MAX_COLORANTS];
-                for (comp, slot) in v.iter_mut().enumerate().take(n) {
-                    *slot = f64::from(match self.lut.as_deref() {
-                        Some(lut) => self.decoded_by(lut, ix, iy, comp),
-                        None => self.decoded(ix, iy, comp),
-                    });
-                }
-                let ((r, g, b), k) = dn.rgb_counted(&v[..n]);
-                ops.set(ops.get().saturating_add(k as u64));
-                let c = (r as f32, g as f32, b as f32);
-                memo.set(Some((ix, iy, c)));
-                return c;
+            ImageColor::DeviceN(_, cells) => {
+                return cells
+                    .get(iy * self.width + ix)
+                    .copied()
+                    .unwrap_or((0.0, 0.0, 0.0));
             }
             ImageColor::Direct => {}
         }

@@ -442,6 +442,48 @@ fn an_images_calculator_operations_are_charged() {
     assert!(it.steps_used() > 0);
 }
 
+#[test]
+fn a_fan_of_nested_colorant_spaces_is_refused_not_walked() {
+    // A /Colorants dictionary of 100 DeviceN spaces, each with one of 100,
+    // three deep: a million spaces to check. gs walks them all (for
+    // minutes at 400); pscat stops at 65 536 names and entries.
+    let (e, stack) = fails(
+        "/K 100 def /names [ 64 { /A } repeat ] def \
+         /X3 [/DeviceN names /DeviceGray {}] def \
+         /mk { /el exch def /d K dict def 0 1 K 1 sub { 10 string cvs cvn d exch el put } for \
+           [/DeviceN names /DeviceGray {} << /Colorants d >>] } def \
+         /X2 X3 mk def /X1 X2 mk def /X0 X1 mk def X0 setcolorspace",
+    );
+    assert_eq!(e, PsError::Limitcheck);
+    assert_eq!(stack.len(), 1);
+}
+
+#[test]
+fn a_shading_that_colours_each_pixel_samples_a_calculator_function_and_charges_it() {
+    // A function-based shading over a calculator function of about 1000
+    // operations: sampled once (2500 points over gray), a step an operation,
+    // past a 100 000-step cap, not run once a device pixel unseen.
+    let mut it = run(
+        "/sh << /ShadingType 1 /ColorSpace [/DeviceN [/A /B] /DeviceGray \
+           {pop 0 1000 {1 add} repeat pop 0.5}] \
+           /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1] /Size [2 2] \
+           /BitsPerSample 8 /DataSource <00ff ffff 0000 ff00> >> >> def",
+    );
+    it.set_limits(Limits::none().with_max_steps(100_000))
+        .expect("no memory limit");
+    let err = it.run_str("sh shfill").expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    // Without a cap it paints the function's gray.
+    let it = run(
+        "<< /ShadingType 1 /Matrix [100 0 0 100 0 0] /ColorSpace [/DeviceN [/A /B] /DeviceGray {pop pop 0.5}] \
+         /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1] /Size [2 2] \
+           /BitsPerSample 8 /DataSource <00ff ffff 0000 ff00> >> >> shfill",
+    );
+    let p = it.gfx().pixmap.pixel(50, 50).expect("pixel");
+    assert_eq!((p.red(), p.green(), p.blue()), (128, 128, 128));
+}
+
 // ------------------------------------------------------- gs, where installed
 
 /// One program per line of `tests/data/devicen_cases.txt`, run by gs and by
@@ -509,9 +551,19 @@ fn ghostscript_gives_the_same_answers() {
         &gs_lines[..gs_lines.len().min(2000)],
         &our_lines[..our_lines.len().min(2000)]
     );
-    for (i, case) in cases.iter().enumerate() {
-        assert_eq!(g[i], o[i], "case {i}: {case}");
-    }
+    // Every case that differs, so one run on another gs names them all.
+    let differ: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| g[*i] != o[*i])
+        .map(|(i, case)| format!("case {i}: {case}\n  gs:    {}\n  pscat: {}", g[i], o[i]))
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "{} cases differ:\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
 }
 
 /// Pixels of `program` on a `w` x `h` page from gs (`ppmraw`, 72 dpi), top
