@@ -36,6 +36,8 @@
 %
 %   pjheight  i j -> 0..1      the knuckle height of cell (i, j)
 %   pjhash    i j s -> 0..1    the per-cell hash, read through /pjp
+%   pjhpure   i j -> 0..1      pjheight without the memo, reading pjp, pjhr,
+%                              pjhw and pjhM (dkemit's kernel, #1608)
 %   pjCTM pjP pjW pjM pjR      canvas space, permutation, /Weave, /Mottle,
 %                              /Relief, as pkcanvas leaves them in userdict
 %   pjmemo                     the height memo pjheight fills
@@ -558,6 +560,7 @@
         % snapshots are dkn long (the buffers are kept between catches)
         /dkKB dkkeybuf 0 dkn getinterval def
         /dkSB dksegbuf 0 dkn getinterval def
+        /pjp userdict /pjP get def
         /pjhr userdict /pjR get def
         /pjhw userdict /pjW get def
         /pjhM userdict /pjM get def
@@ -569,6 +572,7 @@
                 0 eq { pop pop pop pop pop pop } if
             } for
         ]
+        /dkKA 0 def
         dup length /dkk exch def 6 0.5523 .appendovals
     } {
         /dkSB dksegbuf def
@@ -628,6 +632,15 @@
 %   (pjhash takes i j s through /pjp and leaves one value) mustbe
 %   dup 0 ge exch 1 le and
 %   (that value is in 0..1) mustbe
+%
+%   /pjhr userdict /pjR get def /pjhw userdict /pjW get def
+%   /pjhM userdict /pjM get def
+%   count /dktn exch def
+%   3 -7 pjhpure
+%   count dktn 1 add eq
+%   (pjhpure takes i j through pjp pjhr pjhw pjhM and leaves one value) mustbe
+%   3 -7 pjheight eq
+%   (that value is pjheight's) mustbe
 %%EndSelfTest
 %
 %%SelfTest: dkrand-is-private-and-matches-pjrand

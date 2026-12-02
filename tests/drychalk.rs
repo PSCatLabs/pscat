@@ -472,7 +472,10 @@ fn the_haze_field_through_kernels_matches_the_interpreted_passes() {
             it.run_source(text.as_bytes())
                 .unwrap_or_else(|e| panic!("{path} failed to load: {}", it.error_report(&e)));
         }
-        it.run_str(&format!("/strict .kernelmode {BOARD} .kernelstats"))
+        // the ghost writing is drykit chalk, whose catches are kernels too
+        // since #1608: the fallback board turns those off as well
+        let off = if kernels { "" } else { "/dkKern false def" };
+        it.run_str(&format!("{off} /strict .kernelmode {BOARD} .kernelstats"))
             .unwrap_or_else(|e| panic!("board: {}", it.error_report(&e)));
         let st: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
         (data(&it), st)
