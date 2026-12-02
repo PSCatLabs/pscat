@@ -42,7 +42,7 @@ fn differing(a: &[u8], b: &[u8], tol: u8) -> usize {
 }
 
 fn ink(px: &[u8]) -> usize {
-    px.chunks_exact(4).filter(|p| p[0] < 250).count()
+    px.as_chunks::<4>().0.iter().filter(|p| p[0] < 250).count()
 }
 
 #[test]

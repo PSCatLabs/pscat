@@ -10,7 +10,7 @@ use std::time::Duration;
 static ALLOC: pscat::TrackingAllocator = pscat::TrackingAllocator;
 
 fn ink(px: &[u8]) -> usize {
-    px.chunks_exact(4).filter(|p| p[0] < 250).count()
+    px.as_chunks::<4>().0.iter().filter(|p| p[0] < 250).count()
 }
 
 #[test]
