@@ -179,10 +179,9 @@ fn pop_category(it: &mut Interp) -> Result<Rc<str>, PsError> {
 /// `/InstanceType` Ghostscript 10.07.1 gives its implementation dictionary
 /// (`None`: none, instances may be anything). A category is listed when pscat
 /// has the object family it names, or is the mechanism itself (`Category`,
-/// `Generic`). Ghostscript lists 36; the 18 left out belong to machinery pscat
+/// `Generic`). Ghostscript lists 36; the 16 left out belong to machinery pscat
 /// does not have: composite fonts (`CIDFont`, `CMap`, `CIDMap`, `CIDDecoding`,
-/// `SubstCID`, `FMapType`, `Decoding`, #1272), colour rendering
-/// (`ColorRendering`, `ColorRenderingType`, #1269) and the device and
+/// `SubstCID`, `FMapType`, `Decoding`, #1272) and the device and
 /// environment categories (`OutputDevice`, `IODevice`, `Emulator`, `PDL`,
 /// `ControlLanguage`, `HWOptions`, `Localization`, `IdiomSet`, `FontSet`).
 /// A program that wants one defines it (`/CIDFont ... /Category defineresource`),
@@ -192,6 +191,8 @@ const BUILTIN_CATEGORIES: &[(&str, Option<&str>)] = &[
     ("Generic", None),
     ("Font", Some("dicttype")),
     ("Encoding", Some("arraytype")),
+    ("ColorRendering", Some("dicttype")),
+    ("ColorRenderingType", None),
     ("Form", Some("dicttype")),
     ("FormType", None),
     ("Pattern", Some("dicttype")),
@@ -239,10 +240,10 @@ fn category_instance(name: &str, instance_type: Option<&str>) -> Object {
 
 /// The built-in layer of `category`'s instances (#1602, #1218), made on first
 /// use: the implementation dictionary of each listed category for `Category`,
-/// and `StandardEncoding` and `ISOLatin1Encoding` (the very arrays of
-/// systemdict) for `Encoding`. `None` for every other category.
+/// `StandardEncoding` and `ISOLatin1Encoding` (the very arrays of
+/// systemdict) for `Encoding`, and `DefaultColorRendering` for `ColorRendering`. `None` for every other category.
 pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<RefCell<Dict>>> {
-    if !matches!(category, "Category" | "Encoding") {
+    if !matches!(category, "Category" | "Encoding" | "ColorRendering") {
         return None;
     }
     if let Some(d) = it.builtin_resources.get(category) {
@@ -253,6 +254,13 @@ pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<Re
         for &(name, instance_type) in BUILTIN_CATEGORIES {
             d.put(name.into(), category_instance(name, instance_type));
         }
+    } else if category == "ColorRendering" {
+        // gs defines the default colour rendering dictionary as an instance of
+        // its category (#1269).
+        d.put(
+            "DefaultColorRendering".into(),
+            crate::colorrendering::default_crd(it),
+        );
     } else {
         for name in ["StandardEncoding", "ISOLatin1Encoding"] {
             if let Some(o) = it.systemdict().borrow().get(name) {
@@ -284,7 +292,7 @@ fn writable_table(it: &mut Interp, category: &Rc<str>) -> Rc<RefCell<Dict>> {
 
 /// The instance `key` of a non-Font `category`: the program's own
 /// definition in local VM, then in global VM, then the built-in layer.
-fn lookup_instance(
+pub(crate) fn lookup_instance(
     it: &mut Interp,
     category: &Rc<str>,
     key: &Object,

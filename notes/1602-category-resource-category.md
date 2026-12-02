@@ -25,8 +25,8 @@ for run in `tests/resource_categories.rs` (50 cases in one table, run by pscat a
   a non-dictionary `Form`, `ProcSet`, `Pattern` or `Category`, a non-array `Encoding` or `ColorSpace`, a
   non-integer `ShadingType` or `FunctionType` (all pinned against gs). `Form`'s check (#1271) is now this
   one. A category with no `InstanceType` (`Generic`, a copy of it) takes anything.
-- **A built-in layer** (`builtin_instances`) sits behind the program's own definitions: the 18 listed
-  categories in `Category`, and `StandardEncoding` and `ISOLatin1Encoding` in `Encoding` (the very arrays
+- **A built-in layer** (`builtin_instances`) sits behind the program's own definitions: the 20 listed
+  categories in `Category`, `DefaultColorRendering` in `ColorRendering` (#1269), and `StandardEncoding` and `ISOLatin1Encoding` in `Encoding` (the very arrays
   of systemdict: `findresource` is `eq` to them). `undefineresource` removes only the program's own, so
   `/Font /Category undefineresource` leaves `Font` there, as in gs.
 - **`resourceforall`** (`template proc scratch category resourceforall`) is built on `filenameforall`'s
@@ -46,12 +46,11 @@ for run in `tests/resource_categories.rs` (50 cases in one table, run by pscat a
   category survives it too (one save, and two); and a local `undefineresource` leaves a global instance.
   pscat has one VM (`ops/vm.rs`), so the `setglobal` flag decides which table; nothing else about VM is modelled.
 
-**The categories pscat lists: 18 of gs's 36.** A category is listed when pscat has the object family it
+**The categories pscat lists: 20 of gs's 36.** A category is listed when pscat has the object family it
 names, or is the mechanism (`Category`, `Generic`): `Category Generic Font Encoding Form FormType Pattern
-PatternType ProcSet ColorSpace ColorSpaceFamily Halftone HalftoneType ShadingType FunctionType ImageType
-FontType Filter`. The 18 left out belong to machinery pscat does not have: composite fonts (`CIDFont CMap
-CIDMap CIDDecoding SubstCID FMapType Decoding`, #1272), colour rendering (`ColorRendering
-ColorRenderingType`, #1269) and the device and environment categories (`OutputDevice IODevice Emulator
+PatternType ProcSet ColorSpace ColorSpaceFamily ColorRendering ColorRenderingType Halftone HalftoneType ShadingType FunctionType ImageType
+FontType Filter`. The 16 left out belong to machinery pscat does not have: composite fonts (`CIDFont CMap
+CIDMap CIDDecoding SubstCID FMapType Decoding`, #1272) and the device and environment categories (`OutputDevice IODevice Emulator
 PDL ControlLanguage HWOptions Localization IdiomSet FontSet`). Listing `CIDFont` or `CMap` would send the
 Adobe prolog down its native CID path (`/CMap /Category resourcestatus`, line 5060) for a machinery pscat
 cannot serve. Left out, the prolog defines `CIDFont` itself (line 5638, which the cases above run) and
@@ -79,13 +78,12 @@ false here until #1272. A program that needs one defines it.
 
 ### Sweep
 
-Pass rate before and after, gs 10.07.1 (`scripts/corpus_sweep.sh`): **26 of 42 (62%) before and after**
-(31 of 49, 63% with round 2's seven). The four Illustrator files do not pass yet: each now runs the
-whole prolog up to its `ds` procedure and stop `undefined` at **`currentblackgeneration`** (#1269: `ds` reads
-`currentblackgeneration` and `currentundercolorremoval`), as the issue expected. With those four operators
-stubbed to identity (a scratch file, not committed) both files go on to `undefined /SubFileDecode`
-(`/SubFileDecode filter`, #1603: the prolog's `currentfile exch 0 exch /SubFileDecode filter` idiom), the
-gap after that.
+Pass rate before and after, gs 10.07.1 (`scripts/corpus_sweep.sh`): **28 of 42 (67%) before and after** (33 of 49,
+67%, with round 2's seven; main at #1269 and #1575). The four Illustrator files do not pass yet. Before #1269
+landed each stopped `undefined` at `currentblackgeneration` (`ds` reads it and `currentundercolorremoval`), as the
+issue expected; with #1269 merged they run past it and stop at `undefined SubFileDecode` (#1603:
+`currentfile exch 0 exch /SubFileDecode filter`), which I had predicted by stubbing #1269's four operators in a
+scratch copy.
 
 ### Limits checklist
 
@@ -124,4 +122,4 @@ gap after that.
   ad hoc categories are declared. A behaviour change, so a ticket of its own.
 - #1218's item 3 (status 1 and the size for a loaded face) and gs's built-in instances for `ColorSpace`
   (`sRGB`, `DefaultGray`, ...), `Filter`, `ProcSet` and the others.
-- The 18 categories left out, with their machinery (#1272, #1269).
+- The 16 categories left out, with their machinery (#1272 composite fonts, the device categories).

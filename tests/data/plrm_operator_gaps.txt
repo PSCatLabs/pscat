@@ -17,13 +17,6 @@
 #  * Not carried over from the PLRM: the 27 error names (typecheck, VMerror, ...) are not operators
 #    (handleerror is one of them and is also a systemdict procedure; the test does not check it); DeviceGray, DeviceRGB,
 #    DeviceCMYK and /Font are names inside signatures, not operators.
-missing	setblackgeneration	#1269	black generation, undercolor removal, colour rendering
-missing	currentblackgeneration	#1269	black generation, undercolor removal, colour rendering
-missing	setundercolorremoval	#1269	black generation, undercolor removal, colour rendering
-missing	currentundercolorremoval	#1269	black generation, undercolor removal, colour rendering
-missing	setcolorrendering	#1269	black generation, undercolor removal, colour rendering
-missing	currentcolorrendering	#1269	black generation, undercolor removal, colour rendering
-missing	findcolorrendering	#1269	black generation, undercolor removal, colour rendering
 missing	composefont	#1272	composite fonts
 missing	findencoding	#1272	composite fonts
 missing	rootfont	#1272	composite fonts

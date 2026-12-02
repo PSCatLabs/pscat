@@ -783,6 +783,13 @@ pub struct Interp {
     /// The built-in instances of a resource category (the listed categories,
     /// the two encodings): made on first use, never undefined (#1602).
     pub(crate) builtin_resources: crate::ops::level2::CategoryMap,
+    /// The default colour rendering dictionary (#1269), built when first
+    /// asked for: what `currentcolorrendering` gives with none set and the
+    /// `/DefaultColorRendering` instance of the `ColorRendering` category.
+    pub(crate) default_crd: Option<Object>,
+    /// The initial black-generation and undercolor-removal procedure
+    /// (`{pop 0}`), one object for both, built when first read back (#1269).
+    pub(crate) default_bg_ucr: Option<Object>,
     /// Patterns `makepattern` made (#1038), by the address of the pattern
     /// dictionary it returned. The weak reference tells a live entry from
     /// one whose dictionary is gone (and whose address may be reused);
@@ -1127,6 +1134,8 @@ impl Interp {
             resources: Default::default(),
             global_resources: Default::default(),
             builtin_resources: Default::default(),
+            default_crd: None,
+            default_bg_ucr: None,
             patterns: Default::default(),
             form_depth: 0,
             keep_dicts_on_drop: false,
@@ -3259,8 +3268,16 @@ impl Interp {
                         crate::transfer::Step::Call(input, proc) => {
                             Action::ExecWith(vec![Object::real(input)], proc)
                         }
-                        crate::transfer::Step::Done(t) => {
-                            gfx.set_transfer(t);
+                        crate::transfer::Step::Done(done) => {
+                            match done {
+                                crate::transfer::Done::Transfer(t) => gfx.set_transfer(t),
+                                crate::transfer::Done::BlackGeneration(t) => {
+                                    gfx.set_black_generation(t)
+                                }
+                                crate::transfer::Done::UndercolorRemoval(t) => {
+                                    gfx.set_undercolor_removal(t)
+                                }
+                            }
                             Action::Pop
                         }
                     },

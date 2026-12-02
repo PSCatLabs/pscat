@@ -31,6 +31,25 @@ pub fn install(dict: &mut Dict) {
     op(dict, "currenttransfer", currenttransfer);
     op(dict, "setcolortransfer", setcolortransfer);
     op(dict, "currentcolortransfer", currentcolortransfer);
+    op(dict, "setblackgeneration", setblackgeneration);
+    op(dict, "currentblackgeneration", currentblackgeneration);
+    op(dict, "setundercolorremoval", setundercolorremoval);
+    op(dict, "currentundercolorremoval", currentundercolorremoval);
+    op(
+        dict,
+        "setcolorrendering",
+        crate::colorrendering::set_color_rendering,
+    );
+    op(
+        dict,
+        "currentcolorrendering",
+        crate::colorrendering::current_color_rendering,
+    );
+    op(
+        dict,
+        "findcolorrendering",
+        crate::colorrendering::find_color_rendering,
+    );
     op(dict, "setscreen", crate::screen::set_screen);
     op(dict, "currentscreen", crate::screen::current_screen);
     op(dict, "setcolorscreen", crate::screen::set_color_screen);
@@ -105,6 +124,70 @@ fn currentcolortransfer(it: &mut Interp) -> Result<(), PsError> {
     for p in procs {
         it.push(p);
     }
+    Ok(())
+}
+
+/// `proc setblackgeneration -` (#1269): sampled as `settransfer` samples,
+/// with the same checks and errors (gs gives them to both): 256 calls with
+/// `k/255`, the top 256 results taken and clamped to 0..1.
+fn setblackgeneration(it: &mut Interp) -> Result<(), PsError> {
+    let proc = take_function(it)?;
+    it.begin_transfer(crate::transfer::Run::black_generation(proc))
+}
+
+/// `proc setundercolorremoval -` (#1269): as above, results clamped to -1..1.
+fn setundercolorremoval(it: &mut Interp) -> Result<(), PsError> {
+    let proc = take_function(it)?;
+    it.begin_transfer(crate::transfer::Run::undercolor_removal(proc))
+}
+
+/// The procedure operand of `setblackgeneration` and `setundercolorremoval`,
+/// checked before anything is taken or allocated and then popped.
+fn take_function(it: &mut Interp) -> Result<Object, PsError> {
+    let top = it.ostack.last().ok_or(PsError::StackUnderflow)?;
+    if !is_proc(top) {
+        return Err(PsError::Typecheck);
+    }
+    it.check_alloc(std::mem::size_of::<crate::transfer::Run>())?;
+    it.pop()
+}
+
+/// The initial black-generation and undercolor-removal function, gs's
+/// `{pop 0}`: a read-only packed array, taking `pop` from systemdict so a
+/// program that redefines `pop` does not change it. One object for both, as
+/// in gs (`currentblackgeneration currentundercolorremoval eq` is `true`).
+fn default_function(it: &mut Interp) -> Object {
+    if let Some(f) = &it.default_bg_ucr {
+        return f.clone();
+    }
+    let pop = it
+        .systemdict()
+        .borrow()
+        .get("pop")
+        .unwrap_or_else(|| Object::exec(Value::Name(crate::name::intern("pop"))));
+    let mut f = Object::procedure(vec![pop, Object::int(0)]).into_readonly();
+    f.packed = true;
+    it.default_bg_ucr = Some(f.clone());
+    f
+}
+
+/// `- currentblackgeneration proc`; `{pop 0}` until one is set.
+fn currentblackgeneration(it: &mut Interp) -> Result<(), PsError> {
+    let proc = match it.gfx.black_generation() {
+        Some(t) => t.proc().clone(),
+        None => default_function(it),
+    };
+    it.push(proc);
+    Ok(())
+}
+
+/// `- currentundercolorremoval proc`; `{pop 0}` until one is set.
+fn currentundercolorremoval(it: &mut Interp) -> Result<(), PsError> {
+    let proc = match it.gfx.undercolor_removal() {
+        Some(t) => t.proc().clone(),
+        None => default_function(it),
+    };
+    it.push(proc);
     Ok(())
 }
 
