@@ -1,15 +1,17 @@
 //! Color spaces beyond the implicit device three — Stage 8 task 4.
 //!
-//! `setcolorspace` accepts the device names plus the two array forms
+//! `setcolorspace` accepts the device names plus the array forms
 //! found files actually use: `[/Indexed base hival lookup]` with a
-//! string lookup table, and `[/Separation name alt tintProc]`. The
+//! string lookup table, `[/Separation name alt tintProc]` and
+//! `[/DeviceN names alt tintProc attrs?]` (#1275, `crate::tint`). The
 //! tint transform is a PostScript procedure; it runs through the
 //! machine as a `Frame::PostOp` continuation (`interp.rs`), never by
 //! recursing into the interpreter.
 //!
 //! Documented gaps: Indexed lookup *procedures* (strings are what
-//! Photoshop-era EPS emits) and nested Indexed/Separation bases are
-//! typecheck errors; CIE-based spaces are undefined.
+//! Photoshop-era EPS emits) and Indexed/Separation bases of an Indexed
+//! space are typecheck errors (a DeviceN base is taken); CIE-based spaces
+//! are undefined.
 
 use std::rc::Rc;
 

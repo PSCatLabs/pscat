@@ -19,6 +19,10 @@
 //! (`ops/color.rs`) because they *do* execute program-supplied code.
 //! Staying inside 2/3 keeps this fully synchronous. Documented gaps:
 //! `FunctionType` 4 and Indexed/Separation as a shading's `ColorSpace`.
+//! A DeviceN `ColorSpace` (#1275) is taken: the operator makes its tint
+//! transform a function before parsing (`crate::tint`; a procedure that
+//! must be sampled is run by the machine first, and the operator again
+//! after), so parsing and painting stay synchronous.
 //!
 //! A shading's color ramp is pre-sampled into a fixed list of stops
 //! (`Shading::stops`) rather than evaluated per-pixel: `Gfx::shfill` hands
