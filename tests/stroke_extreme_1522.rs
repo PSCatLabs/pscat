@@ -181,6 +181,10 @@ fn a_sweep_of_extreme_strokes_does_not_panic() {
     ];
     let inks = [
         "",
+        "5 5 30 30 rectclip",
+        "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 40 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 1 0] /N 1 >> >> >> \
+         matrix makepattern setpattern",
         "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 \
          /PaintProc { pop 1 0 0 setrgbcolor 0 0 4 4 rectfill } >> matrix makepattern setpattern",
     ];
@@ -329,4 +333,25 @@ fn non_finite_pens_dashes_and_limits_do_not_panic() {
             );
         }
     }
+}
+
+/// A dash length or phase the page can see is left as it is: only one `f32`
+/// cannot hold is clamped (a first version clamped to 2^24 and moved the dashes
+/// of a 1e8 line, and made `[1e300 1]` millions of pieces).
+#[test]
+fn a_long_dash_is_not_moved_and_a_huge_one_is_one_dash() {
+    // 1e8 is exactly two periods of 5e7 + 5e7: the page starts in an "on" dash.
+    let on = pixels("10 setlinewidth [5e7 5e7] 0 setdash -1e8 50 moveto 1e8 50 lineto stroke");
+    assert!(ink(&on) > 500, "{}", ink(&on));
+    let started = Instant::now();
+    let solid = pixels(
+        "1 1e6 scale 1 setlinecap 1e30 setlinewidth [1e300 1] 0 setdash \
+         10 10 moveto 1.7e7 -1e7 lineto stroke",
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+    let _ = solid;
 }

@@ -76,3 +76,42 @@ fn the_rasteriser_work_of_an_extreme_stroke_is_charged() {
         "the rasteriser's work is charged: stroke {painted}, strokepath {outlined}"
     );
 }
+
+/// A step limit that falls between the stroke's own work and that plus the
+/// rasteriser's refuses the call before it paints (#1527 items 4 and 5): the
+/// page is as it was whatever the limit.
+#[test]
+fn a_step_refusal_of_an_extreme_stroke_leaves_the_page() {
+    let src = "newpath 0 0 moveto 0 1 10000 { dup 0.03 mul 900 lineto 0.03 mul 1 add 0 lineto } for \
+               1e10 1e10 lineto 3 setlinewidth stroke";
+    let run = |steps: u64| {
+        let mut it = Interp::with_page(1000, 1000).expect("page");
+        it.quiet_stderr();
+        it.set_limits(
+            Limits::none()
+                .with_max_steps(steps)
+                .with_max_time(Duration::from_secs(120))
+                .with_max_memory(1 << 30),
+        )
+        .expect("limits");
+        let r = it.run_str(src);
+        (r, ink(it.gfx().pixmap.data()), it.steps_used())
+    };
+    let (r, painted, total) = run(u64::MAX / 2);
+    r.expect("runs without a limit");
+    assert!(painted > 0);
+    let mut refused = 0;
+    for tenth in 0..24 {
+        // From 97% to 100% of the whole, in steps of 0.125%.
+        let limit = total - total * 3 / 100 + total * tenth * 125 / 100_000;
+        let (r, ink, _) = run(limit);
+        if r == Err(PsError::StepsExceeded) {
+            refused += 1;
+            assert_eq!(
+                ink, 0,
+                "limit {limit} of {total} refused the call after it painted"
+            );
+        }
+    }
+    assert!(refused > 0, "no limit in the range refused the stroke");
+}

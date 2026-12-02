@@ -318,6 +318,9 @@ const RASTER_SAFE_COORD: f32 = 268_435_456.0;
 /// (`1e8 setlinewidth ... strokepath pathbbox` is clamped there).
 const MAX_STROKE_WIDTH: f32 = 16_777_216.0;
 
+/// The longest dash length or phase kept, in device pixels (2^60).
+const MAX_DASH_PX: f64 = 1_152_921_504_606_846_976.0;
+
 /// Whether tiny-skia's anti-aliased fill must not be given a path with these
 /// bounds ([`RASTER_SAFE_COORD`]).
 fn beyond_raster_range(b: &tiny_skia::Rect) -> bool {
@@ -3600,6 +3603,20 @@ impl Gfx {
         rule: FillRule,
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
+        self.fill_coverage_after(path, rule, probe, 0)
+    }
+
+    /// [`fill_coverage_limited`](Self::fill_coverage_limited) for a mark whose
+    /// other work, `prior` units (a stroke's outline), is added to the
+    /// rasteriser's and held against the step limit before anything is
+    /// painted (#1522). The work returned is the fill's alone.
+    fn fill_coverage_after(
+        &mut self,
+        path: &tiny_skia::Path,
+        rule: FillRule,
+        probe: &crate::limits::LimitProbe,
+        prior: u64,
+    ) -> Result<u64, PsError> {
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
         // The mask is a byte a pixel and made at the first fill on a canvas
         // (a cell's is made with it): asked of the cap before it is, and
@@ -3658,9 +3675,10 @@ impl Gfx {
         let work = work.saturating_add(layer_work);
         // The mark's work all together, before anything is painted: the
         // layer's or the recoloured period's work comes on top of the
-        // rasteriser's, which was held to the step limit alone (#1505).
-        if layer_work > 0
-            && let Err(e) = probe.check(work / 1024)
+        // rasteriser's, which was held to the step limit alone (#1505), and
+        // a stroke's outline work (`prior`) on top of both (#1522).
+        if (layer_work > 0 || prior > 0)
+            && let Err(e) = probe.check(work.saturating_add(prior) / 1024)
         {
             self.coverage = Some(cov);
             return Err(e);
@@ -4670,10 +4688,11 @@ impl Gfx {
                 // Past tiny-skia's range (`by_coverage`): the rasteriser holds
                 // its own work and the page's memory against the limits before
                 // it paints anything, and prepares the page when it does.
-                work = work.saturating_add(self.fill_coverage_limited(
+                work = work.saturating_add(self.fill_coverage_after(
                     outline,
                     FillRule::Winding,
                     probe,
+                    work,
                 )?);
             }
             let (w, cap, join, ml) = (
@@ -4755,12 +4774,12 @@ impl Gfx {
             // on/off across two periods), which is the array doubled --
             // tiny-skia rejects odd arrays outright, which used to turn
             // them into solid lines.
-            // A length or a phase too big for `f32` is the biggest `f32` pen:
-            // as a width it would be `inf`, which the stroker rejects (a solid
-            // line, `inf` in the SVG and PDF) (#1522).
-            let wide = |v: f64| {
-                (v * scale).clamp(-f64::from(MAX_STROKE_WIDTH), f64::from(MAX_STROKE_WIDTH)) as f32
-            };
+            // A length or a phase too big for `f32` would be `inf`, which the
+            // stroker rejects (a solid line, `inf` in the SVG and PDF) and
+            // which overflows a period's sum. Clamped to 2^60, far past any
+            // page and still a number the sum of two cannot overflow; one
+            // that `f32` holds is left as it is (#1522).
+            let wide = |v: f64| (v * scale).clamp(-MAX_DASH_PX, MAX_DASH_PX) as f32;
             let mut scaled: Vec<f32> = pattern.iter().map(|d| wide(*d)).collect();
             if scaled.len() % 2 == 1 {
                 scaled.extend_from_within(..);

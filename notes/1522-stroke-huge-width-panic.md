@@ -55,7 +55,9 @@ paints a hairline for a pen over about 3e7; pscat paints the page.
   place the stroker's outline to a pixel, and the arithmetic overflows (1e30
   squared) or returns nothing (1e38 drew nothing). A wider pen is drawn as this
   one, which covers anything within millions of pixels of the path. The dash
-  lengths and phase are clamped the same way, and a miter limit past `f32` is
+  lengths and phase are clamped only where `f32` cannot hold them (2^60 px, `MAX_DASH_PX`: a first
+  version clamped them to 2^24, which moved the dashes of a 1e8 line and made `[1e300 1]` millions of
+  pieces, found in review), and a miter limit past `f32` is
   `f32::MAX` (a NaN one is a `rangecheck`): the SVG used to hold
   `stroke-width="inf"` and `stroke-miterlimit="inf"`.
 
@@ -117,3 +119,23 @@ the old programs under the sweep's limits.
   its trigger. It needs another: `src/failpoint.rs` only compiles into the
   crate's own unit tests, so a CLI test cannot reach it. See the PR for a
   proposal.
+
+## Review round 1 (agent), what was found and not changed
+
+- Fixed: the dash clamp (above); the rasteriser's work is added to the stroke's before the step
+  limit is looked at and the page painted (`fill_coverage_after`; a limit between the two used
+  to refuse the call after it painted: `a_step_refusal_of_an_extreme_stroke_leaves_the_page`).
+- A pen of 1.7e7 to 5e8 px that the base drew over a page more than about 1e7 px from the path
+  now paints nothing (`1e9 setlinewidth 0 -1e7 moveto 100 -1e7 lineto stroke`; at 1e6 and 5e6
+  away it is unchanged). f32 cannot place such an outline to a pixel, and gs, from 3e7,
+  draws a hairline there; deliberate.
+- The SVG and PDF record the clamped width (16777216), not 5e8: the same picture.
+- `push_clipped_far` anchors on the edge's first end, so an edge whose first end is 1e18 or
+  more away with a 1e30 other end is placed hundreds of pixels off (`-1e18 1e30 moveto 80 0
+  lineto 80 100 lineto closepath fill`); base gave the same. Not a regression.
+- The coverage branch asks `pattern_source` without the pen's map, as `fill` does; a
+  pen-space shading-pattern stroke recorded to SVG at 2^28 px or more may carry a wrong image
+  there. Not run.
+- `stroke_cost` prices dashes from the raw pattern, so `[1e30 1e30]` on a 3e13 line is priced
+  at about 2 pieces but the dasher sees 2^60; tiny-skia's one-million-dash cap bounds it
+  (about 18 MB before `charge_made` refuses).
