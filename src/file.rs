@@ -669,6 +669,17 @@ impl PsFile {
         }
     }
 
+    /// Whether this is a `SubFileDecode` filter (#1603).
+    pub(crate) fn is_subfile(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Filter {
+                dec: Decoder::SubFile(_),
+                ..
+            }
+        )
+    }
+
     pub fn same_object(a: &FileHandle, b: &FileHandle) -> bool {
         Rc::ptr_eq(a, b)
     }
@@ -722,6 +733,144 @@ pub enum Decoder {
     Dct {
         done: bool,
     },
+    /// PLRM `SubFileDecode`: the source up to a byte count or an
+    /// end-of-data string; see [`SubFileState`].
+    SubFile(Box<SubFileState>),
+}
+
+/// The most source bytes one `SubFileDecode` pull looks at before it gives
+/// the limits a turn: the stretch between two output bytes is as long as
+/// the EODString, which a program chooses.
+const SUBFILE_PULL_SCAN: usize = 64 * 1024;
+
+/// A `SubFileDecode` filter (PLRM 3.13.3), as Ghostscript 10.07.1 runs it:
+///
+/// * An empty EODString passes `EODCount` bytes and then ends; with an
+///   EODCount of 0 it passes the source to its end.
+/// * A non-empty EODString is searched for in the source, matches never
+///   overlapping. With an EODCount of 0 the filter ends at the first match,
+///   which it consumes and does not pass. With an EODCount of n > 0 the
+///   matches are passed with the rest of the data and the filter ends just
+///   after the n-th, so what follows it stays in the source.
+/// * Bytes held back as a partial match when the source ends are not
+///   passed, as in gs (`(abcEO)` through `(EOD)` is `abc`).
+///
+/// It reads its source a buffer ahead like the other decoders (#1576) and
+/// never past its own end: the source is left exactly after the EODString
+/// (count 0), after the n-th match, or after the byte count.
+pub struct SubFileState {
+    eod: Vec<u8>,
+    /// Knuth-Morris-Pratt table: `fail[i]` is the length of the longest
+    /// proper prefix of `eod[..=i]` that is also its suffix.
+    fail: Vec<u32>,
+    /// EODCount: how many matches pass (string mode) or how many bytes
+    /// (empty string, where 0 is no limit).
+    count: u64,
+    /// Bytes of `eod` matched and held back so far.
+    k: usize,
+}
+
+impl SubFileState {
+    /// The heap a filter over an EODString of `len` bytes can take: the
+    /// copy of the string, its table (4 bytes a byte), and the run of
+    /// output a failed partial match releases at once (up to the string
+    /// again). The caller asks the memory cap for all of it before
+    /// building one, so no pull needs to ask for a run.
+    pub(crate) fn heap_for(len: usize) -> usize {
+        len.saturating_mul(2 + std::mem::size_of::<u32>())
+    }
+
+    pub(crate) fn new(eod: Vec<u8>, count: u64) -> Self {
+        let mut fail = vec![0u32; eod.len()];
+        let mut k = 0usize;
+        for i in 1..eod.len() {
+            while k > 0 && eod[i] != eod[k] {
+                k = fail[k - 1] as usize;
+            }
+            if eod[i] == eod[k] {
+                k += 1;
+            }
+            fail[i] = k as u32;
+        }
+        SubFileState {
+            eod,
+            fail,
+            count,
+            k: 0,
+        }
+    }
+
+    /// Read source bytes until at least one is ready to pass, the filter
+    /// ends, or [`SUBFILE_PULL_SCAN`] bytes were looked at (the caller
+    /// pulls again). Bytes looked at that did not pass are charged here;
+    /// the ones that did are charged by `ensure_output`.
+    fn pull(
+        &mut self,
+        source: &FileHandle,
+        out: &mut VecDeque<u8>,
+        eod: &mut bool,
+        budget: Option<&DecodeBudget>,
+    ) -> Result<(), PsError> {
+        let next = || source.borrow_mut().read_byte();
+        if self.eod.is_empty() {
+            let Some(b) = next()? else {
+                *eod = true;
+                return Ok(());
+            };
+            out.push_back(b);
+            if self.count > 0 {
+                self.count -= 1;
+                *eod = self.count == 0;
+            }
+            return Ok(());
+        }
+        let start = out.len();
+        let mut scanned = 0usize;
+        let result = (|| -> Result<(), PsError> {
+            while scanned < SUBFILE_PULL_SCAN {
+                let Some(b) = next()? else {
+                    *eod = true;
+                    return Ok(());
+                };
+                scanned += 1;
+                // Fall back along the table until `b` extends a match; the
+                // bytes that fall out of the match are plain data.
+                while self.k > 0 && self.eod[self.k] != b {
+                    let kept = self.fail[self.k - 1] as usize;
+                    out.extend(&self.eod[..self.k - kept]);
+                    self.k = kept;
+                }
+                if self.eod[self.k] == b {
+                    self.k += 1;
+                } else {
+                    out.push_back(b);
+                }
+                if self.k == self.eod.len() {
+                    self.k = 0;
+                    if self.count == 0 {
+                        *eod = true;
+                        return Ok(());
+                    }
+                    out.extend(&self.eod);
+                    self.count -= 1;
+                    if self.count == 0 {
+                        *eod = true;
+                        return Ok(());
+                    }
+                }
+                if out.len() > start {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        })();
+        let unpaid = scanned.saturating_sub(out.len() - start);
+        let charged = match budget {
+            Some(b) if unpaid > 0 => b.charge(unpaid),
+            _ => Ok(()),
+        };
+        result.and(charged)
+    }
 }
 
 pub struct LzwState {
@@ -874,6 +1023,11 @@ impl Decoder {
         Decoder::Dct { done: false }
     }
 
+    /// `SubFileDecode` with the given EODString and EODCount.
+    pub fn subfile(eod: Vec<u8>, count: u64) -> Self {
+        Decoder::SubFile(Box::new(SubFileState::new(eod, count)))
+    }
+
     /// Whether `ensure_output` fills a buffer at a time. Every decoder
     /// whose data ends in its own marker does; eexec has none (a program
     /// ends it with `closefile`, and the file after it, the zeros and
@@ -1015,6 +1169,7 @@ impl Decoder {
                 Ok(())
             }
             Decoder::Flate(st) => st.pull(source, out, eod),
+            Decoder::SubFile(st) => st.pull(source, out, eod, budget),
             Decoder::Lzw(st) => loop {
                 // Refill the bit reservoir to one code's worth.
                 while st.nbits < st.code_width {
@@ -1662,6 +1817,72 @@ mod tests {
         );
     }
 
+    /// What a `SubFileDecode` filter over `src` passes, and how far into
+    /// `src` it read (`EODCount` 0 means no limit for an empty string).
+    fn subfile(src: &[u8], eod: &[u8], count: u64) -> (Vec<u8>, usize) {
+        let source = PsFile::from_bytes(src.to_vec());
+        let f = PsFile::filtered(source.clone(), Decoder::subfile(eod.to_vec(), count));
+        let out = drain(&f);
+        let at = source.borrow().pos();
+        (out, at)
+    }
+
+    /// The source is left exactly after the filter's last byte: the
+    /// EODString consumed (count 0) or passed (count n), nothing more, so
+    /// the scanner resumes on the next byte.
+    #[test]
+    fn subfile_stops_exactly_at_its_end() {
+        assert_eq!(subfile(b"abcEODdefEOD", b"EOD", 0), (b"abc".to_vec(), 6));
+        assert_eq!(subfile(b"abcEODdefEOD", b"EOD", 1), (b"abcEOD".to_vec(), 6));
+        assert_eq!(
+            subfile(b"abcEODdefEOD", b"EOD", 2),
+            (b"abcEODdefEOD".to_vec(), 12)
+        );
+        assert_eq!(subfile(b"0123456789", b"", 4), (b"0123".to_vec(), 4));
+        assert_eq!(subfile(b"0123", b"", 0), (b"0123".to_vec(), 4));
+    }
+
+    /// Like the other decoders it fills a buffer when asked for a byte
+    /// (#1576), so one `read` takes the source on to the filter's end;
+    /// it never goes past the end.
+    #[test]
+    fn subfile_reads_ahead_but_never_past_its_end() {
+        let source = PsFile::from_bytes(b"abcdefEODtail".to_vec());
+        let f = PsFile::filtered(source.clone(), Decoder::subfile(b"EOD".to_vec(), 0));
+        assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(b'a'));
+        assert_eq!(source.borrow().pos(), 9);
+        let source = PsFile::from_bytes(b"0123456789".to_vec());
+        let f = PsFile::filtered(source.clone(), Decoder::subfile(Vec::new(), 4));
+        assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(b'0'));
+        assert_eq!(source.borrow().pos(), 4);
+    }
+
+    /// Matches never overlap, a partial match is released as plain data
+    /// when it fails, and is dropped when the source ends inside it (gs).
+    #[test]
+    fn subfile_matches_like_ghostscript() {
+        assert_eq!(subfile(b"xaaay", b"aa", 1).0, b"xaa");
+        assert_eq!(subfile(b"xaaay", b"aa", 2).0, b"xaaay");
+        assert_eq!(subfile(b"aaabaaabaab", b"aab", 0).0, b"a");
+        assert_eq!(subfile(b"abababcab", b"ababc", 0).0, b"ab");
+        assert_eq!(subfile(b"abcEO", b"EOD", 0).0, b"abc");
+        assert_eq!(subfile(b"abcdef", b"abcdefg", 0).0, b"");
+    }
+
+    /// A string that is all one byte makes the failure table's fallback
+    /// walk its longest chain: it must stay linear, and still right.
+    #[test]
+    fn subfile_table_handles_a_repetitive_string() {
+        let eod = vec![b'a'; 1000];
+        let mut src = vec![b'a'; 999];
+        src.push(b'b');
+        src.extend(vec![b'a'; 1000]);
+        src.extend(b"tail");
+        let (out, at) = subfile(&src, &eod, 0);
+        assert_eq!(out.len(), 1000);
+        assert_eq!(at, 999 + 1 + 1000);
+    }
+
     /// `read_into` against a `read_byte` loop (#896), through
     /// [`crate::fuzzing::filters`], which builds the chain twice and panics
     /// on any difference in bytes, error, byte and line counts or the
@@ -1704,6 +1925,13 @@ mod tests {
             &[3, b'\r', b'\n', b'\r', b'x', 252, b'\n', 128, b'\r'],
         );
         check(one(5), &lzw_pack(&[256, 13, 10, 13, 258, 259, 10, 257]));
+        // SubFileDecode is the bottom decoder when the first code is 7: the
+        // payload's first byte is the EODString's length (top two bits) and
+        // the EODCount (low three), then the string, then the data.
+        check(one(7), b"\xc1EODabc\r\nEODdef\rEODghi");
+        check(one(7), b"\xc0EODabcEODdef");
+        check(one(7), b"\x03abcdefgh\n");
+        check(7 | (1 << 3), b"\xc0>>616263>EODdef");
         {
             use std::io::Write;
             let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
