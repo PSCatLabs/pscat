@@ -65,7 +65,7 @@ interpreter knows about the screening when a prolog asks.
 **Where pscat differs from gs.**
 - `type` of `ramsize`, `pagecount` and `jobname` says `arraytype`, not `packedarraytype`: pscat's packed arrays are
   ordinary arrays (`src/ops/level2.rs`), so the same holds for a user's `packedarray`.
-- `rcheck` of those three is true in pscat and false in gs (executeonly there; pscat has no `executeonly` arrays).
+- `rcheck` of those three is true in pscat and false in gs (executeonly there; pscat has no `executeonly` arrays), so `get`, `length`, `aload` and `copy` succeed on them here where gs raises `invalidaccess`, and `==` prints `{4194304}` where gs prints `-packedarray-`.
 - Under `nulldevice`, gs's `processcolors` is 1 (probed: `nulldevice statusdict /processcolors get exec`); pscat
   always says 3, as it draws RGB whatever the device. A prolog that asks after `nulldevice` is not asking about a
   page, so this is left.

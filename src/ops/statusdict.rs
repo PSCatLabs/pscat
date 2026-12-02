@@ -19,6 +19,7 @@ use crate::object::{Dict, Object};
 /// two values under the same names, so they are shared, not repeated.
 pub(crate) fn install(status: &mut Dict, system: &Dict) {
     super::op(status, "processcolors", processcolors);
+    // `PlrmDicts::install` (src/interp.rs) runs after `install_all` has put both in systemdict; a missing one is skipped.
     for name in ["product", "revision"] {
         if let Some(value) = system.get(name) {
             status.put(name.into(), value);
