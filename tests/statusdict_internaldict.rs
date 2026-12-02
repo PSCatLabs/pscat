@@ -6,10 +6,12 @@
 //! `the_probes_agree_with_ghostscript` runs both again when `gs` is
 //! installed. The `deviation_*` tests are pscat only, where it differs.
 //!
-//! What pscat defines is deliberately small: `statusdict`, `serverdict`,
+//! What pscat defines is deliberately small: `serverdict`,
 //! `GlobalFontDirectory` and `internaldict`'s dictionary are empty
 //! dictionaries that accept `def`, with the types, access and VM attributes gs
-//! reports. Nothing here runs a font-program hack or models a printer.
+//! reports, and `statusdict` holds only the device-query entries a prolog
+//! reads (#1596, `DEVICE_PROBES`). Nothing here runs a font-program hack or
+//! models a printer.
 
 mod common;
 use common::CommandDeadline as _;
@@ -246,11 +248,68 @@ const ERRORS: &[(&str, &str)] = &[
     ),
 ];
 
+/// `statusdict`'s device-query entries (#1596), measured with gs 10.07.1 on
+/// `png16m` (an RGB device: `-dNODISPLAY` says `processcolors` 1, `pnggray` 1,
+/// a CMYK device 4). `the_device_probes_agree_with_ghostscript` runs both.
+/// `product` and `revision` are pscat's own (see `product_and_revision_are_systemdicts`).
+const DEVICE_PROBES: &[(&str, &[&str])] = &[
+    ("statusdict /processcolors known", &["true"]),
+    ("statusdict /processcolors get exec", &["3"]),
+    ("statusdict /processcolors get xcheck", &["true"]),
+    ("statusdict begin processcolors end", &["3"]),
+    ("statusdict /processcolors get exec 1 gt", &["true"]),
+    ("statusdict /ramsize get exec", &["4194304"]),
+    ("statusdict /pagecount get exec", &["4711"]),
+    ("statusdict /jobname get exec", &["()"]),
+    (
+        "statusdict /ramsize get xcheck statusdict /pagecount get xcheck",
+        &["true", "true"],
+    ),
+    ("statusdict /byteorder get", &["true"]),
+    ("statusdict /buildtime get", &["0"]),
+    ("statusdict /realformat get", &["(IEEE)"]),
+    ("statusdict /realformat get wcheck", &["false"]),
+    (
+        "statusdict /product known statusdict /revision known",
+        &["true", "true"],
+    ),
+    ("statusdict /product get wcheck", &["false"]),
+    // The Photoshop EPS prolog's colour test (pillow_binary_preview_map).
+    (
+        "/statusdict where { pop statusdict /processcolors known \
+         { statusdict /processcolors get exec 1 gt } { false } ifelse } { false } ifelse",
+        &["true"],
+    ),
+    // An unbound reader sees the same.
+    ("{ statusdict /processcolors get exec } bind exec", &["3"]),
+];
+
 #[test]
 fn the_probes_give_the_values_gs_gives() {
     for (src, want) in PROBES {
         assert_eq!(stack(src), s(want), "{src}");
     }
+}
+
+#[test]
+fn the_device_probes_give_the_values_gs_gives() {
+    for (src, want) in DEVICE_PROBES {
+        assert_eq!(stack(src), s(want), "{src}");
+    }
+}
+
+/// gs's `statusdict` has `product` and `revision` under the values its
+/// `systemdict` has, and pscat's do too (its own name and release, #1573).
+#[test]
+fn product_and_revision_are_systemdicts() {
+    assert_eq!(
+        stack(
+            "statusdict /product get systemdict /product get eq \
+             statusdict /revision get systemdict /revision get eq \
+             statusdict /product get type statusdict /revision get type"
+        ),
+        s(&["true", "true", "stringtype", "integertype"])
+    );
 }
 
 #[test]
@@ -261,19 +320,18 @@ fn the_errors_are_the_ones_gs_raises() {
 }
 
 /// pscat only. gs's `statusdict` holds 87 printer-control entries
-/// (`product`, `setpapertray`, `lettertray`, ...), its `serverdict` six
-/// (`exitserver`, `execjob`, ...), and `1183615869 internaldict` four. pscat
-/// defines none of them but `exitserver` (#1270, `tests/params.rs`): a probe
-/// finds the dictionary, and `known` says no to a printer name.
+/// (`setpapertray`, `lettertray`, ...), its `serverdict` six (`exitserver`,
+/// `execjob`, ...), and `1183615869 internaldict` four. pscat defines the
+/// device-query entries of `statusdict` (#1596, `DEVICE_PROBES`) and
+/// `exitserver` (#1270, `tests/params.rs`) and nothing else: a probe finds the
+/// dictionary, and `known` says no to a tray or a setter.
 #[test]
-fn deviation_the_dictionaries_start_empty() {
-    for src in ["statusdict length", "1183615869 internaldict length"] {
-        assert_eq!(stack(src), s(&["0"]), "{src}");
-    }
+fn deviation_the_dictionaries_hold_only_what_a_probe_reads() {
+    assert_eq!(stack("1183615869 internaldict length"), s(&["0"]));
     assert_eq!(
         stack(
-            "statusdict /setpapertray known statusdict /product known statusdict /lettertray known \
-             serverdict /execjob known"
+            "statusdict /setpapertray known statusdict /lettertray known \
+             statusdict /setpagetype known serverdict /execjob known"
         ),
         s(&["false", "false", "false", "false"])
     );
@@ -281,6 +339,9 @@ fn deviation_the_dictionaries_start_empty() {
         stack("serverdict length serverdict /exitserver known"),
         s(&["1", "true"])
     );
+    // 9 entries: `processcolors`, `product`, `revision`, `byteorder`,
+    // `buildtime`, `realformat`, `ramsize`, `pagecount`, `jobname`.
+    assert_eq!(stack("statusdict length"), s(&["9"]));
 }
 
 /// pscat only. The key check gs makes compares reals after rounding to
@@ -402,9 +463,15 @@ fn run_pscat(dir: &Path, program: &str) -> Run {
 }
 
 fn run_gs(dir: &Path, program: &str) -> Run {
+    run_gs_with(dir, program, &["-dNODISPLAY"])
+}
+
+fn run_gs_with(dir: &Path, program: &str, device: &[&str]) -> Run {
     std::fs::write(dir.join("harness-gs.ps"), program).unwrap();
     let out = Command::new("gs")
-        .args(["-q", "-dNOSAFER", "-dNODISPLAY", "-dBATCH", "harness-gs.ps"])
+        .args(["-q", "-dNOSAFER", "-dBATCH"])
+        .args(device)
+        .arg("harness-gs.ps")
         .current_dir(dir)
         .output()
         .unwrap();
@@ -454,6 +521,33 @@ fn the_probes_agree_with_ghostscript() {
     let dir = common::scratch_dir("statusdict-gs");
     let program = harness(&cases);
     let (ours, theirs) = (run_pscat(&dir, &program), run_gs(&dir, &program));
+    let pairs = parity(&ours, &theirs, cases.len()).unwrap_or_else(|e| panic!("{e}"));
+    for (i, (a, b)) in pairs.into_iter().enumerate() {
+        assert_eq!(a, b, "{}", cases[i]);
+    }
+}
+
+/// The device-query entries against gs on `png16m`, the device whose
+/// `processcolors` pscat's RGB output matches (#1596). `product` and
+/// `revision` are left out: they are pscat's own.
+#[test]
+fn the_device_probes_agree_with_ghostscript() {
+    if !common::gs_available() {
+        return;
+    }
+    let cases: Vec<String> = DEVICE_PROBES
+        .iter()
+        .map(|(src, _)| src.to_string())
+        .filter(|src| !src.contains("/product known"))
+        .collect();
+    let dir = common::scratch_dir("statusdict-device-gs");
+    let program = harness(&cases);
+    let theirs = run_gs_with(
+        &dir,
+        &program,
+        &["-sDEVICE=png16m", "-sOutputFile=/dev/null"],
+    );
+    let ours = run_pscat(&dir, &program);
     let pairs = parity(&ours, &theirs, cases.len()).unwrap_or_else(|e| panic!("{e}"));
     for (i, (a, b)) in pairs.into_iter().enumerate() {
         assert_eq!(a, b, "{}", cases[i]);

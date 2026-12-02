@@ -10,7 +10,7 @@ probe needs, not a printer. Every value below was measured with
 
 | name | gs | pscat |
 |---|---|---|
-| `statusdict` | `dicttype`, in systemdict, local VM (`gcheck` false), `rcheck` and `wcheck` true, not executable, 87 entries; takes `put`, `begin`/`def`, is rolled back by `restore`; not on the dictionary stack | the same, with no entries |
+| `statusdict` | `dicttype`, in systemdict, local VM (`gcheck` false), `rcheck` and `wcheck` true, not executable, 87 entries; takes `put`, `begin`/`def`, is rolled back by `restore`; not on the dictionary stack | the same, with no entries (nine device-query entries since #1596: `notes/1596-statusdict-device-query.md`) |
 | `serverdict` | as `statusdict`, 6 entries (`exitserver`, `execjob`, `setrealdevice`, `.jobsave`, `.jobsavelevel`, `.adminjob`) | the same, with no entries; `exitserver` stays #1270's |
 | `GlobalFontDirectory`, `SharedFontDirectory` | one dictionary under both names (`eq`), in systemdict, global VM (`gcheck` and `scheck` true), `wcheck` false (a `put` or `def` is `invalidaccess`), 0 entries at start, fills as fonts load | one empty dictionary under both names, `gcheck`/`scheck` true; writable, and font definitions stay in `FontDirectory` |
 | `scheck` | answers exactly as `gcheck` for every object tried (simple, string, array, dict, userdict, systemdict, globaldict, save, a composite made in global mode) | `gcheck`'s answer under its own operator name (`$error /command` says `scheck`) |
@@ -21,7 +21,7 @@ probe needs, not a printer. Every value below was measured with
 `setpagetype`, `setduplexmode`, `setpageparams`, `setdefaulttimeouts`, ...),
 read-outs (`product` = `(GPL Ghostscript)`, `revision` 10071, `buildtime`,
 `ramsize`, `byteorder`, `pagecount`, `processcolors`, ...) and job state
-(`jobname`, `jobtimeout`, `manualfeed`, ...). None is defined here: they are
+(`jobname`, `jobtimeout`, `manualfeed`, ...). None was defined here (#1596 later added nine of the read-outs, `product` and `revision` among them, `notes/1596-statusdict-device-query.md`): they are
 a printer, not a probe's need, and `letter` and `a4` (named in the issue) are
 not statusdict members in gs either (`statusdict /letter known` is false in gs).
 A prolog guards them with `known` or `where`; an unguarded one fails on any

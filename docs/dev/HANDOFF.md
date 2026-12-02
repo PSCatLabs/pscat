@@ -591,7 +591,9 @@ renders eight examples in both and compares block-downsampled output).
   `scheck`, `statusdict`, `serverdict`, `internaldict`, `GlobalFontDirectory` and
   `SharedFontDirectory` (#1469, `notes/1469-statusdict-internaldict-scheck.md`,
   `tests/statusdict_internaldict.rs`) are defined as empty dictionaries (and `scheck` as `gcheck`)
-  so a probe finds them; none holds gs's printer or font-hook entries.
+  so a probe finds them; none holds gs's printer or font-hook entries, except that `statusdict`
+  has the device-query read-outs a prolog asks (`processcolors` 3, `product`, `revision`,
+  `ramsize`, `pagecount`, ...; #1596, `notes/1596-statusdict-device-query.md`).
 - **`string status`** (#952) is the file-existence probe: `pages bytes
   referenced created true`, or `false`. It resolves the name through the
   same search order and the same read roots as `file`/`run`

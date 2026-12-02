@@ -92,6 +92,13 @@ but none of its text until the drain was fixed. The four Adobe Illustrator 10 an
 `pillow_illu10_preview`, `pillow_illuCS6_no_preview`, `pillow_illuCS6_preview`; mean 4.15) had stopped at `undefined
 SubFileDecode` since #1602 let them past `/Generic /Category findresource`.
 
+**After #1596** (`statusdict` device-query entries, on top of #1603): 35 of 42 (83%), up from 34 of 42 (81%, #1603's recorded figure, not a second run of the base), and with
+round 2's seven files 40 of 49 (82%, from 39). One file moves, `pillow_binary_preview_map`: `differs` to `pass`. Its
+Photoshop prolog picks colour or gray by `statusdict /processcolors get exec 1 gt`; with the entry defined (3, as gs's
+`png16m` says) the image draws in colour and matches gs (mean 0.00). Measured with `scripts/corpus_sweep.sh` after merging
+#1603: 35 pass, 7 differs, 0 error, 2 no gs reference, nothing off the manifest. The four Illustrator files, which read
+`statusdict /product`, stay `pass` with it defined. Values and the entries left out: `notes/1596-statusdict-device-query.md`.
+
 ### How it works
 
 - **One engine.** `tests/corpus.rs` owns fetching, checksums, rendering, comparing and the report.
@@ -133,7 +140,7 @@ SubFileDecode` since #1602 let them past `/Generic /Category findresource`.
 | Cause | Files | Where it is tracked |
 |---|---|---|
 | ~~DOS EPS binary header (`C5D0D3C6`, a TIFF or WMF preview) is run as PostScript: `undefined`~~ fixed in #1572 (`src/dos_eps.rs`): each file now meets the next cause, in its own row | xmlgraphics_tiff_preview (now `differs`: the CMYK conversion, #1276), pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map (now `undefined settransfer`, #1267), pillow_illu10_preview, pillow_illuCS6_preview (now the `version` cause, next row) | #1572 |
-| ~~`settransfer` undefined (a Photoshop prolog calls it)~~ fixed in #1267: three files `pass`; pillow_binary_preview_map runs and is `differs` (`statusdict /processcolors`) | pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map | #1267 |
+| ~~`settransfer` undefined (a Photoshop prolog calls it)~~ fixed in #1267: three files `pass`; pillow_binary_preview_map ran and was `differs` on `statusdict /processcolors`, `pass` since #1596 | pillow_1, pillow_1_boundingbox_after_imagedata, pillow_1_second_imagedata, pillow_binary_preview_map | #1267 |
 | ~~`systemdict /languagelevel get` leaves an operator~~ fixed in #1573: an integer, as in gs. tk_logo and tk_pwrdlogo now differ on colour only (DeviceCMYK conversion, see #1276); imagemagick_logo stops at `currenthalftone` (#1268) | tk_logo, tk_pwrdlogo, imagemagick_logo | #1573, then #1276 and #1268 |
 | ~~`version` returns `(0.7.1)`~~ fixed in #1574: `(2017)`, a string `cvr` reads (gs: `(3010)`); the four Illustrator 10 and CS6 files now stop at `currentscreen` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | #1574, then #1268 |
 | ~~`shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`~~ fixed in #1575: `pass` | matplotlib_pcolormesh, imagemagick_logo | #1575 |
