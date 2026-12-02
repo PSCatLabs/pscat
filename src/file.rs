@@ -616,8 +616,17 @@ impl PsFile {
     /// A filter's underlying source, for draining chains: each layer
     /// must reach its own EOD marker so the bottom raw file ends up
     /// positioned right after all the encoded data.
+    ///
+    /// A `SubFileDecode` layer has none: what it ends is the chain's
+    /// encoded data, and its source is the enclosing program (often another
+    /// filter, as `currentfile` is inside a stream being executed), which a
+    /// drain must not read on to its own end.
     pub fn filter_source(&self) -> Option<FileHandle> {
         match &self.kind {
+            Kind::Filter {
+                dec: Decoder::SubFile(_),
+                ..
+            } => None,
             Kind::Filter { source, .. } => Some(source.clone()),
             Kind::Bytes { .. } | Kind::Output(_) => None,
         }
