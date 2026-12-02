@@ -230,6 +230,7 @@ const fn index_of(table: &[Spec], name: &str) -> usize {
     panic!("no such parameter in the table");
 }
 
+const U_ACCURATE_SCREENS: usize = index_of(USER, "AccurateScreens");
 const U_MAX_FONT_ITEM: usize = index_of(USER, "MaxFontItem");
 const U_MIN_FONT_COMPRESS: usize = index_of(USER, "MinFontCompress");
 const U_MAX_UPATH_ITEM: usize = index_of(USER, "MaxUPathItem");
@@ -263,6 +264,12 @@ impl Default for ParamState {
             system: initial(SYSTEM),
         }
     }
+}
+
+/// The `/AccurateScreens` user parameter, which `setscreen` writes into a
+/// type 1 halftone dictionary it is given (#1623).
+pub(crate) fn accurate_screens(it: &Interp) -> bool {
+    matches!(it.params.user[U_ACCURATE_SCREENS], PVal::Bool(true))
 }
 
 impl ParamState {

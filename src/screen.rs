@@ -452,6 +452,14 @@ fn consume(it: &mut Interp, f: &FileHandle, need: usize) -> Result<(), PsError> 
 /// on the stack under the sampling and is taken off when the last spot
 /// function has run.
 pub(crate) fn set_halftone(it: &mut Interp) -> Result<(), PsError> {
+    start_halftone(it, 0)
+}
+
+/// `sethalftone`'s work for the dictionary on top of the stack, with `below`
+/// more operands under it that go with it when the screen is installed
+/// (`setscreen` and `setcolorscreen` given a dictionary, #1623). On an error
+/// they stay, as gs leaves `freq angle dict`.
+fn start_halftone(it: &mut Interp, below: usize) -> Result<(), PsError> {
     let top = it.ostack.last().ok_or(PsError::StackUnderflow)?.clone();
     let Value::Dict(d) = &top.value else {
         return Err(PsError::Typecheck);
@@ -472,7 +480,47 @@ pub(crate) fn set_halftone(it: &mut Interp) -> Result<(), PsError> {
     fill_actuals(it, d);
     let halftone = Halftone::new(top.clone(), false, plan.screens);
     let base = it.ostack.len();
-    it.begin_screen(Run::new(halftone, plan.jobs, Some(base)))
+    it.begin_screen(Run::new(halftone, plan.jobs, Some((base, below))))
+}
+
+/// `setscreen` and `setcolorscreen` given a halftone dictionary in place of
+/// the procedure (PLRM 3; gs `gs_dps2.ps`): the operands below it are ignored
+/// and the dictionary is installed as by `sethalftone`. A type 1 dictionary
+/// first takes the operands' frequency and angle (the last two numbers before
+/// the dictionary, as given: an integer stays an integer) and the
+/// `/AccurateScreens` user parameter, written into the program's own
+/// dictionary, even when the screen is then refused. Written through the save
+/// journal, so a `restore` undoes it. `below` is 2 or 11.
+fn set_screen_dict(it: &mut Interp, below: usize) -> Result<(), PsError> {
+    let len = it.ostack.len();
+    if len < below + 1 {
+        return Err(PsError::StackUnderflow);
+    }
+    let Value::Dict(d) = it.ostack[len - 1].value.clone() else {
+        return Err(PsError::Typecheck);
+    };
+    // gs asks `1 eq`, which a real 1.0 also passes (and `sethalftone` then
+    // refuses it with a `typecheck`, the dictionary already written).
+    let type_one = match d.borrow().get("HalftoneType").map(|o| o.value) {
+        Some(Value::Integer(n)) => n == 1,
+        Some(Value::Real(r)) => r == 1.0,
+        _ => false,
+    };
+    if type_one {
+        let freq = it.ostack[len - 3].clone();
+        let angle = it.ostack[len - 2].clone();
+        // The journal's copy of the dictionary, the run and its one spot
+        // function are asked for before anything is written.
+        it.charge_slots(it.dict_snapshot_slots(&d))?;
+        it.check_alloc(std::mem::size_of::<Run>() + std::mem::size_of::<Job>())?;
+        let accurate = crate::ops::params::accurate_screens(it);
+        it.journal_dict(&d);
+        let mut dict = d.borrow_mut();
+        dict.put("Frequency".into(), freq);
+        dict.put("Angle".into(), angle);
+        dict.put("AccurateScreens".into(), Object::bool(accurate));
+    }
+    start_halftone(it, below)
 }
 
 /// Take the operands above `keep` and start the run; if its frame cannot be
@@ -498,6 +546,9 @@ pub(crate) fn set_screen(it: &mut Interp) -> Result<(), PsError> {
     let [f, a, p] = &it.ostack[len - 3..] else {
         return Err(PsError::StackUnderflow);
     };
+    if matches!(p.value, Value::Dict(_)) {
+        return set_screen_dict(it, 2);
+    }
     let freq = number(f)?;
     let angle = number(a)?;
     if !is_spot_function(p) {
@@ -524,6 +575,9 @@ pub(crate) fn set_color_screen(it: &mut Interp) -> Result<(), PsError> {
     let len = it.ostack.len();
     if len < 12 {
         return Err(PsError::StackUnderflow);
+    }
+    if matches!(it.ostack[len - 1].value, Value::Dict(_)) {
+        return set_screen_dict(it, 11);
     }
     // Every typecheck, in all four groups, before any rangecheck (gs).
     let mut numbers = [(0.0f64, 0.0f64); 4];
@@ -638,8 +692,10 @@ pub(crate) struct Run {
     /// Calls made so far to the current job.
     k: usize,
     awaiting: bool,
-    /// `sethalftone`: the operand stack's depth with the dictionary on it.
-    strict: Option<usize>,
+    /// `sethalftone`: the operand stack's depth with the dictionary on it,
+    /// and how many operands under the dictionary go with it when the screen
+    /// is installed (`setscreen` and `setcolorscreen` given a dictionary).
+    strict: Option<(usize, usize)>,
 }
 
 impl Run {
@@ -648,7 +704,9 @@ impl Run {
     /// `setcolorscreen` have taken their operands and leave what the function
     /// left (the cleanup does nothing for them).
     pub(crate) fn settle_after_error(&self, ostack: &mut Vec<Object>) {
-        let Some(base) = self.strict else { return };
+        let Some((base, _)) = self.strict else {
+            return;
+        };
         if ostack.len() < base {
             // The function took the dictionary with it: put it back.
             ostack.truncate(base.saturating_sub(1));
@@ -660,7 +718,7 @@ impl Run {
 }
 
 impl Run {
-    fn new(halftone: Halftone, jobs: Vec<Job>, strict: Option<usize>) -> Self {
+    fn new(halftone: Halftone, jobs: Vec<Job>, strict: Option<(usize, usize)>) -> Self {
         Run {
             halftone: Rc::new(halftone),
             jobs,
@@ -676,7 +734,7 @@ impl Run {
     pub(crate) fn step(&mut self, ostack: &mut Vec<Object>) -> Result<Step, PsError> {
         loop {
             if self.awaiting {
-                if let Some(base) = self.strict
+                if let Some((base, _)) = self.strict
                     && ostack.len() != base + 1
                 {
                     return Err(PsError::Typecheck);
@@ -690,8 +748,8 @@ impl Run {
                 self.awaiting = false;
             }
             let Some(job) = self.jobs.get(self.job) else {
-                if let Some(base) = self.strict {
-                    ostack.truncate(base.saturating_sub(1));
+                if let Some((base, below)) = self.strict {
+                    ostack.truncate(base.saturating_sub(1 + below));
                 }
                 return Ok(Step::Done(self.halftone.clone()));
             };
