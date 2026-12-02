@@ -2680,7 +2680,11 @@ fn the_knuckles_through_a_kernel_match_the_interpreted_loop() {
              {} /strict .kernelmode {BODY} .kernelstats",
             if kernels { "" } else { "/dkKern false def" },
             // the canvas shifted so its cells lie past pjmemo's range
-            if far { "gsave -30000 -30000 translate << /Surface /drawing /Seed 3 >> dksurface grestore" } else { "" },
+            if far {
+                "gsave -30000 -30000 translate << /Surface /drawing /Seed 3 >> dksurface grestore"
+            } else {
+                ""
+            },
         );
         let it = render(130, 80, 2.0, &src);
         let st: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
@@ -2695,6 +2699,9 @@ fn the_knuckles_through_a_kernel_match_the_interpreted_loop() {
             "every catch should compile (far {far}): {kst:?}"
         );
         assert_eq!(ist, ["0", "0", "0"], "the fallback runs no kernel: {ist:?}");
-        assert!(kern == interp, "kernel and interpreted catches differ (far {far})");
+        assert!(
+            kern == interp,
+            "kernel and interpreted catches differ (far {far})"
+        );
     }
 }
