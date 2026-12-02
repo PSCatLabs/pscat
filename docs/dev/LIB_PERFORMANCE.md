@@ -35,7 +35,7 @@ are in [`notes/1580-perf-measure-kernel-texture.md`](../../notes/1580-perf-measu
   workload measured (86 to 96% for strokes). Rasterising is 2 to 23%.
 - **Chalk.** 94% of a chalk stroke is `dkcatch`:
   - the swept-band walk (`dkcell`, a dict lookup per cell visited and a dict write per new cell);
-  - the per-cell arithmetic in `dkemit`;
+  - the per-cell arithmetic in `dkemit` (a compiled `kernelarray` under pscat since #1608);
   - one ellipse path per knuckle (`dkoval`; under pscat one `.appendovals` call per catch since
     #1587).
 - **Paint.** `pjcatch` is the same cost in paintkit: 70% of a `/Touch` stroke on a `pkcanvas`.
@@ -56,6 +56,11 @@ the band walk around it stay (`notes/1587-native-multi-ellipse-path-builder.md`)
 band walk's column terms: 1.11x more on the poster and drykit strokes, byte-identical. More than half
 of what `dkemit` spends is now paintkit's `pjheight`, `pjmottle` and `pjhash`
 (`notes/1604-dkemit-dkcell-stack-carried.md`).
+#1608 then compiled those: under pscat `dkemit` computes every cell's knuckle with one
+`kernelarray` (`dkkrow`, reading `pjhpure`, a memo-less copy of `pjheight` that reads no
+dictionary) and gathers the passing rows for `.appendovals`. Byte-identical, 1.51x fewer
+instructions on the poster, 1.5 to 1.8x on drykit strokes, 1.2x on a `dcchalk` stroke with its board, 1.3x on growing frames; Ghostscript and the
+shim keep the interpreted loop (`notes/1608-dkemit-knuckles-kernelarray.md`).
 
 **A per-pixel field as kernels: drychalk's board** (#1588). `dcbuildfield` builds the board's haze
 field with two `kernelarray`s (the coarse grid, then the bilinear samples) and `dcpaintfield` paints

@@ -95,7 +95,10 @@ Run once with `/strict .kernelmode`, which makes any fallback to the interpreter
 
 Example: drychalk's board haze is a field sampled on a grid. Rewritten as two `kernelarray`s and a
 `kernelimage` it rendered byte-identically and took 27 to 29% off a whole `dcboard` (0.65 s to
-0.46 s). The rest of the board, and all of a chalk stroke, is geometry that a kernel cannot take.
+0.46 s). A chalk stroke's catch is mostly geometry, but the numbers each of its knuckles is built
+from (the cell's height, jitter and size) are a pure function of the cell: since #1608 drykit
+computes them with one `kernelarray` per catch, byte-identically, and chalk-proof's whole poster
+took 1.5x less CPU.
 
 ## `--bands N`
 

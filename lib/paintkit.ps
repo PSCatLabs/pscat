@@ -11268,6 +11268,36 @@ systemdict /setalpha known /pwhasalpha exch def
     pjuy //pjlerp exec
 } bind def
 
+% x y M -> 0..1   (pjmottle, with the lattice spacing M on the stack)
+% A copy of pjmottle that reads no dictionary, so a compiled kernel can run
+% it (drykit's dkemit, #1608); pjmottle keeps its own body because routing
+% paint's memo misses through this one cost pkdry 2% (notes/1608-*.md). The
+% `pjhpure-is-pjheight` SelfTest pins the two to the same bits.
+% @internal
+/pjmottlem {
+    /pjmM exch def
+    pjmM div dup //pjwrap exec /pjmy exch def dup floor sub /pjfy exch def
+    pjmM div dup //pjwrap exec /pjmx exch def dup floor sub /pjfx exch def
+    /pjux pjfx dup mul 3 2 pjfx mul sub mul def
+    /pjuy pjfy dup mul 3 2 pjfy mul sub mul def
+    pjmx pjmy 101 //pjhash exec pjmx 1 add pjmy 101 //pjhash exec pjux //pjlerp exec
+    pjmx pjmy 1 add 101 //pjhash exec pjmx 1 add pjmy 1 add 101 //pjhash exec pjux //pjlerp exec
+    pjuy //pjlerp exec
+} bind def
+
+% i j -> height 0..1   (pjheight's value, computed afresh: no memo)
+% Reads pjp, pjhr, pjhw and pjhM (the surface's /pjP, /Relief, /Weave and
+% /Mottle) by name, which the caller defines, and no dictionary, so drykit's
+% dkemit can compile it with `kernelarray` (#1608). Term for term
+% pjheight's miss branch.
+% @internal
+/pjhpure {
+    /pjhj exch def /pjhi exch def
+    1 pjhr sub pjhi pjhj 0 //pjhash exec mul
+    pjhr pjhi 0.5 add pjhw mul pjhj 0.5 add pjhw mul pjhM //pjmottlem exec mul
+    add
+} bind def
+
 % i j -> height 0..1   (the knuckle in cell (i, j); i and j integers)
 % @internal
 /pjheight {
@@ -11577,6 +11607,35 @@ systemdict /setalpha known /pwhasalpha exch def
 %   << /Seed 5 >> pkcanvas
 %   3 -7 pjheight pjtestb eq
 %   (the same /Seed rebuilds the same surface) mustbe
+%%EndSelfTest
+%
+%%SelfTest: pjhpure-is-pjheight
+%   % drykit's compiled dkemit (#1608) computes heights with pjhpure and
+%   % pjmottlem, copies of pjheight's miss branch and pjmottle that read no
+%   % dictionary. They must give the same number, of the same type, for
+%   % every surface: whole and fractional /Relief, a tiny /Mottle far out.
+%   [ << /Seed 5 >> << /Seed 11 /Weave 0.7 /Mottle 0.01 /Relief 1 >>
+%     << /Seed 2 /Weave 3 /Mottle 5 /Relief 0 >> << /Seed 8 /Relief 0.25 >> ] {
+%       pkcanvas
+%       /pjp userdict /pjP get def /pjhr userdict /pjR get def
+%       /pjhw userdict /pjW get def /pjhM userdict /pjM get def
+%       /pjtestok true def
+%       [ -5000 -4097 -9 -1 0 1 3 17 255 4095 4096 70000 ] {
+%           /pjtesti exch def
+%           [ -4096 -2 0 7 300 5000 ] {
+%               /pjtestj exch def
+%               pjtesti pjtestj pjhpure pjtesti pjtestj pjheight
+%               2 copy type exch type eq 3 1 roll eq and
+%               pjtestok and /pjtestok exch def
+%               % and again from the memo
+%               pjtesti pjtestj pjhpure pjtesti pjtestj pjheight eq
+%               pjtestok and /pjtestok exch def
+%           } forall
+%       } forall
+%       pjtestok (pjhpure gives pjheight's value) mustbe
+%       100.7 -3.2 pjmottle 100.7 -3.2 userdict /pjM get pjmottlem eq
+%       (pjmottlem gives pjmottle's value) mustbe
+%   } forall
 %%EndSelfTest
 %
 %%SelfTest: pkcanvas-state-survives-the-callers-dict
