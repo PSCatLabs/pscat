@@ -41,7 +41,13 @@ pub(crate) enum ImageColor {
     /// function to the alternate space. Every cell is converted once, before
     /// the image is painted ([`ImageCtx::convert_devicen`]), with the limits
     /// looked at as it goes; painting reads the colours from the table.
-    DeviceN(std::rc::Rc<crate::tint::DeviceN>, Vec<(f32, f32, f32)>),
+    /// Only the cells the data reached are in the table; every cell past it
+    /// reads all-zero samples, so has the one colour kept beside it.
+    DeviceN(
+        std::rc::Rc<crate::tint::DeviceN>,
+        Vec<(f32, f32, f32)>,
+        (f32, f32, f32),
+    ),
 }
 
 pub(crate) enum ImageSource {
@@ -368,7 +374,11 @@ impl ImageCtx {
         // The SVG and PDF recorders look at the limits once a row (#1188).
         let probe = self.probe;
         self.transfer = gfx.transfer().cloned();
-        self.convert_devicen(&probe)?;
+        // Nothing is painted under `nulldevice` or a singular CTM
+        // (`rasterize` returns at once), so nothing is converted either.
+        if !gfx.is_null_device() && gfx.ctm().invert().is_some() {
+            self.convert_devicen(&probe)?;
+        }
         self.rasterize(gfx, &probe)?;
         Ok(ImageStep::Done)
     }
@@ -592,13 +602,15 @@ impl ImageCtx {
     }
 
     /// A DeviceN image's cells through the tint transform's function, each
-    /// once (#1275), into the table painting reads. Its size is asked of the
-    /// memory limit first; the function's work (a calculator function's
-    /// operations, a sampled one's inputs) is held against the step limit a
-    /// row at a time, with the clock, and added to the work the interpreter
-    /// charges when the image is done.
+    /// once (#1275), into the table painting reads: only the cells the data
+    /// reached, so the table and the work follow the data, not the size the
+    /// image declares. Its size is asked of the memory limit first; the
+    /// function's work (a calculator function's operations, a sampled one's
+    /// corners) is held against the step limit and the clock every 1024
+    /// cells, and added to the work the interpreter charges when the image
+    /// is done.
     fn convert_devicen(&mut self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
-        let ImageColor::DeviceN(dn, cells) = &self.color else {
+        let ImageColor::DeviceN(dn, cells, _) = &self.color else {
             return Ok(());
         };
         let dn = dn.clone();
@@ -606,32 +618,74 @@ impl ImageCtx {
         if !cells.is_empty() || total == 0 {
             return Ok(());
         }
-        probe.check_alloc(total.saturating_mul(std::mem::size_of::<(f32, f32, f32)>()))?;
         let n = dn.n;
-        let mut out = Vec::with_capacity(total);
-        let mut work = 0u64;
+        // The colour of a cell no data reached: every sample 0.
         let mut v = [0f64; crate::tint::MAX_COLORANTS];
-        for iy in 0..self.height {
-            for ix in 0..self.width {
-                for (comp, slot) in v.iter_mut().enumerate().take(n) {
-                    *slot = f64::from(match self.lut.as_deref() {
-                        Some(lut) => self.decoded_by(lut, ix, iy, comp),
-                        None => self.decoded(ix, iy, comp),
-                    });
-                }
-                let ((r, g, b), ops) = dn.rgb_counted(&v[..n]);
-                work = work.saturating_add(ops as u64 + 1);
-                out.push((r as f32, g as f32, b as f32));
-            }
-            probe.check(work)?;
+        for (comp, slot) in v.iter_mut().enumerate().take(n) {
+            *slot = f64::from(self.decode_value(comp, 0));
         }
+        let ((r, g, b), work) = dn.rgb_counted(&v[..n]);
+        let zero = (r as f32, g as f32, b as f32);
+        // The cells the data reached, in row-major order: so the table is
+        // as large as the data, however large the image says it is.
+        let reached = if self.planes.is_empty() {
+            self.cells_reached(self.data.len(), n)
+        } else {
+            self.planes
+                .iter()
+                .map(|p| p.cells_reached(p.data.len(), 1))
+                .max()
+                .unwrap_or(0)
+        }
+        .min(total);
+        probe.check_alloc(reached.saturating_mul(std::mem::size_of::<(f32, f32, f32)>()))?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(reached)
+            .map_err(|_| PsError::Limitcheck)?;
+        let mut work = work as u64;
+        let (mut ix, mut iy) = (0, 0);
+        for k in 0..reached {
+            for (comp, slot) in v.iter_mut().enumerate().take(n) {
+                *slot = f64::from(match self.lut.as_deref() {
+                    Some(lut) => self.decoded_by(lut, ix, iy, comp),
+                    None => self.decoded(ix, iy, comp),
+                });
+            }
+            let ((r, g, b), ops) = dn.rgb_counted(&v[..n]);
+            work = work.saturating_add(ops as u64 + 1);
+            out.push((r as f32, g as f32, b as f32));
+            ix += 1;
+            if ix == self.width {
+                ix = 0;
+                iy += 1;
+            }
+            // The limits, every 1024 cells (a row can be millions long).
+            if k % 1024 == 1023 {
+                probe.check(work)?;
+            }
+        }
+        probe.check(work)?;
         self.layer_work.set(
             self.layer_work
                 .get()
                 .saturating_add(work.saturating_mul(1024)),
         );
-        self.color = ImageColor::DeviceN(dn, out);
+        self.color = ImageColor::DeviceN(dn, out, zero);
         Ok(())
+    }
+
+    /// How many cells, in row-major order, `bytes` of interleaved data with
+    /// `comps` components a cell reach (a cell partly reached counts).
+    fn cells_reached(&self, bytes: usize, comps: usize) -> usize {
+        let row = (self.width * comps * self.bits as usize).div_ceil(8);
+        if row == 0 {
+            return 0;
+        }
+        let cell_bits = (comps * self.bits as usize).max(1);
+        let rest = (bytes % row).saturating_mul(8).div_ceil(cell_bits);
+        (bytes / row)
+            .saturating_mul(self.width)
+            .saturating_add(rest.min(self.width))
     }
 
     /// Fill [`ImageCtx::lut`] (#835) for a colour image of 8 bits or fewer
@@ -759,11 +813,8 @@ impl ImageCtx {
                     };
                 return (g, g, g);
             }
-            ImageColor::DeviceN(_, cells) => {
-                return cells
-                    .get(iy * self.width + ix)
-                    .copied()
-                    .unwrap_or((0.0, 0.0, 0.0));
+            ImageColor::DeviceN(_, cells, zero) => {
+                return cells.get(iy * self.width + ix).copied().unwrap_or(*zero);
             }
             ImageColor::Direct => {}
         }

@@ -443,6 +443,35 @@ fn an_images_calculator_operations_are_charged() {
 }
 
 #[test]
+fn an_image_converts_only_the_cells_its_data_reached() {
+    // An image that says it is 2^31 x 2^31 with four bytes of data: the
+    // table is the two cells the data reached, not 2^62 (which overflowed
+    // a capacity, review round 2).
+    run("[/DeviceN [/Cyan /Spot] /DeviceRGB {pop pop 0 0 0}] setcolorspace 100 100 scale \
+         << /ImageType 1 /Width 2147483647 /Height 2147483647 /BitsPerComponent 8 \
+         /Decode [0 1 0 1] /ImageMatrix [2147483647 0 0 2147483647 0 0] /DataSource <00000000> >> image");
+    // 8000 x 8000 declared, four bytes given, a 1000-operation tint
+    // transform: three conversions, well inside 100 000 steps (64 million
+    // cells' worth of work before).
+    let mut it = run("/s [/DeviceN [/A /B] /DeviceGray {pop 0 1000 {1 add} repeat pop 0.5}] def");
+    it.set_limits(Limits::none().with_max_steps(100_000))
+        .expect("no memory limit");
+    it.run_str(
+        "s setcolorspace 100 100 scale << /ImageType 1 /Width 8000 /Height 8000 \
+         /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [8000 0 0 8000 0 0] \
+         /DataSource <00000000> >> image",
+    )
+    .expect("converts only what the data reached");
+    // Under nulldevice nothing is painted, so nothing is converted.
+    it.run_str(
+        "gsave nulldevice s setcolorspace << /ImageType 1 /Width 64 /Height 64 \
+         /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [64 0 0 64 0 0] \
+         /DataSource 8192 string >> image grestore",
+    )
+    .expect("nothing converted under nulldevice");
+}
+
+#[test]
 fn a_fan_of_nested_colorant_spaces_is_refused_not_walked() {
     // A /Colorants dictionary of 100 DeviceN spaces, each with one of 100,
     // three deep: a million spaces to check. gs walks them all (for

@@ -126,18 +126,23 @@ profile; #1276).
 - **The sampled table** is asked of the memory limit before the run starts (`check_alloc`, at most 1 MiB for 16
   inputs over CMYK). The calls are charged step for step by the machine like any procedure.
 - **An Indexed conversion** charges its calculator operations as it goes, a step each, polling every 64 entries.
-- **An image's cells** are converted once each before the image is painted, not once a device pixel. The table's
-  size is asked of the memory limit first. The function's work (calculator operations; a sampled function's corners)
-  is held against the step limit and the clock a row at a time, and charged when the image is done. A
-  page-sized 1024² image whose tint transform runs 1000 operations a colour stops at once under `--max-steps` and at
-  2 s under `--max-time 2`; before this it ran 6.5 s.
+- **An image's cells.**
+  - Each cell the data reached is converted once, before the image is painted, not once a device pixel. A cell no
+    data reached reads all-zero samples and shares one colour, so the table and the work follow the data, not the size
+    the image declares: a 2^31 x 2^31 image with four bytes converts two cells, and an image under `nulldevice` or a
+    singular CTM converts none.
+  - The table's size is asked of the memory limit first, and reserved without a panic.
+  - The function's work (calculator operations; a sampled function's corners) is held against the step limit and
+    the clock every 1024 cells, and charged when the image is done.
+  - A page-sized 1024² image whose tint transform runs 1000 operations a colour stops at once under `--max-steps`,
+    and at 2 s under `--max-time 2`; before this it ran 6.5 s.
 - **Shadings that colour each device pixel** (types 1 and 4 to 7) take a calculator function sampled on gs's grid,
   charged a step an operation and polled every 64 points, so a pixel costs only the interpolation. Axial and radial
   shadings evaluate it exactly at their stops, a bounded number.
 - **Tests.**
   - Each limit test sets one and asserts `steps_used() > 0`: the sampling run, the Indexed conversion, the compile,
     the image and the function shading.
-  - Mutation-checked: deleting the Indexed charge, the compile charge, the image's poll and charge, the shading's
+  - Mutation-checked: deleting the Indexed charge, the compile charge, the image's poll and charge, the data-bounded table, the `nulldevice` skip, the shading's
     sampling poll, the walk cap or the table's `check_alloc` fails its test.
   - Memory tests (`tests/devicen_memory.rs`, one test at a time): the table is refused under a small cap, and a
     16 MB string colorant is not copied.
