@@ -346,10 +346,10 @@ pub(crate) fn parse(
     let ramp = match d.get("Function") {
         None => None,
         Some(func_obj) => {
-            let function = crate::shading::parse_shading_function(&func_obj, cs, 1)?;
+            let function = crate::shading::parse_shading_function(&func_obj, &cs, 1)?;
             let range = crate::shading::parse_function_range(&func_obj, function.ncomp())?;
             let domain = function.domain1();
-            let stops = crate::shading::build_stops(cs, &function, range.as_deref(), domain)?;
+            let stops = crate::shading::build_stops(&cs, &function, range.as_deref(), domain)?;
             Some(Ramp { stops, domain })
         }
     };

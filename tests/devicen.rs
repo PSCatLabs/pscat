@@ -1,0 +1,910 @@
+//! The `DeviceN` colour space (#1275): `setcolorspace`, `setcolor`,
+//! `currentcolor`, images, shadings and Indexed bases. Expectations are
+//! Ghostscript 10.07.1's (`-dNODISPLAY`, and `ppmraw` at 72 dpi for pixels),
+//! pinned by hand in the comments and re-checked against a real gs by
+//! `ghostscript_gives_the_same_answers` and `ghostscript_paints_the_same`;
+//! where pscat differs on purpose the test says so and
+//! `notes/1275-devicen.md` lists it.
+
+use pscat::{Interp, Limits, PsError};
+
+mod common;
+use common::CommandDeadline as _;
+
+fn run(src: &str) -> Interp {
+    let mut it = Interp::with_page(100, 100).expect("test page");
+    it.run_str(src)
+        .unwrap_or_else(|e| panic!("run failed: {}", it.error_report(&e)));
+    it
+}
+
+fn eval(src: &str) -> Vec<String> {
+    run(src).operand_stack().iter().map(|o| o.repr()).collect()
+}
+
+/// The error a program stops with, and what it leaves on the operand stack.
+fn fails(src: &str) -> (PsError, Vec<String>) {
+    let mut it = Interp::with_page(100, 100).expect("test page");
+    let e = it.run_str(src).expect_err("expected an error");
+    let stack = it.operand_stack().iter().map(|o| o.repr()).collect();
+    (e, stack)
+}
+
+/// A calculator-function space over RGB: `(a+b)/2`, half that, and `a/4`.
+const DN2: &str = "[/DeviceN [/A /B] /DeviceRGB {add 2 div dup 0.5 mul 1 index 0.25 mul}]";
+
+/// The same transform with a store in it, so it is sampled; `cnt` counts
+/// its calls.
+const DN2S: &str = "/cnt 0 def [/DeviceN [/A /B] /DeviceRGB {/cnt cnt 1 add store add 2 div dup 0.5 mul 1 index 0.25 mul}]";
+
+// ------------------------------------------------------------- the space
+
+#[test]
+fn the_space_reads_back_and_starts_at_full_tint() {
+    assert_eq!(
+        eval(&format!("{DN2} dup setcolorspace currentcolorspace eq")),
+        ["true"]
+    );
+    // gs: every component 1.0; its colour from the function, not a call.
+    assert_eq!(
+        eval(&format!("{DN2} setcolorspace currentcolor currentrgbcolor")),
+        ["1.0", "1.0", "1.0", "0.5", "0.25"]
+    );
+}
+
+#[test]
+fn setcolor_takes_n_clamped_numbers_and_runs_the_procedure() {
+    assert_eq!(
+        eval(&format!(
+            "{DN2} setcolorspace 0.5 0.25 setcolor currentcolor currentrgbcolor"
+        )),
+        ["0.5", "0.25", "0.375", "0.1875", "0.09375"]
+    );
+    assert_eq!(
+        eval(&format!("{DN2} setcolorspace 1.5 -2 setcolor currentcolor")),
+        ["1.0", "0.0"]
+    );
+    assert_eq!(
+        eval(&format!("{DN2} setcolorspace 3 4 5 setcolor currentcolor")),
+        ["3", "1.0", "1.0"]
+    );
+    // Checked before any is taken.
+    assert_eq!(
+        fails(&format!("{DN2} setcolorspace 3 setcolor")),
+        (PsError::StackUnderflow, vec!["3".to_string()])
+    );
+    assert_eq!(
+        fails(&format!("{DN2} setcolorspace (a) 0.5 setcolor")).0,
+        PsError::Typecheck
+    );
+    // gs: setcolor runs the procedure itself (a calculator function too), so
+    // a procedure that leaves too few results is a stackunderflow there.
+    assert_eq!(
+        fails("[/DeviceN [/A /B] /DeviceRGB {pop 0.5 gt {0.1 0.2 0.3} if}] setcolorspace 0.2 0.2 setcolor").0,
+        PsError::StackUnderflow
+    );
+}
+
+#[test]
+fn the_space_is_checked_in_gss_order() {
+    let cases: &[(&str, PsError)] = &[
+        ("[/DeviceN [/A] /DeviceGray]", PsError::Rangecheck),
+        ("[/DeviceN [] /DeviceGray {}]", PsError::Typecheck),
+        ("[/DeviceN /A /DeviceGray {}]", PsError::Typecheck),
+        ("[/DeviceN [1] /DeviceGray {}]", PsError::Typecheck),
+        ("[/DeviceN [/A] /Foo {}]", PsError::Undefined("Foo".into())),
+        ("[/DeviceN [/A] [] {}]", PsError::Rangecheck),
+        (
+            "[/DeviceN [/A] [/Separation /S /DeviceGray {}] {}]",
+            PsError::Rangecheck,
+        ),
+        (
+            "[/DeviceN [/A] [/Indexed /DeviceGray 1 <00ff>] {}]",
+            PsError::Typecheck,
+        ),
+        ("[/DeviceN [/A] /Pattern {}]", PsError::Typecheck),
+        ("[/DeviceN [/A] /DeviceGray [1]]", PsError::Typecheck),
+        // The tint transform is looked at before the alternate.
+        ("[/DeviceN [/A] /Foo [1]]", PsError::Typecheck),
+        // The alternate before the attributes.
+        (
+            "[/DeviceN [/A] /Foo {} 5]",
+            PsError::Undefined("Foo".into()),
+        ),
+        ("[/DeviceN [/A] /DeviceGray {} 5]", PsError::Typecheck),
+        (
+            "[/DeviceN [/A] /DeviceGray {} << /Subtype 5 >>]",
+            PsError::Typecheck,
+        ),
+        (
+            "[/DeviceN [/A] /DeviceGray {} << /Colorants 5 >>]",
+            PsError::Typecheck,
+        ),
+        (
+            "[/DeviceN [/A] /DeviceGray {} << /Colorants << /A [/Foo] >> >>]",
+            PsError::Undefined("Foo".into()),
+        ),
+        (
+            "[/DeviceN [/A] /DeviceGray {} << /Process << /ColorSpace /DeviceCMYK >> >>]",
+            PsError::Undefined("Components".into()),
+        ),
+    ];
+    for (space, want) in cases {
+        let (e, stack) = fails(&format!("{space} setcolorspace"));
+        assert_eq!(&e, want, "{space}");
+        // The operand stays.
+        assert_eq!(stack.len(), 1, "{space}");
+    }
+    // Accepted: a string colorant, the array form of the alternate, a
+    // sixth element, a full NChannel dictionary.
+    for space in [
+        "[/DeviceN [(A)] /DeviceGray {}]",
+        "[/DeviceN [/A] [/DeviceRGB 1] {dup dup}]",
+        "[/DeviceN [/A] /DeviceGray {} << >> 7]",
+        "[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Colorants << /A [/Separation /A /DeviceRGB {pop 1 0 0}] >> \
+         /Process << /ColorSpace /DeviceCMYK /Components [/Cyan /Magenta /Yellow /Black] >> >>]",
+    ] {
+        assert_eq!(
+            eval(&format!("{space} setcolorspace currentcolor")),
+            ["1.0"],
+            "{space}"
+        );
+    }
+}
+
+#[test]
+fn colorants_are_limited_to_64_and_a_sampled_procedure_to_16() {
+    let names = |n: usize| {
+        (0..n)
+            .map(|i| format!("/N{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // A calculator function takes 64 inputs.
+    assert_eq!(
+        eval(&format!(
+            "[/DeviceN [{}] /DeviceGray {{63 {{pop}} repeat}}] setcolorspace count",
+            names(64)
+        )),
+        ["0"]
+    );
+    assert_eq!(
+        fails(&format!(
+            "[/DeviceN [{}] /DeviceGray {{}}] setcolorspace",
+            names(65)
+        ))
+        .0,
+        PsError::Limitcheck
+    );
+    // gs samples at most 16 inputs.
+    assert_eq!(
+        fails(&format!(
+            "[/DeviceN [{}] /DeviceGray {{/x pop 16 {{pop}} repeat}}] setcolorspace",
+            names(17)
+        ))
+        .0,
+        PsError::Rangecheck
+    );
+}
+
+// ------------------------------------------------------------- sampling
+
+#[test]
+fn a_procedure_that_is_not_a_calculator_function_is_sampled_on_gss_grid() {
+    // gs 10.07.1 calls it this many times at setcolorspace: 36 x 36 points
+    // for two inputs and three outputs; once more for each setcolor.
+    assert_eq!(eval(&format!("{DN2S} setcolorspace cnt")), ["1296"]);
+    assert_eq!(
+        eval(&format!("{DN2S} setcolorspace 0.5 0.5 setcolor cnt")),
+        ["1297"]
+    );
+    // A calculator function is not called at all.
+    assert_eq!(eval(&format!("/cnt 0 def {DN2} setcolorspace cnt")), ["0"]);
+    // The initial colour comes from the samples: 16-bit fractions of the
+    // 32-bit results (gs prints them as 0.300007641 0.6 0.899992347).
+    assert_eq!(
+        eval(
+            "[/DeviceN [/A /B] /DeviceRGB {/x pop pop pop 0.3 0.6 0.9}] setcolorspace currentrgbcolor"
+        ),
+        ["0.30000764", "0.6", "0.89999235"]
+    );
+}
+
+#[test]
+fn a_space_equal_to_the_one_in_force_is_not_sampled_again() {
+    assert_eq!(
+        eval(&format!(
+            "{DN2S} setcolorspace cnt /cnt 0 store {DN2S} setcolorspace cnt"
+        )),
+        ["1296", "0"]
+    );
+    // The colour is still reset.
+    assert_eq!(
+        eval(&format!(
+            "{DN2S} setcolorspace 0.2 0.3 setcolor {DN2S} setcolorspace currentcolor"
+        )),
+        ["1.0", "1.0"]
+    );
+}
+
+#[test]
+fn a_deep_procedure_is_compared_without_deep_recursion() {
+    // Two equal tint transforms holding a procedure nested 100 000 deep,
+    // built apart: comparing them for the same-space skip stops at a depth
+    // cap (so the second is sampled again) instead of recursing that deep.
+    assert_eq!(
+        eval(
+            "/mk { {} 100000 { [ exch ] cvx } repeat } def \
+             /sp { [/DeviceN [/A] /DeviceGray [mk /pop cvx /pop cvx 0] cvx] } def \
+             sp setcolorspace sp setcolorspace currentgray"
+        ),
+        ["0.0"]
+    );
+}
+
+#[test]
+fn a_space_changed_in_place_is_sampled_again() {
+    // Codex round 1 on #1618: the same array, changed with put and set
+    // again, is a new space, not the one in force.
+    assert_eq!(
+        eval(
+            "/cs [/DeviceN [/A] /DeviceGray {/foo 0 def pop 0.25}] def cs setcolorspace \
+             cs 1 [/A /B] put cs 3 {/foo 0 def pop pop 0.25} put cs setcolorspace currentcolor"
+        ),
+        ["1.0", "1.0"]
+    );
+    assert_eq!(
+        eval(
+            "/cs [/DeviceN [/A] /DeviceGray {/foo 0 def pop 0.25}] def cs setcolorspace \
+             cs 3 get 4 0.75 put cs setcolorspace currentgray"
+        ),
+        ["0.7499962"]
+    );
+}
+
+#[test]
+fn a_sampled_indexed_conversion_is_charged() {
+    // Codex round 1 on #1618: 4096 entries over an eight-input sampled
+    // function read 256 corners each, a million steps charged before the
+    // sampling run starts, past a 10 000-step cap.
+    let lookup = "00".repeat(4096 * 8);
+    let mut it = run(&format!(
+        "/s [/Indexed [/DeviceN [/A /B /C /D /E /F /G /H] /DeviceGray {{/x pop 7 {{pop}} repeat}}] \
+         4095 <{lookup}>] def"
+    ));
+    it.set_limits(Limits::none().with_max_steps(10_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn a_sampling_call_takes_its_top_results_and_drops_the_rest() {
+    // gs: extras dropped, results clamped, an error in the procedure stops
+    // setcolorspace with the operand still on the stack.
+    assert_eq!(
+        eval(
+            "7 [/DeviceN [/A /B] /DeviceRGB {/x pop pop pop 0.1 0.2 0.3 0.4}] setcolorspace currentrgbcolor"
+        ),
+        ["7", "0.2", "0.30000764", "0.4"]
+    );
+    assert_eq!(
+        eval(
+            "7 [/DeviceN [/A /B] /DeviceRGB {/x pop pop pop 2 -1 0.5}] setcolorspace currentrgbcolor"
+        ),
+        ["7", "1.0", "0.0", "0.5000076"]
+    );
+    let (e, stack) = fails("[/DeviceN [/A /B] /DeviceRGB {/x pop pop pop foo}] setcolorspace");
+    assert_eq!(e, PsError::Undefined("foo".into()));
+    assert_eq!(stack.len(), 1);
+    // And nothing was installed.
+    assert_eq!(
+        eval(
+            "{ [/DeviceN [/A /B] /DeviceRGB {/x pop pop pop foo}] setcolorspace } stopped pop pop currentcolorspace 0 get"
+        ),
+        ["/DeviceGray"]
+    );
+}
+
+// ------------------------------------------------------ special colorants
+
+#[test]
+fn all_and_none_colorants_paint_as_gs_paints_them() {
+    // gs png16m: [/All] paints 1 - tint gray whatever the procedure; a space
+    // of /None colorants paints through the procedure; neither calls it at
+    // setcolor.
+    let it = run(
+        "[/DeviceN [/All] /DeviceRGB {pop 1 0 0}] setcolorspace 0.2 setcolor 0 0 10 10 rectfill \
+                  [/DeviceN [/None /None] /DeviceRGB {pop pop 0 1 0}] setcolorspace 0.3 0.4 setcolor 20 0 10 10 rectfill",
+    );
+    let page = it.gfx();
+    let px = |x: u32| {
+        let p = page.pixmap.pixel(x, 95).expect("pixel");
+        (p.red(), p.green(), p.blue())
+    };
+    assert_eq!(px(5), (204, 204, 204));
+    assert_eq!(px(25), (0, 255, 0));
+    assert_eq!(
+        eval(
+            "/cnt 0 def [/DeviceN [/None] /DeviceRGB {/cnt cnt 1 add store pop 1 0 0}] setcolorspace 0.2 setcolor cnt"
+        ),
+        ["512"]
+    );
+}
+
+// ---------------------------------------------------------------- Indexed
+
+#[test]
+fn an_indexed_space_over_devicen_converts_its_entries_once() {
+    assert_eq!(
+        eval(&format!(
+            "[/Indexed {DN2} 2 <00ff 8080 ff40>] setcolorspace 2 setcolor currentcolor currentrgbcolor"
+        )),
+        ["2", "0.6254902", "0.3127451", "0.15637255"]
+    );
+    // Sampled: the base is sampled at setcolorspace, setcolor calls nothing.
+    assert_eq!(
+        eval(&format!(
+            "[/Indexed {DN2S} 2 <00ff 8080 ff40>] setcolorspace 2 setcolor cnt"
+        )),
+        ["1296"]
+    );
+    assert_eq!(
+        fails(&format!("[/Indexed {DN2} 2 <00ff 8080 ff>] setcolorspace")).0,
+        PsError::Rangecheck
+    );
+}
+
+// ------------------------------------------------------------- shadings
+
+#[test]
+fn a_shading_samples_its_procedure_once_and_runs_again() {
+    let shading = "<< /ShadingType 2 /ColorSpace SPACE /Coords [0 0 100 0] \
+        /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >>";
+    let space = DN2S.trim_start_matches("/cnt 0 def ");
+    let sh = shading.replace("SPACE", space);
+    assert_eq!(
+        eval(&format!("/cnt 0 def 7 {sh} shfill cnt")),
+        ["7", "1296"]
+    );
+    assert_eq!(
+        eval(&format!(
+            "/cnt 0 def << /PatternType 2 /Shading {sh} >> matrix makepattern type cnt"
+        )),
+        ["dicttype", "1296"]
+    );
+    // An error in the procedure leaves shfill's operand, under the failed
+    // call's two inputs.
+    let bad = shading.replace("SPACE", "[/DeviceN [/A /B] /DeviceRGB {/x pop foo}]");
+    let (e, stack) = fails(&format!("{bad} shfill"));
+    assert_eq!(e, PsError::Undefined("foo".into()));
+    assert_eq!(stack[1..], ["0.0", "0.0"]);
+    assert!(stack[0].contains("dict"), "{stack:?}");
+}
+
+#[test]
+fn a_function_or_mesh_shading_takes_at_most_four_components() {
+    let five = "[/DeviceN [/A /B /C /D /E] /DeviceGray {add add add add 5 div}]";
+    // An axial shading holds any number.
+    run(&format!(
+        "<< /ShadingType 2 /ColorSpace {five} /Coords [0 0 100 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0 0] /C1 [1 1 1 1 1] /N 1 >> >> shfill"
+    ));
+    // A function-based one is refused (gs takes it).
+    assert_eq!(
+        fails(&format!(
+            "<< /ShadingType 1 /ColorSpace {five} \
+             /Function << /FunctionType 2 /Domain [0 1 0 1] /C0 [0 0 0 0 0] /C1 [1 1 1 1 1] /N 1 >> >> shfill"
+        ))
+        .0,
+        PsError::Rangecheck
+    );
+}
+
+// ---------------------------------------------------------------- limits
+
+#[test]
+fn a_step_limit_stops_a_sampling_run_and_charges_it() {
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.set_limits(Limits::none().with_max_steps(5_000))
+        .expect("no memory limit");
+    // 1296 calls of a procedure of a dozen steps: far past 5000 steps.
+    let err = it
+        .run_str(&format!("{DN2S} setcolorspace"))
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    it.set_limits(Limits::none()).expect("no limits");
+    it.run_str("currentcolorspace 0 get").expect("readback");
+    assert_eq!(
+        it.operand_stack().last().expect("space").repr(),
+        "/DeviceGray"
+    );
+}
+
+#[test]
+fn an_indexed_conversion_and_a_long_procedure_are_charged() {
+    // 4096 entries through a calculator function of 30-odd operations each:
+    // about 120 000 steps, past a 20 000-step cap. The space is built
+    // before the cap is set, so only setcolorspace is measured.
+    let lookup = "00ff".repeat(4096);
+    let space = "[/DeviceN [/A /B] /DeviceRGB {2 copy add 3 1 roll 2 copy mul 3 1 roll \
+                 2 copy sub abs 3 1 roll 2 copy exch sub abs 3 1 roll pop pop add add 4 div dup dup}]";
+    let mut it = run(&format!("/s [/Indexed {space} 4095 <{lookup}>] def"));
+    it.set_limits(Limits::none().with_max_steps(20_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+
+    // Reading a procedure of 200 000 elements to see if it is a calculator
+    // function is charged a step per 64 of them.
+    let mut it = run(
+        "/p [ 100000 { 0 /pop cvx } repeat ] cvx def /s [/DeviceN [/A] /DeviceGray /p load] def",
+    );
+    it.set_limits(Limits::none().with_max_steps(2_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn an_images_calculator_operations_are_charged() {
+    // 4096 distinct cells through a calculator function of about 400
+    // operations each (a repeat loop): some 1.6 million steps, charged when
+    // the image is done, past a 200 000-step cap.
+    let data: String = (0..4096)
+        .map(|i| format!("{:02x}{:02x}", i % 256, i / 16))
+        .collect();
+    let mut it = run(&format!(
+        "/s [/DeviceN [/A /B] /DeviceRGB {{200 {{dup pop}} repeat add 2 div dup dup}}] def \
+         /d <{data}> def"
+    ));
+    it.set_limits(Limits::none().with_max_steps(200_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str(
+            "s setcolorspace 64 64 scale << /ImageType 1 /Width 64 /Height 64 \
+             /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [64 0 0 64 0 0] \
+             /DataSource d >> image 1 pop",
+        )
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn an_image_converts_only_the_cells_its_data_reached() {
+    // An image that says it is 2^31 x 2^31 with four bytes of data: the
+    // table is the two cells the data reached, not 2^62 (which overflowed
+    // a capacity, review round 2).
+    run(
+        "[/DeviceN [/Cyan /Spot] /DeviceRGB {pop pop 0 0 0}] setcolorspace 100 100 scale \
+         << /ImageType 1 /Width 2147483647 /Height 2147483647 /BitsPerComponent 8 \
+         /Decode [0 1 0 1] /ImageMatrix [2147483647 0 0 2147483647 0 0] /DataSource <00000000> >> image",
+    );
+    // 8000 x 8000 declared, four bytes given, a 1000-operation tint
+    // transform: three conversions, well inside 100 000 steps (64 million
+    // cells' worth of work before).
+    let mut it = run("/s [/DeviceN [/A /B] /DeviceGray {pop 0 1000 {1 add} repeat pop 0.5}] def");
+    it.set_limits(Limits::none().with_max_steps(100_000))
+        .expect("no memory limit");
+    it.run_str(
+        "s setcolorspace 100 100 scale << /ImageType 1 /Width 8000 /Height 8000 \
+         /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [8000 0 0 8000 0 0] \
+         /DataSource <00000000> >> image",
+    )
+    .expect("converts only what the data reached");
+    // Under nulldevice nothing is painted, so nothing is converted.
+    it.run_str(
+        "gsave nulldevice s setcolorspace << /ImageType 1 /Width 64 /Height 64 \
+         /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [64 0 0 64 0 0] \
+         /DataSource 8192 string >> image grestore",
+    )
+    .expect("nothing converted under nulldevice");
+}
+
+#[test]
+fn an_axial_shadings_calculator_operations_are_charged() {
+    // Codex round 2 on #1618: the stops of an axial shading run the
+    // calculator function exactly, each a few hundred operations, charged
+    // before anything is painted (under nulldevice too).
+    let mut it = run(
+        "/sh << /ShadingType 2 /ColorSpace [/DeviceN [/A] /DeviceGray {250 {dup mul} repeat}] \
+         /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >> >> def",
+    );
+    it.set_limits(Limits::none().with_max_steps(5_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("gsave nulldevice sh shfill grestore")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn a_fan_of_nested_colorant_spaces_is_refused_not_walked() {
+    // A /Colorants dictionary of 100 DeviceN spaces, each with one of 100,
+    // three deep: a million spaces to check. gs walks them all (for
+    // minutes at 400); pscat stops at 65 536 names and entries.
+    let (e, stack) = fails(
+        "/K 100 def /names [ 64 { /A } repeat ] def \
+         /X3 [/DeviceN names /DeviceGray {}] def \
+         /mk { /el exch def /d K dict def 0 1 K 1 sub { 10 string cvs cvn d exch el put } for \
+           [/DeviceN names /DeviceGray {} << /Colorants d >>] } def \
+         /X2 X3 mk def /X1 X2 mk def /X0 X1 mk def X0 setcolorspace",
+    );
+    assert_eq!(e, PsError::Limitcheck);
+    assert_eq!(stack.len(), 1);
+}
+
+#[test]
+fn a_shading_that_colours_each_pixel_samples_a_calculator_function_and_charges_it() {
+    // A function-based shading over a calculator function of about 1000
+    // operations: sampled once (2500 points over gray), a step an operation,
+    // past a 100 000-step cap, not run once a device pixel unseen.
+    let mut it = run(
+        "/sh << /ShadingType 1 /ColorSpace [/DeviceN [/A /B] /DeviceGray \
+           {pop 0 1000 {1 add} repeat pop 0.5}] \
+           /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1] /Size [2 2] \
+           /BitsPerSample 8 /DataSource <00ff ffff 0000 ff00> >> >> def",
+    );
+    it.set_limits(Limits::none().with_max_steps(100_000))
+        .expect("no memory limit");
+    let err = it.run_str("sh shfill").expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    // Without a cap it paints the function's gray.
+    let it = run(
+        "<< /ShadingType 1 /Matrix [100 0 0 100 0 0] /ColorSpace [/DeviceN [/A /B] /DeviceGray {pop pop 0.5}] \
+         /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1] /Size [2 2] \
+           /BitsPerSample 8 /DataSource <00ff ffff 0000 ff00> >> >> shfill",
+    );
+    let p = it.gfx().pixmap.pixel(50, 50).expect("pixel");
+    assert_eq!((p.red(), p.green(), p.blue()), (128, 128, 128));
+}
+
+// ------------------------------------------------------- gs, where installed
+
+/// One program per line of `tests/data/devicen_cases.txt`, run by gs and by
+/// pscat: each prints the verdict and the top of the operand stack (numbers
+/// to four places for a real, a dictionary as `<dict>`, an array as its
+/// length), so the two outputs are compared line for line.
+#[test]
+fn ghostscript_gives_the_same_answers() {
+    if !common::gs_available() {
+        return;
+    }
+    let data = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/devicen_cases.txt"
+    ))
+    .expect("cases");
+    let cases: Vec<&str> = data
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    assert!(cases.len() > 150, "{} cases", cases.len());
+    let mut program = String::from(
+        "/PO { dup type /integertype eq { =only } { dup type /realtype eq \
+         { 10000 mul round cvi =only (r) print } { dup type /nametype eq { =only } \
+         { dup type /booleantype eq { =only } { dup type /stringtype eq { print } \
+         { dup type /dicttype eq { pop (<dict>) print } \
+         { dup type /arraytype eq 1 index type /packedarraytype eq or \
+         { dup xcheck { (P) } { (A) } ifelse print length =only } { pop (_) print } ifelse } \
+         ifelse } ifelse } ifelse } ifelse } ifelse } ifelse } def\n\
+         /T { gsave stopped { (ERR ) print $error /errorname get 64 string cvs print \
+         ( ostack=) print count =only } { (ok ) print count =only } ifelse \
+         ( | ) print count 8 gt { count 8 sub { pop } repeat } if \
+         count array astore { PO ( ) print } forall () = clear grestore } def\n\
+         /RGB { currentrgbcolor } def\n\
+         /cnt 0 def /K { /cnt cnt 1 add store } def\n\
+         /dn2 { [/DeviceN [/A /B] /DeviceRGB {add 2 div dup 0.5 mul 1 index 0.25 mul}] } def\n\
+         /dn2s { [/DeviceN [/A /B] /DeviceRGB {K add 2 div dup 0.5 mul 1 index 0.25 mul}] } def\n",
+    );
+    for case in &cases {
+        program.push_str(&format!("{{ /cnt 0 store {case} }} T\n"));
+    }
+    let dir = common::scratch_dir("pscat-devicen-gs");
+    let file = dir.join("cases.ps");
+    std::fs::write(&file, &program).expect("write");
+    let gs = std::process::Command::new("gs")
+        .args(["-q", "-dNODISPLAY", "-dBATCH", "-dNOSAFER"])
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .output_deadline()
+        .expect("run gs");
+    let ours = std::process::Command::new(env!("CARGO_BIN_EXE_pscat"))
+        .args(["--headless"])
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .output_deadline()
+        .expect("run pscat");
+    let gs_lines = String::from_utf8_lossy(&gs.stdout).to_string();
+    let our_lines = String::from_utf8_lossy(&ours.stdout).to_string();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (g, o): (Vec<_>, Vec<_>) = (gs_lines.lines().collect(), our_lines.lines().collect());
+    assert_eq!(
+        g.len(),
+        o.len(),
+        "gs:\n{}\npscat:\n{}",
+        &gs_lines[..gs_lines.len().min(2000)],
+        &our_lines[..our_lines.len().min(2000)]
+    );
+    // Every case that differs, so one run on another gs names them all.
+    let differ: Vec<String> = cases
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| g[*i] != o[*i])
+        .map(|(i, case)| format!("case {i}: {case}\n  gs:    {}\n  pscat: {}", g[i], o[i]))
+        .collect();
+    assert!(
+        differ.is_empty(),
+        "{} cases differ:\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
+}
+
+/// Pixels of `program` on a `w` x `h` page from gs (`ppmraw`, 72 dpi), top
+/// row first.
+fn gs_pixels(program: &str, w: u32, h: u32) -> Vec<u8> {
+    let dir = common::scratch_dir("pscat-devicen-pixels");
+    let file = dir.join("t.ps");
+    std::fs::write(&file, program).expect("write");
+    let out = dir.join("t.ppm");
+    let status = std::process::Command::new("gs")
+        .args([
+            "-q",
+            "-dNOSAFER",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "-sDEVICE=ppmraw",
+            "-r72",
+            &format!("-g{w}x{h}"),
+        ])
+        .arg(format!("-sOutputFile={}", out.display()))
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .status_deadline()
+        .expect("run gs");
+    assert!(status.success(), "gs rejected the program");
+    let ppm = std::fs::read(&out).expect("gs output");
+    let _ = std::fs::remove_dir_all(&dir);
+    let len = (w * h * 3) as usize;
+    ppm[ppm.len() - len..].to_vec()
+}
+
+/// A 64 x 20 image row of `n`-component samples, `bytes` per sample.
+fn image_row(n: usize, data: &str) -> String {
+    let decode = vec!["0 1"; n].join(" ");
+    format!(
+        "gsave 64 20 scale << /ImageType 1 /Width 64 /Height 1 /BitsPerComponent 8 \
+         /Decode [{decode}] /ImageMatrix [64 0 0 1 0 0] /DataSource <{data}> >> image grestore"
+    )
+}
+
+#[test]
+fn ghostscript_paints_the_same() {
+    if !common::gs_available() {
+        return;
+    }
+    let ramp2: String = (0..64)
+        .map(|i| format!("{:02x}{:02x}", i * 4, 255 - i * 4))
+        .collect();
+    let ramp3: String = (0..64)
+        .map(|i| format!("{:02x}{:02x}{:02x}", i * 4, 255 - i * 4, (i * 12) % 256))
+        .collect();
+    let ramp4: String = (0..64)
+        .map(|i| {
+            format!(
+                "{:02x}{:02x}{:02x}{:02x}",
+                i * 4,
+                255 - i * 4,
+                (i * 12) % 256,
+                (i * 28) % 256
+            )
+        })
+        .collect();
+    let indices: String = (0..64).map(|i| format!("{:02x}", i % 4)).collect();
+    let calc = "[/DeviceN [/Cyan /Spot] /DeviceRGB \
+                {2 copy mul 1 exch sub 3 1 roll 0.8 mul 1 exch sub exch 1 exch sub exch 3 -1 roll}]";
+    let sampled = "[/DeviceN [/Cyan /Spot] /DeviceRGB \
+                {2 copy mul 1 exch sub 3 1 roll 0.8 mul 1 exch sub exch 1 exch sub exch 3 -1 roll /x pop}]";
+    let d3 = "[/DeviceN [/A /B /C] /DeviceRGB {3 copy add add 3 div 4 1 roll mul 1 exch sub}]";
+    let d4 = "[/DeviceN [/A /B /C /D] /DeviceRGB \
+              {4 copy add add add 4 div 5 1 roll mul mul mul 1 exch sub 1 index 0.5 mul}]";
+    let swatches = "0 1 7 { /i exch def i 8 div 0.125 add i 2 mod 0.6 mul 0.2 add setcolor \
+                    i 8 mul 0 8 20 rectfill } for";
+    let axial = |space: &str| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace {space} /Coords [0 0 64 0] \
+             /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> shfill"
+        )
+    };
+    // (what, program, tolerance). Fills and images agree to a level; gs's
+    // shadings are its own smooth approximation (as for a device space).
+    let cases: Vec<(&str, String, u8)> = vec![
+        ("calculator fills", format!("{calc} setcolorspace {swatches}"), 1),
+        ("sampled fills", format!("{sampled} setcolorspace {swatches}"), 1),
+        ("calculator image", format!("{calc} setcolorspace {}", image_row(2, &ramp2)), 1),
+        ("sampled image", format!("{sampled} setcolorspace {}", image_row(2, &ramp2)), 2),
+        ("three-component image", format!("{d3} setcolorspace {}", image_row(3, &ramp3)), 1),
+        ("four-component image", format!("{d4} setcolorspace {}", image_row(4, &ramp4)), 1),
+        (
+            "indexed image and fills",
+            format!(
+                "[/Indexed [/DeviceN [/A /B] /DeviceRGB {{2 copy mul 3 1 roll}}] 3 <00ff 8080 ff40 2020>] \
+                 setcolorspace {} 0 1 3 {{ dup setcolor 16 mul 0 16 10 rectfill }} for",
+                image_row(1, &indices).replace("[0 1]", "[0 255]")
+            ),
+            0,
+        ),
+        ("calculator axial", axial(calc), 4),
+        ("sampled axial", axial(sampled), 4),
+        (
+            "all and none",
+            "[/DeviceN [/All] /DeviceRGB {pop 1 0 0}] setcolorspace 0.3 setcolor 0 0 32 20 rectfill \
+             [/DeviceN [/None /B] /DeviceRGB {0 3 1 roll}] setcolorspace 0.3 0.4 setcolor 32 0 32 20 rectfill"
+                .to_string(),
+            1,
+        ),
+    ];
+    for (what, body, tolerance) in cases {
+        let (w, h) = (64, 20);
+        let gs = gs_pixels(&format!("%!PS\n{body}\nshowpage\n"), w, h);
+        let mut it = Interp::with_page(w, h).expect("page");
+        it.run_str(&format!("{body}\nshowpage\n"))
+            .unwrap_or_else(|e| panic!("pscat failed: {}", it.error_report(&e)));
+        let page = it.gfx().pages().last().expect("a page");
+        let mut worst = 0u8;
+        for y in 0..h {
+            for x in 0..w {
+                let p = page.pixel(x, y).expect("pixel");
+                let at = ((y * w + x) * 3) as usize;
+                for (c, v) in [p.red(), p.green(), p.blue()].into_iter().enumerate() {
+                    worst = worst.max(v.abs_diff(gs[at + c]));
+                }
+            }
+        }
+        assert!(worst <= tolerance, "{what}: off by {worst}");
+    }
+}
+
+// ------------------------------------------------------ PDF and SVG output
+
+/// The page as PNG, SVG and PDF.
+fn three_outputs(src: &str, w: u32, h: u32) -> (tiny_skia::Pixmap, String, Vec<u8>) {
+    let mut it = Interp::with_page(w, h).expect("page");
+    it.gfx_mut().enable_svg();
+    it.gfx_mut().enable_pdf();
+    it.run_str(src)
+        .unwrap_or_else(|e| panic!("run failed: {}", it.error_report(&e)));
+    let svg = it.gfx().svg_pages().expect("svg on").remove(0);
+    let pdf = it.gfx().pdf_document().expect("pdf on");
+    (it.gfx().pixmap.clone(), svg, pdf)
+}
+
+/// hayro, an independent PDF rasteriser, on our PDF, over white.
+fn hayro_pixels(pdf: &[u8]) -> tiny_skia::Pixmap {
+    let doc = hayro::Pdf::new(std::sync::Arc::new(pdf.to_vec())).expect("parse PDF");
+    let pages = doc.pages();
+    let pm = hayro::render(
+        &pages[0],
+        &hayro::InterpreterSettings::default(),
+        &hayro::RenderSettings {
+            x_scale: 1.0,
+            y_scale: 1.0,
+            ..Default::default()
+        },
+    );
+    let (w, h) = (u32::from(pm.width()), u32::from(pm.height()));
+    let bytes = pm.take_u8();
+    let mut out = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    for (dst, src) in out.data_mut().chunks_mut(4).zip(bytes.chunks(4)) {
+        for c in 0..3 {
+            dst[c] = (u16::from(src[c]) + 255 - u16::from(src[3])) as u8;
+        }
+        dst[3] = 255;
+    }
+    out
+}
+
+/// resvg on our SVG (vector content only: resvg is built without raster
+/// decoding), over white, at 1 px per point.
+fn resvg_pixels(svg: &str, w: u32, h: u32) -> tiny_skia::Pixmap {
+    let options = resvg::usvg::Options {
+        dpi: 72.0,
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(svg, &options).expect("parse SVG");
+    let mut pm = resvg::tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    pm.fill(resvg::tiny_skia::Color::WHITE);
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pm.as_mut(),
+    );
+    let mut out = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    out.data_mut().copy_from_slice(pm.data());
+    out
+}
+
+/// Largest per-channel difference over the rows `y0..y1` (top row 0).
+fn worst_in_rows(a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap, y0: u32, y1: u32) -> u8 {
+    let mut worst = 0u8;
+    for y in y0..y1 {
+        for x in 0..a.width() {
+            let (p, q) = (
+                a.pixel(x, y).expect("pixel").demultiply(),
+                b.pixel(x, y).expect("pixel").demultiply(),
+            );
+            for (u, v) in [
+                (p.red(), q.red()),
+                (p.green(), q.green()),
+                (p.blue(), q.blue()),
+            ] {
+                worst = worst.max(u.abs_diff(v));
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn pdf_and_svg_paint_what_the_page_paints() {
+    // Three- and four-component images (where a DeviceN sample could be
+    // taken for RGB or CMYK), an Indexed image over DeviceN, and an axial
+    // shading, top to bottom in 20-point bands.
+    let ramp3: String = (0..64)
+        .map(|i| format!("{:02x}{:02x}{:02x}", i * 4, 255 - i * 4, (i * 12) % 256))
+        .collect();
+    let ramp4: String = (0..64)
+        .map(|i| {
+            format!(
+                "{:02x}{:02x}{:02x}{:02x}",
+                i * 4,
+                255 - i * 4,
+                (i * 12) % 256,
+                (i * 28) % 256
+            )
+        })
+        .collect();
+    let indices: String = (0..64).map(|i| format!("{:02x}", i % 4)).collect();
+    let src = format!(
+        "gsave 0 60 translate [/DeviceN [/A /B /C] /DeviceRGB {{3 copy add add 3 div 4 1 roll mul 1 exch sub}}] \
+         setcolorspace {} grestore \
+         gsave 0 40 translate [/DeviceN [/A /B /C /D] /DeviceRGB \
+         {{4 copy add add add 4 div 5 1 roll mul mul mul 1 exch sub 1 index 0.5 mul}}] setcolorspace {} grestore \
+         gsave 0 20 translate [/Indexed [/DeviceN [/A /B] /DeviceRGB {{2 copy mul 3 1 roll}}] 3 \
+         <00ff 8080 ff40 2020>] setcolorspace {} grestore \
+         << /ShadingType 2 /ColorSpace [/DeviceN [/A /B] /DeviceRGB {{2 copy mul 3 1 roll}}] \
+         /Coords [0 0 64 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> \
+         gsave 0 0 64 20 rectclip shfill grestore showpage",
+        image_row(3, &ramp3),
+        image_row(4, &ramp4),
+        image_row(1, &indices).replace("[0 1]", "[0 255]"),
+    );
+    let (png, svg, pdf) = three_outputs(&src, 64, 80);
+    let theirs = hayro_pixels(&pdf);
+    for (what, y0, tolerance) in [
+        ("three-component image", 0, 1),
+        ("four-component image", 20, 1),
+        ("indexed image", 40, 1),
+        ("axial shading", 60, 4),
+    ] {
+        let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
+        assert!(worst <= tolerance, "PDF {what}: off by {worst}");
+    }
+    let theirs = resvg_pixels(&svg, 64, 80);
+    let worst = worst_in_rows(&png, &theirs, 62, 78);
+    assert!(worst <= 4, "SVG axial shading: off by {worst}");
+}

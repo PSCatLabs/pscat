@@ -1796,6 +1796,12 @@ pub(crate) enum ColorSpace {
         tint_proc: crate::object::Object,
         src: crate::object::Object,
     },
+    /// `[/DeviceN names alt tint]` (#1275): the tint transform and the
+    /// function made from it (`crate::tint`).
+    DeviceN {
+        dn: std::rc::Rc<crate::tint::DeviceN>,
+        src: crate::object::Object,
+    },
     /// `/Pattern` (#1038): the colour is a pattern from `makepattern`.
     /// `base` is the underlying space an uncoloured pattern's colour
     /// components are in (`[/Pattern /DeviceRGB]`), `None` for plain
@@ -1824,12 +1830,28 @@ pub(crate) struct IndexedTable {
     pub hival: u32,
     /// (hival+1) * base_ncomp bytes, one 0..255 value per component.
     pub lookup: Vec<u8>,
+    /// Over a DeviceN base (#1275): each entry already through the tint
+    /// transform, as the alternate's components (their count, then
+    /// (hival+1) of them). The device-space methods below read these.
+    pub alt: Option<(u32, Vec<f32>)>,
 }
 
 impl IndexedTable {
+    /// Components per entry in the space the entries paint in: the base
+    /// space's, or a DeviceN base's alternate's.
+    pub fn device_ncomp(&self) -> u32 {
+        self.alt.as_ref().map_or(self.base_ncomp, |(m, _)| *m)
+    }
+
     /// The entry at `idx` as CMYK components when the base is DeviceCMYK
     /// (so `currentcmykcolor` reads it back as the table holds it).
     pub fn cmyk_at(&self, idx: usize) -> Option<[f32; 4]> {
+        if let Some((m, v)) = &self.alt {
+            return (*m == 4).then(|| {
+                let comp = |k: usize| v.get(idx * 4 + k).copied().unwrap_or(0.0);
+                [comp(0), comp(1), comp(2), comp(3)]
+            });
+        }
         (self.base_ncomp == 4).then(|| {
             let comp =
                 |k: usize| f32::from(self.lookup.get(idx * 4 + k).copied().unwrap_or(0)) / 255.0;
@@ -1840,6 +1862,15 @@ impl IndexedTable {
     /// The base-space color at `idx`, as RGB (CMYK converted the same
     /// way the image path converts it).
     pub fn rgb_at(&self, idx: usize) -> (f32, f32, f32) {
+        if let Some((m, v)) = &self.alt {
+            let m = *m as usize;
+            let mut c = [0.0; 4];
+            for (k, slot) in c.iter_mut().enumerate().take(m) {
+                *slot = f64::from(v.get(idx * m + k).copied().unwrap_or(0.0));
+            }
+            let (r, g, b) = crate::tint::alt_rgb(m, &c);
+            return (r as f32, g as f32, b as f32);
+        }
         let n = self.base_ncomp as usize;
         let comp = |k: usize| f32::from(self.lookup.get(idx * n + k).copied().unwrap_or(0)) / 255.0;
         match self.base_ncomp {
@@ -1865,6 +1896,7 @@ impl ColorSpace {
             ColorSpace::Gray | ColorSpace::Indexed { .. } | ColorSpace::Separation { .. } => 1,
             ColorSpace::Rgb => 3,
             ColorSpace::Cmyk => 4,
+            ColorSpace::DeviceN { dn, .. } => dn.n as u32,
             // Never image data (the image operators refuse a pattern
             // space); one, so nothing sizes a buffer by zero.
             ColorSpace::Pattern { .. } => 1,
@@ -1976,6 +2008,9 @@ pub struct GraphicsState {
     /// The Indexed index or the Separation tint `setcolor` last set, for
     /// `currentcolor` (#513). Meaningful only in those two spaces.
     spot: f32,
+    /// The components a DeviceN `setcolor` last set (#1275), for
+    /// `currentcolor`; shared, so a `gsave` copies no more than a pointer.
+    devn: Option<std::rc::Rc<[f32]>>,
     /// `setstrokeadjust` flag (#513). Stored for round-tripping only:
     /// stroke adjustment does not change pscat's rasteriser output, as
     /// `tests/strokepath.rs` already assumes for gs with it off.
@@ -2130,6 +2165,12 @@ impl GraphicsState {
                     out.push(tint_proc);
                     out.push(src);
                 }
+                ColorSpace::DeviceN { dn, src } => {
+                    out.push(src);
+                    if let Ok(dn) = std::rc::Rc::try_unwrap(dn) {
+                        out.push(dn.tint);
+                    }
+                }
                 ColorSpace::Pattern { base, src } => {
                     out.push(src);
                     if let Some(base) = base {
@@ -2176,6 +2217,10 @@ pub(crate) struct ClipNode {
 
 pub struct Gfx {
     pub(crate) document_fonts: crate::font::DocumentFonts,
+    /// A shading's DeviceN tint transform, sampled for the `shfill` or
+    /// `makepattern` that runs again next (#1275): the procedure (held, so
+    /// its identity is stable) and its function. Taken by that operator.
+    pub(crate) pending_tint: Option<(crate::object::Object, std::rc::Rc<crate::tint::Sampled>)>,
     pub pixmap: Pixmap,
     state: GraphicsState,
     saved: Vec<GraphicsState>,
@@ -2563,6 +2608,7 @@ impl Gfx {
         });
         Some(Gfx {
             document_fonts: Default::default(),
+            pending_tint: None,
             pixmap,
             state: Self::initial_state(base_ctm, device.clone()),
             saved: Vec::new(),
@@ -6730,6 +6776,7 @@ impl Gfx {
             rgb: (0.0, 0.0, 0.0),
             cmyk: None,
             spot: 0.0,
+            devn: None,
             stroke_adjust: true,
             overprint: false,
             transfer: None,
@@ -6933,6 +6980,16 @@ impl Gfx {
     /// The Indexed index or Separation tint last set.
     pub(crate) fn spot(&self) -> f32 {
         self.state.spot
+    }
+
+    /// Record the DeviceN components `setcolor` set (#1275).
+    pub(crate) fn set_devn(&mut self, comps: std::rc::Rc<[f32]>) {
+        self.state.devn = Some(comps);
+    }
+
+    /// The DeviceN components last set.
+    pub(crate) fn devn(&self) -> Option<&std::rc::Rc<[f32]>> {
+        self.state.devn.as_ref()
     }
 
     /// Record the native CMYK components of the current colour without
@@ -9115,8 +9172,9 @@ impl Gfx {
             ColorSpace::Gray => (true, false),
             ColorSpace::Rgb => (false, false),
             ColorSpace::Cmyk => (false, true),
-            ColorSpace::Indexed { table, .. } => (table.base_ncomp == 1, true),
+            ColorSpace::Indexed { table, .. } => (table.device_ncomp() == 1, true),
             ColorSpace::Separation { alt_ncomp, .. } => (*alt_ncomp == 1, true),
+            ColorSpace::DeviceN { dn, .. } => (dn.alt_ncomp == 1, true),
             // An uncoloured pattern's components in its base space.
             ColorSpace::Pattern { base, .. } => match base.as_deref() {
                 Some(ColorSpace::Cmyk) => (false, true),

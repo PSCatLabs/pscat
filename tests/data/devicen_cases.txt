@@ -1,0 +1,188 @@
+# Cases run by tests/devicen.rs through gs and pscat: each prints the verdict and the top of the operand stack.
+# One program per line, run inside { /cnt 0 store ... } T. Probed on gs 10.07.1; the cases where pscat differs on purpose
+# (a sampling error's operand stack, which holds gs's own operands) are left out: see notes/1275-devicen.md.
+## validation
+[/DeviceN] setcolorspace
+[/DeviceN [/A]] setcolorspace
+[/DeviceN [/A] /DeviceGray] setcolorspace
+[/DeviceN [/A] /DeviceGray {}] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << >> 7] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} 5] setcolorspace
+[/DeviceN [/A] /DeviceGray {} null] setcolorspace
+[/DeviceN [/A] /DeviceGray {} [1]] setcolorspace
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Colorants 5 /Process 7 >>] setcolorspace currentcolor
+[/DeviceN [] /DeviceGray {}] setcolorspace
+[/DeviceN /A /DeviceGray {}] setcolorspace
+[/DeviceN (A) /DeviceGray {}] setcolorspace
+[/DeviceN {/A} /DeviceGray {}] setcolorspace
+[/DeviceN [1] /DeviceGray {}] setcolorspace
+[/DeviceN [(A)] /DeviceGray {}] setcolorspace currentcolor
+[/DeviceN [null] /DeviceGray {}] setcolorspace
+[/DeviceN [/A /A] /DeviceGray {pop}] setcolorspace currentcolor
+[/DeviceN [/A] /Foo {}] setcolorspace
+[/DeviceN [/A] (DeviceGray) {}] setcolorspace
+[/DeviceN [/A] 5 {}] setcolorspace
+[/DeviceN [/A] [] {}] setcolorspace
+[/DeviceN [/A] [/DeviceGray] {}] setcolorspace currentcolor
+[/DeviceN [/A] [/DeviceRGB 1 2] {dup dup}] setcolorspace currentcolor
+[/DeviceN [/A] [/Foo] {}] setcolorspace
+[/DeviceN [/A] [5] {}] setcolorspace
+[/DeviceN [/A] [/Separation /S /DeviceGray {}] {}] setcolorspace
+[/DeviceN [/A] [/Indexed /DeviceGray 1 <00ff>] {}] setcolorspace
+[/DeviceN [/A] [/DeviceN [/B] /DeviceGray {}] {}] setcolorspace
+[/DeviceN [/A] /Pattern {}] setcolorspace
+[/DeviceN [/A] [/Pattern] {}] setcolorspace
+[/DeviceN [/A] /Indexed {}] setcolorspace
+[/DeviceN [/A] /Separation {}] setcolorspace
+[/DeviceN [/A] /DeviceN {}] setcolorspace
+[/DeviceN [/A] /DeviceGray [1]] setcolorspace
+[/DeviceN [/A] /DeviceGray 5] setcolorspace
+[/DeviceN [/A] /DeviceGray /pop load] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray (dup)] setcolorspace
+[/DeviceN [/A] /DeviceGray (dup) cvx] setcolorspace
+[/DeviceN 5 /Foo [1]] setcolorspace
+[/DeviceN [1] /Foo [1]] setcolorspace
+[/DeviceN [/A] /Foo [1]] setcolorspace
+[/DeviceN [] /Foo {}] setcolorspace
+[/DeviceN [/A] /DeviceGray [1] 5] setcolorspace
+[/DeviceN [/A] /Foo {} 5] setcolorspace
+[/DeviceN [] /DeviceGray {} 5] setcolorspace
+7 [/DeviceN [/A] /Foo {}] setcolorspace
+## names count
+[/DeviceN [/A /B /C /D /E /F /G /H /I /J /K /L /M /N /O /P /Q] /DeviceGray {16 {pop} repeat}] setcolorspace currentcolor
+[/DeviceN [/A /B /C /D /E /F /G /H /I /J /K /L /M /N /O /P /Q /R /S /T /U /V /W /X /Y /Z /A1 /B1 /C1 /D1 /E1 /F1 /G1 /H1 /I1 /J1 /K1 /L1 /M1 /N1 /O1 /P1 /Q1 /R1 /S1 /T1 /U1 /V1 /W1 /X1 /Y1 /Z1 /A2 /B2 /C2 /D2 /E2 /F2 /G2 /H2 /I2 /J2 /K2 /L2] /DeviceGray {63 {pop} repeat}] setcolorspace count
+[/DeviceN [/A /B /C /D /E /F /G /H /I /J /K /L /M /N /O /P /Q /R /S /T /U /V /W /X /Y /Z /A1 /B1 /C1 /D1 /E1 /F1 /G1 /H1 /I1 /J1 /K1 /L1 /M1 /N1 /O1 /P1 /Q1 /R1 /S1 /T1 /U1 /V1 /W1 /X1 /Y1 /Z1 /A2 /B2 /C2 /D2 /E2 /F2 /G2 /H2 /I2 /J2 /K2 /L2 /M2] /DeviceGray {64 {pop} repeat}] setcolorspace
+[/DeviceN [/A /B /C /D /E /F /G /H /I /J /K /L /M /N /O /P /Q /R /S /T /U /V /W /X /Y /Z /A1 /B1 /C1 /D1 /E1 /F1 /G1 /H1 /I1 /J1 /K1 /L1 /M1 /N1 /O1 /P1 /Q1 /R1 /S1 /T1 /U1 /V1 /W1 /X1 /Y1 /Z1 /A2 /B2 /C2 /D2 /E2 /F2 /G2 /H2 /I2 /J2 /K2 /L2 /M2] /Foo {64 {pop} repeat}] setcolorspace
+## sample counts
+[/DeviceN [/A] /DeviceGray {K}] setcolorspace cnt
+[/DeviceN [/A] /DeviceRGB {K dup dup}] setcolorspace cnt
+[/DeviceN [/A] /DeviceCMYK {K dup dup dup}] setcolorspace cnt
+[/DeviceN [/A /B] /DeviceGray {K pop}] setcolorspace cnt
+[/DeviceN [/A /B] /DeviceRGB {K pop dup dup}] setcolorspace cnt
+[/DeviceN [/A /B] /DeviceCMYK {K pop dup dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C] /DeviceGray {K pop pop}] setcolorspace cnt
+[/DeviceN [/A /B /C] /DeviceRGB {K pop pop dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C] /DeviceCMYK {K pop pop dup dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C /D] /DeviceGray {K pop pop pop}] setcolorspace cnt
+[/DeviceN [/A /B /C /D] /DeviceRGB {K pop pop pop dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C /D] /DeviceCMYK {K pop pop pop dup dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E] /DeviceGray {K 4 {pop} repeat}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E] /DeviceRGB {K 4 {pop} repeat dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E] /DeviceCMYK {K 4 {pop} repeat dup dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E /F] /DeviceGray {K 5 {pop} repeat}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E /F] /DeviceRGB {K 5 {pop} repeat dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E /F /G] /DeviceGray {K 6 {pop} repeat}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E /F /G] /DeviceCMYK {K 6 {pop} repeat dup dup dup}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E /F /G /H] /DeviceGray {K 7 {pop} repeat}] setcolorspace cnt
+[/DeviceN [/A /B /C /D /E /F /G /H /I /J] /DeviceGray {K 9 {pop} repeat}] setcolorspace cnt
+[/DeviceN [/A /B] /DeviceRGB {K pop dup dup}] setcolorspace 0.5 0.5 setcolor cnt
+[/DeviceN [/A /B] /DeviceRGB {pop dup dup}] setcolorspace cnt
+## the sampled path: results
+[/DeviceN [/A /B] /DeviceRGB {K pop pop 0.3 0.6 0.9}] setcolorspace RGB
+[/DeviceN [/A /B] /DeviceRGB {K pop pop 0.3 0.6 0.9}] setcolorspace currentcolor
+[/DeviceN [/A /B] /DeviceRGB {K pop pop 0.1 0.2 0.3 0.4}] setcolorspace RGB
+7 [/DeviceN [/A /B] /DeviceRGB {K pop pop 0.1 0.2 0.3 0.4}] setcolorspace RGB
+7 [/DeviceN [/A /B] /DeviceRGB {K pop pop 2 -1 0.5}] setcolorspace RGB
+7 [/DeviceN [/A /B] /DeviceRGB {K pop pop 1 0 0}] setcolorspace RGB
+[/DeviceN [/A /B] /DeviceRGB {K pop pop 0.3 0.6 0.9}] setcolorspace 0.2 0.4 setcolor RGB
+[/DeviceN [/A /B] /DeviceRGB {K 2 copy mul 3 1 roll}] setcolorspace 0.5 0.25 setcolor RGB
+[/DeviceN [/A /B] /DeviceRGB {K 2 copy mul 3 1 roll}] setcolorspace RGB
+[/DeviceN [/A /B] /DeviceGray {K mul}] setcolorspace 0.5 0.25 setcolor currentgray
+[/DeviceN [/A /B] /DeviceCMYK {K 2 copy mul 0 0}] setcolorspace 0.5 0.25 setcolor currentcmykcolor
+[/DeviceN [/A /B] /DeviceCMYK {K 2 copy mul 0 0}] setcolorspace 0.5 0.25 setcolor RGB
+## the calculator path
+[/DeviceN [/A /B] /DeviceRGB {pop pop 0.3 0.6 0.9}] setcolorspace RGB
+[/DeviceN [/A /B] /DeviceRGB {pop pop 0.1 0.2 0.3 0.4}] setcolorspace RGB
+dn2 setcolorspace RGB
+dn2 setcolorspace currentcolor
+dn2 setcolorspace 0.5 0.25 setcolor RGB
+dn2 setcolorspace 0.5 0.25 setcolor currentcolor
+dn2 setcolorspace 1.5 -2 setcolor currentcolor
+dn2 setcolorspace 0 1 setcolor currentcolor
+dn2 setcolorspace 3 4 5 setcolor currentcolor
+dn2 setcolorspace 3 setcolor
+dn2 setcolorspace (a) 0.5 setcolor
+dn2 setcolorspace 0.5 (a) setcolor
+dn2 setcolorspace currentcolorspace
+dn2 setcolorspace currentcolorspace 0 get
+dn2 setcolorspace currentcolorspace 1 get
+dn2 setcolorspace gsave 0.3 0.3 setcolor grestore currentcolor
+dn2 setcolorspace 0.2 0.4 setcolor currentcmykcolor
+dn2 setcolorspace 0.2 0.4 setcolor currentgray
+dn2 setcolorspace 0.2 0.4 setcolor currenthsbcolor
+dn2 setcolorspace 0.2 0.4 setcolor 0.1 0.2 0.3 setrgbcolor currentcolorspace 0 get
+[/DeviceN [/A /B] /DeviceGray {mul}] setcolorspace 0.5 0.25 setcolor currentgray
+[/DeviceN [/A /B] /DeviceGray {mul}] setcolorspace 0.5 0.25 setcolor currentcmykcolor
+[/DeviceN [/A /B] /DeviceCMYK {2 copy mul 0 0}] setcolorspace 0.5 0.25 setcolor currentcmykcolor
+[/DeviceN [/A /B] /DeviceCMYK {2 copy mul 0 0}] setcolorspace 0.5 0.25 setcolor RGB
+[/DeviceN [/A /B] /DeviceCMYK {2 copy mul 0 0}] setcolorspace currentcmykcolor
+[/DeviceN [/A] /DeviceRGB {dup 0.5 gt {1 0 0} {0 0 1} ifelse 4 -1 roll pop}] setcolorspace 0.7 setcolor RGB
+[/DeviceN [/A] /DeviceRGB {dup 0.5 gt {1 0 0} {0 0 1} ifelse 4 -1 roll pop}] setcolorspace 0.3 setcolor RGB
+[/DeviceN [/A] /DeviceRGB {dup 0.5 gt {1 0 0} {0 0 1} ifelse 4 -1 roll pop}] setcolorspace RGB
+[/DeviceN [/A] /DeviceRGB {3 {dup} repeat pop}] setcolorspace RGB
+[/DeviceN [/A] /DeviceRGB {sqrt dup dup}] setcolorspace 0.25 setcolor RGB
+[/DeviceN [/A] /DeviceRGB {sqrt dup dup} bind] setcolorspace 0.25 setcolor RGB
+[/DeviceN [/A /B] /DeviceRGB {pop 0.5 gt {0.1 0.2 0.3} if}] setcolorspace 0.2 0.2 setcolor
+[/DeviceN [/A /B] /DeviceRGB {pop 0.5 gt {0.1 0.2 0.3} if}] setcolorspace 0.8 0.2 setcolor RGB
+## special colorants
+[/DeviceN [/None] /DeviceRGB {pop 1 0 0}] setcolorspace 0.2 setcolor currentcolor
+[/DeviceN [/None /None] /DeviceRGB {pop pop 1 0 0}] setcolorspace 0.2 0.3 setcolor currentcolor
+[/DeviceN [/All] /DeviceRGB {pop 1 0 0}] setcolorspace 0.2 setcolor currentcolor
+[/DeviceN [/All /B] /DeviceRGB {pop pop 1 0 0}] setcolorspace 0.2 0.3 setcolor RGB
+[/DeviceN [/None /B] /DeviceRGB {pop pop 1 0 0}] setcolorspace 0.2 0.3 setcolor RGB
+[/DeviceN [/All] /DeviceRGB {K pop 1 0 0}] setcolorspace 0.2 setcolor cnt
+[/DeviceN [/None] /DeviceRGB {K pop 1 0 0}] setcolorspace 0.2 setcolor cnt
+[/DeviceN [/None /B] /DeviceRGB {K pop pop 1 0 0}] setcolorspace 0.2 0.3 setcolor cnt
+## Indexed
+[/Indexed dn2 2 <00ff 8080 ff40>] setcolorspace currentcolor
+[/Indexed dn2 2 <00ff 8080 ff40>] setcolorspace 1 setcolor currentcolor
+[/Indexed dn2 2 <00ff 8080 ff40>] setcolorspace currentcolorspace 1 get 0 get
+[/Indexed dn2 2 <00ff 8080 ff>] setcolorspace
+[/Indexed dn2 2 <00ff 8080 ff40>] setcolorspace 5 setcolor currentcolor
+[/Indexed dn2s 2 <00ff 8080 ff40>] setcolorspace cnt
+[/Indexed dn2s 2 <00ff 8080 ff40>] setcolorspace 2 setcolor cnt
+[/Indexed [/DeviceN [/A /B] /Foo {}] 2 <00ff 8080 ff40>] setcolorspace
+[/Indexed [/DeviceN [/A /B]] 2 <00ff 8080 ff40>] setcolorspace
+## Pattern base
+## same space again
+dn2s setcolorspace cnt /cnt 0 store dn2s setcolorspace cnt
+dn2s dup setcolorspace setcolorspace cnt
+dn2s setcolorspace 0.2 0.3 setcolor dn2s setcolorspace currentcolor
+## attributes
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /DeviceN >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /Foo >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype 5 >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype (NChannel) >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Colorants 5 >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Process 5 >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Colorants 5 >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process 5 >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Colorants << >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Colorants << /A 5 >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Colorants << /A [/Separation /A /DeviceRGB {pop 1 0 0}] >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Colorants << /A [/Separation /A /DeviceRGB {pop 1 0 0}] >> >>] setcolorspace 0.5 setcolor currentrgbcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Colorants << /B [/Foo] >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /ColorSpace /DeviceCMYK >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /ColorSpace /DeviceCMYK /Components [/Cyan /Magenta /Yellow /Black] >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /Components [/Cyan] >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /ColorSpace /DeviceRGB /Components 5 >> >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /MixingHints 5 >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Subtype /DeviceN /Colorants 5 /Process 7 >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Colorants 5 /Process 7 >>] setcolorspace currentcolor
+[/DeviceN [/A] /DeviceGray {} << /Colorants << /A 5 >> >>] setcolorspace currentcolor
+## shadings and patterns
+<< /ShadingType 2 /ColorSpace dn2 /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> shfill count
+<< /ShadingType 2 /ColorSpace dn2s /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> shfill cnt
+<< /ShadingType 2 /ColorSpace dn2 /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1 0] /C1 [1 0 0] /N 1 >> >> shfill
+<< /ShadingType 2 /ColorSpace [/DeviceN [/A /B] /Foo {}] /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> shfill
+<< /ShadingType 2 /ColorSpace [/DeviceN [/A /B] /DeviceRGB {K pop pop foo}] /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> shfill
+<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace dn2s /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> >> matrix makepattern type cnt
+<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace dn2 /Coords [0 0 10 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> /Background [0.5 0.5] >> >> matrix makepattern type
+<< /ShadingType 3 /ColorSpace dn2 /Coords [5 5 0 5 5 5] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> shfill count
+## images
+dn2 setcolorspace << /ImageType 1 /Width 1 /Height 1 /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [1 0 0 1 0 0] /DataSource <80ff> >> image count
+dn2 setcolorspace << /ImageType 1 /Width 1 /Height 1 /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [1 0 0 1 0 0] /MultipleDataSources true /DataSource [<80> <ff>] >> image count
+dn2s setcolorspace << /ImageType 1 /Width 2 /Height 1 /BitsPerComponent 4 /Decode [0 1 0 1] /ImageMatrix [2 0 0 1 0 0] /DataSource <8fff> >> image cnt

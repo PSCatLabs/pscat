@@ -177,6 +177,9 @@ shading dictionary's `ColorSpace`, in its name or its array form.
 
 ### What is left for #1280
 
+**After #1275** (`DeviceN`; pscat at the #1275 branch, on top of #1603): 34 of 42 (81%), the rate #1603 left; no
+file moves (no sweep file uses DeviceN; the sweep matched the manifest at both bases the branch was measured on).
+
 Live state of the issue's list (the checkboxes in the issue body are stale). 5 PLRM operators are
 still `missing` (22 before #1267, #1268 and #1269) in `tests/data/plrm_operator_gaps.txt`.
 
@@ -200,7 +203,7 @@ Patterns, shadings and colour:
 - [x] #1039 ShadingType 1 and 4-7 (closed 2026-11-26; the sweep found the `[/DeviceRGB]` form above)
 - [ ] #1273 shading function types 0 and 4, Indexed and Separation in shadings
 - [ ] #1274 CIE-based colour spaces
-- [ ] #1275 `DeviceN`
+- [x] #1275 `DeviceN` (2026-12-01)
 - [ ] #1276 CMYK, Separation and ICC in the output pipeline (with #792)
 
 Filters and input:
@@ -208,7 +211,7 @@ Filters and input:
 - [ ] #1278 `JBIG2Decode` and `JPXDecode`
 - [ ] #1279 reading PDF (owner decision; `deferred`)
 
-12 of the issue's items are open, and `languagelevel` 3 (its third bullet) waits on them, so #1280
+11 of the issue's items are open, and `languagelevel` 3 (its third bullet) waits on them, so #1280
 stays open: this PR is `Refs`, not `Closes`. The tracking half of the ticket is done (the operator
 test and this sweep); what is left is the work the open issues carry, and the switch.
 
