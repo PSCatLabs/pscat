@@ -29,7 +29,7 @@
   identically from the base tree, the head tree, the head tree under `/strict .kernelmode`, and a
   head tree with `dcKern` forced false. `.kernelstats` under strict: `[8 0 0]` or `[5 0 0]`
   (compiled, partly, wholly interpreted); base and the forced fallback `[0 0 0]`.
-- Ghostscript renders the 72 dpi boards (cases 1, 3, 6) byte-identically from base and head.
+- Ghostscript renders all 7 boards byte-identically from base and head (the interpreted fallback).
 - `tests/drychalk.rs` pins both in CI: a small board under `/strict .kernelmode` with `.kernelstats`
   3 or more compiled and none partial or interpreted, and the same board with the probe forced off,
   compared pixel for pixel.
