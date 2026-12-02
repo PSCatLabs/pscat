@@ -2415,7 +2415,7 @@ exempt from the time limit).
   `GraphicsState::color_rendering` (the program's own dictionary, validated in gs's order in
   `src/colorrendering.rs`, read back by `eq`; `None` is the default sRGB CRD, built lazily into
   `Interp::default_crd` and seeded as `/DefaultColorRendering` in the `ColorRendering` resource category
-  by `resource_category`). No CIE space uses it until #1274. `findcolorrendering` is native (gs's is
+  by `level2::builtin_instances`, #1602). No CIE space uses it until #1274. `findcolorrendering` is native (gs's is
   PostScript over a `ProcSet`). `notes/1269-colour-reproduction.md` has every deviation;
   `tests/colour_reproduction.rs` pins them, and runs 975 programs through gs and pscat.
 - **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs

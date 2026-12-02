@@ -74,6 +74,7 @@ false here until #1272. A program that needs one defines it.
 | a key too long for `scratch` | the stack keeps the key as a name after the `rangecheck` | the key as a string |
 | a template ending in a lone `\` | matches everything | matches nothing, as `filenameforall` does |
 | a face `findfont` has loaded | status 1 with the file size | `0 -1` (#1218's item 3, unchanged and low value) |
+| the `*Type` categories (`FormType`, `HalftoneType`, `ColorRenderingType`, ...) | listed, with integer instances (`1 /FormType resourcestatus` is true; `ColorRenderingType` lists 1 and 101) | listed, with no instances: `1 /HalftoneType resourcestatus` is `false` |
 | `/sRGB /ColorSpace`, the encodings and CMaps gs ships | instances | none: the built-in layer holds only the two encodings of #1218 |
 
 ### Sweep
