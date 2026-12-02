@@ -146,6 +146,12 @@ struct Options {
     transparent: bool,
     /// `--svg-text`: standard-font text as SVG `<text>` (#1119).
     svg_text: bool,
+    /// `--meta KEY=VALUE` (#1071): entries added to what each written file
+    /// says about where it came from (a PNG `iTXt` chunk, an SVG `<metadata>`
+    /// child, a PDF Info entry), on top of the default `pscat X.Y.Z`.
+    meta: pscat::Metadata,
+    /// `--no-meta` (#1071): write none of it, not even `pscat X.Y.Z`.
+    no_meta: bool,
     /// `--pdf-text`: text as PDF text objects in embedded fonts (#1193),
     /// the default since #1026; kept so scripts that name it still run.
     pdf_text: bool,
@@ -276,6 +282,8 @@ impl Options {
             halftone: false,
             transparent: false,
             svg_text: false,
+            meta: pscat::Metadata::default(),
+            no_meta: false,
             pdf_text: false,
             text_as_paths: false,
             interactive: false,
@@ -342,6 +350,16 @@ impl Options {
                 "pscat: warning: ignoring the bounding box ({why}); using a {}x{} page",
                 self.page.0, self.page.1
             ),
+        }
+    }
+
+    /// What every file this run writes records about where it came from
+    /// (#1071): `--no-meta` for nothing, else `pscat X.Y.Z` and any `--meta`.
+    fn metadata(&self) -> pscat::Metadata {
+        if self.no_meta {
+            pscat::Metadata::none()
+        } else {
+            self.meta.clone()
         }
     }
 
@@ -590,6 +608,15 @@ fn run_cli() -> ExitCode {
         eprintln!("pscat: --svg-text needs --svg output");
         return ExitCode::FAILURE;
     }
+    if (options.no_meta || !options.meta.entries().is_empty())
+        && options.png.is_none()
+        && options.svg.is_none()
+        && options.pdf.is_none()
+        && options.contact_sheet.is_none()
+    {
+        eprintln!("pscat: --meta and --no-meta need --png, --svg or --pdf output");
+        return ExitCode::FAILURE;
+    }
     if options.pdf_text && options.pdf.is_none() {
         eprintln!("pscat: --pdf-text needs --pdf output");
         return ExitCode::FAILURE;
@@ -830,6 +857,7 @@ fn run_cli() -> ExitCode {
         interp.gfx_mut().set_transparent_background();
     }
 
+    interp.gfx_mut().set_metadata(options.metadata());
     if options.svg.is_some() {
         if options.svg_text {
             interp.gfx_mut().set_svg_text(pscat::SvgText::Text);
@@ -1554,7 +1582,13 @@ fn finish_headless(ok: bool, interp: &Interp, options: &Options, source: &[u8]) 
         if pages.is_empty() || gfx.has_trailing_art() {
             pages.push(&gfx.pixmap);
         }
-        if !write_pngs(&pages, path, options.halftone, options.scale()) {
+        if !write_pngs(
+            &pages,
+            path,
+            options.halftone,
+            options.scale(),
+            &options.metadata(),
+        ) {
             return ExitCode::FAILURE;
         }
     }
@@ -1714,7 +1748,13 @@ fn write_pdf_file(interp: &Interp, path: &Path) -> bool {
 /// Write `pages` as `--png PATH` does: one page to PATH itself, several to
 /// PATH-001.png, PATH-002.png, ... False once a write fails. Each file
 /// records `scale` (dpi / 72) in its `pHYs` chunk.
-fn write_pngs(pages: &[&tiny_skia::Pixmap], path: &Path, halftone: bool, scale: f32) -> bool {
+fn write_pngs(
+    pages: &[&tiny_skia::Pixmap],
+    path: &Path,
+    halftone: bool,
+    scale: f32,
+    meta: &pscat::Metadata,
+) -> bool {
     // --halftone screens the raster on the way out, like a mono
     // printer's RIP; the vector targets stay contone.
     let save = |page: &tiny_skia::Pixmap, path: &Path| -> bool {
@@ -1725,7 +1765,7 @@ fn write_pngs(pages: &[&tiny_skia::Pixmap], path: &Path, halftone: bool, scale: 
         } else {
             page
         };
-        if let Err(e) = pscat::png::save(page, scale, path) {
+        if let Err(e) = pscat::png::save_with(page, scale, meta, path) {
             eprintln!("pscat: cannot write {}: {e}", path.display());
             false
         } else {
@@ -2144,7 +2184,9 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
         match &options.png {
             Some(path) => {
                 let out = numbered_path(path, i + 1);
-                if let Err(e) = pscat::png::save(&page, options.scale(), &out) {
+                if let Err(e) =
+                    pscat::png::save_with(&page, options.scale(), &options.metadata(), &out)
+                {
                     eprintln!("pscat: cannot write {}: {e}", out.display());
                     return ExitCode::FAILURE;
                 }
@@ -2194,7 +2236,7 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
     }
 
     if let (Some((sheet, _)), Some(path)) = (&sheet, &options.contact_sheet) {
-        if let Err(e) = pscat::png::save(sheet, options.scale(), path) {
+        if let Err(e) = pscat::png::save_with(sheet, options.scale(), &options.metadata(), path) {
             eprintln!("pscat: cannot write {}: {e}", path.display());
             return ExitCode::FAILURE;
         }
@@ -2865,6 +2907,14 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, Usage
             "--halftone" => options.halftone = true,
             "--transparent" => options.transparent = true,
             "--svg-text" => options.svg_text = true,
+            "--meta" => {
+                let pair = args.text("--meta", "missing KEY=VALUE after --meta")?;
+                options
+                    .meta
+                    .set_pair(&pair)
+                    .map_err(|e| format!("--meta {pair}: {e} (expected KEY=VALUE)"))?;
+            }
+            "--no-meta" => options.no_meta = true,
             "--pdf-text" => options.pdf_text = true,
             "--text-as-paths" => options.text_as_paths = true,
             "-i" | "--interactive" => options.interactive = true,
@@ -2961,6 +3011,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, Usage
             }
         }
     }
+    if options.no_meta && !options.meta.entries().is_empty() {
+        return Err("--meta and --no-meta contradict each other; give one".into());
+    }
     // Before any mode runs or writes: a name for another known image or
     // document type is refused, not written with the wrong bytes (#938).
     for (flag, path, format) in [
@@ -3020,6 +3073,11 @@ fn print_usage() {
         "      --transparent   leave the page background transparent (PNG alpha, SVG without backdrop; needs --png/--svg/--pdf)"
     );
     println!("      --halftone      screen the raster like a mono laser printer (window/PNG)");
+    println!("      --meta KEY=VALUE  add an entry to the file's provenance metadata (PNG iTXt,");
+    println!("                      SVG <metadata>, PDF Info), repeatable, e.g.");
+    println!("                      --meta Generator=\"Claude Code\" --meta Model=<model id>");
+    println!("      --no-meta       write no metadata, not even the default `pscat X.Y.Z`");
+    println!("                      (PNG Software, SVG generator, PDF Producer)");
     println!("      --pstack-on-error  print the operand stack after an error");
     println!("      --progress      print `pscat: progress pages=N` to stderr as each page");
     println!("                      is finished (headless runs)");

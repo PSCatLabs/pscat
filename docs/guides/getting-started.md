@@ -97,7 +97,7 @@ More on the less obvious ones:
   ```
 
   `/DOCINFO` takes any keys. A key it sets wins over `%%Title:`/`%%For:`,
-  as in Ghostscript, and `/Producer` stays `pscat`. Non-ASCII UTF-8 text is
+  as in Ghostscript, and `/Producer` stays pscat's own (`pscat X.Y.Z`; `--meta Producer=...` replaces it). Non-ASCII UTF-8 text is
   written as UTF-16, so a reader shows it as typed. `/OBJ` makes a named
   `/stream`, `/dict` or `/array`; `/PUT` adds a string, a file or dict entries
   to it (an array takes `index value`), and `/APPEND` adds to an array. A
@@ -112,6 +112,27 @@ More on the less obvious ones:
   to the mark, so the same program renders everywhere. Inline `currentfile`
   data is then read as program text, so keep a portable program's
   attachments in strings.
+- **Who made the file (`--meta`, `--no-meta`).** Every PNG, SVG and PDF says
+  which pscat wrote it, so a copy found in the wild can be traced. A PNG gets
+  a `tEXt` chunk, `Software` = `pscat X.Y.Z` (the crate version, an
+  `-rc.N` included); an SVG gets a `<!-- Generator: pscat X.Y.Z -->` comment
+  and a `<metadata>` element; a PDF gets `/Producer (pscat X.Y.Z)`. There is
+  no timestamp and no user or host name, so the same program at the same
+  version still gives the same bytes, and the pixels never change. Add
+  entries of your own with `--meta KEY=VALUE` (repeatable): a PNG `iTXt`
+  chunk (UTF-8), a child of the SVG `<metadata>`, a PDF Info entry. Text is
+  escaped for each format, and a later `--meta` for the same key replaces the
+  earlier one. A key that is where a format keeps `pscat X.Y.Z` (`Software`
+  for PNG and SVG, `Producer` for PDF) replaces that entry there, and a PDF
+  `--meta Title=...` wins over `%%Title:` and a `/DOCINFO` mark. A key is 1 to 79
+  printable ASCII characters, a value at most 64 KiB, at most 256 entries. `--no-meta` writes none of it, not even the default;
+  a PDF's own `%%Title:` and `/DOCINFO` entries stay. Give `--meta` and
+  `--no-meta` together and pscat refuses. `pscat chalk`, `handwrite`,
+  `typewrite`, `photo-etch` and `sheet` take both flags too. pscat never
+  guesses who is running it: an agent that knows its harness and model says
+  so, `--meta Generator="Claude Code" --meta Model=<model id>`, and a
+  person who wants a date or a name passes `--meta "Creation Time=2026-12-02"`
+  (the PNG keyword for it) or `--meta Author=...`.
 - **SVG text (`--svg-text`).** By default SVG draws every glyph as its
   outline, which looks exact everywhere but is large: a 600x400 pt page
   with three short lines is about 52 KB. With `--svg-text`, text set in

@@ -51,8 +51,10 @@ fn docinfo_mark_wins_over_dsc_per_key_and_producer_stays_pscat() {
     );
     assert_eq!(
         info_dict(&pdf_of(&src)),
-        "<< /Producer (pscat) /Title (Mark Title) /Author (DSC Author) \
+        with_version(
+            "<< /Producer (pscat) /Title (Mark Title) /Author (DSC Author) \
          /Subject (X:1 abc) /Keywords (k2) /CustomKey 42 >>"
+        )
     );
 }
 
@@ -62,8 +64,10 @@ fn docinfo_text_strings_utf8_becomes_utf16_and_bom_passes_through() {
                /Keywords (a\\(b\\)) /DOCINFO pdfmark showpage";
     assert_eq!(
         info_dict(&pdf_of(src)),
-        "<< /Producer (pscat) /Title <FEFF00630061006600E9> /Author <FEFF0041> \
+        with_version(
+            "<< /Producer (pscat) /Title <FEFF00630061006600E9> /Author <FEFF0041> \
          /Subject (\\351t\\351) /Keywords (a\\(b\\)) >>"
+        )
     );
 }
 
@@ -75,7 +79,7 @@ fn a_document_without_pdfmark_is_unchanged() {
     assert!(text.contains("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj"));
     assert_eq!(
         info_dict(&pdf),
-        "<< /Producer (pscat) /Title (DSC Title) /Author (DSC Author) >>"
+        with_version("<< /Producer (pscat) /Title (DSC Title) /Author (DSC Author) >>")
     );
 }
 
@@ -363,7 +367,9 @@ fn the_cli_writes_marks_and_dsc_together() {
     );
     assert_eq!(
         info_dict(&std::fs::read(&pdf).expect("pdf")),
-        "<< /Producer (pscat) /Title (DSC Title) /Author (DSC Author) /Subject (S) >>"
+        with_version(
+            "<< /Producer (pscat) /Title (DSC Title) /Author (DSC Author) /Subject (S) >>"
+        )
     );
 }
 
@@ -531,4 +537,12 @@ console.log('PDFMARK_OK');
         wasm == native,
         "the wasm build's PDF differs from pscat --pdf"
     );
+}
+
+/// An expected Info dictionary with the version `/Producer` carries (#1071).
+fn with_version(expected: &str) -> String {
+    expected.replace(
+        "(pscat)",
+        concat!("(pscat ", env!("CARGO_PKG_VERSION"), ")"),
+    )
 }

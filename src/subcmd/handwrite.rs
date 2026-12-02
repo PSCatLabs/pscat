@@ -41,6 +41,9 @@ const USAGE: &str = r#"usage: pscat handwrite [options] "text to write"
       --read-root DIR  let the render read files only inside DIR
                      (repeatable; pscat-mcp passes its read roots)
       --confine-reads  as --read-root, with no directories
+      --meta KEY=VALUE  add an entry to the PNG's provenance metadata (an iTXt chunk;
+                        repeatable), e.g. --meta Generator="Claude Code" --meta Model=ID
+      --no-meta        write no metadata, not even the default `Software: pscat X.Y.Z`
       --max-steps N  stop a program after N interpreter steps (0 = no limit)
       --max-time SECS  stop a program after SECS of wall-clock time (0 = no limit)
       --max-memory MIB  stop a program that grows the heap by more than MIB
@@ -197,6 +200,7 @@ fn parse(mut args: Args) -> Result<Option<Opts>, String> {
             "--confine-reads" => {
                 o.confine.read_roots.get_or_insert_with(Vec::new);
             }
+            _ if o.confine.meta.take(&arg, &mut args)? => {}
             _ if take_limit_flag(&mut o.confine.limits, &arg, &mut args)? => {}
             "--" => {
                 // The text follows; anything after it is ignored.

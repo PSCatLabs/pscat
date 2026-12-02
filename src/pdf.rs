@@ -142,6 +142,9 @@ pub struct PdfRecorder {
     /// DSC header comments via `scan_document_info`, when present.
     title: Option<String>,
     author: Option<String>,
+    /// What the host asked the Info dictionary to say about where the
+    /// document came from (#1071): `/Producer` and its own entries.
+    meta: crate::metadata::Metadata,
     /// The clip chain of the currently open shared `q <clip> …` group in
     /// `content`, if one is open. Compared by `Rc` identity; held here,
     /// so the address can't be recycled while the group is open.
@@ -364,6 +367,7 @@ impl PdfRecorder {
             current_gstates: Vec::new(),
             title: None,
             author: None,
+            meta: crate::metadata::Metadata::default(),
             open_clip: None,
             functions: Vec::new(),
             function_ids: HashMap::new(),
@@ -1029,6 +1033,14 @@ impl PdfRecorder {
     pub fn set_info(&mut self, title: Option<String>, author: Option<String>) {
         self.title = title;
         self.author = author;
+    }
+
+    /// Set what the Info dictionary says about where the document came from
+    /// (#1071): by default `/Producer (pscat X.Y.Z)`; the host's own entries
+    /// follow it and win over a `/DOCINFO` mark or a DSC comment for the same
+    /// key.
+    pub fn set_metadata(&mut self, meta: crate::metadata::Metadata) {
+        self.meta = meta;
     }
 
     /// Register this element's alpha/blend as an `ExtGState` and
@@ -2210,7 +2222,8 @@ Q",
         // never shifts the kids/image_base positional math above —
         // those were computed against the object count *before* this
         // point. Only emitted when there's something to say; every
-        // pscat PDF still gets /Producer.
+        // pscat PDF still gets /Producer (pscat X.Y.Z), unless the host
+        // asked for no metadata.
         //
         // A `/DOCINFO` pdfmark entry wins over the DSC comment for the same
         // key, whichever comes first in the file (gs's pdfwrite: a
@@ -2219,10 +2232,21 @@ Q",
         // after Producer; the other marked keys follow in first-set order.
         let info_obj_num = out.objects() + 1;
         out.begin_obj();
-        out.bytes(b"<< /Producer (pscat)");
+        out.bytes(b"<<");
+        // The host's entries (`--meta`) win over a mark or a DSC comment for
+        // the same key; `/Producer` leads, then Title and Author.
+        let meta = self.meta.effective("Producer");
+        let given = |key: &str| meta.iter().find(|(k, _)| *k == key).map(|e| e.1);
         let marked = |key: &str| self.docinfo.iter().find(|(k, _)| k == key).map(|e| &e.1);
+        if let Some(v) = given("Producer") {
+            out.bytes(b" /Producer ");
+            let _ = write_text_bytes(&mut *out, v.as_bytes());
+        }
         for (key, dsc) in [("Title", &self.title), ("Author", &self.author)] {
-            if let Some(v) = marked(key) {
+            if let Some(v) = given(key) {
+                let _ = write!(out, " /{key} ");
+                let _ = write_text_bytes(&mut *out, v.as_bytes());
+            } else if let Some(v) = marked(key) {
                 let _ = write!(out, " /{key} ");
                 v.write_pdf(&mut *out, &refs);
             } else if let Some(s) = dsc {
@@ -2233,11 +2257,19 @@ Q",
             }
         }
         for (key, value) in &self.docinfo {
-            if key != "Title" && key != "Author" {
+            if !matches!(key.as_str(), "Title" | "Author") && given(key).is_none() {
                 out.bytes(b" ");
                 let _ = write_name(&mut *out, key);
                 out.bytes(b" ");
                 value.write_pdf(&mut *out, &refs);
+            }
+        }
+        for (key, value) in &meta {
+            if !matches!(*key, "Producer" | "Title" | "Author") {
+                out.bytes(b" ");
+                let _ = write_name(&mut *out, key);
+                out.bytes(b" ");
+                let _ = write_text_bytes(&mut *out, value.as_bytes());
             }
         }
         out.bytes(b" >>");

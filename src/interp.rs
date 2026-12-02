@@ -6072,6 +6072,42 @@ impl Interp {
         self.gfx.set_pdf_text(mode);
     }
 
+    /// What the files written from this interpreter record about where they
+    /// came from (#1071). By default `pscat X.Y.Z` and nothing else: an SVG
+    /// carries it in a `<metadata>` element and a generator comment, a PDF
+    /// as its `/Producer`. Add an entry of your own (the agent harness, the
+    /// model: the interpreter never guesses them) with
+    /// [`Metadata::set`](crate::Metadata::set), or pass
+    /// [`Metadata::none`](crate::Metadata::none) to write none. It is
+    /// applied when [`svg_pages`](Self::svg_pages) or the PDF writers read
+    /// the document out, so it may be set at any time before.
+    ///
+    /// PNG is written from a [`Page`](crate::Page), which does not hold it:
+    /// pass [`metadata`](Self::metadata) to
+    /// [`Page::to_png_with`](crate::Page::to_png_with).
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::with_page(20, 20).expect("valid page size");
+    /// interp.enable_svg();
+    /// let mut meta = pscat::Metadata::default();
+    /// meta.set("Model", "some-model").unwrap();
+    /// interp.set_metadata(meta);
+    /// interp.run_str("0 0 10 10 rectfill showpage")?;
+    /// let svg = &interp.svg_pages().expect("svg on")[0];
+    /// assert!(svg.contains("some-model") && svg.contains("<metadata>"));
+    /// let png = interp.pages()[0].to_png_with(interp.metadata()).expect("PNG");
+    /// assert!(png.windows(10).any(|w| w == b"some-model"));
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn set_metadata(&mut self, metadata: crate::Metadata) {
+        self.gfx.set_metadata(metadata);
+    }
+
+    /// The metadata [`set_metadata`](Self::set_metadata) holds.
+    pub fn metadata(&self) -> &crate::Metadata {
+        self.gfx.metadata()
+    }
+
     /// One SVG document per page (as [`pages`](Self::pages) counts them),
     /// or `None` if [`enable_svg`](Self::enable_svg) was not called.
     pub fn svg_pages(&self) -> Option<Vec<String>> {

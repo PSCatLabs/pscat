@@ -930,7 +930,7 @@ fn dsc_header_comments_become_pdf_info() {
         .unwrap_or_else(|e| panic!("run failed: {}", it.error_report(&e)));
     let pdf = it.gfx().pdf_document().expect("recording on");
     let text = pdf_text(&pdf);
-    assert!(text.contains("/Producer (pscat)"));
+    assert!(text.contains(&with_version("/Producer (pscat)")));
     assert!(text.contains("/Title (Moonlit Poem)"));
     assert!(text.contains("/Author (Jerome)"));
     assert!(text.contains("/Info "), "trailer references /Info");
@@ -947,7 +947,7 @@ fn dsc_header_comments_become_pdf_info() {
 fn no_dsc_comments_still_gets_producer_but_no_title() {
     let (pdf, _) = pdf_and_canvas(b"newpath 10 10 moveto 90 10 lineto stroke showpage");
     let text = pdf_text(&pdf);
-    assert!(text.contains("/Producer (pscat)"));
+    assert!(text.contains(&with_version("/Producer (pscat)")));
     assert!(!text.contains("/Title"));
     assert!(!text.contains("/Author"));
 }
@@ -1245,4 +1245,12 @@ fn a_mesh_function_clips_after_interpolating_in_pdf_too() {
     let px = canvas.pixel(40, SIZE - 1 - 30).expect("pixel");
     assert!(px.red() > 200 && px.blue() < 40, "{px:?}");
     assert_gs_matches(&pdf, &canvas, "sh_mesh_clip_after");
+}
+
+/// An expected Info dictionary with the version `/Producer` carries (#1071).
+fn with_version(expected: &str) -> String {
+    expected.replace(
+        "(pscat)",
+        concat!("(pscat ", env!("CARGO_PKG_VERSION"), ")"),
+    )
 }

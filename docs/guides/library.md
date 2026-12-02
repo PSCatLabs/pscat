@@ -85,6 +85,30 @@ misspelt operator or a type error, and it cannot know that a program reads its
 own text as data (`currentfile eexec`, inline `image` samples), so those bytes
 can be reported as errors.
 
+## Who made the file: `Metadata`
+
+Every PNG, SVG and PDF pscat writes says `pscat X.Y.Z` (see
+[getting-started](getting-started.md), "Who made the file"), and the library
+writes the same. `pscat::Metadata` is what to record: `Metadata::default()` is
+that one entry, `Metadata::none()` is nothing (`--no-meta`), and
+`set(key, value)` adds one of your own (`--meta`; it returns an error for a key
+or value a PNG, SVG or PDF cannot carry). `interp.set_metadata(meta)` applies
+to `svg_pages()` and every PDF writer whenever it is called before they read
+the document out. A PNG comes from a `Page`, which does not hold it: write
+`page.to_png_with(interp.metadata())`. A plain `page.to_png()` always writes the
+default. The interpreter never guesses a harness or a model: set them if you
+know them.
+
+```rust
+let mut interp = pscat::Interp::with_page(200, 100).expect("valid page size");
+let mut meta = pscat::Metadata::default();
+meta.set("Generator", "my app").expect("valid entry");
+interp.set_metadata(meta);
+interp.run_str("0 0 50 50 rectfill showpage")?;
+let png = interp.pages()[0].to_png_with(interp.metadata()).expect("PNG encoding");
+# Ok::<(), pscat::PsError>(())
+```
+
 ## Pages, halftone, review sheets, chalkboards and handwriting
 
 These are the pieces behind `pscat --halftone`, `pscat sheet`, `pscat chalk`

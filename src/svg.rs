@@ -1382,11 +1382,21 @@ impl SvgRecorder {
         self.pages.push(self.document());
     }
 
-    /// All finished pages, plus the live body if it holds unshown art.
-    pub fn finish(&self, trailing_art: bool) -> Vec<String> {
+    /// All finished pages, plus the live body if it holds unshown art, each
+    /// carrying `meta` (#1071) just inside its `<svg>` element.
+    pub fn finish(&self, trailing_art: bool, meta: &crate::metadata::Metadata) -> Vec<String> {
         let mut pages = self.pages.clone();
         if pages.is_empty() || trailing_art {
             pages.push(self.document());
+        }
+        let fragment = meta.svg_fragment();
+        if !fragment.is_empty() {
+            for page in &mut pages {
+                // `document` opens with `<svg ...>`, whose attributes hold no `>`.
+                if let Some(at) = page.find('>') {
+                    page.insert_str(at + 1, &fragment);
+                }
+            }
         }
         pages
     }

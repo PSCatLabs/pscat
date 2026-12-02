@@ -55,7 +55,11 @@ Tags are `v<version>`. Font packs ship separately on a calendar-versioned train
   meaning, the exit status (0 on success, non-zero on a PostScript error or a
   failed write, and 2 when a command-line argument that must be text is not
   valid UTF-8: a file name may be any bytes, a flag's value may not), and the
-  output formats (`--png`, `--svg`, `--pdf`). Text on
+  output formats (`--png`, `--svg`, `--pdf`) and what they say about their maker:
+  a PNG `Software` text chunk, an SVG `<metadata>` element and generator comment
+  and a PDF `/Producer`, each `pscat X.Y.Z`, plus the entries of `--meta` and none
+  with `--no-meta` (the exact bytes of a file are not stable, the pixels and
+  that provenance are). Text on
   stderr (warnings, lint lines, error reports) is for people and may be
   reworded.
 - **Documented PostScript library procedures.** A procedure counts as

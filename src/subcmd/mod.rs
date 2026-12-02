@@ -208,6 +208,8 @@ pub(crate) fn library(name: &str) -> Result<Vec<u8>, Failure> {
 /// worst case is about twice `--max-time`; `sheet` runs one program per cell.
 #[derive(Clone, Default)]
 pub(crate) struct Confine {
+    /// `--meta` and `--no-meta` (#1071), for what the render writes.
+    pub(crate) meta: MetaFlags,
     /// `Some` confines reads to these directories (none: only the embedded
     /// `lib/`); `None` leaves reads open.
     pub(crate) read_roots: Option<Vec<String>>,
@@ -228,6 +230,40 @@ impl Confine {
                 .set_read_roots(dirs)
                 .map_err(|e| Failure::Msg(format!("--read-root: {e}"))),
             None => Ok(()),
+        }
+    }
+}
+
+/// `--meta KEY=VALUE` (repeatable) and `--no-meta` (#1071): what the files a
+/// subcommand writes record about where they came from.
+#[derive(Clone, Default)]
+pub(crate) struct MetaFlags {
+    meta: pscat::Metadata,
+    none: bool,
+}
+
+impl MetaFlags {
+    /// Take `arg` if it is `--meta` or `--no-meta`. `Ok(false)`: neither.
+    pub(crate) fn take(&mut self, arg: &str, args: &mut Args) -> Result<bool, String> {
+        match arg {
+            "--meta" => {
+                let pair = args.value(arg)?;
+                self.meta
+                    .set_pair(&pair)
+                    .map_err(|e| format!("--meta {pair}: {e} (expected KEY=VALUE)"))?;
+            }
+            "--no-meta" => self.none = true,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// The metadata to write; an error when both flags were given.
+    pub(crate) fn resolve(&self) -> Result<pscat::Metadata, String> {
+        match (self.none, self.meta.entries().is_empty()) {
+            (false, _) => Ok(self.meta.clone()),
+            (true, true) => Ok(pscat::Metadata::none()),
+            (true, false) => Err("--meta and --no-meta contradict each other; give one".into()),
         }
     }
 }
@@ -349,6 +385,8 @@ pub(crate) fn render(
     options.page = page;
     options.dpi = dpi;
     options.halftone = halftone;
+    let meta = confine.meta.resolve().map_err(Failure::Msg)?;
+    options.meta = meta;
     match format {
         Format::Png => options.png = Some(out.to_path_buf()),
         Format::Svg => options.svg = Some(out.to_path_buf()),
@@ -361,6 +399,7 @@ pub(crate) fn render(
         )));
     };
     confine.apply(&mut interp)?;
+    interp.gfx_mut().set_metadata(options.metadata());
     match format {
         Format::Png => {}
         Format::Svg => interp.gfx_mut().enable_svg(),

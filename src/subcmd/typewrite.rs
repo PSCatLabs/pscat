@@ -64,6 +64,9 @@ const USAGE: &str = r#"usage: pscat typewrite [options] [FILE | -]      (text fr
       --dpi N           render resolution (default 72)
 
   limits (off by default)
+      --meta KEY=VALUE  add an entry to the file's provenance metadata (PNG iTXt, SVG metadata,
+                        PDF Info; repeatable), e.g. --meta Generator="Claude Code" --meta Model=ID
+      --no-meta        write no metadata, not even the default `Software: pscat X.Y.Z`
       --max-steps N     stop a program after N interpreter steps (0 = no limit)
       --max-time SECS   stop a program after SECS of wall-clock time (0 = no limit)
       --max-memory MIB  stop a program that grows the heap by more than MIB
@@ -314,6 +317,7 @@ fn parse(mut args: Args) -> Result<Option<Opts>, String> {
             "--ink" => o.ink = Some(super::rgb(&arg, &args.value(&arg)?)?),
             "--ribbon" => o.ribbon = Some(num(&arg, args.value(&arg)?)?),
             "--dpi" => o.dpi = dpi(&args.value(&arg)?)?,
+            _ if o.confine.meta.take(&arg, &mut args)? => {}
             _ if take_limit_flag(&mut o.confine.limits, &arg, &mut args)? => {}
             "--" => only_positional = true,
             "-" => set_file(&mut o, arg)?,

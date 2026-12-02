@@ -26,7 +26,7 @@ use pscat::contact_sheet::{
 use pscat::{Interp, Limits};
 use tiny_skia::Pixmap;
 
-use super::{Args, Failure, Format, check_output_name, dpi, page_dim, take_limit_flag};
+use super::{Args, Failure, Format, MetaFlags, check_output_name, dpi, page_dim, take_limit_flag};
 use crate::{SweepValue, format_sweep_value, parse_seed_spec, parse_sweep_spec};
 
 const USAGE: &str = r#"usage: pscat sheet [options] FILE.ps [FILE.ps ...]
@@ -79,6 +79,9 @@ Render each FILE as a row of cells and compose them into one labelled PNG.
                      cjk-thai font pack: `pscat fonts install`)
       --no-labels    omit the row labels
       --no-sizes     omit the pixel size from each caption (a sweep's value stays)
+      --meta KEY=VALUE  add an entry to the PNG's provenance metadata (an iTXt chunk;
+                        repeatable), e.g. --meta Generator="Claude Code" --meta Model=ID
+      --no-meta        write no metadata, not even the default `Software: pscat X.Y.Z`
       --max-steps N  stop a cell's program after N interpreter steps (0 = no limit)
       --max-time SECS  stop a cell's program after SECS of wall-clock time (0 = no limit)
       --max-memory MIB  stop a cell's program that grows the heap by more than MIB
@@ -196,6 +199,8 @@ struct Opts {
     cols: Option<usize>,
     /// `--max-steps`, `--max-time`, `--max-memory` (issue #701), per cell.
     limits: Limits,
+    /// `--meta` and `--no-meta` (#1071), for the sheet file.
+    meta: MetaFlags,
 }
 
 pub(super) fn run(args: Args) -> Result<(), Failure> {
@@ -207,6 +212,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     // The sheet is always a PNG: a name for another image or document type
     // is refused before anything renders or is written (#938, #947).
     check_output_name("-o", &opts.out, Format::Png).map_err(usage)?;
+    let meta = opts.meta.resolve().map_err(usage)?;
     if opts.entries.is_empty() {
         return Err(usage("no files given".into()));
     }
@@ -321,7 +327,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
     })?;
     // Cells of any dpi share the sheet, so it records no particular
     // resolution: 72 dpi, one pixel to the point.
-    pscat::png::save(&out, 1.0, &opts.out)
+    pscat::png::save_with(&out, 1.0, &meta, &opts.out)
         .map_err(|e| msg(format!("cannot write {}: {e}", opts.out)))?;
     eprintln!("pscat: wrote {}", opts.out);
     if any_failed {
@@ -510,6 +516,7 @@ fn parse(mut args: Args) -> Result<Option<Opts>, String> {
         values: true,
         cols: None,
         limits: Limits::none(),
+        meta: MetaFlags::default(),
     };
     let mut pending = Pending {
         page: pscat::gfx::DEFAULT_PAGE,
@@ -553,6 +560,7 @@ fn parse(mut args: Args) -> Result<Option<Opts>, String> {
             "--no-labels" => o.labels = false,
             "--no-sizes" => o.sizes = false,
             "--no-values" => o.values = false,
+            _ if o.meta.take(&arg, &mut args)? => {}
             _ if take_limit_flag(&mut o.limits, &arg, &mut args)? => {}
             "--" => {
                 for rest in args.remaining() {
