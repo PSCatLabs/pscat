@@ -517,8 +517,8 @@ fn a_string_source_is_charged_before_it_is_copied() {
     assert!(steps > 0);
 }
 
-/// 20 MiB: a 6 MB string fits, its filter's copy, table and release buffer
-/// (36 MB) does not; nothing is built and the operands stay.
+/// 100 MiB: a 16 MB string fits; its filter's copy, table and release
+/// buffer (96 MB more) does not. Nothing is built and the operands stay.
 #[test]
 fn a_long_eod_string_asks_the_memory_cap_first() {
     use common::CommandDeadline as _;
@@ -526,10 +526,10 @@ fn a_long_eod_string_asks_the_memory_cap_first() {
         .args([
             "--headless",
             "--max-memory",
-            "20",
+            "100",
             "--pstack-on-error",
             "-e",
-            "/e 6000000 string def (abc) << /EODString e >> /SubFileDecode filter",
+            "/e 16000000 string def (abc) << /EODString e >> /SubFileDecode filter",
         ])
         .output_deadline()
         .expect("run pscat");
@@ -562,10 +562,11 @@ fn bytes_held_in_a_partial_match_are_charged() {
         common::ps_path(&eod_path),
         common::ps_path(&src_path)
     );
-    // The setup reads 5 MB (about 4900 steps) before the limit is set; the
-    // scan is about 5900 steps more, and the cap leaves it 3000.
+    // Building the filter costs 6 bytes of heap a byte of string, 29296
+    // steps; scanning the 5 MB the string holds back costs 4883 more. The
+    // cap lies between the two sums.
     let (err, steps) = stops_with(
-        Limits::none().with_max_steps(3_000),
+        Limits::none().with_max_steps(32_000),
         &setup,
         "src << /EODString e >> /SubFileDecode filter read",
     );
@@ -578,6 +579,6 @@ fn bytes_held_in_a_partial_match_are_charged() {
     it.run_str(&setup).expect("setup");
     it.run_str("src << /EODString e >> /SubFileDecode filter read = =")
         .expect("read");
-    assert_eq!(it.captured_stdout(), b"97\ntrue\n");
+    assert_eq!(it.captured_stdout(), b"true\n97\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
