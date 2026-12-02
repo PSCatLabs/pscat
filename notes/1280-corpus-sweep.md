@@ -78,7 +78,7 @@ as predicted by stubbing #1269's operators before it landed.
 The sweep's rate is 29 of 42 (69%), up from 28 of 42 (67%), and with round 2's seven files 34 of 49 (69%).
 `fop_logo` passes with a mean block difference of 0.00 (see `notes/1576-filter-read-ahead.md`).
 
-**After #1596** (`statusdict` device-query entries, on top of #1576): 30 of 42 (71%), up from 29 of 42 (69%), and with
+**After #1596** (`statusdict` device-query entries, on top of #1576): 30 of 42 (71%), up from 29 of 42 (69%, #1576's recorded figure, not a second run of the base), and with
 round 2's seven files 35 of 49 (71%, from 34). One file moves, `pillow_binary_preview_map`: `differs` to `pass`. Its
 Photoshop prolog picks colour or gray by `statusdict /processcolors get exec 1 gt`; with the entry defined (3, as gs's
 `png16m` says) the image draws in colour and matches gs (mean 0.00). Measured with `scripts/corpus_sweep.sh`: 30 pass, 7

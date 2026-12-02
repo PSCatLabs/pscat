@@ -21,22 +21,19 @@ read-outs a prolog asks. `pillow_binary_preview_map` goes from `differs` to `pas
 `pnggray` 1, `pngmono` 1, `bit` 1, `bitcmyk` 4, `pamcmyk32` 4, `tiff32nc` 4, `psdcmyk` 14, `-dNODISPLAY` (the null
 device) 1.
 
-**What pscat defines.** Twelve entries, with gs's object types where pscat has them:
+**What pscat defines.** Nine entries, with gs's object types where pscat has them:
 
 | entry | pscat | gs (png16m) | note |
 |---|---|---|---|
 | `processcolors` | operator, pushes **3** | operator, 3 | every pscat device is RGB (PNG, SVG, PDF) |
-| `product` | `(pscat)` | `(GPL Ghostscript)` | the same object as `systemdict /product` (as in gs); read-only string |
+| `product` | `(pscat)` | `(GPL Ghostscript)` | equal to `systemdict /product` (gs's two are equal too, which `eq` on strings tests by content); read-only string |
 | `revision` | pscat's release as one integer (701 for 0.7.1) | `10071` | the same object as `systemdict /revision` |
-| `ramsize` | `{4194304}` | `{4194304}` | read-only packed procedure |
-| `pagecount` | `{4711}` | `{4711}` | gs's own constant (a joke number), matched |
-| `jobname` | `{()}` | `{()}` | |
+| `ramsize` | a procedure that leaves 4194304 | the same (`xcheck` true, `rcheck` false: probed for all three) | read-only packed procedure |
+| `pagecount` | a procedure that leaves 4711 | the same | gs's own constant, matched |
+| `jobname` | a procedure that leaves `()` | the same | |
 | `byteorder` | `true` | `true` | |
 | `buildtime` | 0 | 0 | |
 | `realformat` | `(IEEE)` | `(IEEE)` | read-only string |
-| `pagetype` | 0 | 0 | |
-| `papertray` | 1 | 1 | |
-| `manualfeed` | `false` | `false` | |
 
 `product` and `revision` are pscat's own on purpose: `systemdict`'s already are (#1573, `notes/1573-languagelevel-version-values.md`),
 gs's `statusdict` has the same values as its `systemdict`, and a prolog that sees a different `product` in each would be
@@ -58,15 +55,21 @@ interpreter knows about the screening when a prolog asks.
   (`string printername substring`), copies into the operand. No file in the sweep or the corpus reads any of them.
 - `pageparams`: gs pushes `w h 0 0` for the current page (`[300.0 200.0 0 0]` for a 300 x 200 pt device), reals, so it
   tracks `setpagedevice`; that needs an operator. It is a printer-driver read-out no sweep file asks for.
+- `pagetype`, `papertray`, `manualfeed`, `paperfamily` and the other printer-state values that a setter
+  (`setpagetype`, `setpapertray`, ...) changes (gs: 0, 1, false, 0): with no setter here, a prolog that guards on the
+  reader and then calls the setter would fail where it used to skip, and no file reads them.
 - `jobtimeout`, `waittimeout`, `pagemargin`, `pagestackorder`, `diskonline`, `defaulttimeouts`, `diskstatus`,
-  `manualfeedtimeout`, `paperfamily` and the other printer-state values: constants in gs (0, 40, false, 10240 2097152),
+  `manualfeedtimeout`: constants in gs (0, 40, false, 10240 2097152),
   not asked for by any file. Cheap to add if one is: the table above is the model.
 
 **Where pscat differs from gs.**
 - `type` of `ramsize`, `pagecount` and `jobname` says `arraytype`, not `packedarraytype`: pscat's packed arrays are
   ordinary arrays (`src/ops/level2.rs`), so the same holds for a user's `packedarray`.
 - `rcheck` of those three is true in pscat and false in gs (executeonly there; pscat has no `executeonly` arrays).
-- `statusdict length` is 12, gs's 87; `known` on any tray or setter is false.
+- Under `nulldevice`, gs's `processcolors` is 1 (probed: `nulldevice statusdict /processcolors get exec`); pscat
+  always says 3, as it draws RGB whatever the device. A prolog that asks after `nulldevice` is not asking about a
+  page, so this is left.
+- `statusdict length` is 9, gs's 87; `known` on any tray or setter is false.
 
 **Tests.** `tests/statusdict_internaldict.rs`: `DEVICE_PROBES` pins each value (and the Photoshop prolog's colour test
 verbatim), `the_device_probes_agree_with_ghostscript` runs the same probes in gs on `png16m` (not `-dNODISPLAY`, where
@@ -74,6 +77,6 @@ verbatim), `the_device_probes_agree_with_ghostscript` runs the same probes in gs
 `processcolors` push 1 fails both the pscat and the gs-parity test.
 
 **Resource limits.** Startup heap, `Interp::with_page(10, 10)`, minimum of 50 constructions under `TrackingAllocator`:
-51513 bytes before, 52669 after (+1156: twelve more `statusdict` entries, three one-element procedures and two
+51513 bytes before, 52669 after (+1156: nine more `statusdict` entries, three one-element procedures and two
 strings). No operator allocates or loops, so no limit charge applies: `processcolors` pushes one integer.
 `statusdict` still counts as an empty-then-written dictionary for `restore`, and `Drop for Interp` already empties it.

@@ -26,16 +26,15 @@ pub(crate) fn install(status: &mut Dict, system: &Dict) {
     }
     status.put("byteorder".into(), Object::bool(true));
     status.put("buildtime".into(), Object::int(0));
+    // alloc-checked: four fixed bytes, built once when systemdict is installed.
     status.put(
         "realformat".into(),
         Object::string(b"IEEE".to_vec()).into_readonly(),
     );
-    status.put("pagetype".into(), Object::int(0));
-    status.put("papertray".into(), Object::int(1));
-    status.put("manualfeed".into(), Object::bool(false));
     // gs defines these as packed procedures that leave one value.
     status.put("ramsize".into(), proc_of(Object::int(4_194_304)));
     status.put("pagecount".into(), proc_of(Object::int(4711)));
+    // alloc-checked: an empty string, built once when systemdict is installed.
     status.put("jobname".into(), proc_of(Object::string(Vec::new())));
 }
 

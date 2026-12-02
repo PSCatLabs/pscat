@@ -269,9 +269,6 @@ const DEVICE_PROBES: &[(&str, &[&str])] = &[
     ("statusdict /buildtime get", &["0"]),
     ("statusdict /realformat get", &["(IEEE)"]),
     ("statusdict /realformat get wcheck", &["false"]),
-    ("statusdict /pagetype get", &["0"]),
-    ("statusdict /papertray get", &["1"]),
-    ("statusdict /manualfeed get", &["false"]),
     (
         "statusdict /product known statusdict /revision known",
         &["true", "true"],
@@ -342,10 +339,9 @@ fn deviation_the_dictionaries_hold_only_what_a_probe_reads() {
         stack("serverdict length serverdict /exitserver known"),
         s(&["1", "true"])
     );
-    // 12 entries: `processcolors`, `product`, `revision`, `byteorder`,
-    // `buildtime`, `realformat`, `pagetype`, `papertray`, `manualfeed`,
-    // `ramsize`, `pagecount`, `jobname`.
-    assert_eq!(stack("statusdict length"), s(&["12"]));
+    // 9 entries: `processcolors`, `product`, `revision`, `byteorder`,
+    // `buildtime`, `realformat`, `ramsize`, `pagecount`, `jobname`.
+    assert_eq!(stack("statusdict length"), s(&["9"]));
 }
 
 /// pscat only. The key check gs makes compares reals after rounding to
