@@ -2086,26 +2086,16 @@ impl Interp {
         }
     }
 
-    /// Run a procedure object with `exec`, as a program of its own: the
+    /// Run a procedure object as a program of its own, as `exec` would: the
     /// step count and clock restart, and the host's limits and interrupt
     /// flag apply as to any [`run_str`](Self::run_str).
     ///
-    /// A run that stops before `exec` starts (a raised interrupt flag) leaves
-    /// the procedure itself on the stack: it is taken off again, so it is
-    /// never mistaken for something the program left.
+    /// The object is run directly, not through a lexed `exec`, so a program
+    /// that redefines `/exec` cannot change what runs (#1626), and the
+    /// procedure is never on the operand stack: a run that stops before it
+    /// starts (a raised interrupt flag) leaves nothing behind.
     fn run_procedure(&mut self, procedure: Object) -> Result<(), PsError> {
-        let depth = self.ostack.len();
-        self.ostack.push(procedure.clone());
-        let ran = self.run_str("exec");
-        if ran.is_err()
-            && self.ostack.len() == depth + 1
-            && let (Raw::Array(on_stack), Raw::Array(ours)) =
-                (&self.ostack[depth].value, &procedure.value)
-            && on_stack.same_object(ours)
-        {
-            self.ostack.pop();
-        }
-        ran
+        self.run_procedure_object(procedure)
     }
 
     /// Put the dictionary stack back as it was at entry: close what the job

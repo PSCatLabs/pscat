@@ -151,8 +151,8 @@ memory limit applies, `set_interrupt` stops it, and a panic comes back as
 program, so it replaces the diagnostics of the run before it (the last error's
 details, the lint traces). An error from a refused call (a missing procedure)
 reports the previous run's position, since no program ran; an error inside the
-procedure reports `Line: 1` first, the line of the one-word program that runs
-it, and the real line in the backtrace below it. On the command line, setup,
+procedure has no line of its own at the top (the call is a program with no
+source text), and the real line is in the backtrace below it. On the command line, setup,
 `/init` and the call each get the `--max-steps` and `--max-time` budget.
 
 ## Writing one

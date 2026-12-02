@@ -400,3 +400,27 @@ fn lint_runs_with_call() {
     assert!(ok, "{err}");
     assert!(err.contains("lint: clean"), "{err}");
 }
+
+#[test]
+fn call_runs_the_procedure_even_when_the_program_defines_its_own_exec() {
+    // The #1626 repro: a blank page and no error before the fix.
+    let file = program(
+        "own-exec.ps",
+        "/exec {} def /redraw { 0 0 20 20 rectfill (drawn) = } def",
+    );
+    let png = scratch("own-exec.png");
+    let (ok, out, err) = pscat(&[
+        "--call",
+        "redraw",
+        "--png",
+        png.to_str().expect("path"),
+        &file,
+    ]);
+    assert!(ok, "{err}");
+    assert!(out.contains("drawn"), "the procedure ran: {out}");
+    let page = load(&png);
+    assert!(
+        page.data().chunks(4).any(|p| p[0] < 128),
+        "something was filled on the page"
+    );
+}

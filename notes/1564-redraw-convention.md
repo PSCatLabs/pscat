@@ -37,15 +37,15 @@ Example: `examples/gauge.ps`.
 - **Inputs are defined before the `save`,** so the restore does not undo them: they are
   the host's state and stay set between calls. They are converted all before any is
   defined, so a refused one (a `Value::Other` of another interpreter) sets none.
-- **The procedure is looked up once and pushed as an object, then run by `exec`,** not
+- **The procedure is looked up once and run as an object, not by name,** not
   built into source text, so the host's name is never lexed (no injection from `--call` or
-  a host string). The one word lexed is `exec`, looked up as any name is. `undefined` and
+  a host string), and no name is looked up to run it either (#1626: it was run by the word `exec`, so a program's own `/exec` ran instead; now `run_procedure_object` queues the object itself). `undefined` and
   `typecheck` come before the page is touched.
 - **Cleanup happens on every path, native, not as PostScript** (`do_restore`, the dict
   stack popped by depth): so `error_details` and `error_report` still describe the
   failing program. A limit (`StepsExceeded`), an interrupt and an ordinary error all clean up
-  (a time limit takes the same path); the interrupt raised before the first step leaves the procedure
-  object on the stack, which is taken off again. The operand stack is the one thing an
+  (a time limit takes the same path); an interrupt raised before the first step leaves nothing queued (#1626; it used to leave the
+  procedure object on the operand stack, taken off again). The operand stack is the one thing an
   error leaves (so `--pstack-on-error` has something to print); a retrying host calls
   `clear_operands()`. An uncaught error does not unwind the dictionary stack (checked:
   setup that leaves `redraw` in an open dictionary still finds it after a failed call).
@@ -54,10 +54,10 @@ Example: `examples/gauge.ps`.
   `do_save`/`do_restore` alone: a first version leaked `true setglobal` from one call to
   the next, because the allocation-mode bookkeeping lives in the operators (found by the
   review probe; pinned in `tests/redraw_1564.rs`).
-- **The `Line:` of an error report inside the procedure is `1`,** the line of the one-word
-  `exec` program the call runs; the backtrace line below it (`in redraw, line 4 (file)`) is
-  the real one. `pscat --call` prints both. A better first line needs `error_chain` to skip
-  the host's own source (`interp.rs`); a proposed follow-up.
+- **The `Line:` of an error report inside the procedure was `1`,** the line of the one-word
+  `exec` program the call ran; the backtrace line below it (`in redraw, line 4 (file)`) is
+  the real one. Since #1626 the call has no source text, so there is no first line at all
+  (`ErrorDetails::line` is `None`) and the backtrace is the position.
 - **A refused call changes nothing** (agent review round 1): inputs are converted, the procedure
   found, and only then are the inputs defined, so `undefined`, `typecheck` and a refused input
   set none. The dictionary stack is put back as it was at entry (a job that `end`s the host's
@@ -117,7 +117,7 @@ erase and not by the restore. The C ABI exposes the query as one more call on th
 ### Known limits, from the agent review (round 1), not fixed here
 
 - A refused call reports the previous run's error details (no program ran), and an error in the
-  procedure shows `Line: 1` first; both need `error_chain`/`last_name` reset in `interp.rs`.
+  procedure shows `Line: 1` first; the second is fixed (#1626); the first needs `error_chain`/`last_name` reset in `interp.rs`.
 - `redraw*` part way through a `begin_source` program, or from inside a host operator, runs the rest of
   that program inside the job: documented as unsupported, not refused.
 - `restore_with_mode` skips the allocation-mode update when `do_restore` returns `MemoryExceeded`

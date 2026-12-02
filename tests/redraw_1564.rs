@@ -607,3 +607,70 @@ fn a_refused_input_sets_none_of_them_even_with_a_good_procedure() {
     );
     assert!(interp.lookup("good").is_none());
 }
+
+/// A program may define any name it likes, `exec` included (#1626): the
+/// host runs the procedure itself, not the text `exec`.
+const OWN_EXEC: &str = "/exec {} def /value 1 def
+    /init { /ready true def } def
+    /redraw { 0.2 0.5 0.8 setrgbcolor 0 0 value 40 mul 20 rectfill } def";
+
+#[test]
+fn a_program_that_defines_its_own_exec_is_still_drawn_and_initialised() {
+    let mut interp = Interp::with_page(40, 20).expect("valid page size");
+    interp.run_str(OWN_EXEC).expect("setup");
+    let plain = frame(&mut bar(), 1.0);
+    assert_eq!(interp.redraw_init(&[]), Ok(true));
+    interp
+        .run_str("ready")
+        .expect("/init ran its own procedure");
+    assert_eq!(interp.pop_bool(), Ok(true));
+    let drawn = interp
+        .redraw(&[("value", Value::Real(1.0))])
+        .expect("redraw");
+    assert_eq!(drawn.rgba8(), plain, "the bar is drawn, not a blank page");
+    interp.redraw_named("redraw", &[]).expect("redraw_named");
+    assert_eq!(interp.operand_count(), 0, "the program's /exec ran nothing");
+}
+
+#[test]
+fn a_program_exec_that_fails_or_prints_is_not_run_in_place_of_the_procedure() {
+    let mut interp = Interp::with_page(40, 20).expect("valid page size");
+    interp
+        .run_str("/exec { nosuchname } def /redraw { 1 setgray 0 0 40 20 rectfill } def")
+        .expect("setup");
+    // Were `exec` looked up, this would fail with `undefined: nosuchname`.
+    let page = interp
+        .redraw(&[])
+        .expect("redraw ignores the program's /exec");
+    assert!(
+        page.rgba8().iter().all(|&b| b == 255),
+        "a white page, drawn"
+    );
+}
+
+#[test]
+fn a_limited_call_still_counts_its_steps_without_the_exec_word() {
+    let mut interp = bar();
+    interp
+        .set_limits(Limits::none().with_max_steps(1_000_000))
+        .expect("limits");
+    interp
+        .redraw(&[("value", Value::Real(0.5))])
+        .expect("redraw");
+    assert!(interp.steps_used() > 0, "the procedure's steps are charged");
+    interp
+        .run_str("1 2 add pop")
+        .expect("a later run is unharmed");
+}
+
+#[test]
+fn an_interrupt_before_the_first_step_leaves_no_queued_procedure_behind() {
+    let mut interp = Interp::with_page(10, 10).expect("valid page size");
+    interp.run_str("/redraw { 42 } def").expect("setup");
+    let flag = Arc::new(AtomicBool::new(true));
+    interp.set_interrupt(Some(flag.clone()));
+    assert_eq!(interp.redraw(&[]).unwrap_err(), PsError::Interrupted);
+    flag.store(false, Ordering::Relaxed);
+    interp.run_str("1 pop").expect("a later program");
+    assert_eq!(interp.operand_count(), 0, "the procedure did not run later");
+}

@@ -1210,6 +1210,28 @@ impl Interp {
     /// [`run_source`](Self::run_source) without the panic containment.
     fn run_source_unguarded(&mut self, src: &[u8]) -> Result<(), PsError> {
         self.begin_source_unguarded(src);
+        self.run_queued_unguarded()
+    }
+
+    /// Run `procedure` as a program of its own, as `exec` would, without
+    /// looking up any name: the step count and clock restart as for
+    /// [`run_str`](Self::run_str), and nothing is pushed on the operand
+    /// stack. A program that redefines `/exec` (or anything else) cannot
+    /// change what runs (#1626).
+    pub(crate) fn run_procedure_object(&mut self, procedure: Object) -> Result<(), PsError> {
+        self.contained(|me| {
+            me.begin_source_unguarded(b"");
+            if let Err(e) = me.exec_object(procedure) {
+                me.snapshot_error_chain(&e);
+                me.unwind_all(e.is_uncatchable());
+                return Err(e);
+            }
+            me.run_queued_unguarded()
+        })
+    }
+
+    /// Run what [`begin_source`](Self::begin_source) queued to completion.
+    fn run_queued_unguarded(&mut self) -> Result<(), PsError> {
         // Time and memory are looked at once per `step_n` call, so a run
         // with either limit takes smaller slices to notice sooner.
         let slice = if self.limits.max_time.is_some() || self.limits.max_memory.is_some() {
