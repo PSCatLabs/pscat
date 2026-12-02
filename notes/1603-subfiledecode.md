@@ -66,7 +66,9 @@ files, so it stops after a `SubFileDecode` layer: a shading over `currentfile /A
 
 **Sweep.** `matplotlib_usetex_rotation` flips from `error` to `pass` (mean 0.70, the text drawn where gs draws it;
 before the drain fix the file "passed" at mean 5.68 with no text at all, a sign the compare is blind to sparse
-glyphs). 29 of 42 (69%), up from 28 of 42 (67%): `notes/1280-corpus-sweep.md`.
+glyphs). The four Illustrator 10 and CS6 files, which stopped at `undefined SubFileDecode` once #1602 let them past
+`/Generic /Category findresource`, flip too (mean 4.15, `currentfile exch 0 exch /SubFileDecode filter` in their
+prolog): 33 of 42 (79%) with #1602, up from 28 of 42 (67%): `notes/1280-corpus-sweep.md`.
 
 **Known differences from gs, left.**
 
