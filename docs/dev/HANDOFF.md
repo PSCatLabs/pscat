@@ -806,6 +806,10 @@ renders eight examples in both and compares block-downsampled output).
   (the page grown by its own size) before the raster paints it (#1324,
   `Gfx::bbox_in_guard`; Type 1 clips to its layer, #1039). SVG and PDF
   keep the box as given.
+  A stroke with a pen past 2^24 px is drawn as a pen of 2^24 (#1522): it fills
+  the page, as gs does up to 1e7. From about 3e7 gs saturates its fixed-point
+  coordinates (2^23) and paints a one-pixel line that leaves the path; pscat
+  keeps the page fill (`notes/1522-stroke-huge-width-panic.md`).
 - Tiling patterns (#1038, `src/pattern.rs`, `notes/1038-tiling-patterns.md`):
   `makepattern` PatternType 1 (PaintType 1 and 2), `setpattern` and the
   `/Pattern` colour space, in PNG, SVG and PDF. `makepattern` runs the
@@ -1867,6 +1871,17 @@ exempt from the time limit).
   consequence for libraries: a 0.01 pt overlap meant to hide a seam is now
   visible as a 1-2% tint (`lib/drychalk.ps`'s tray had one). Overlap away
   from what must stay clean. See `notes/692-subpixel-fill-coverage.md`.
+
+- **tiny-skia's anti-aliased fill cannot take a path far off the page** (#1522).
+  From about 2^29 (5e8) device pixels it drops the path or panics (an `unwrap`
+  in its `alpha_runs.rs`), so a stroke outline or
+  a clip mask whose bounds reach `RASTER_SAFE_COORD` (2^28) in `gfx.rs` goes to
+  `coverage.rs` instead (`stroke_limited_in`'s `by_coverage`, `clip_coverage`),
+  and `coverage::push_clipped_far` cuts an edge that far out in `f64`. A pen is
+  also at most `MAX_STROKE_WIDTH` (2^24 px) wide in `stroke_params`, so a width
+  of 1e10 or 1e300 draws as a pen that covers the page and the SVG and PDF never
+  hold an `inf`. A new call to tiny-skia's `fill_path` or `Mask::fill_path` on a
+  path the program shapes needs the same guard (`notes/1522-stroke-huge-width-panic.md`).
 
 - **Every paint runs tiny-skia's f32 pipeline** (`force_hq_pipeline`, #731).
   The default lowp pipeline rounds each blend with a bias, so a stack of
