@@ -127,6 +127,11 @@ profile; #1276).
 - **The sampled table** is asked of the memory limit before the run starts (`check_alloc`, at most 1 MiB for 16
   inputs over CMYK). The calls are charged step for step by the machine like any procedure.
 - **An Indexed conversion** charges its calculator operations as it goes, a step each, polling every 64 entries.
+  Over a sampled function, it runs when the sampling run finishes (outside any operator), so `setcolorspace`
+  charges it up front: the entries times the corners each evaluation reads.
+- **The same-space test** compares with a deep copy of the space's first four elements, kept when the space was
+  sampled (bounded at 65 536 elements, charged, and asked of the memory limit). The operand itself can be changed in
+  place and set again, and must then be sampled again.
 - **An image's cells.**
   - Each cell the data reached is converted once, before the image is painted, not once a device pixel. A cell no
     data reached reads all-zero samples and shares one colour, so the table and the work follow the data, not the size
