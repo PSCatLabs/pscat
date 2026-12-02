@@ -8,12 +8,14 @@
 //! reads data from the middle of its own source, and the interpreter
 //! resumes scanning exactly where the data ended.
 //!
-//! Filters are files layered on files. Decoding is **on demand**, one
-//! pull at a time, so a filter consumes only as many source bytes as
-//! its consumer actually needed — the property eexec's
-//! `currentfile closefile` convention depends on (the plaintext zeros
-//! after the encrypted region must remain unread until the outer
-//! scanner gets there).
+//! Filters are files layered on files. Decoding is on demand, one pull at a
+//! time, and a filter whose data ends in its own marker (ASCIIHex, ASCII85,
+//! RunLength, Flate, LZW) fills a buffer when its output runs dry, so it
+//! reads on to the marker as gs's do (#1576, `READ_AHEAD`). eexec has no
+//! marker: it consumes only as many source bytes as its consumer needed,
+//! which is what `currentfile closefile` depends on (the plaintext zeros
+//! after the encrypted region must remain unread until the outer scanner
+//! gets there).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
