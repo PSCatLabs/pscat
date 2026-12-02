@@ -495,10 +495,15 @@ fn walk_steps(elements: usize) -> u64 {
 
 /// The calculator form of a DeviceN space's tint transform, or `None` when
 /// it must be sampled; the walk is charged.
-fn compile_tint(
+pub(super) fn compile_tint(
     it: &mut Interp,
     spec: &crate::tint::Spec,
 ) -> Result<Option<crate::tint::Calc>, PsError> {
+    // The top level's length, looked at before the walk: a long procedure
+    // is charged before it is read (the walk stops at `CALC_MAX_ELEMENTS`).
+    if let Value::Array(a) = &spec.tint.value {
+        it.poll_limits(walk_steps(a.len().min(crate::tint::CALC_MAX_ELEMENTS)))?;
+    }
     let mut walked = 0;
     let calc = crate::tint::Calc::compile(&spec.tint, &mut walked);
     it.poll_limits(walk_steps(walked))?;
@@ -597,8 +602,9 @@ fn set_indexed_devicen(
                 .saturating_mul(dn.alt_ncomp)
                 .saturating_mul(std::mem::size_of::<f32>()),
         )?;
-        let (table, ops) = crate::tint::indexed_table(&dn, hival, lookup);
-        it.poll_limits(ops as u64 + walk_steps(hival as usize + 1))?;
+        let table = crate::tint::indexed_table(&dn, hival, lookup, &mut |steps| {
+            it.poll_limits(steps as u64)
+        })?;
         crate::tint::install_indexed(&mut it.gfx, Rc::new(table), obj);
         return Ok(());
     }

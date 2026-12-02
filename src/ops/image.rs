@@ -345,7 +345,7 @@ fn image_ctx(it: &Interp, d: &Dict, ncomp: u32, mask: Option<bool>) -> Result<Im
             ColorSpace::Indexed { table, .. } => ImageColor::Indexed(table.clone()),
             ColorSpace::Separation { .. } => ImageColor::SeparationApprox,
             ColorSpace::DeviceN { dn, .. } => {
-                ImageColor::DeviceN(dn.clone(), std::cell::Cell::new(None))
+                ImageColor::DeviceN(dn.clone(), Default::default(), Default::default())
             }
             // Samples cannot be patterns (#1038).
             ColorSpace::Pattern { .. } => return Err(PsError::Rangecheck),

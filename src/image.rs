@@ -40,10 +40,16 @@ pub(crate) enum ImageColor {
     /// Samples are DeviceN components (#1275), through the tint transform's
     /// function to the alternate space; the cell last converted is kept, as
     /// a device pixel's neighbours mostly fall in the same cell.
-    DeviceN(std::rc::Rc<crate::tint::DeviceN>, CellMemo),
+    DeviceN(
+        std::rc::Rc<crate::tint::DeviceN>,
+        CellMemo,
+        std::cell::Cell<u64>,
+    ),
 }
 
-/// The DeviceN image's last converted cell: its position and colour.
+/// The DeviceN image's last converted cell: its position and colour. (The
+/// variant's last field counts the calculator operations its cells took, a
+/// step each, charged when the image is done.)
 pub(crate) type CellMemo = std::cell::Cell<Option<(usize, usize, (f32, f32, f32))>>;
 
 pub(crate) enum ImageSource {
@@ -370,7 +376,15 @@ impl ImageCtx {
         // The SVG and PDF recorders look at the limits once a row (#1188).
         let probe = self.probe;
         self.transfer = gfx.transfer().cloned();
-        self.rasterize(gfx, &probe)?;
+        let painted = self.rasterize(gfx, &probe);
+        // A DeviceN image's calculator operations, a step each (the layer
+        // work is charged a step per 1024 units).
+        if let ImageColor::DeviceN(_, _, ops) = &self.color {
+            let work = ops.take().saturating_mul(1024);
+            self.layer_work
+                .set(self.layer_work.get().saturating_add(work));
+        }
+        painted?;
         Ok(ImageStep::Done)
     }
 
@@ -716,7 +730,7 @@ impl ImageCtx {
                     };
                 return (g, g, g);
             }
-            ImageColor::DeviceN(dn, memo) => {
+            ImageColor::DeviceN(dn, memo, ops) => {
                 if let Some((x, y, c)) = memo.get()
                     && (x, y) == (ix, iy)
                 {
@@ -730,7 +744,8 @@ impl ImageCtx {
                         None => self.decoded(ix, iy, comp),
                     });
                 }
-                let (r, g, b) = dn.rgb(&v[..n]);
+                let ((r, g, b), k) = dn.rgb_counted(&v[..n]);
+                ops.set(ops.get().saturating_add(k as u64));
                 let c = (r as f32, g as f32, b as f32);
                 memo.set(Some((ix, iy, c)));
                 return c;

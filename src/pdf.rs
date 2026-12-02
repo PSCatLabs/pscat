@@ -1569,8 +1569,9 @@ Q",
     /// vertex carries its position on the function's ramp and the shading
     /// the ramp's stops as a function, as an axial shading's; without one,
     /// its RGB colour, which a reader interpolates as the raster does for
-    /// Gray and RGB (CMYK's conversion is not linear: there the PDF blends
-    /// the vertex colours in RGB). `ctm` and `region` are as for `shfill`.
+    /// Gray and RGB (CMYK's conversion is not linear, nor in general is a
+    /// DeviceN tint transform: there the PDF blends the vertex colours in
+    /// RGB). `ctm` and `region` are as for `shfill`.
     pub(crate) fn shfill_mesh(
         &mut self,
         shading: &crate::mesh::MeshShading,

@@ -73,10 +73,7 @@ pub(crate) fn shading_devicen(
     };
     let spec = crate::tint::parse(&cs, 0)?;
     it.poll_limits((spec.walked / 64 + 1) as u64)?;
-    let mut walked = 0;
-    let calc = crate::tint::Calc::compile(&spec.tint, &mut walked);
-    it.poll_limits((walked / 64 + 1) as u64)?;
-    if let Some(calc) = calc {
+    if let Some(calc) = super::color::compile_tint(it, &spec)? {
         let func = crate::tint::TintFn::Calc(std::rc::Rc::new(calc));
         return Ok(Some(Some(crate::tint::device_n(spec, func))));
     }

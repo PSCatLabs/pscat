@@ -85,14 +85,21 @@ components (`IndexedTable::alt`). `setcolor` then calls nothing, as in gs.
 | a sampling procedure that pops below its inputs (`{clear 0 0 0}`) | runs all 1296 calls, then `stackunderflow` | `typecheck` at the first call |
 | a calculator function that fails (too few results, a bad operand) | `setcolorspace` succeeds; the readback or the paint is `rangecheck`/`typecheck` | the colour is the alternate's zero, no error |
 | out-of-range calculator results (`{pop pop 2 -1 0.5}`) | `currentrgbcolor` is a `rangecheck` | clamped, as everywhere in pscat |
-| a calculator function's evaluation | no cap | at most 4096 operations an evaluation (a `repeat` loop is not a colour function); past it the colour is the alternate's zero |
+| a calculator function | no cap | at most 1024 operations an evaluation (a `repeat` loop is not a colour function; past it the colour is the alternate's zero), and at most 65 536 procedure elements, nesting 32 deep (a longer or deeper procedure is sampled) |
 | `[/Pattern [/DeviceN ...]]` (an uncoloured pattern over DeviceN) | accepted | `undefined`, as any non-device pattern base (unchanged) |
 | Indexed over Separation | accepted | `typecheck` (unchanged; Separation has no sampled form yet) |
 | DeviceN with more than 4 components in a function-based (type 1) or mesh (4-7) shading | accepted | `rangecheck` (those hold four components a colour); axial and radial take any number |
 | sampled interpolation with more than 8 inputs | multilinear (2^n corners) | simplex (n + 1 corners), equal for a linear function |
 | `currentcolorspace eq` the operand | `false` (a copy) | `true` (as for Separation) |
+| the same-space comparison of a procedure nested more than 32 deep | compared | not the same: sampled again |
+| a DeviceN mesh shading without a `/Function` in PDF output | (gs writes no PDF here) | the vertex colours blended in RGB by the reader, as for CMYK: a nonlinear tint transform differs from the raster inside a triangle |
+| `1 1 setcolor` with the colour already 1 1 | does not run the procedure | runs it |
 | the attribute dictionary's checks after a same-space skip | skipped with the rest | made every time |
 | calculator-function arithmetic | 32-bit floats | 64-bit, rounded to 32 at the colour |
+
+PDF and SVG: `pdf_and_svg_paint_what_the_page_paints` rasterises the PDF (hayro) and the SVG (resvg) of three- and
+four-component images, an Indexed image and an axial shading, and compares them with the page: within one level, and
+four for the shading.
 
 Pixels: fills and images agree with gs to one level, and a sampled image to two (gs rounds its interpolation in
 fixed point). Shadings agree to four levels at 72 dpi, gs's own smooth approximation, as for a device space. All
@@ -101,16 +108,23 @@ profile; #1276).
 
 ### Limits
 
-- **`setcolorspace`, the check walks.** It charges its walk of the names and the attribute dictionary, the
-  calculator compile (a step per 64 elements), and the same-space comparison, before any work.
+- **`setcolorspace`, the check walks.** It charges its walk of the names and the attribute dictionary (a step per
+  64), and the same-space comparison (bounded at 65 536 elements and 32 deep).
+- **The calculator compile.** It charges the top level's length before it reads the procedure, and the elements
+  read after, a step per 64. It reads the elements in place (no copy) and gives up past 65 536 of them, so its list
+  is bounded.
 - **The sampled table.** It is asked of the memory limit before the run starts (`check_alloc`, at most 1 MiB for 16
   inputs over CMYK; `tests/devicen_memory.rs`). The calls are charged step for step by the machine like any
   procedure.
-- **An Indexed conversion** charges the calculator operations it ran.
-- **Images and shadings** evaluate per sample without a step charge, as their rasterising always has. Each
-  evaluation is bounded by the 4096-operation cap.
+- **An Indexed conversion** charges its calculator operations as it goes, a step each, polling every 64 entries.
+- **An image.** Its cells' calculator operations are counted and charged a step each when the image is done (as a
+  shading pattern's layer work is), on top of the cap of 1024 operations an evaluation.
+- **Shadings** evaluate their stops, grid points or vertices without a per-operation charge (their work is
+  charged per pixel as before), each evaluation bounded by the same cap.
 - **Tests.** Each limit test sets one and asserts `steps_used() > 0`. Deleting the Indexed charge, the compile
-  charge or the table's `check_alloc` fails its test (mutation-checked).
+  charge, the image charge or the table's `check_alloc` fails its test (mutation-checked). The same-space
+  comparison of a 100 000-deep procedure overflowed the stack without its depth cap; that repro is
+  `a_deep_procedure_is_compared_without_deep_recursion`.
 - **Cost class.** `setcolorspace` keeps its class in `tests/data/operator_cost_classes.txt`; the conformance test
   passes.
 

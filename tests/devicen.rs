@@ -228,6 +228,21 @@ fn a_space_equal_to_the_one_in_force_is_not_sampled_again() {
 }
 
 #[test]
+fn a_deep_procedure_is_compared_without_deep_recursion() {
+    // Two equal tint transforms holding a procedure nested 100 000 deep,
+    // built apart: comparing them for the same-space skip stops at a depth
+    // cap (so the second is sampled again) instead of recursing that deep.
+    assert_eq!(
+        eval(
+            "/mk { {} 100000 { [ exch ] cvx } repeat } def \
+             /sp { [/DeviceN [/A] /DeviceGray [mk /pop cvx /pop cvx 0] cvx] } def \
+             sp setcolorspace sp setcolorspace currentgray"
+        ),
+        ["0.0"]
+    );
+}
+
+#[test]
 fn a_sampling_call_takes_its_top_results_and_drops_the_rest() {
     // gs: extras dropped, results clamped, an error in the procedure stops
     // setcolorspace with the operand still on the stack.
@@ -397,6 +412,31 @@ fn an_indexed_conversion_and_a_long_procedure_are_charged() {
         .expect("no memory limit");
     let err = it
         .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn an_images_calculator_operations_are_charged() {
+    // 4096 distinct cells through a calculator function of about 400
+    // operations each (a repeat loop): some 1.6 million steps, charged when
+    // the image is done, past a 200 000-step cap.
+    let data: String = (0..4096)
+        .map(|i| format!("{:02x}{:02x}", i % 256, i / 16))
+        .collect();
+    let mut it = run(&format!(
+        "/s [/DeviceN [/A /B] /DeviceRGB {{200 {{dup pop}} repeat add 2 div dup dup}}] def \
+         /d <{data}> def"
+    ));
+    it.set_limits(Limits::none().with_max_steps(200_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str(
+            "s setcolorspace 64 64 scale << /ImageType 1 /Width 64 /Height 64 \
+             /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [64 0 0 64 0 0] \
+             /DataSource d >> image 1 pop",
+        )
         .expect_err("over the step limit");
     assert_eq!(err, PsError::StepsExceeded);
     assert!(it.steps_used() > 0);
@@ -597,4 +637,134 @@ fn ghostscript_paints_the_same() {
         }
         assert!(worst <= tolerance, "{what}: off by {worst}");
     }
+}
+
+// ------------------------------------------------------ PDF and SVG output
+
+/// The page as PNG, SVG and PDF.
+fn three_outputs(src: &str, w: u32, h: u32) -> (tiny_skia::Pixmap, String, Vec<u8>) {
+    let mut it = Interp::with_page(w, h).expect("page");
+    it.gfx_mut().enable_svg();
+    it.gfx_mut().enable_pdf();
+    it.run_str(src)
+        .unwrap_or_else(|e| panic!("run failed: {}", it.error_report(&e)));
+    let svg = it.gfx().svg_pages().expect("svg on").remove(0);
+    let pdf = it.gfx().pdf_document().expect("pdf on");
+    (it.gfx().pixmap.clone(), svg, pdf)
+}
+
+/// hayro, an independent PDF rasteriser, on our PDF, over white.
+fn hayro_pixels(pdf: &[u8]) -> tiny_skia::Pixmap {
+    let doc = hayro::Pdf::new(std::sync::Arc::new(pdf.to_vec())).expect("parse PDF");
+    let pages = doc.pages();
+    let pm = hayro::render(
+        &pages[0],
+        &hayro::InterpreterSettings::default(),
+        &hayro::RenderSettings {
+            x_scale: 1.0,
+            y_scale: 1.0,
+            ..Default::default()
+        },
+    );
+    let (w, h) = (u32::from(pm.width()), u32::from(pm.height()));
+    let bytes = pm.take_u8();
+    let mut out = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    for (dst, src) in out.data_mut().chunks_mut(4).zip(bytes.chunks(4)) {
+        for c in 0..3 {
+            dst[c] = (u16::from(src[c]) + 255 - u16::from(src[3])) as u8;
+        }
+        dst[3] = 255;
+    }
+    out
+}
+
+/// resvg on our SVG (vector content only: resvg is built without raster
+/// decoding), over white, at 1 px per point.
+fn resvg_pixels(svg: &str, w: u32, h: u32) -> tiny_skia::Pixmap {
+    let options = resvg::usvg::Options {
+        dpi: 72.0,
+        ..Default::default()
+    };
+    let tree = resvg::usvg::Tree::from_str(svg, &options).expect("parse SVG");
+    let mut pm = resvg::tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    pm.fill(resvg::tiny_skia::Color::WHITE);
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::identity(),
+        &mut pm.as_mut(),
+    );
+    let mut out = tiny_skia::Pixmap::new(w, h).expect("pixmap");
+    out.data_mut().copy_from_slice(pm.data());
+    out
+}
+
+/// Largest per-channel difference over the rows `y0..y1` (top row 0).
+fn worst_in_rows(a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap, y0: u32, y1: u32) -> u8 {
+    let mut worst = 0u8;
+    for y in y0..y1 {
+        for x in 0..a.width() {
+            let (p, q) = (
+                a.pixel(x, y).expect("pixel").demultiply(),
+                b.pixel(x, y).expect("pixel").demultiply(),
+            );
+            for (u, v) in [
+                (p.red(), q.red()),
+                (p.green(), q.green()),
+                (p.blue(), q.blue()),
+            ] {
+                worst = worst.max(u.abs_diff(v));
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn pdf_and_svg_paint_what_the_page_paints() {
+    // Three- and four-component images (where a DeviceN sample could be
+    // taken for RGB or CMYK), an Indexed image over DeviceN, and an axial
+    // shading, top to bottom in 20-point bands.
+    let ramp3: String = (0..64)
+        .map(|i| format!("{:02x}{:02x}{:02x}", i * 4, 255 - i * 4, (i * 12) % 256))
+        .collect();
+    let ramp4: String = (0..64)
+        .map(|i| {
+            format!(
+                "{:02x}{:02x}{:02x}{:02x}",
+                i * 4,
+                255 - i * 4,
+                (i * 12) % 256,
+                (i * 28) % 256
+            )
+        })
+        .collect();
+    let indices: String = (0..64).map(|i| format!("{:02x}", i % 4)).collect();
+    let src = format!(
+        "gsave 0 60 translate [/DeviceN [/A /B /C] /DeviceRGB {{3 copy add add 3 div 4 1 roll mul 1 exch sub}}] \
+         setcolorspace {} grestore \
+         gsave 0 40 translate [/DeviceN [/A /B /C /D] /DeviceRGB \
+         {{4 copy add add add 4 div 5 1 roll mul mul mul 1 exch sub 1 index 0.5 mul}}] setcolorspace {} grestore \
+         gsave 0 20 translate [/Indexed [/DeviceN [/A /B] /DeviceRGB {{2 copy mul 3 1 roll}}] 3 \
+         <00ff 8080 ff40 2020>] setcolorspace {} grestore \
+         << /ShadingType 2 /ColorSpace [/DeviceN [/A /B] /DeviceRGB {{2 copy mul 3 1 roll}}] \
+         /Coords [0 0 64 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0 1] /C1 [1 0] /N 1 >> >> \
+         gsave 0 0 64 20 rectclip shfill grestore showpage",
+        image_row(3, &ramp3),
+        image_row(4, &ramp4),
+        image_row(1, &indices).replace("[0 1]", "[0 255]"),
+    );
+    let (png, svg, pdf) = three_outputs(&src, 64, 80);
+    let theirs = hayro_pixels(&pdf);
+    for (what, y0, tolerance) in [
+        ("three-component image", 0, 1),
+        ("four-component image", 20, 1),
+        ("indexed image", 40, 1),
+        ("axial shading", 60, 4),
+    ] {
+        let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
+        assert!(worst <= tolerance, "PDF {what}: off by {worst}");
+    }
+    let theirs = resvg_pixels(&svg, 64, 80);
+    let worst = worst_in_rows(&png, &theirs, 62, 78);
+    assert!(worst <= 4, "SVG axial shading: off by {worst}");
 }

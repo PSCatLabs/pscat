@@ -47,10 +47,15 @@ const SAMPLE_BUDGET: usize = 4096;
 /// Calculator operations one evaluation may run before it is given up (its
 /// colour is then the alternate space's zero). gs has no such cap; a tint
 /// transform that needs more than this is not a colour function.
-const CALC_BUDGET: usize = 4096;
+const CALC_BUDGET: usize = 1024;
 
 /// Deepest nesting of procedures a calculator function may have.
 const CALC_MAX_DEPTH: usize = 32;
+
+/// Most procedure elements a calculator function may have, nested ones
+/// included; a longer procedure is sampled. Bounds what reading it costs
+/// and the list it is compiled to.
+pub(crate) const CALC_MAX_ELEMENTS: usize = 1 << 16;
 
 /// Deepest a calculator function's operand stack may grow (gs: 100).
 const CALC_MAX_STACK: usize = 100;
@@ -120,11 +125,26 @@ impl DeviceN {
 
     /// The colour `x` paints, as RGB.
     pub(crate) fn rgb(&self, x: &[f64]) -> (f64, f64, f64) {
+        self.rgb_counted(x).0
+    }
+
+    /// The colour `x` paints, and the calculator operations that took.
+    pub(crate) fn rgb_counted(&self, x: &[f64]) -> ((f64, f64, f64), usize) {
         if self.special == Special::All {
             let g = 1.0 - x.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            return (g, g, g);
+            return ((g, g, g), 0);
         }
-        alt_rgb(self.alt_ncomp, &self.alt_components(x))
+        let (mut c, ops) = match &self.func {
+            TintFn::Calc(calc) => match calc.eval(x, self.alt_ncomp) {
+                Some(r) => r,
+                None => ([0.0; 4], CALC_BUDGET),
+            },
+            TintFn::Sampled(s) => (s.eval(x), 0),
+        };
+        for v in &mut c {
+            *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+        }
+        (alt_rgb(self.alt_ncomp, &c), ops)
     }
 }
 
@@ -342,7 +362,13 @@ pub(crate) fn is_devicen(obj: &Object) -> bool {
 /// values, arrays element by element. `budget` bounds the walk; running out
 /// answers `false`; what it used is `budget` less what is left.
 pub(crate) fn same_content(a: &Object, b: &Object, budget: &mut usize) -> bool {
-    if *budget == 0 {
+    same_content_at(a, b, budget, 0)
+}
+
+fn same_content_at(a: &Object, b: &Object, budget: &mut usize, depth: usize) -> bool {
+    // Too deep to be a tint transform worth comparing: not the same, so it
+    // is sampled again (and never a recursion as deep as the input).
+    if *budget == 0 || depth > CALC_MAX_DEPTH {
         return false;
     }
     *budget -= 1;
@@ -368,7 +394,7 @@ pub(crate) fn same_content(a: &Object, b: &Object, budget: &mut usize) -> bool {
                 return false;
             }
             (0..x.len()).all(|i| match (x.get(i), y.get(i)) {
-                (Some(p), Some(q)) => same_content(&p, &q, budget),
+                (Some(p), Some(q)) => same_content_at(&p, &q, budget, depth + 1),
                 _ => false,
             })
         }
@@ -523,8 +549,14 @@ impl Calc {
         let Value::Array(a) = &proc.value else {
             return None;
         };
-        let elems = a.snapshot();
-        *walked = walked.saturating_add(elems.len());
+        *walked = walked.saturating_add(a.len());
+        if *walked > CALC_MAX_ELEMENTS {
+            return None;
+        }
+        a.with_slice(|elems| Self::compile_elems(elems, depth, walked))
+    }
+
+    fn compile_elems(elems: &[Object], depth: usize, walked: &mut usize) -> Option<Vec<Item>> {
         let mut out = Vec::with_capacity(elems.len());
         let mut i = 0;
         while i < elems.len() {
@@ -1127,12 +1159,21 @@ pub(crate) fn device_n(spec: Spec, func: TintFn) -> Rc<DeviceN> {
 /// The lookup table of an Indexed space over `dn`: each entry's `n` bytes
 /// (0..255 as 0..1) through the tint transform's function, kept as the
 /// alternate's components. Gives the calculator operations run.
-pub(crate) fn convert_entries(dn: &DeviceN, hival: u32, lookup: &[u8]) -> (Vec<f32>, usize) {
+pub(crate) fn convert_entries(
+    dn: &DeviceN,
+    hival: u32,
+    lookup: &[u8],
+    poll: &mut dyn FnMut(usize) -> Result<(), PsError>,
+) -> Result<Vec<f32>, PsError> {
     let n = dn.n;
     let mut out = Vec::with_capacity((hival as usize + 1) * dn.alt_ncomp);
     let mut ops = 0;
     let mut x = vec![0.0; n];
     for e in 0..=hival as usize {
+        // The operations run so far, a step each, every 64 entries.
+        if e % 64 == 63 {
+            poll(std::mem::take(&mut ops) + 64)?;
+        }
         for (k, slot) in x.iter_mut().enumerate() {
             *slot = f64::from(lookup.get(e * n + k).copied().unwrap_or(0)) / 255.0;
         }
@@ -1161,7 +1202,8 @@ pub(crate) fn convert_entries(dn: &DeviceN, hival: u32, lookup: &[u8]) -> (Vec<f
             out.push(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) } as f32);
         }
     }
-    (out, ops)
+    poll(ops + (hival as usize + 1) % 64)?;
+    Ok(out)
 }
 
 /// Make `x` the current colour of `dn`'s space: the alternate's colour from
@@ -1211,22 +1253,20 @@ pub(crate) fn indexed_table(
     dn: &DeviceN,
     hival: u32,
     lookup: Vec<u8>,
-) -> (crate::gfx::IndexedTable, usize) {
-    let (conv, ops) = convert_entries(dn, hival, &lookup);
+    poll: &mut dyn FnMut(usize) -> Result<(), PsError>,
+) -> Result<crate::gfx::IndexedTable, PsError> {
+    let conv = convert_entries(dn, hival, &lookup, poll)?;
     let m = if dn.special == Special::All {
         1
     } else {
         dn.alt_ncomp
     };
-    (
-        crate::gfx::IndexedTable {
-            base_ncomp: dn.n as u32,
-            hival,
-            lookup,
-            alt: Some((m as u32, conv)),
-        },
-        ops,
-    )
+    Ok(crate::gfx::IndexedTable {
+        base_ncomp: dn.n as u32,
+        hival,
+        lookup,
+        alt: Some((m as u32, conv)),
+    })
 }
 
 /// A sampling run is done: do what it was for.
@@ -1241,8 +1281,10 @@ pub(crate) fn finish(gfx: &mut crate::gfx::Gfx, run: &mut Run, sampled: Rc<Sampl
             src,
         } => {
             let dn = device_n(spec, TintFn::Sampled(sampled));
-            let (table, _) = indexed_table(&dn, hival, lookup);
-            install_indexed(gfx, Rc::new(table), src);
+            // A sampled function runs no operations: nothing to charge.
+            if let Ok(table) = indexed_table(&dn, hival, lookup, &mut |_| Ok(())) {
+                install_indexed(gfx, Rc::new(table), src);
+            }
         }
         Then::Pending => gfx.pending_tint = Some((run.proc.clone(), sampled)),
     }
