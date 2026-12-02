@@ -293,8 +293,8 @@ fn a_function_is_looked_up_in_its_256_samples() {
 
 #[test]
 fn every_colour_that_converts_from_rgb_goes_through_the_functions() {
-    // gs: hsb, Indexed, and Separation with an RGB alternate (DeviceN is not a pscat space yet) all
-    // convert as setrgbcolor does.
+    // gs: hsb, Indexed, and Separation and DeviceN (#1275) with an RGB alternate all convert as
+    // setrgbcolor does.
     let set = "{} setblackgeneration {} setundercolorremoval";
     assert_eq!(
         cmyk_milli(&format!("{set} 0.5 0.5 0.5 sethsbcolor")),
@@ -309,6 +309,12 @@ fn every_colour_that_converts_from_rgb_goes_through_the_functions() {
     assert_eq!(
         cmyk_milli(&format!(
             "{set} [/Separation /X /DeviceRGB {{pop 0.2 0.4 0.6}}] setcolorspace 1 setcolor"
+        )),
+        [400, 200, 0, 400]
+    );
+    assert_eq!(
+        cmyk_milli(&format!(
+            "{set} [/DeviceN [/X /Y] /DeviceRGB {{pop pop 0.2 0.4 0.6}}] setcolorspace 1 1 setcolor"
         )),
         [400, 200, 0, 400]
     );

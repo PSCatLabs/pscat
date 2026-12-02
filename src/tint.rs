@@ -902,9 +902,15 @@ fn grid_input(i: usize, s: usize) -> f64 {
     f64::from(i as f32 / (s - 1) as f32)
 }
 
-/// A result as gs keeps it: clamped to 0..1 and rounded to 16 bits.
+/// A result as gs keeps it: a 32-bit real, clamped to 0..1 and rounded to
+/// 16 bits (0.9 is 58981/65535 there: the 32-bit 0.9 is just under the
+/// half-way point that the 64-bit one lands on).
 fn quantize(v: f64) -> f32 {
-    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let v = if v.is_nan() {
+        0.0
+    } else {
+        f64::from(v.clamp(0.0, 1.0) as f32)
+    };
     ((v * 65535.0).round() / 65535.0) as f32
 }
 
