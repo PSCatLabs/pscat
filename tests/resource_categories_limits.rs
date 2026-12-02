@@ -163,3 +163,41 @@ fn a_huge_template_is_charged_before_it_is_copied() {
     );
     assert!(it.steps_used() > 1000);
 }
+
+#[test]
+fn a_global_define_over_a_local_instance_charges_the_journal_copy_first() {
+    // Inside a `save` the local table is copied whole before an instance is
+    // removed from it (#1624): 50 000 instances are 781 steps, which a limit
+    // of 500 stops, with neither table changed (the global one stays empty
+    // and the local instance is still there).
+    let mut it = with_instances(50_000);
+    it.run_str("save").expect("a live save");
+    let before = it.steps_used();
+    it.set_limits(Limits::none().with_max_steps(before + 500))
+        .expect("no memory limit");
+    assert_eq!(
+        it.run_str("true setglobal 0 2 /Big defineresource"),
+        Err(PsError::StepsExceeded)
+    );
+    assert!(it.steps_used() > before, "the copy was charged");
+    it.set_limits(Limits::none()).expect("no memory limit");
+    it.run_str(
+        "clear true setglobal 0 (*) { pop 1 add } 100 string /Big resourceforall \
+         false setglobal 0 /Big findresource",
+    )
+    .expect("read back");
+    let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+    assert_eq!(stack, ["0", "1"], "nothing was written to either table");
+}
+
+#[test]
+fn a_global_define_of_a_new_key_does_not_pay_for_the_local_table() {
+    // Nothing is removed, so nothing is copied: no journal, no charge.
+    let mut it = with_instances(50_000);
+    it.run_str("save").expect("a live save");
+    let before = it.steps_used();
+    it.set_limits(Limits::none().with_max_steps(before + 500))
+        .expect("no memory limit");
+    it.run_str("true setglobal -1 2 /Big defineresource")
+        .expect("under the limit");
+}

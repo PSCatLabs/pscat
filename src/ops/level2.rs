@@ -350,6 +350,21 @@ fn defineresource(it: &mut Interp) -> Result<(), PsError> {
     let instance = it.pop()?;
     let key = it.pop()?;
     check_instance_type(it, &category, &instance)?;
+    // Defined in global VM, an instance replaces a local one of the same key
+    // (gs keeps the two tables apart, and a local entry would hide the new
+    // global one from `findresource`). Decided, and the journal's copy of the
+    // local table charged, before anything is written (#1624).
+    let shadowed = if it.vm_mode.global {
+        match it.existing_resource_category(&category, false) {
+            Some(local) if local.borrow().known(&key)? => {
+                it.charge_slots(it.dict_snapshot_slots(&local))?;
+                Some(local)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     // A new category: the dictionary names itself, as the PLRM has the
     // `Category` category's `DefineResource` do and Ghostscript shows (a copy
     // of `Generic` defined as `/CSA` reads `/Category /CSA`). The key must be
@@ -381,6 +396,12 @@ fn defineresource(it: &mut Interp) -> Result<(), PsError> {
     }
     let d = writable_table(it, &category);
     d.borrow_mut().put_obj(&key, instance.clone())?;
+    if let Some(local) = shadowed {
+        // Journaled: a `restore` made before the define brings the local
+        // instance back, as it does after a global `undefineresource`.
+        it.journal_dict(&local);
+        local.borrow_mut().undef(&key)?;
+    }
     it.push(instance);
     Ok(())
 }
@@ -491,8 +512,8 @@ fn key_bytes(key: &Object) -> Option<Vec<u8>> {
 /// `Font` lists `FontDirectory` and every name `catalog_entries` reaches
 /// (the standard 35, catalog and installed pack faces, and their aliases:
 /// the names `findfont` loads without a stand-in, so `resourcestatus` is
-/// true of each). Any other category lists the program's definitions and
-/// the built-in layer.
+/// true of each). Any other category lists the program's definitions (the
+/// local ones too, except in global VM mode) and the built-in layer.
 fn matching_keys(
     it: &mut Interp,
     category: &Rc<str>,
@@ -503,7 +524,11 @@ fn matching_keys(
     if font {
         sources.push(super::font::font_directory(it)?);
     } else {
-        sources.extend(it.existing_resource_category(category, false));
+        // In global VM only the global table is listed: gs does not offer a
+        // local instance there (#1624).
+        if !it.vm_mode.global {
+            sources.extend(it.existing_resource_category(category, false));
+        }
         sources.extend(it.existing_resource_category(category, true));
         sources.extend(builtin_instances(it, category));
     }

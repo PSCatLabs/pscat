@@ -288,6 +288,55 @@ const CASES: &[(&str, &str, &str)] = &[
         "false",
     ),
     (
+        "a global define replaces the local instance of the same key",
+        "/k 1 CAT defineresource pop true setglobal /k 2 CAT defineresource pop false setglobal \
+         /k CAT findresource b",
+        "2",
+    ),
+    (
+        "...and a restore made before it brings the local one back",
+        "/k 1 CAT defineresource pop save true setglobal /k 2 CAT defineresource pop \
+         false setglobal /k CAT findresource b restore /k CAT findresource b",
+        "2 1",
+    ),
+    (
+        "...and a local one defined inside that save is gone with it",
+        "save /k 1 CAT defineresource pop true setglobal /k 2 CAT defineresource pop \
+         false setglobal restore /k CAT findresource b",
+        "2",
+    ),
+    (
+        "a string key is the same key as the name",
+        "(s) 1 CAT defineresource pop true setglobal /s 2 CAT defineresource pop false setglobal \
+         (s) CAT findresource b",
+        "2",
+    ),
+    (
+        "a global define of another key leaves the local instance",
+        "/a 1 CAT defineresource pop true setglobal /b 2 CAT defineresource pop false setglobal \
+         /a CAT findresource b /b CAT findresource b",
+        "1 2",
+    ),
+    (
+        "a local define leaves the global instance, which the local one hides",
+        "true setglobal /k 2 CAT defineresource pop false setglobal /k 1 CAT defineresource pop \
+         /k CAT findresource b 0 (k) { pop 1 add } 20 string CAT resourceforall b",
+        "1 1",
+    ),
+    (
+        "resourceforall in global VM skips local instances",
+        "/onlylocal 1 CAT defineresource pop true setglobal \
+         0 (onlylocal) { pop 1 add } 20 string CAT resourceforall false setglobal b",
+        "0",
+    ),
+    (
+        "resourceforall lists local and global instances in local VM, global ones in global VM",
+        "/a 1 CAT defineresource pop true setglobal /b 2 CAT defineresource pop \
+         0 (*) { pop 1 add } 20 string CAT resourceforall false setglobal b \
+         0 (*) { pop 1 add } 20 string CAT resourceforall b",
+        "1 2",
+    ),
+    (
         "a number key defined in both tables is listed once",
         "/rsI mkcat 1 5 /rsI defineresource pop true setglobal 1 5 /rsI defineresource pop \
          false setglobal 0 (*) { pop 1 add } 20 string /rsI resourceforall b",
