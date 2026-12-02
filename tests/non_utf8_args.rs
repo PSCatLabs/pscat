@@ -1,0 +1,208 @@
+//! A command-line argument that is not UTF-8 (#1597): a file name is bytes on
+//! Unix, so one renders, and a flag value that has to be text is a usage error
+//! (status 2), never a panic.
+
+#![cfg(unix)]
+
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+
+mod common;
+use common::CommandDeadline as _;
+
+const BIN: &str = env!("CARGO_BIN_EXE_pscat");
+
+fn bytes(b: &[u8]) -> &OsStr {
+    OsStr::from_bytes(b)
+}
+
+fn pscat(args: &[&OsStr]) -> Output {
+    Command::new(BIN)
+        .args(args)
+        .stdin(Stdio::null())
+        .output_deadline()
+        .expect("spawn pscat")
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// Make `dir/name` with `contents`. `None` where the file system refuses a
+/// name that is not UTF-8 (macOS's APFS does, with EILSEQ); on Linux that is a
+/// failure, because the test would otherwise prove nothing there.
+fn make_file(dir: &Path, name: &[u8], contents: &str) -> Option<PathBuf> {
+    let path = dir.join(OsStr::from_bytes(name));
+    match std::fs::write(&path, contents) {
+        Ok(()) => Some(path),
+        Err(e) if cfg!(target_os = "linux") => {
+            panic!("a Linux file system takes any name but a slash and NUL: {e}")
+        }
+        Err(e) => {
+            eprintln!("skipped: this file system refuses a non-UTF-8 file name: {e}");
+            None
+        }
+    }
+}
+
+/// The run ended with the usage status, said why, and did not panic.
+fn assert_usage_error(out: &Output, what: &str) {
+    let err = stderr(out);
+    assert_eq!(out.status.code(), Some(2), "{what}: {err}");
+    assert!(err.contains("is not valid UTF-8"), "{what}: {err}");
+    assert!(!err.contains("panicked"), "{what}: {err}");
+}
+
+#[test]
+fn a_non_utf8_file_name_exists_and_renders() {
+    let dir = common::scratch_dir("pscat-non-utf8");
+    let Some(program) = make_file(
+        &dir,
+        b"prog-\xff\xfe.ps",
+        "1 0 0 setrgbcolor 0 0 40 20 rectfill",
+    ) else {
+        return;
+    };
+    let png = dir.join(OsStr::from_bytes(b"out-\xff.png"));
+    let out = pscat(&[
+        OsStr::new("--page"),
+        OsStr::new("40x20"),
+        OsStr::new("--png"),
+        png.as_os_str(),
+        program.as_os_str(),
+    ]);
+    let err = stderr(&out);
+    assert!(out.status.success(), "{err}");
+    assert!(err.contains("pscat: wrote"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    let pixmap = tiny_skia::Pixmap::load_png(&png).expect("the PNG named by bytes");
+    assert_eq!(&pixmap.data()[..4], &[255, 0, 0, 255]);
+
+    // Several pages: every page is numbered from the same bytes.
+    let two = make_file(
+        &dir,
+        b"two-\xff.ps",
+        "0 0 10 10 rectfill showpage 0 0 10 10 rectfill showpage",
+    )
+    .unwrap();
+    let pages = dir.join(OsStr::from_bytes(b"pg-\xff.png"));
+    let out = pscat(&[
+        OsStr::new("--page"),
+        OsStr::new("10x10"),
+        OsStr::new("--png"),
+        pages.as_os_str(),
+        two.as_os_str(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    for n in ["001", "002"] {
+        let name = [&b"pg-\xff-"[..], n.as_bytes(), b".png"].concat();
+        assert!(dir.join(OsStr::from_bytes(&name)).exists(), "page {n}");
+    }
+
+    // SVG and PDF, and a file read from a non-UTF-8 name through `-e`.
+    for flag in ["--svg", "--pdf"] {
+        let target = dir.join(OsStr::from_bytes(b"doc-\xff.out"));
+        let out = pscat(&[OsStr::new(flag), target.as_os_str(), program.as_os_str()]);
+        assert!(out.status.success(), "{flag}: {}", stderr(&out));
+        assert!(target.exists(), "{flag}");
+    }
+}
+
+#[test]
+fn a_non_utf8_file_name_that_is_missing_is_an_error_not_a_panic() {
+    let out = pscat(&[OsStr::new("--headless"), bytes(b"/no/such/\xff.ps")]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("cannot read"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    // As the issue wrote it.
+    let out = pscat(&[bytes(b"\xff"), OsStr::new("--headless")]);
+    assert!(!stderr(&out).contains("panicked"), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn a_non_utf8_flag_value_is_a_usage_error() {
+    let cases: &[(&str, &[&[u8]])] = &[
+        ("--dpi", &[b"--dpi", b"7\xff", b"-e", b"1"]),
+        ("-e", &[b"-e", b"(\xff) ="]),
+        ("--max-steps", &[b"--max-steps", b"\xff", b"-e", b"1"]),
+        ("--page", &[b"--page", b"\xffx2", b"-e", b"1"]),
+        ("--clock", &[b"--clock", b"fixed:\xff", b"-e", b"1"]),
+        (
+            "--sweep",
+            &[b"--sweep", b"a=\xff", b"--png", b"o.png", b"-"],
+        ),
+        ("--capabilities", &[b"--capabilities", b"--name", b"\xff"]),
+        (
+            "--profile-json",
+            &[b"--profile-json", b"p\xff.json", b"-e", b"1"],
+        ),
+        ("an option", &[b"--\xff", b"-e", b"1"]),
+    ];
+    for (what, args) in cases {
+        let args: Vec<&OsStr> = args.iter().map(|a| bytes(a)).collect();
+        assert_usage_error(&pscat(&args), what);
+    }
+}
+
+#[test]
+fn a_non_utf8_define_value_is_a_usage_error() {
+    // `--define` takes text (#1564): a name is an identifier and a value is
+    // an integer, a real or a string.
+    for define in [&b"v=\xff"[..], b"\xff=1", b"v=1\xff"] {
+        let out = pscat(&[
+            OsStr::new("--call"),
+            OsStr::new("redraw"),
+            OsStr::new("--define"),
+            bytes(define),
+            OsStr::new("-e"),
+            OsStr::new("/redraw {} def"),
+        ]);
+        assert_usage_error(&out, "--define");
+        assert!(stderr(&out).contains("--define"), "{}", stderr(&out));
+    }
+    // The same flag with text still draws.
+    let out = pscat(&[
+        OsStr::new("--call"),
+        OsStr::new("redraw"),
+        OsStr::new("--define"),
+        OsStr::new("v=é"),
+        OsStr::new("-e"),
+        OsStr::new("/v 0 def /redraw {} def"),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn every_subcommand_refuses_a_non_utf8_argument_with_status_2() {
+    // The first argument that follows the name: a value, or a stray word.
+    for cmd in [
+        "handwrite",
+        "typewrite",
+        "photo-etch",
+        "chalk",
+        "sheet",
+        "lib",
+        "fonts",
+        "mcp",
+    ] {
+        let arg_sets: [&[&[u8]]; 3] = [&[b"\xff"], &[b"-o", b"x\xff.png"], &[b"--dpi", b"\xff"]];
+        for args in arg_sets {
+            let mut argv: Vec<&OsStr> = vec![OsStr::new(cmd)];
+            argv.extend(args.iter().map(|a| bytes(a)));
+            assert_usage_error(&pscat(&argv), &format!("{cmd} {args:?}"));
+        }
+    }
+}
+
+#[test]
+fn a_subcommand_name_is_not_a_file_name_that_is_not_utf8() {
+    // `handwrite` followed by bytes is the subcommand's error; bytes alone
+    // are an input file, not a subcommand.
+    let out = pscat(&[bytes(b"handwrit\xff"), OsStr::new("--headless")]);
+    let err = stderr(&out);
+    assert!(err.contains("cannot read"), "{err}");
+}

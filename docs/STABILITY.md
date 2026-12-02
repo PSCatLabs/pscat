@@ -53,7 +53,9 @@ Tags are `v<version>`. Font packs ship separately on a calendar-versioned train
   `systemdict /currentfilename known`.
 - **Command-line flags** listed by `pscat --help` and their documented
   meaning, the exit status (0 on success, non-zero on a PostScript error or a
-  failed write), and the output formats (`--png`, `--svg`, `--pdf`). Text on
+  failed write, and 2 when a command-line argument that must be text is not
+  valid UTF-8: a file name may be any bytes, a flag's value may not), and the
+  output formats (`--png`, `--svg`, `--pdf`). Text on
   stderr (warnings, lint lines, error reports) is for people and may be
   reworded.
 - **Documented PostScript library procedures.** A procedure counts as

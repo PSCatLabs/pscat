@@ -200,7 +200,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         o.dpi,
         false,
         format,
-        &o.out,
+        std::path::Path::new(&o.out),
         &o.confine,
     )
 }

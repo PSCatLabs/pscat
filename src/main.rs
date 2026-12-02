@@ -1,5 +1,7 @@
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use pscat::gfx::{self, PageSizeSource};
@@ -111,10 +113,10 @@ fn stdout_text(args: std::fmt::Arguments<'_>) {
 const DEFAULT_STEPS_PER_FRAME: usize = 100;
 
 struct Options {
-    file: Option<String>,
+    file: Option<PathBuf>,
     eval: Option<String>,
     headless: bool,
-    png: Option<String>,
+    png: Option<PathBuf>,
     steps_per_frame: usize,
     page: (u32, u32),
     /// `--bbox` (#921): take the page from the `%%BoundingBox` of any file,
@@ -131,13 +133,13 @@ struct Options {
     /// Device resolution; 72 means one pixel per point.
     dpi: f32,
     /// Write the page(s) as SVG (implies headless).
-    svg: Option<String>,
+    svg: Option<PathBuf>,
     /// Write the document as PDF (implies headless).
-    pdf: Option<String>,
+    pdf: Option<PathBuf>,
     /// Print the operand stack after an error (REPL and headless).
     pstack_on_error: bool,
     /// Watch a directory and render whatever lands there (Stage 10).
-    spool: Option<String>,
+    spool: Option<PathBuf>,
     /// Screen raster output like a mono laser printer (Stage 10).
     halftone: bool,
     /// Transparent page background instead of opaque white (issue #146).
@@ -162,10 +164,10 @@ struct Options {
     lint_strict: bool,
     /// Run a library's `%%SelfTest` blocks and exit (issue #95, Phase
     /// A mechanism 1).
-    selftest: Option<String>,
+    selftest: Option<PathBuf>,
     /// Print a file's `%%SelfTest` block names and exit — parser-backed
     /// discovery for `scripts/selftest.sh`.
-    selftest_list: Option<String>,
+    selftest_list: Option<PathBuf>,
     /// Every option flag actually seen on the command line.
     ///
     /// The self-test modes run alone, and checking that by comparing
@@ -185,7 +187,7 @@ struct Options {
     /// itself (e.g. `/NAME where { pop NAME } { 0 } ifelse`).
     sweep_param: Option<(String, Vec<SweepValue>)>,
     /// Composite every sweep frame into one grid PNG.
-    contact_sheet: Option<String>,
+    contact_sheet: Option<PathBuf>,
     /// Explicit (cols, rows) for --contact-sheet; default is a
     /// square-ish grid sized to the sweep count.
     grid: Option<(u32, u32)>,
@@ -208,7 +210,7 @@ struct Options {
     hits: Vec<(f64, f64)>,
     /// `--allow-write DIR`, repeatable (issue #740): the directories a
     /// program may write files in. None by default.
-    allow_write: Vec<String>,
+    allow_write: Vec<PathBuf>,
     /// `--max-write-bytes N` (issue #762): the most bytes a program may write
     /// to disk files. `None` when not given, which is `DEFAULT_MAX_WRITE_BYTES`
     /// if `--allow-write` is; `Some(None)` is `0`, no cap.
@@ -216,7 +218,7 @@ struct Options {
     /// `--read-root DIR` (repeatable) and `--confine-reads` (issue #763):
     /// `Some` confines the program's reads to these directories (none: only
     /// the embedded `lib/`). `None` by default, so reads stay open.
-    read_roots: Option<Vec<String>>,
+    read_roots: Option<Vec<PathBuf>>,
     /// `--progress` (issue #741): a headless run prints
     /// `pscat: progress pages=N` to stderr each time a page is finished,
     /// which is how pscat-mcp's `render_status` counts pages.
@@ -383,9 +385,12 @@ impl Options {
         // answer for every line typed after it.
         if self.eval.is_none()
             && !self.interactive
-            && let Some(path) = self.file.as_deref().filter(|p| *p != "-")
+            && let Some(path) = self.file.as_deref().filter(|p| !is_stdin(p))
         {
-            interp.set_main_file_name(Some(path));
+            // The interpreter keeps a file's name as text, so a name that
+            // is not UTF-8 reads with replacement characters in
+            // `currentfilename`; the file itself is opened by its bytes.
+            interp.set_main_file_name(Some(&path.to_string_lossy()));
         }
         Ok(interp)
     }
@@ -518,26 +523,32 @@ fn main() -> ExitCode {
 
 fn run_cli() -> ExitCode {
     // `pscat fonts ...` is its own small CLI (src/fontpacks/cli.rs).
-    let argv: Vec<String> = env::args().skip(1).collect();
+    let argv: Vec<OsString> = env::args_os().skip(1).collect();
     if argv.first().is_some_and(|a| a == "fonts") {
-        return pscat::fontpacks::cli::main(&argv[1..]);
+        return match text_args(&argv[1..]) {
+            Ok(rest) => pscat::fontpacks::cli::main(&rest),
+            Err(e) => usage_failure("fonts", e),
+        };
     }
     // `pscat mcp ...` is pscat-mcp: the MCP Registry's cargo entry runs the
     // crate's own binary, `pscat`, so the server answers here too (#569).
     if argv.first().is_some_and(|a| a == "mcp") {
-        return mcp_server::run(argv.into_iter().skip(1));
+        return match text_args(&argv[1..]) {
+            Ok(rest) => mcp_server::run(rest.into_iter()),
+            Err(e) => usage_failure("mcp", e),
+        };
     }
     // `pscat handwrite|typewrite|photo-etch|chalk ...`: self-contained subcommands
     // with their own options (subcmd/); everything else is the flag CLI.
-    if let Some(code) = subcmd::dispatch(env::args().skip(1)) {
+    if let Some(code) = subcmd::dispatch(&argv) {
         return code;
     }
-    let mut options = match parse_args() {
+    let mut options = match parse_args(argv) {
         Ok(o) => o,
-        Err(msg) => {
-            eprintln!("pscat: {msg}");
+        Err(e) => {
+            eprintln!("pscat: {}", e.msg);
             print_usage();
-            return ExitCode::FAILURE;
+            return ExitCode::from(e.code);
         }
     };
     if let Some(parent) = options.exit_with_parent {
@@ -737,15 +748,15 @@ fn run_cli() -> ExitCode {
             eprintln!("pscat: --read-root/--confine-reads don't apply to --spool");
             return ExitCode::FAILURE;
         }
-        let watcher = match Watcher::new(std::path::Path::new(dir)) {
+        let watcher = match Watcher::new(dir) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("pscat: cannot watch {dir}: {e}");
+                eprintln!("pscat: cannot watch {}: {e}", dir.display());
                 return ExitCode::FAILURE;
             }
         };
         let window_options = WindowOptions {
-            title: format!("pscat spool — {dir}"),
+            title: format!("pscat spool — {}", dir.display()),
             steps_per_frame: options.steps_per_frame,
             halftone: options.halftone,
         };
@@ -853,15 +864,15 @@ fn run_cli() -> ExitCode {
         // A file given alongside --interactive runs as a prelude —
         // load a library, then explore it by hand. Not `-`: stdin is
         // the REPL's own channel in this mode.
-        if options.file.as_deref() == Some("-") {
+        if options.file.as_deref().is_some_and(is_stdin) {
             eprintln!("pscat: --interactive reads stdin itself; give the prelude as a file");
             return ExitCode::FAILURE;
         }
         let prelude = match &options.file {
             None => None,
             Some(path) => match std::fs::read(path)
-                .map_err(|e| format!("cannot read {path}: {e}"))
-                .and_then(|bytes| program_bytes(bytes, path))
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))
+                .and_then(|bytes| program_bytes(bytes, &path.to_string_lossy()))
             {
                 Ok(bytes) => Some(bytes),
                 Err(e) => {
@@ -925,7 +936,7 @@ fn run_cli() -> ExitCode {
     }
     interp.begin_source(&source);
     let window_options = WindowOptions {
-        title: format!("pscat — {path}"),
+        title: format!("pscat — {}", path.display()),
         steps_per_frame: options.steps_per_frame,
         halftone: options.halftone,
     };
@@ -954,16 +965,29 @@ fn window_without_terminal(stdin_is_terminal: bool, stdout_is_terminal: bool) ->
 /// it first and only branching to `run_sweep` afterward kept an
 /// unused canvas (up to 256MB at max `--page`) alive for the sweep's
 /// entire run, on top of the frames it streams itself.
-fn read_source(path: &str) -> Result<Vec<u8>, String> {
-    let bytes = if path == "-" {
+fn read_source(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = if is_stdin(path) {
         let mut buf = Vec::new();
         io::Read::read_to_end(&mut io::stdin().lock(), &mut buf)
             .map_err(|e| format!("cannot read stdin: {e}"))?;
         buf
     } else {
-        std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?
+        std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?
     };
-    program_bytes(bytes, if path == "-" { "stdin" } else { path })
+    program_bytes(
+        bytes,
+        &if is_stdin(path) {
+            "stdin".into()
+        } else {
+            path.to_string_lossy()
+        },
+    )
+}
+
+/// Whether a file argument is `-`, the stdin pseudo-file. Compared as a whole
+/// string, not as a path: `-/` and `./-` name files.
+fn is_stdin(path: &Path) -> bool {
+    path.as_os_str() == "-"
 }
 
 /// The program in a file's bytes: a DOS EPS file (a binary header, then a
@@ -1395,8 +1419,8 @@ fn print_profile(interp: &Interp, options: &Options) -> bool {
 
 /// Whether the argument after `--profile-json` is its PATH rather than the
 /// program: it ends in `.json` (any case).
-fn is_json_path(arg: &str) -> bool {
-    !arg.starts_with('-')
+fn is_json_path(arg: &OsStr) -> bool {
+    !starts_with_dash(arg)
         && std::path::Path::new(arg)
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("json"))
@@ -1537,12 +1561,12 @@ fn finish_headless(ok: bool, interp: &Interp, options: &Options, source: &[u8]) 
     if let Some(path) = &options.svg
         && let Some(pages) = interp.gfx().svg_pages()
     {
-        let write = |p: &str, body: &str| -> bool {
+        let write = |p: &Path, body: &str| -> bool {
             if let Err(e) = std::fs::write(p, body) {
-                eprintln!("pscat: cannot write {p}: {e}");
+                eprintln!("pscat: cannot write {}: {e}", p.display());
                 false
             } else {
-                eprintln!("pscat: wrote {p}");
+                eprintln!("pscat: wrote {}", p.display());
                 true
             }
         };
@@ -1632,12 +1656,13 @@ fn spool_file() -> std::io::Result<std::fs::File> {
 /// way the interpreter's own report does (the MCP server reads that line back
 /// as a `limit_exceeded`). False, with the reason on stderr, when it cannot be
 /// written.
-fn write_pdf_file(interp: &Interp, path: &str) -> bool {
+fn write_pdf_file(interp: &Interp, path: &Path) -> bool {
+    let shown = path.display();
     use std::io::{Seek as _, Write as _};
     let spool = match spool_file() {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("pscat: cannot write {path}: no temporary file for the document: {e}");
+            eprintln!("pscat: cannot write {shown}: no temporary file for the document: {e}");
             return false;
         }
     };
@@ -1653,21 +1678,21 @@ fn write_pdf_file(interp: &Interp, path: &str) -> bool {
         Err(pscat::pdf::PdfWriteError::Memory) => {
             let limit = pscat::Limit::Memory;
             eprintln!(
-                "pscat: cannot write {path}: the document needs more memory than \
+                "pscat: cannot write {shown}: the document needs more memory than \
                  --max-memory allows; the file was not written"
             );
             eprintln!("%%[ Error: limitexceeded ({limit}); OffendingCommand: --pdf ]%%");
             return false;
         }
         Err(e) => {
-            eprintln!("pscat: cannot write {path}: {e}");
+            eprintln!("pscat: cannot write {shown}: {e}");
             return false;
         }
     }
     let mut spool = match sink.into_inner() {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("pscat: cannot write {path}: {e}");
+            eprintln!("pscat: cannot write {shown}: {e}");
             return false;
         }
     };
@@ -1679,20 +1704,20 @@ fn write_pdf_file(interp: &Interp, path: &str) -> bool {
             dest.flush()
         });
     if let Err(e) = copied {
-        eprintln!("pscat: cannot write {path}: {e}");
+        eprintln!("pscat: cannot write {shown}: {e}");
         return false;
     }
-    eprintln!("pscat: wrote {path}");
+    eprintln!("pscat: wrote {shown}");
     true
 }
 
 /// Write `pages` as `--png PATH` does: one page to PATH itself, several to
 /// PATH-001.png, PATH-002.png, ... False once a write fails. Each file
 /// records `scale` (dpi / 72) in its `pHYs` chunk.
-fn write_pngs(pages: &[&tiny_skia::Pixmap], path: &str, halftone: bool, scale: f32) -> bool {
+fn write_pngs(pages: &[&tiny_skia::Pixmap], path: &Path, halftone: bool, scale: f32) -> bool {
     // --halftone screens the raster on the way out, like a mono
     // printer's RIP; the vector targets stay contone.
-    let save = |page: &tiny_skia::Pixmap, path: &str| -> bool {
+    let save = |page: &tiny_skia::Pixmap, path: &Path| -> bool {
         let screened;
         let page = if halftone {
             screened = pscat::halftone::screen(page);
@@ -1701,10 +1726,10 @@ fn write_pngs(pages: &[&tiny_skia::Pixmap], path: &str, halftone: bool, scale: f
             page
         };
         if let Err(e) = pscat::png::save(page, scale, path) {
-            eprintln!("pscat: cannot write {path}: {e}");
+            eprintln!("pscat: cannot write {}: {e}", path.display());
             false
         } else {
-            eprintln!("pscat: wrote {path}");
+            eprintln!("pscat: wrote {}", path.display());
             true
         }
     };
@@ -1821,11 +1846,25 @@ pub(crate) fn print_lint(
 const LINT_NOTE: &str = "note: ";
 
 /// out.png → out-001.png (suffix before the extension).
-fn numbered_path(path: &str, n: usize) -> String {
-    match path.rsplit_once('.') {
+fn numbered_path(path: &Path, n: usize) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        // Not text: number the file name, keeping every other byte.
+        let name = path.file_name().unwrap_or_default();
+        let mut numbered = match Path::new(name).file_stem() {
+            Some(stem) if Path::new(name).extension().is_some() => stem.to_owned(),
+            _ => name.to_owned(),
+        };
+        numbered.push(format!("-{n:03}"));
+        if let Some(ext) = Path::new(name).extension() {
+            numbered.push(".");
+            numbered.push(ext);
+        }
+        return path.with_file_name(numbered);
+    };
+    PathBuf::from(match text.rsplit_once('.') {
         Some((stem, ext)) => format!("{stem}-{n:03}.{ext}"),
-        None => format!("{path}-{n:03}"),
-    }
+        None => format!("{text}-{n:03}"),
+    })
 }
 
 /// A single swept `--sweep NAME=` value. `Decimal(n, scale)` means
@@ -2106,10 +2145,14 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
             Some(path) => {
                 let out = numbered_path(path, i + 1);
                 if let Err(e) = pscat::png::save(&page, options.scale(), &out) {
-                    eprintln!("pscat: cannot write {out}: {e}");
+                    eprintln!("pscat: cannot write {}: {e}", out.display());
                     return ExitCode::FAILURE;
                 }
-                println!("pscat: sweep: {}/{n} {label}{status} -> {out}", i + 1);
+                println!(
+                    "pscat: sweep: {}/{n} {label}{status} -> {}",
+                    i + 1,
+                    out.display()
+                );
             }
             None => println!("pscat: sweep: {}/{n} {label}{status}", i + 1),
         }
@@ -2152,10 +2195,10 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
 
     if let (Some((sheet, _)), Some(path)) = (&sheet, &options.contact_sheet) {
         if let Err(e) = pscat::png::save(sheet, options.scale(), path) {
-            eprintln!("pscat: cannot write {path}: {e}");
+            eprintln!("pscat: cannot write {}: {e}", path.display());
             return ExitCode::FAILURE;
         }
-        eprintln!("pscat: wrote {path}");
+        eprintln!("pscat: wrote {}", path.display());
     }
 
     if any_failed {
@@ -2517,10 +2560,120 @@ fn format_sweep_value(v: SweepValue) -> String {
     }
 }
 
-fn parse_args() -> Result<Options, String> {
+/// Exit status of a run that stopped on an argument that is not valid UTF-8
+/// (#1597): a usage error, the one the MCP server already answers with.
+const EXIT_USAGE: u8 = 2;
+
+/// Why the command line was refused, and the status the run ends with. Every
+/// older message ends the run with 1; a non-UTF-8 argument ends it with
+/// [`EXIT_USAGE`].
+struct UsageError {
+    msg: String,
+    code: u8,
+}
+
+impl UsageError {
+    /// `what` (an option, a flag's value) is not valid UTF-8, and has to be.
+    fn not_utf8(what: &str, arg: &OsStr) -> Self {
+        UsageError {
+            msg: format!("{what} is not valid UTF-8: {arg:?}"),
+            code: EXIT_USAGE,
+        }
+    }
+}
+
+impl From<String> for UsageError {
+    fn from(msg: String) -> Self {
+        UsageError { msg, code: 1 }
+    }
+}
+
+impl From<&str> for UsageError {
+    fn from(msg: &str) -> Self {
+        msg.to_string().into()
+    }
+}
+
+/// Every argument as text, for a command that has no use for bytes: the
+/// first one that is not UTF-8 is the error.
+fn text_args(args: &[OsString]) -> Result<Vec<String>, UsageError> {
+    args.iter()
+        .map(|a| {
+            a.to_str()
+                .map(str::to_string)
+                .ok_or_else(|| UsageError::not_utf8("an argument", a))
+        })
+        .collect()
+}
+
+/// End a subcommand's run on a command line it refused: its message, no usage
+/// text (its own help names the usage), and the status the error carries.
+fn usage_failure(cmd: &str, e: UsageError) -> ExitCode {
+    eprintln!("pscat {cmd}: {}", e.msg);
+    ExitCode::from(e.code)
+}
+
+/// Whether an argument starts with `-`, which an `OsStr` can say without
+/// being text.
+fn starts_with_dash(arg: &OsStr) -> bool {
+    arg.as_encoded_bytes().first() == Some(&b'-')
+}
+
+/// The command line as `OsString`s, with the two ways to take a flag's value:
+/// as text (it is an error if it is not UTF-8) or as a path (any bytes).
+struct CliArgs {
+    rest: std::iter::Peekable<std::vec::IntoIter<OsString>>,
+}
+
+impl CliArgs {
+    fn new(args: impl IntoIterator<Item = OsString>) -> Self {
+        CliArgs {
+            rest: args.into_iter().collect::<Vec<_>>().into_iter().peekable(),
+        }
+    }
+
+    fn next(&mut self) -> Option<OsString> {
+        self.rest.next()
+    }
+
+    fn next_if(&mut self, f: impl FnOnce(&OsString) -> bool) -> Option<OsString> {
+        self.rest.next_if(f)
+    }
+
+    /// The value after `flag`, as text. `missing` is the message if there is none.
+    fn text(&mut self, flag: &str, missing: &str) -> Result<String, UsageError> {
+        let value = self.rest.next().ok_or(missing)?;
+        value
+            .into_string()
+            .map_err(|v| UsageError::not_utf8(&format!("the value after {flag}"), &v))
+    }
+
+    /// The path after a flag: bytes, whatever they are.
+    fn path(&mut self, missing: &str) -> Result<PathBuf, UsageError> {
+        Ok(PathBuf::from(self.rest.next().ok_or(missing)?))
+    }
+}
+
+fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, UsageError> {
     let mut options = Options::new();
-    let mut args = env::args().skip(1).peekable();
+    let mut args = CliArgs::new(args);
     while let Some(arg) = args.next() {
+        // An argument that is not UTF-8 can only be the input file, which is
+        // bytes (#1597). Every option and every option value is text, so a
+        // non-UTF-8 argument that starts with `-` is refused outright.
+        let arg = match arg.into_string() {
+            Ok(arg) => arg,
+            Err(raw) => {
+                if starts_with_dash(&raw) {
+                    return Err(UsageError::not_utf8("an option", &raw));
+                }
+                if options.file.is_some() {
+                    return Err("more than one input file given".into());
+                }
+                options.file = Some(PathBuf::from(raw));
+                continue;
+            }
+        };
         if arg.starts_with('-') && arg != "-" {
             options.seen_flags.push(arg.clone());
         }
@@ -2548,15 +2701,31 @@ fn parse_args() -> Result<Options, String> {
                 // `--name` elsewhere stays an unknown option (#1079).
                 let mut filter = pscat::capabilities::CapabilityFilter::default();
                 while let Some(flag) = args
-                    .next_if(|a| matches!(a.as_str(), "--name" | "--kind" | "--source" | "--brief"))
+                    .next_if(|a| {
+                        matches!(
+                            a.to_str(),
+                            Some("--name" | "--kind" | "--source" | "--brief")
+                        )
+                    })
+                    .map(|a| a.to_string_lossy().into_owned())
                 {
                     if flag == "--brief" {
                         filter.brief = true;
                         continue;
                     }
-                    let value = args
-                        .next_if(|v| !v.starts_with("--"))
-                        .ok_or_else(|| format!("missing value after --capabilities {flag}"))?;
+                    let value = match args
+                        .next_if(|v| !v.to_str().is_some_and(|v| v.starts_with("--")))
+                    {
+                        Some(v) => v.into_string().map_err(|v| {
+                            UsageError::not_utf8(
+                                &format!("the value after --capabilities {flag}"),
+                                &v,
+                            )
+                        })?,
+                        None => {
+                            return Err(format!("missing value after --capabilities {flag}").into());
+                        }
+                    };
                     match flag.as_str() {
                         "--name" => filter.names.push(value),
                         "--kind" => filter.kind = Some(value),
@@ -2567,7 +2736,7 @@ fn parse_args() -> Result<Options, String> {
                 exit_after_printing();
             }
             "-e" | "--eval" => {
-                options.eval = Some(args.next().ok_or("missing expression after -e")?);
+                options.eval = Some(args.text("-e", "missing expression after -e")?);
             }
             "--headless" => options.headless = true,
             "--pstack-on-error" => options.pstack_on_error = true,
@@ -2579,7 +2748,11 @@ fn parse_args() -> Result<Options, String> {
                 // The path is optional, and a program file may follow, so
                 // only an argument ending in `.json` is taken as the path.
                 if let Some(path) = args.next_if(|a| is_json_path(a)) {
-                    options.profile_json_path = Some(path);
+                    // Resolved through the write roots, which take text.
+                    options.profile_json_path = Some(
+                        path.into_string()
+                            .map_err(|p| UsageError::not_utf8("the --profile-json path", &p))?,
+                    );
                 }
             }
             "--profile-graph" => {
@@ -2591,17 +2764,17 @@ fn parse_args() -> Result<Options, String> {
                 options.profile_ops = true;
             }
             "--profile-top" => {
-                let n = args.next().ok_or("missing value after --profile-top")?;
+                let n = args.text("--profile-top", "missing value after --profile-top")?;
                 options.profile_top = Some(n.parse().map_err(|_| {
                     format!("invalid --profile-top value: {n} (expected a whole number; 0 = all)")
                 })?);
             }
             "--exit-with-parent" => {
-                let n = args.next().ok_or("missing PID after --exit-with-parent")?;
+                let n = args.text("--exit-with-parent", "missing PID after --exit-with-parent")?;
                 options.exit_with_parent = Some(parent_pid_arg(&n)?);
             }
             "--dpi" => {
-                let n = args.next().ok_or("missing value after --dpi")?;
+                let n = args.text("--dpi", "missing value after --dpi")?;
                 options.dpi = n
                     .parse()
                     .ok()
@@ -2609,37 +2782,35 @@ fn parse_args() -> Result<Options, String> {
                     .ok_or_else(|| format!("invalid --dpi value: {n} (expected 9..1200)"))?;
             }
             flag @ ("--max-steps" | "--max-time" | "--max-memory") => {
-                let n = args
-                    .next()
-                    .ok_or_else(|| format!("missing value after {flag}"))?;
+                let n = args.text(flag, &format!("missing value after {flag}"))?;
                 limit_flag(&mut options.limits, flag, &n)?;
             }
             "--clock" => {
-                let v = args.next().ok_or("missing value after --clock")?;
+                let v = args.text("--clock", "missing value after --clock")?;
                 options.clock_fixed = parse_clock(&v)?;
             }
             "--call" => {
-                let name = args.next().ok_or("missing procedure name after --call")?;
+                let name = args.text("--call", "missing procedure name after --call")?;
                 if options.call.is_some() {
-                    return Err("--call given twice (one procedure per run)".to_string());
+                    return Err("--call given twice (one procedure per run)".into());
                 }
                 if !is_identifier(&name) {
-                    return Err(format!(
-                        "invalid --call name: {name:?} (expected an identifier)"
-                    ));
+                    return Err(
+                        format!("invalid --call name: {name:?} (expected an identifier)").into(),
+                    );
                 }
                 options.call = Some(name);
             }
             "--define" => {
-                let spec = args.next().ok_or("missing NAME=VALUE after --define")?;
+                let spec = args.text("--define", "missing NAME=VALUE after --define")?;
                 options.defines.push(parse_define(&spec)?);
             }
             "--hit" => {
-                let spec = args.next().ok_or("missing X,Y after --hit")?;
+                let spec = args.text("--hit", "missing X,Y after --hit")?;
                 options.hits.push(parse_hit(&spec)?);
             }
             "--max-pixels" => {
-                let n = args.next().ok_or("missing value after --max-pixels")?;
+                let n = args.text("--max-pixels", "missing value after --max-pixels")?;
                 let max: u64 = n.parse().map_err(|_| {
                     format!(
                         "invalid --max-pixels value: {n} (expected a whole number; 0 = no limit)"
@@ -2648,7 +2819,7 @@ fn parse_args() -> Result<Options, String> {
                 options.max_pixels = (max > 0).then_some(max);
             }
             "--max-write-bytes" => {
-                let n = args.next().ok_or("missing value after --max-write-bytes")?;
+                let n = args.text("--max-write-bytes", "missing value after --max-write-bytes")?;
                 let bytes = parse_byte_count(&n).ok_or_else(|| {
                     format!(
                         "invalid --max-write-bytes value: {n} (expected bytes, or a number \
@@ -2658,38 +2829,38 @@ fn parse_args() -> Result<Options, String> {
                 options.max_write_bytes = Some((bytes > 0).then_some(bytes));
             }
             "--allow-write" => {
-                let dir = args.next().ok_or("missing directory after --allow-write")?;
+                let dir = args.path("missing directory after --allow-write")?;
                 options.allow_write.push(dir);
             }
             "--gpu-preview" => {
                 pscat::set_gpu_preview(true)?;
             }
             "--bands" => {
-                let n = args.next().ok_or("missing value after --bands")?;
+                let n = args.text("--bands", "missing value after --bands")?;
                 options.bands = Some(bands::parse_count(&n)?);
             }
             "--band-rows" => {
-                let n = args.next().ok_or("missing value after --band-rows")?;
+                let n = args.text("--band-rows", "missing value after --band-rows")?;
                 options.band_rows = Some(bands::parse_rows(&n)?);
             }
             "--read-root" => {
-                let dir = args.next().ok_or("missing directory after --read-root")?;
+                let dir = args.path("missing directory after --read-root")?;
                 options.read_roots.get_or_insert_with(Vec::new).push(dir);
             }
             "--confine-reads" => {
                 options.read_roots.get_or_insert_with(Vec::new);
             }
             "--png" => {
-                options.png = Some(args.next().ok_or("missing path after --png")?);
+                options.png = Some(args.path("missing path after --png")?);
             }
             "--svg" => {
-                options.svg = Some(args.next().ok_or("missing path after --svg")?);
+                options.svg = Some(args.path("missing path after --svg")?);
             }
             "--pdf" => {
-                options.pdf = Some(args.next().ok_or("missing path after --pdf")?);
+                options.pdf = Some(args.path("missing path after --pdf")?);
             }
             "--spool" => {
-                options.spool = Some(args.next().ok_or("missing directory after --spool")?);
+                options.spool = Some(args.path("missing directory after --spool")?);
             }
             "--halftone" => options.halftone = true,
             "--transparent" => options.transparent = true,
@@ -2706,7 +2877,7 @@ fn parse_args() -> Result<Options, String> {
                 options.lint_strict = true;
             }
             "--selftest" => {
-                options.selftest = Some(args.next().ok_or("missing file after --selftest")?);
+                options.selftest = Some(args.path("missing file after --selftest")?);
             }
             // Discovery for scripts/selftest.sh. A `grep '^%%SelfTest:'`
             // can't tell a real marker from one inside a multiline
@@ -2715,11 +2886,10 @@ fn parse_args() -> Result<Options, String> {
             // parser supports (Codex review, round 4). Asking the parser
             // is the only way to keep them from drifting.
             "--selftest-list" => {
-                options.selftest_list =
-                    Some(args.next().ok_or("missing file after --selftest-list")?);
+                options.selftest_list = Some(args.path("missing file after --selftest-list")?);
             }
             "--speed" => {
-                let n = args.next().ok_or("missing value after --speed")?;
+                let n = args.text("--speed", "missing value after --speed")?;
                 options.steps_per_frame = n
                     .parse()
                     .ok()
@@ -2727,7 +2897,7 @@ fn parse_args() -> Result<Options, String> {
                     .ok_or_else(|| format!("invalid --speed value: {n}"))?;
             }
             "--page" => {
-                let spec = args.next().ok_or("missing WxH after --page")?;
+                let spec = args.text("--page", "missing WxH after --page")?;
                 let (w, h): (u32, u32) = spec
                     .split_once('x')
                     .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
@@ -2735,35 +2905,34 @@ fn parse_args() -> Result<Options, String> {
                 // 8000² ≈ a 256 MB canvas — plenty, and it keeps a typo'd
                 // page size from attempting a multi-gigabyte allocation.
                 if !(1..=8000).contains(&w) || !(1..=8000).contains(&h) {
-                    return Err(format!("--page dimensions must be 1..8000, got {spec}"));
+                    return Err(format!("--page dimensions must be 1..8000, got {spec}").into());
                 }
                 options.page = (w, h);
                 options.page_source = PageSizeSource::Explicit;
             }
             "--bbox" => options.bbox = true,
             "--sweep-seed" => {
-                let spec = args.next().ok_or("missing SPEC after --sweep-seed")?;
+                let spec = args.text("--sweep-seed", "missing SPEC after --sweep-seed")?;
                 options.sweep_seed = Some(parse_seed_spec(&spec)?);
             }
             "--sweep" => {
-                let spec = args.next().ok_or("missing NAME=SPEC after --sweep")?;
+                let spec = args.text("--sweep", "missing NAME=SPEC after --sweep")?;
                 let (name, rest) = spec
                     .split_once('=')
                     .ok_or_else(|| format!("invalid --sweep value: {spec} (expected NAME=SPEC)"))?;
                 if !is_identifier(name) {
-                    return Err(format!(
-                        "invalid --sweep name: {name:?} (expected an identifier)"
-                    ));
+                    return Err(
+                        format!("invalid --sweep name: {name:?} (expected an identifier)").into(),
+                    );
                 }
                 let values = parse_sweep_spec(rest)?;
                 options.sweep_param = Some((name.to_string(), values));
             }
             "--contact-sheet" => {
-                options.contact_sheet =
-                    Some(args.next().ok_or("missing path after --contact-sheet")?);
+                options.contact_sheet = Some(args.path("missing path after --contact-sheet")?);
             }
             "--grid" => {
-                let spec = args.next().ok_or("missing COLSxROWS after --grid")?;
+                let spec = args.text("--grid", "missing COLSxROWS after --grid")?;
                 let (c, r): (u32, u32) = spec
                     .split_once('x')
                     .and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)))
@@ -2774,21 +2943,21 @@ fn parse_args() -> Result<Options, String> {
                 // the frame count in run_sweep) from overflowing u32 on
                 // a fat-fingered `--grid 70000x70000`.
                 if !(1..=MAX_SWEEP as u32).contains(&c) || !(1..=MAX_SWEEP as u32).contains(&r) {
-                    return Err(format!(
-                        "--grid dimensions must be 1..{MAX_SWEEP}, got {spec}"
-                    ));
+                    return Err(
+                        format!("--grid dimensions must be 1..{MAX_SWEEP}, got {spec}").into(),
+                    );
                 }
                 options.grid = Some((c, r));
             }
             // A bare `-` is the stdin pseudo-file, not an option.
             _ if arg.starts_with('-') && arg != "-" => {
-                return Err(format!("unknown option: {arg}"));
+                return Err(format!("unknown option: {arg}").into());
             }
             _ => {
                 if options.file.is_some() {
-                    return Err("more than one input file given".to_string());
+                    return Err("more than one input file given".into());
                 }
-                options.file = Some(arg);
+                options.file = Some(PathBuf::from(arg));
             }
         }
     }
@@ -3466,5 +3635,137 @@ mod call_flag_tests {
         assert!(parse_define("a_1=2").is_ok());
         assert!(is_identifier("redraw") && is_identifier("a_1"));
         assert!(!is_identifier("") && !is_identifier("_a") && !is_identifier("a b"));
+    }
+}
+
+/// Arguments that are not UTF-8 (#1597): the command line is read as
+/// `OsString`s, so a file name is bytes and a text value that is not UTF-8
+/// is a usage error. These run on any file system, since no file is made.
+#[cfg(all(test, unix))]
+mod non_utf8_arg_tests {
+    use super::{EXIT_USAGE, UsageError, numbered_path, parse_args};
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::path::{Path, PathBuf};
+
+    fn os(args: &[&[u8]]) -> Vec<OsString> {
+        args.iter()
+            .map(|a| OsString::from_vec(a.to_vec()))
+            .collect()
+    }
+
+    fn refused(args: &[&[u8]]) -> UsageError {
+        match parse_args(os(args)) {
+            Ok(_) => panic!("{args:?} should be refused"),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn a_file_name_that_is_not_utf8_is_the_input_file_as_it_is() {
+        let o = parse_args(os(&[b"--headless", b"dir/\xff\xfe.ps"]))
+            .ok()
+            .unwrap();
+        assert_eq!(
+            o.file,
+            Some(PathBuf::from(OsString::from_vec(
+                b"dir/\xff\xfe.ps".to_vec()
+            )))
+        );
+        // An output path is bytes too.
+        let o = parse_args(os(&[
+            b"--png",
+            b"o\xffut.png",
+            b"--svg",
+            b"o\xff.svg",
+            b"-",
+        ]))
+        .ok()
+        .unwrap();
+        assert_eq!(
+            o.png.as_deref().map(|p| p.as_os_str().as_bytes()),
+            Some(&b"o\xffut.png"[..])
+        );
+        assert_eq!(
+            o.svg.as_deref().map(|p| p.as_os_str().as_bytes()),
+            Some(&b"o\xff.svg"[..])
+        );
+        // Directories for the roots, too.
+        let o = parse_args(os(&[
+            b"--read-root",
+            b"r\xff",
+            b"--allow-write",
+            b"w\xff",
+            b"-",
+        ]))
+        .ok()
+        .unwrap();
+        assert_eq!(o.read_roots.unwrap()[0].as_os_str().as_bytes(), b"r\xff");
+        assert_eq!(o.allow_write[0].as_os_str().as_bytes(), b"w\xff");
+        // Two input files are still one too many.
+        let e = refused(&[b"\xff.ps", b"b.ps"]);
+        assert_eq!(
+            (e.code, e.msg.as_str()),
+            (1, "more than one input file given")
+        );
+        let e = refused(&[b"a.ps", b"\xff.ps"]);
+        assert_eq!(
+            (e.code, e.msg.as_str()),
+            (1, "more than one input file given")
+        );
+    }
+
+    #[test]
+    fn a_text_value_that_is_not_utf8_is_a_usage_error() {
+        for args in [
+            &[&b"--dpi"[..], b"7\xff"][..],
+            &[b"-e", b"(\xff) ="],
+            &[b"--max-steps", b"\xff"],
+            &[b"--call", b"re\xffdraw"],
+            &[b"--define", b"a=\xff"],
+            &[b"--define", b"\xff=1"],
+            &[b"--page", b"\xffx2"],
+            &[b"--sweep", b"a=\xff"],
+            &[b"--profile-json", b"p\xff.json"],
+            &[b"--capabilities", b"--name", b"\xff"],
+        ] {
+            let e = refused(args);
+            assert_eq!(e.code, EXIT_USAGE, "{args:?}");
+            assert!(e.msg.contains("is not valid UTF-8"), "{}", e.msg);
+        }
+        // A flag's own name too.
+        let e = refused(&[b"--dp\xff", b"72"]);
+        assert_eq!(e.code, EXIT_USAGE);
+        assert!(
+            e.msg.starts_with("an option is not valid UTF-8"),
+            "{}",
+            e.msg
+        );
+    }
+
+    #[test]
+    fn a_missing_value_is_still_the_old_message_and_status() {
+        let e = refused(&[b"--dpi"]);
+        assert_eq!((e.code, e.msg.as_str()), (1, "missing value after --dpi"));
+    }
+
+    #[test]
+    fn numbered_pages_keep_the_bytes_of_the_name() {
+        assert_eq!(
+            numbered_path(Path::new("out.png"), 2),
+            Path::new("out-002.png")
+        );
+        assert_eq!(numbered_path(Path::new("out"), 12), Path::new("out-012"));
+        assert_eq!(
+            numbered_path(Path::new("a.b.png"), 1),
+            Path::new("a.b-001.png")
+        );
+        let p = PathBuf::from(OsString::from_vec(b"d/o\xffut.png".to_vec()));
+        assert_eq!(
+            numbered_path(&p, 3).as_os_str().as_bytes(),
+            b"d/o\xffut-003.png"
+        );
+        let p = PathBuf::from(OsString::from_vec(b"o\xff".to_vec()));
+        assert_eq!(numbered_path(&p, 3).as_os_str().as_bytes(), b"o\xff-003");
     }
 }
