@@ -31,7 +31,7 @@ use std::rc::Rc;
 #[derive(Default)]
 pub(crate) struct VmMode {
     /// `currentglobal`: `false` (local) at start.
-    global: bool,
+    pub(crate) global: bool,
     /// `(save level after the save, mode at the save)`, innermost last.
     /// Keyed by level so a save made by any other route cannot misalign it.
     saved: Vec<(usize, bool)>,

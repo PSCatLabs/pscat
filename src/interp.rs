@@ -777,6 +777,12 @@ pub struct Interp {
     /// Non-Font resource categories (ops/level2.rs). Font shares
     /// FontDirectory instead.
     resources: crate::ops::level2::CategoryMap,
+    /// The instances defined in global VM: `restore` does not undo them
+    /// (gs's `.Instances` against `.LocalInstances`, #1602).
+    pub(crate) global_resources: crate::ops::level2::CategoryMap,
+    /// The built-in instances of a resource category (the listed categories,
+    /// the two encodings): made on first use, never undefined (#1602).
+    pub(crate) builtin_resources: crate::ops::level2::CategoryMap,
     /// The default colour rendering dictionary (#1269), built when first
     /// asked for: what `currentcolorrendering` gives with none set and the
     /// `/DefaultColorRendering` instance of the `ColorRendering` category.
@@ -1126,6 +1132,8 @@ impl Interp {
             clock: crate::clock::Clock::start(),
             clock_source: crate::clock::ClockSource::wall(),
             resources: Default::default(),
+            global_resources: Default::default(),
+            builtin_resources: Default::default(),
             default_crd: None,
             default_bg_ucr: None,
             patterns: Default::default(),
@@ -4308,24 +4316,38 @@ impl Interp {
         }
     }
 
+    /// The table [`resource_category`](Self::resource_category) would
+    /// return, or `None` when nothing has made it (a read creates nothing).
+    pub(crate) fn existing_resource_category(
+        &self,
+        category: &Rc<str>,
+        global: bool,
+    ) -> Option<Rc<RefCell<Dict>>> {
+        let table = if global {
+            &self.global_resources
+        } else {
+            &self.resources
+        };
+        table.get(category).cloned()
+    }
+
     /// The instance dict for a non-Font resource category, created on
-    /// first touch.
-    pub(crate) fn resource_category(&mut self, category: &Rc<str>) -> Rc<RefCell<Dict>> {
-        if let Some(d) = self.resources.get(category) {
-            return d.clone();
-        }
-        let mut dict = Dict::new();
-        // gs defines the default colour rendering dictionary as an instance of
-        // its category (#1269).
-        if &**category == "ColorRendering" {
-            dict.put(
-                "DefaultColorRendering".into(),
-                crate::colorrendering::default_crd(self),
-            );
-        }
-        let d = Rc::new(RefCell::new(dict));
-        self.resources.insert(category.clone(), d.clone());
-        d
+    /// first touch: the local-VM one (`restore` rolls it back), or with
+    /// `global` the one global VM keeps across a `restore` (#1602).
+    pub(crate) fn resource_category(
+        &mut self,
+        category: &Rc<str>,
+        global: bool,
+    ) -> Rc<RefCell<Dict>> {
+        let table = if global {
+            &mut self.global_resources
+        } else {
+            &mut self.resources
+        };
+        table
+            .entry(category.clone())
+            .or_insert_with(|| Rc::new(RefCell::new(Dict::new())))
+            .clone()
     }
 
     // --- dictionary-stack access for the dict operators -----------------
