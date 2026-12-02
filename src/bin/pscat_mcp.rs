@@ -5,5 +5,17 @@
 mod mcp_server;
 
 fn main() -> std::process::ExitCode {
-    mcp_server::run(std::env::args().skip(1))
+    // The options are text: an argument that is not UTF-8 is a usage error
+    // (status 2, as `mcp_server::run` gives a bad option), not a panic (#1597).
+    let mut args = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(arg) => args.push(arg),
+            Err(arg) => {
+                eprintln!("pscat-mcp: an argument is not valid UTF-8: {arg:?}");
+                return std::process::ExitCode::from(2);
+            }
+        }
+    }
+    mcp_server::run(args.into_iter())
 }

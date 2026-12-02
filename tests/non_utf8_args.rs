@@ -206,3 +206,13 @@ fn a_subcommand_name_is_not_a_file_name_that_is_not_utf8() {
     let err = stderr(&out);
     assert!(err.contains("cannot read"), "{err}");
 }
+
+#[test]
+fn the_pscat_mcp_binary_refuses_a_non_utf8_argument_with_status_2() {
+    let out = Command::new(env!("CARGO_BIN_EXE_pscat-mcp"))
+        .arg(bytes(b"--timeout=\xff"))
+        .stdin(Stdio::null())
+        .output_deadline()
+        .expect("spawn pscat-mcp");
+    assert_usage_error(&out, "pscat-mcp");
+}
