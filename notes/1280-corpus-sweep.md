@@ -102,7 +102,8 @@ Photoshop prolog picks colour or gray by `statusdict /processcolors get exec 1 g
 **After #1615** (the sparse check; the harness only): 35 of 42 (83%) still, nothing moves, round 2's five `Pass` files
 also pass it (40 of 49, 82%). The mean block difference had passed a page with its text missing
 (`matplotlib_usetex_rotation`, mean 5.68 before #1603's drain fix); a second check now fails that row. No `pass` row hid
-a missing or extra mark, so the 83% is the honest figure on this corpus. Design and thresholds:
+a missing or extra mark that the new check sees (it sees more than the mean did; a mark within 3 px of other ink all
+round is still outside it), so 83% stands. Design and thresholds:
 `notes/1615-corpus-sparse-check.md`.
 
 ### How it works
@@ -132,7 +133,7 @@ a missing or extra mark, so the 83% is the honest figure on this corpus. Design 
   alignment within 3 px and keeps the best. Pages whose sizes differ by more than that are
   `differs`. The block compare is round 2's (10 px blocks, mean difference under 8, no block inked
   in one render only, with 2 or 0.5% of the cells allowed along an edge), plus the sparse check (#1615):
-  no mark in one render with nothing near it in the other, and no more cells than antialiasing explains
+  no mark pixels in one render with nothing within 3 px in the other, and no more cells than antialiasing explains
   that disagree on how much ink they hold.
 - **Classes.** `pass`; `differs`; `error` (pscat stopped with a PostScript error: the note must
   name that error, so a changed error is noticed); `timeout`; `noref` (gs has no page or a blank

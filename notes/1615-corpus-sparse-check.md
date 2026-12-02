@@ -3,38 +3,47 @@
 `tests/corpus.rs` compared a render against gs by the mean block difference (10 px blocks) and the count of blocks
 dark in one render and white in the other. Both are blind to sparse marks: text at 72 dpi leaves a block 10 to 30 %
 inked, never dark enough for the flip test, and a page that is mostly white averages its missing words away.
-`matplotlib_usetex_rotation` scored 5.68 and **passed** with none of its text (#1603) and 0.70 with it. The check is
-now two counts beside the mean, in `block_diff` (it returns a `Diff`), used by the sweep and by round 2's `compare`.
+`matplotlib_usetex_rotation` scored 5.68 and **passed** with none of its text (#1603) and 0.70 with it. Two counts now
+sit beside the mean in `block_diff` (which returns a `Diff`), used by the sweep and by round 2's `compare`.
 
-**What it counts**, per 10 px cell, `ink` = 255 minus the cell's mean luminance:
-
-| count | a cell is counted when | what it sees |
+| count | what is counted | what it sees |
 |---|---|---|
-| `isolated` | ink >= 12 in one render and every cell in the 3 x 3 around it in the other has ink < 4 | a mark one render has and the other has nothing near: missing text, an extra stroke. A glyph a pixel or two off, another font, other antialiasing stay inside the neighbourhood |
-| `off` | the two renders' ink differs by more than 45 (about a fifth of the cell) | missing or extra ink beside other ink (text next to a rule), which has a neighbour and so is not `isolated` |
+| `isolated` | pixels with core ink (`255 - luminance` >= 64, a quarter covered) in one render and blank (< 16) everywhere within `SHIFT` (3) pixels of them in the other | a mark one render has and the other has nothing near: a missing or extra word, label or rule. A glyph a pixel or two off (another font, other antialiasing) stays inside the 3 px. Needs no dark cell and does not depend on where the text falls on the 10 px grid |
+| `off` | 10 px cells whose ink (mean of `255 - luminance`) differs by more than 45 between the renders (about a fifth of the cell) | missing or extra ink that touches other ink (text across a rule), which has a neighbour in the other render and so is not `isolated` |
 
-A page fails (class `differs`, never "near", so a `pass` row fails the test) when `isolated` > max(2, marked / 500) or
-`off` > 3 + marked / 25, where `marked` is the cells with ink >= 12 in either render. As the mean, each count is the
-fewest over the 49 alignments the sweep tries (a missing mark is missing at every one).
+A page fails (class `differs`, never "near", so a `pass` row fails the test) when `isolated` > 2 + core / 50000 (`core`
+is the pixels with core ink in gs's render) or `off` > 3 + marked / 25 (`marked`: cells with ink >= 12 in either render).
+Each count is the fewest over the 49 alignments the sweep tries (a missing mark is missing at every one). A pass row's
+detail line now carries the counts and limits (`isolated 0/2, off 6/24 of 534 marked`), so a different gs's margins show in a CI log.
 
-**Why these numbers** (gs 10.07.1, the 35 `pass` files, measured at every alignment): `isolated` is 0 for every one
-(the largest `differs` file, `ghostpdl_alphabet` with another Palatino, has 5 and 6 and is `differs` already); `off` at
-45 is at most 6 (`matplotlib_hatches`, a hatch pattern, of 569 marked cells) and 2 (`matplotlib_multi_font_type42`);
-lower thresholds are not usable: at 30 the four Illustrator files, whose colour gs converts through its own profile
-(a `pass`, mean 4.15), have 1122 cells off, and at 20 the hatches have 354. The ink totals of the two renders are no
-use either: they differ by 0.8 to 1.2 on files that match.
+**Why these numbers** (gs 10.07.1, the 35 `pass` files): `isolated` is 0 on every one; `off` is at most 6
+(`matplotlib_hatches`, a hatch pattern, of 534 marked cells) and 2 (`matplotlib_multi_font_type42`). Looser settings
+fail on gs's colour or glyph shapes: a 2 px reach gives 6 and 4 extra pixels on the two `imagemagick_input` files; `off`
+at 30 gives 1122 cells on the four Illustrator files (gs converts their colour through its own profile, a `pass` at mean
+4.15) and 239 on the hatches. A cell-level `isolated` (a cell with ink whose 3 x 3 neighbourhood is blank in the other
+render) was tried first: it separates `usetex` (72 against 0) but not the two-letter label of `matplotlib_useafm`, which sits
+on a hairline. The ink totals of the two renders are no use: they differ by 0.8 to 1.2 on files that match.
 
-**Validation.** `matplotlib_usetex_rotation` with #1603's drain fix reverted (`ctx.executing = Vec::new()` in
-`src/interp.rs`, the one line that spares the executed stream): mean 5.68, `isolated` 72 (limit 2), `off` 35 (limit 13
-of 257 marked): the row is `differs` and the sweep test fails; every other row is unchanged. With the fix: mean 0.70,
-`isolated` 0 and `off` 0. `sparse_check_sees_missing_marks_and_not_drift` pins the same on synthetic pages without gs:
-a missing line of text, an extra one and text beside a rule fail; the same text drawn 2 px over does not.
+**Validation** (the issue's acceptance check, and a harder one):
 
-**Limits.** `off` sees only marks heavy enough to move a cell's ink by 45 (a fifth covered). Small text (a cell holds
-25 to 50 ink at 72 dpi) beside heavy ink of the same cell is outside it; `isolated` still sees it when the neighbouring
-cells are blank. A different gs that antialiases text differently moves `off` a little, and the limit is four times what
-the passing files show. Not checked: the same marks in the wrong colour (the mean sees a strong one), and a mark that
-moved more than 10 px.
+1. #1603's drain fix reverted (`ctx.executing = Vec::new()` in `src/interp.rs`): `matplotlib_usetex_rotation` has mean 5.68,
+   3909 isolated pixels (limit 2), 35 cells off (limit 13): `corpus_sweep_matches_ghostscript` fails with
+   `matplotlib_usetex_rotation.eps: expected pass, got differs (mean 5.68, but 3909 isolated mark pixels ...)`; 34 of 42
+   pass; no other row moves. Fix back: mean 0.70, 0 and 0.
+2. Every glyph removed from the renders (three local edits in `src/font.rs`: the outline fills and Type 3 painting
+   suppressed): every `pass` row whose pixels changed leaves `pass` (17 rows: the matplotlib text files, the Type 3,
+   Type 42, TTC and AFM ones, `usetex`, the barcode, the ImageMagick and Pillow rows with text; 18 of 42 still pass).
+   The ones through the new check alone, not the flip test, are `matplotlib_useafm` (a two-letter label across a
+   hairline: 5 isolated pixels against a limit of 2, mean 0.13), `matplotlib_type42_without_prep` (100) and `pillow_zero_bb` and `pillow_non_zero_bb` (1215 each). The rows that stay `pass` have the same mean to two places, so no text
+   was drawn there to remove.
+3. `sparse_check_sees_missing_marks_and_not_drift` (no gs): a missing line, a missing two-glyph label, an extra line and
+   text across a rule fail; the same text drawn 2 px over does not.
+
+**Limits.** `off` sees only marks heavy enough to move a cell's ink by 45 (a fifth covered): small text across a rule is
+outside it, and is seen by `isolated` only where it is more than 3 px from other ink. A single label immediately beside
+an axis, within 3 px of it all round, is not seen. A different gs that antialiases text differently moves the counts a
+little (the pass rows' margins are logged). Not checked: the same marks in the wrong colour (the mean sees a strong
+one), and a mark that moved more than 3 px.
 
 **Seen on the way.** The ink totals show pscat's text lighter than gs's in the Type 3 matplotlib files (0.81 to 0.88 of
-gs's ink) and heavier in `matplotlib_multi_font_type42` (1.21): a glyph-weight difference that no check here fails on.
+gs's ink) and heavier in `matplotlib_multi_font_type42` (1.21): a glyph-weight difference no check here fails on.
