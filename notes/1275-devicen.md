@@ -4,7 +4,7 @@
 `undefined` (the #1269 agent met `[/DeviceN [...] /DeviceRGB proc] setcolorspace` testing the BG/UCR conversion).
 DeviceN now works in `setcolorspace`, `setcolor`, `currentcolor` and `currentcolorspace`, in images, as a shading's
 `/ColorSpace` (`shfill` and shading patterns) and as an Indexed space's base. Everything below was measured on
-Ghostscript 10.07.1 and is pinned in `tests/devicen.rs`: `ghostscript_gives_the_same_answers` runs the 174 programs
+Ghostscript 10.07.1 and is pinned in `tests/devicen.rs`: `ghostscript_gives_the_same_answers` runs the 173 programs
 of `tests/data/devicen_cases.txt` through gs and pscat and compares the verdict and the top of the stack line for
 line, and `ghostscript_paints_the_same` compares pixels for fills, images (two, three and four components), an
 Indexed image, axial shadings and the special colorants. The code is `src/tint.rs`, with the operators in
@@ -91,6 +91,7 @@ components (`IndexedTable::alt`). `setcolor` then calls nothing, as in gs.
 | DeviceN with more than 4 components in a function-based (type 1) or mesh (4-7) shading | accepted | `rangecheck` (those hold four components a colour); axial and radial take any number |
 | sampled interpolation with more than 8 inputs | multilinear (2^n corners) | simplex (n + 1 corners), equal for a linear function |
 | a 16-input sampled space over gray (65 536 calls) | 10.07.1 samples it; the older gs CI installs on Linux is `VMerror` (left out of the cases file) | samples it |
+| `/Process << /ColorSpace 5 ... >>` in the attributes | `typecheck`; the older Linux gs also leaves the 5 on the stack (left out of the cases file) | `typecheck`, the operand alone |
 | a function-based or mesh shading over a calculator-function tint transform | evaluated exactly a pixel | sampled on gs's grid first (within 8 levels of gs at 72 dpi) |
 | more than 65 536 names and attribute entries to check (nested `/Colorants` spaces) | walked, however long | `limitcheck` |
 | after a tint transform fails in `setcolor` | `currentcolor` gives the old components | the new ones (as for Separation's tint) |

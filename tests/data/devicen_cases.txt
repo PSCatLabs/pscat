@@ -168,7 +168,6 @@ dn2s setcolorspace 0.2 0.3 setcolor dn2s setcolorspace currentcolor
 [/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /ColorSpace /DeviceCMYK >> >>] setcolorspace currentcolor
 [/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /ColorSpace /DeviceCMYK /Components [/Cyan /Magenta /Yellow /Black] >> >>] setcolorspace currentcolor
 [/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /Components [/Cyan] >> >>] setcolorspace currentcolor
-[/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /ColorSpace 5 /Components [/Cyan] >> >>] setcolorspace currentcolor
 [/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /Process << /ColorSpace /DeviceRGB /Components 5 >> >>] setcolorspace currentcolor
 [/DeviceN [/A] /DeviceGray {} << /Subtype /NChannel /MixingHints 5 >>] setcolorspace currentcolor
 [/DeviceN [/A] /DeviceGray {} << /Subtype /DeviceN /Colorants 5 /Process 7 >>] setcolorspace currentcolor
