@@ -806,6 +806,260 @@ fn a_threshold_array_over_the_cap_is_a_rangecheck() {
     );
 }
 
+// ------------------------------------------- a dictionary for the procedure (#1623)
+
+const HT3: &str = "<< /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >>";
+
+#[test]
+fn setscreen_takes_the_dictionary_currentscreen_gave_back() {
+    // The save/restore idiom after a `sethalftone` of a type other than 1:
+    // `currentscreen` gives `60.0 0.0 <dict>` and `setscreen` takes it as if by
+    // `sethalftone` (gs: ok, nothing left, `currenthalftone` the very dictionary).
+    assert_eq!(
+        eval(&format!(
+            "/d {HT3} def d sethalftone currentscreen setscreen \
+             count currenthalftone d eq"
+        )),
+        ["0", "true"]
+    );
+    // The issue's one-liner, and an inline dictionary.
+    assert_eq!(
+        eval(&format!(
+            "{HT3} sethalftone currentscreen setscreen currenthalftone /HalftoneType get"
+        )),
+        ["3"]
+    );
+    // And a screen set after it is in force again.
+    assert_eq!(
+        eval(&format!(
+            "{HT3} sethalftone currentscreen 20 10 {{pop}} setscreen setscreen \
+             currenthalftone /HalftoneType get"
+        )),
+        ["3"]
+    );
+}
+
+#[test]
+fn a_dictionary_of_another_type_ignores_the_frequency_and_angle() {
+    // gs: `/x /y <type 3> setscreen` is fine, and so is a frequency under the
+    // 0.1 floor; the readback is `60.0 0.0 <dict>`.
+    assert_eq!(
+        eval(&format!(
+            "/x /y {HT3} setscreen 0.01 (s) {HT3} setscreen count currentscreen pop exch"
+        )),
+        ["0", "0.0", "60.0"]
+    );
+}
+
+#[test]
+fn a_type_1_dictionary_takes_the_operands_frequency_and_angle() {
+    // gs: the dictionary's own /Frequency and /Angle (50 and 30) lose to the
+    // operands (20 and 10), which go in as given (integers), /AccurateScreens
+    // is added, and `currenthalftone` is the very dictionary.
+    assert_eq!(
+        eval(&format!(
+            "/d {HT1} def 20 10 d setscreen count currenthalftone d eq \
+             d /Frequency get d /Angle get d /AccurateScreens get d length"
+        )),
+        ["0", "true", "20", "10", "false", "5"]
+    );
+    // The screen in force reads back as the operands, the spot function the
+    // dictionary's.
+    assert_eq!(
+        eval(&format!("20 10 {HT1} setscreen currentscreen")),
+        ["20", "10", "{pop}"]
+    );
+    // A type 1 dictionary needs neither entry of its own.
+    assert_eq!(
+        eval(
+            "20 10 << /HalftoneType 1 /SpotFunction {pop} >> setscreen \
+             currenthalftone /Frequency get"
+        ),
+        ["20"]
+    );
+    // The user parameter gives /AccurateScreens its value.
+    assert_eq!(
+        eval(&format!(
+            "<< /AccurateScreens true >> setuserparams /d {HT1} def 20 10 d setscreen \
+             d /AccurateScreens get"
+        )),
+        ["true"]
+    );
+}
+
+#[test]
+fn setcolorscreen_takes_the_dictionary_and_the_last_frequency_and_angle() {
+    // gs: eleven ignored operands and the dictionary; the frequency and angle
+    // are the two numbers just before it (gs: 30 and 20).
+    assert_eq!(
+        eval(&format!(
+            "/d {HT1} def 1 2 3 4 5 6 7 8 9 30 20 d setcolorscreen count \
+             d /Frequency get d /Angle get currenthalftone d eq"
+        )),
+        ["0", "30", "20", "true"]
+    );
+    assert_eq!(
+        eval(&format!(
+            "1 2 3 4 5 6 7 8 9 10 11 {HT3} setcolorscreen count currenthalftone /HalftoneType get"
+        )),
+        ["0", "3"]
+    );
+    // `currentcolorscreen` gives the screen four times.
+    assert_eq!(
+        eval(&format!(
+            "1 2 3 4 5 6 7 8 9 30 20 {HT1} setcolorscreen currentcolorscreen \
+             12 array astore 3 get"
+        )),
+        ["30"]
+    );
+}
+
+#[test]
+fn a_restore_undoes_what_setscreen_wrote_into_the_dictionary() {
+    // gs: the dictionary is back to its four entries, /Frequency as it was.
+    assert_eq!(
+        eval(&format!(
+            "/d {HT1} def save 20 10 d setscreen d length exch restore d length d /Frequency get"
+        )),
+        ["5", "4", "30"]
+    );
+}
+
+#[test]
+fn a_refused_dictionary_stays_written_and_leaves_its_operands() {
+    // gs: the frequency and angle are written before the dictionary is
+    // looked at, so a `typecheck` leaves `/x /y <dict>` and /Frequency /x.
+    let (e, stack) = fails(&format!("/x /y {HT1} setscreen"));
+    assert_eq!(e, PsError::Typecheck);
+    assert_eq!(stack, ["/x", "/y", "-dict-"]);
+    assert_eq!(
+        eval(&format!(
+            "/d {HT1} def {{ /x /y d setscreen }} stopped pop clear d /Frequency get d length"
+        )),
+        ["/x", "5"]
+    );
+    // A frequency below the floor: rangecheck, the operands stay.
+    let (e, stack) = fails(&format!("0.01 10 {HT1} setscreen"));
+    assert_eq!(e, PsError::Rangecheck);
+    assert_eq!(stack, ["0.01", "10", "-dict-"]);
+    // The dictionary of an unknown type, an empty one and a typeless one.
+    assert_eq!(
+        error_of("20 10 << /HalftoneType 99 >> setscreen"),
+        PsError::Rangecheck
+    );
+    assert_eq!(
+        error_of("20 10 << >> setscreen"),
+        PsError::Undefined("HalftoneType".into())
+    );
+    assert_eq!(
+        error_of("20 10 << /HalftoneType (x) >> setscreen"),
+        PsError::Typecheck
+    );
+    assert_eq!(
+        error_of("20 10 << /HalftoneType 1 >> setscreen"),
+        PsError::Undefined("SpotFunction".into())
+    );
+    // The screen in force is untouched.
+    assert_eq!(
+        eval(
+            "30 0 {pop} setscreen { 20 10 << /HalftoneType 99 >> setscreen } stopped pop clear \
+             currentscreen pop pop"
+        ),
+        ["30.0"]
+    );
+}
+
+#[test]
+fn a_spot_function_failing_in_a_dictionary_leaves_all_the_operands() {
+    // gs: the three operands (twelve for setcolorscreen) stay, the function's
+    // own mistakes aside; and, as `sethalftone`, exactly one result is wanted.
+    for (spot, err) in [
+        ("{pop pop 5}", PsError::Rangecheck),
+        ("{pop pop 0 0}", PsError::Typecheck),
+        ("{pop pop}", PsError::Typecheck),
+    ] {
+        let (e, stack) = fails(&format!(
+            "20 10 << /HalftoneType 1 /SpotFunction {spot} >> setscreen"
+        ));
+        assert_eq!(e, err, "{spot}");
+        assert_eq!(stack, ["20", "10", "-dict-"], "{spot}");
+    }
+    let (e, stack) = fails(
+        "1 2 3 4 5 6 7 8 9 10 11 << /HalftoneType 1 /SpotFunction {pop pop 5} >> setcolorscreen",
+    );
+    assert_eq!(e, PsError::Rangecheck);
+    assert_eq!(stack.len(), 12);
+}
+
+#[test]
+fn a_dictionary_with_nothing_under_it_is_a_stackunderflow_that_changes_nothing() {
+    // gs installs it and eats what there is; pscat leaves the operands (a
+    // deliberate difference, `notes/1623-setscreen-halftone-dictionary.md`).
+    let (e, stack) = fails(&format!("{HT1} setscreen"));
+    assert_eq!(e, PsError::StackUnderflow);
+    assert_eq!(stack, ["-dict-"]);
+    assert_eq!(
+        error_of(&format!("1 2 3 4 5 6 7 8 9 10 {HT1} setcolorscreen")),
+        PsError::StackUnderflow
+    );
+}
+
+#[test]
+fn a_dictionary_in_a_colour_group_that_is_not_last_is_still_a_typecheck() {
+    // gs looks at the top operand only: a dictionary anywhere else is a
+    // procedure that is not one.
+    assert_eq!(
+        error_of(&format!(
+            "1 2 {HT3} 1 2 {{pop}} 1 2 {{pop}} 1 2 {{pop}} setcolorscreen"
+        )),
+        PsError::Typecheck
+    );
+    assert_eq!(
+        error_of(&format!("20 {HT3} {{pop}} setscreen")),
+        PsError::Typecheck
+    );
+}
+
+#[test]
+fn a_step_limit_stops_a_spot_function_of_a_dictionary_given_to_setscreen() {
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.set_limits(Limits::none().with_max_steps(20_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str(
+            "4.5 0 << /HalftoneType 1 /SpotFunction { 1000 { } repeat pop pop 0 } >> setscreen",
+        )
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn the_journals_copy_of_the_dictionary_is_charged_before_anything_is_written() {
+    // Inside a `save` the first write to the dictionary copies it whole: a
+    // dictionary of 100 000 entries is 1 500 steps of work, which a limit of
+    // 500 stops, with the dictionary left as it was.
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.run_str(
+        "/d2 100000 dict def 0 1 99999 { d2 exch 0 put } for \
+         d2 /HalftoneType 1 put d2 /SpotFunction {pop} put save pop",
+    )
+    .expect("set up");
+    it.set_limits(Limits::none().with_max_steps(500))
+        .expect("no memory limit");
+    let before = it.steps_used();
+    let err = it
+        .run_str("20 10 d2 setscreen")
+        .expect_err("over the limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > before, "the copy was charged");
+    it.set_limits(Limits::none()).expect("no memory limit");
+    it.run_str("d2 /Frequency known d2 /Angle known")
+        .expect("read");
+    let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+    assert_eq!(&stack[stack.len() - 2..], ["false", "false"]);
+}
+
 // ------------------------------------------------------- gs, where installed
 
 /// One program, run by gs and by pscat: each case prints one line (`ok` and
@@ -876,6 +1130,37 @@ fn ghostscript_gives_the_same_errors_and_readbacks() {
         "20 10 {pop} setscreen initgraphics currentscreen pop pop =only",
         "currenthalftone dup length exch /HalftoneType get",
         "currenthalftone sethalftone currenthalftone /HalftoneType get",
+        // A halftone dictionary for the procedure (#1623). The third value of
+        // `currentscreen` is left out: gs gives a type 1 dictionary back as
+        // itself, pscat as its spot function (the 1268 notes).
+        "<< /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> sethalftone currentscreen setscreen currenthalftone /HalftoneType get",
+        "20 10 << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setscreen currenthalftone dup /Frequency get exch /Angle get",
+        "20 10 << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setscreen currentscreen pop 3 1 roll",
+        "20 10 << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setscreen currenthalftone length",
+        "20 10 << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setscreen currenthalftone /AccurateScreens get =only",
+        "20 10 << /HalftoneType 1 /SpotFunction {pop} >> setscreen currenthalftone /Frequency get",
+        "20 10 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setscreen currentscreen pop exch",
+        "/x /y << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setscreen",
+        "0.01 (s) << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setscreen",
+        "/x /y << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setscreen",
+        "0.01 10 << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setscreen",
+        "20 10 << >> setscreen",
+        "20 10 << /HalftoneType (x) >> setscreen",
+        "20 10 << /HalftoneType 1 >> setscreen",
+        "20 10 << /HalftoneType 2 >> setscreen",
+        "20 10 << /HalftoneType 99 >> setscreen",
+        "20 10 << /HalftoneType 1 /SpotFunction {pop pop 5} >> setscreen",
+        "20 10 << /HalftoneType 1 /SpotFunction {pop pop 0 0} >> setscreen",
+        "20 10 << /HalftoneType 1 /SpotFunction {pop pop} >> setscreen",
+        "20 10 << /HalftoneType 1 /SpotFunction {foo} >> setscreen",
+        "20 10 << /HalftoneType 1 /SpotFunction {pop pop pop stop} >> setscreen",
+        "/d << /HalftoneType 1 /Frequency 1 /Angle 2 /SpotFunction {pop} >> def { /x /y d setscreen } stopped pop d /Frequency get =only d /Angle get =only d length",
+        "/d << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> def save 20 10 d setscreen d length exch restore d length d /Frequency get",
+        "1 2 3 4 5 6 7 8 9 10 11 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setcolorscreen currenthalftone /HalftoneType get",
+        "1 2 3 4 5 6 7 8 9 30 20 << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setcolorscreen currenthalftone dup /Frequency get exch /Angle get",
+        "1 2 3 4 5 6 7 8 9 10 11 << /HalftoneType 1 /SpotFunction {foo} >> setcolorscreen",
+        "1 2 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> 1 2 {pop} 1 2 {pop} 1 2 {pop} setcolorscreen",
+        "20 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> {pop} setscreen",
     ];
     // Where a spot function stops with x and y still on the stack, only the
     // verdict is compared: gs's coordinates are its own cell's pixels.
