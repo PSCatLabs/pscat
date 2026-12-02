@@ -72,7 +72,7 @@ pub(crate) fn shading_devicen(
         return Ok(Some(None));
     };
     let spec = crate::tint::parse(&cs, 0)?;
-    it.poll_limits((spec.n / 64 + 1) as u64)?;
+    it.poll_limits((spec.walked / 64 + 1) as u64)?;
     let mut walked = 0;
     let calc = crate::tint::Calc::compile(&spec.tint, &mut walked);
     it.poll_limits((walked / 64 + 1) as u64)?;

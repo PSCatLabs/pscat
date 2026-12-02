@@ -514,7 +514,7 @@ fn compile_tint(
 /// again); the colour is still reset to its initial value.
 fn set_devicen(it: &mut Interp, obj: Object) -> Result<(), PsError> {
     let spec = crate::tint::parse(&obj, 0)?;
-    it.poll_limits(walk_steps(spec.n))?;
+    it.poll_limits(walk_steps(spec.walked))?;
     if let Some(calc) = compile_tint(it, &spec)? {
         let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)));
         crate::tint::install(&mut it.gfx, dn, obj);
@@ -589,7 +589,7 @@ fn set_indexed_devicen(
     lookup: Vec<u8>,
     obj: Object,
 ) -> Result<(), PsError> {
-    it.poll_limits(walk_steps(spec.n))?;
+    it.poll_limits(walk_steps(spec.walked))?;
     if let Some(calc) = compile_tint(it, &spec)? {
         let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)));
         it.check_alloc(

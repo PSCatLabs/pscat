@@ -70,6 +70,9 @@ pub(crate) enum Special {
 /// A checked DeviceN array, before its tint transform has a function.
 pub(crate) struct Spec {
     pub n: usize,
+    /// The names and attribute entries read checking it, for the step
+    /// charge.
+    pub walked: usize,
     pub alt_ncomp: usize,
     pub tint: Object,
     pub special: Special,
@@ -247,9 +250,10 @@ fn check_attributes(o: &Object, depth: usize) -> Result<usize, PsError> {
         let Value::Dict(cd) = &c.value else {
             return Err(PsError::Typecheck);
         };
-        for (_, space) in cd.borrow().pairs() {
-            walked += 1;
-            check_named_space(&space, depth)?;
+        let cd = cd.borrow();
+        walked += cd.len();
+        for space in cd.name_values() {
+            check_named_space(space, depth)?;
         }
     }
     if let Some(p) = d.get("Process") {
@@ -303,8 +307,9 @@ pub(crate) fn parse(obj: &Object, depth: usize) -> Result<Spec, PsError> {
         return Err(PsError::Typecheck);
     }
     let alt_ncomp = alternate_ncomp(&get(2)?)?;
+    let mut walked = texts.len();
     if let Some(attrs) = a.get(4) {
-        check_attributes(&attrs, depth)?;
+        walked += check_attributes(&attrs, depth)?;
     }
     let special = if texts.len() == 1 && texts[0] == "All" {
         Special::All
@@ -315,6 +320,7 @@ pub(crate) fn parse(obj: &Object, depth: usize) -> Result<Spec, PsError> {
     };
     Ok(Spec {
         n: texts.len(),
+        walked,
         alt_ncomp,
         tint,
         special,
@@ -334,7 +340,7 @@ pub(crate) fn is_devicen(obj: &Object) -> bool {
 /// Whether two colour-space operands are the same by content (gs does not
 /// sample again for a space equal to the one in force): the same types and
 /// values, arrays element by element. `budget` bounds the walk; running out
-/// answers `false`. Counts the elements compared into `walked`.
+/// answers `false`; what it used is `budget` less what is left.
 pub(crate) fn same_content(a: &Object, b: &Object, budget: &mut usize) -> bool {
     if *budget == 0 {
         return false;

@@ -1,0 +1,133 @@
+## The DeviceN colour space (issue #1275, 2026-12-01)
+
+`[/DeviceN names alternate tintTransform]` and Level 3's five-element form with an attributes dictionary were
+`undefined` (the #1269 agent met `[/DeviceN [...] /DeviceRGB proc] setcolorspace` testing the BG/UCR conversion).
+DeviceN now works in `setcolorspace`, `setcolor`, `currentcolor` and `currentcolorspace`, in images, as a shading's
+`/ColorSpace` (`shfill` and shading patterns) and as an Indexed space's base. Everything below was measured on
+Ghostscript 10.07.1 and is pinned in `tests/devicen.rs`: `ghostscript_gives_the_same_answers` runs the 175 programs
+of `tests/data/devicen_cases.txt` through gs and pscat and compares the verdict and the top of the stack line for
+line, and `ghostscript_paints_the_same` compares pixels for fills, images (two, three and four components), an
+Indexed image, axial shadings and the special colorants. The code is `src/tint.rs`, with the operators in
+`src/ops/color.rs` and the shading gate in `src/ops/shading.rs`. Keeping separations in PDF output is #1276
+(0.9.0), not this.
+
+### What gs does with the tint transform
+
+gs keeps two forms of it, and which one a colour comes from is the whole story:
+
+- **`setcolor` runs the procedure**, once, through the machine (gs's `%setcolor_cont`). pscat does the same with
+  Separation's `PostOp::SeparationColor` continuation, so a fill gets the exact colour. The operands are checked
+  before any is taken (`stackunderflow`, `typecheck`), clamped to 0..1, and extra results stay on the stack.
+- **Everything else reads a function made at `setcolorspace`**: the initial colour (every component 1.0), an
+  image's samples, a shading's colours and an Indexed space's entries.
+  - **Calculator function.** A procedure that uses only numbers, booleans, the `FunctionType` 4 operators (by name
+    or bound) and nested procedures before `if`, `ifelse` or `repeat` (gs's own extension) becomes a calculator
+    function. It is evaluated exactly and the procedure is never called (`tint::Calc`, a small evaluator
+    #1273 can lift). Detected in gs by reading the initial colour back: `{pop pop 0.3 0.6 0.9}` gives 0.3 exactly.
+  - **Sampled function.** Any other procedure (`min`, `store`, a name of its own, `exec`, a string) is sampled on a
+    grid by calling it once per point. Readback after `setcolorspace` gives 0.300007641, a 16-bit fraction.
+    - **Grid size.** 512 points for one input, at most 50 per axis otherwise, fewer until points times outputs fit
+      4096, never fewer than 2 (`tint::grid_size`). That is 1296 calls for two inputs over RGB, 2500 over gray,
+      1024 over CMYK, and 65536 for 16 inputs. It is pinned for 1 to 16 inputs.
+    - **Point order.** The last input varies fastest.
+    - **Results.** Each call's top `m` results are taken and must be numbers. Too few is a `typecheck`, because
+      gs's own operands lie under them. Results are clamped to 0..1 and kept as 16-bit fractions of the 32-bit
+      real, so 0.9 is 58981/65535. Extras are dropped.
+    - **Errors and the operand.** An error in the procedure stops `setcolorspace` with its operand still on the
+      stack, and nothing is installed.
+    - **Interpolation.** pscat interpolates multilinearly, gs's order 1.
+  - **Input limits.** gs refuses to sample more than 16 inputs (`rangecheck`); a calculator function takes up to
+    64; 65 names is a `limitcheck`.
+- **A space equal by content to the DeviceN space in force is not sampled again.** gs compares the names, the
+  alternate and the procedure; the colour is still reset. pscat does the same, by a bounded, charged walk of the
+  four elements.
+- **Special colorants.** A space whose names are all `/None` or `/All` takes its `setcolor` colour from the function
+  (gs does not call the procedure there). The single-colorant `[/All]` paints `1 - tint` gray whatever the
+  procedure says. `/None` paints through the tint transform (an RGB device has no separations to leave untouched).
+
+Checks, in gs's order:
+
+1. **Length.** Fewer than 4 elements is a `rangecheck`.
+2. **Names.**
+   - not an array, or an empty array: `typecheck`;
+   - an element that is neither a name nor a string: `typecheck`;
+   - more than 64 names: `limitcheck`.
+3. **Tint transform.** Not a procedure: `typecheck` (checked before the alternate).
+4. **Alternate.**
+   - a device space, as a name or an array (`[]` is a `rangecheck`);
+   - an unknown name: `undefined`;
+   - a Separation array: `rangecheck`;
+   - `/Indexed`, `/Separation`, `/DeviceN`, `/Pattern`, or an array of those: `typecheck`.
+5. **Attributes dictionary.**
+   - not a dictionary (`null` included): `typecheck`;
+   - `/Subtype` must be a name or a string;
+   - `/Colorants` must be a dictionary of colour spaces, each checked;
+   - `/Process` must be a dictionary with a `/ColorSpace` (checked) and a `/Components` array; a missing one is
+     `undefined`;
+   - nothing in it changes what paints (gs paints through the tint transform on an RGB device, `/Colorants` too).
+
+A sixth element is ignored.
+
+**Images** take the space's function per sample, through the decode table, with the last cell's colour kept for its
+neighbouring device pixels. **Shadings**: `shfill` and `makepattern` make a DeviceN `/ColorSpace` ready before they
+parse. A calculator function is compiled at once. A procedure is sampled by a run of calls with a retry frame of
+the operator under it, as the pattern gate does (#1341). The run leaves the function in a one-shot slot keyed by the
+procedure object itself, which the retried operator takes, so no cache can go stale if the procedure is changed with
+`put`; gs too samples again at every `shfill` (1296 calls each, measured). **Indexed**: each entry goes through the function once, at `setcolorspace`, and is kept as the alternate's
+components (`IndexedTable::alt`). `setcolor` then calls nothing, as in gs.
+
+### Deviations from gs
+
+| | gs 10.07.1 | pscat |
+|---|---|---|
+| `currentrgbcolor` (and the other readbacks) in `[/All]`, `[/None]` and all-`/None` spaces | `0 0 0` (the colour is not computed for readback), though they paint | the colour painted |
+| a sampled result that leaves too few results with gs's own operands under it, or an error in the procedure during sampling | the operand stack shows gs's four internal operands | it shows the call's own operands only (the cases file leaves these out) |
+| a sampling procedure that pops below its inputs (`{clear 0 0 0}`) | runs all 1296 calls, then `stackunderflow` | `typecheck` at the first call |
+| a calculator function that fails (too few results, a bad operand) | `setcolorspace` succeeds; the readback or the paint is `rangecheck`/`typecheck` | the colour is the alternate's zero, no error |
+| out-of-range calculator results (`{pop pop 2 -1 0.5}`) | `currentrgbcolor` is a `rangecheck` | clamped, as everywhere in pscat |
+| a calculator function's evaluation | no cap | at most 4096 operations an evaluation (a `repeat` loop is not a colour function); past it the colour is the alternate's zero |
+| `[/Pattern [/DeviceN ...]]` (an uncoloured pattern over DeviceN) | accepted | `undefined`, as any non-device pattern base (unchanged) |
+| Indexed over Separation | accepted | `typecheck` (unchanged; Separation has no sampled form yet) |
+| DeviceN with more than 4 components in a function-based (type 1) or mesh (4-7) shading | accepted | `rangecheck` (those hold four components a colour); axial and radial take any number |
+| sampled interpolation with more than 8 inputs | multilinear (2^n corners) | simplex (n + 1 corners), equal for a linear function |
+| `currentcolorspace eq` the operand | `false` (a copy) | `true` (as for Separation) |
+| the attribute dictionary's checks after a same-space skip | skipped with the rest | made every time |
+| calculator-function arithmetic | 32-bit floats | 64-bit, rounded to 32 at the colour |
+
+Pixels: fills and images agree with gs to one level, and a sampled image to two (gs rounds its interpolation in
+fixed point). Shadings agree to four levels at 72 dpi, gs's own smooth approximation, as for a device space. All
+comparisons use an RGB alternate: a CMYK alternate differs as every CMYK colour does (gs converts through its ICC
+profile; #1276).
+
+### Limits
+
+- **`setcolorspace`, the check walks.** It charges its walk of the names and the attribute dictionary, the
+  calculator compile (a step per 64 elements), and the same-space comparison, before any work.
+- **The sampled table.** It is asked of the memory limit before the run starts (`check_alloc`, at most 1 MiB for 16
+  inputs over CMYK; `tests/devicen_memory.rs`). The calls are charged step for step by the machine like any
+  procedure.
+- **An Indexed conversion** charges the calculator operations it ran.
+- **Images and shadings** evaluate per sample without a step charge, as their rasterising always has. Each
+  evaluation is bounded by the 4096-operation cap.
+- **Tests.** Each limit test sets one and asserts `steps_used() > 0`. Deleting the Indexed charge, the compile
+  charge or the table's `check_alloc` fails its test (mutation-checked).
+- **Cost class.** `setcolorspace` keeps its class in `tests/data/operator_cost_classes.txt`; the conformance test
+  passes.
+
+### Sweep and gaps file
+
+No sweep file uses DeviceN, so the rate does not move: see `notes/1280-corpus-sweep.md`. `tests/data/plrm_operator_gaps.txt`
+is unaffected (DeviceN is a colour space family, not an operator).
+
+### Proposed follow-ups
+
+- **Separation `/None` and `/All`.** Separation `/None` should never mark and `/All` should paint `1 - tint` gray, as
+  gs does. pscat paints both through the tint transform: wrong output on realistic input, since Illustrator's
+  registration colour is `[/Separation /All /DeviceCMYK {dup dup dup}]`.
+  - gs png16m, `0.5 setcolor`: `/None` leaves the page white, `/All` is (127, 127, 127).
+  - pscat gives the procedure's (255, 0, 255) and (0, 255, 255).
+- **Separation images through the tint transform.** Today they are `1 - tint` gray (`ImageColor::SeparationApprox`).
+  The sampled form here (`tint::Run`, 512 points) is what gs uses, so a Separation image could go through it. This
+  is wrong output on realistic input.
+- Indexed over Separation and Pattern over DeviceN, sharing the same function form.
+- `#1273` can reuse `tint::Calc` for `FunctionType` 4.
