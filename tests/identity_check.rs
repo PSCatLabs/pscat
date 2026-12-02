@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
+use common::CommandDeadline as _;
 
 const EXAMPLE: &str = "examples/sierpinski.ps";
 /// A second tracked example that loads no library: the one the wrapper fails on.
@@ -647,7 +648,7 @@ fn a_difference_only_in_the_png_text_chunks_is_identical() {
         let st = Command::new(bin)
             .args(["--headless", "-e", "0 0 10 10 rectfill", "--png"])
             .arg(&out)
-            .status()
+            .status_deadline()
             .unwrap();
         assert!(st.success());
         fs::read(out).unwrap()
