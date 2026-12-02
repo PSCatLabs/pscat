@@ -2,7 +2,7 @@
 //! scanner (see `src/file.rs`) — that's what `currentfile` is for.
 
 use crate::error::PsError;
-use crate::file::{Decoder, DiskSink, FileHandle, PsFile, Sink};
+use crate::file::{Decoder, DiskSink, FileHandle, PsFile, Sink, SubFileState};
 use crate::interp::Interp;
 use crate::object::{Dict, Object, PsString, Value};
 #[cfg(not(target_arch = "wasm32"))]
@@ -663,36 +663,117 @@ fn metadata_fields(m: &std::fs::Metadata) -> [i64; 4] {
     ]
 }
 
+/// The `EODString` and `EODCount` operands of `SubFileDecode`, popped from
+/// under the filter name, as Ghostscript 10.07.1 takes them. All checks come
+/// before the strings are copied or anything is built.
+///
+/// A dictionary needs an `EODString` that is a string (`rangecheck`
+/// otherwise); its `EODCount` is optional (0), a whole number from 0 to
+/// 2^31-1 (a real with no fraction counts; a number outside the range or
+/// with one is `rangecheck`, a non-number is `typecheck`). The operand form
+/// is `count string` and takes integers and strings only (`typecheck`).
+fn subfile_params(it: &mut Interp) -> Result<(PsString, u64), PsError> {
+    const MAX_COUNT: i64 = i32::MAX as i64;
+    let top = it
+        .ostack
+        .last()
+        .ok_or(PsError::StackUnderflow)?
+        .value
+        .clone();
+    match top {
+        Value::Dict(d) => {
+            let (count, eod) = {
+                let d = d.borrow();
+                (d.get("EODCount"), d.get("EODString"))
+            };
+            let count = match count.as_ref().map(|o| &o.value) {
+                None => 0,
+                Some(Value::Integer(n)) if (0..=MAX_COUNT).contains(n) => *n as u64,
+                Some(Value::Real(r)) if r.fract() == 0.0 && (0.0..=MAX_COUNT as f64).contains(r) => {
+                    *r as u64
+                }
+                Some(Value::Integer(_) | Value::Real(_)) => return Err(PsError::Rangecheck),
+                Some(_) => return Err(PsError::Typecheck),
+            };
+            let eod = match eod.map(|o| o.value) {
+                Some(Value::String(s)) => s,
+                _ => return Err(PsError::Rangecheck),
+            };
+            it.pop()?;
+            Ok((eod, count))
+        }
+        Value::String(eod) => {
+            let len = it.ostack.len();
+            let count = match it.ostack.get(len.wrapping_sub(2)).map(|o| &o.value) {
+                Some(Value::Integer(n)) if (0..=MAX_COUNT).contains(n) => *n as u64,
+                Some(Value::Integer(_)) => return Err(PsError::Rangecheck),
+                Some(_) => return Err(PsError::Typecheck),
+                None => return Err(PsError::StackUnderflow),
+            };
+            it.pop()?;
+            it.pop()?;
+            Ok((eod, count))
+        }
+        _ => Err(PsError::Typecheck),
+    }
+}
+
 /// source [dict] name filter → file. Decode filters only; a parameter
-/// dict operand is accepted and ignored (none of the supported filters
-/// take parameters we honor yet). Sources: file or string.
+/// dict operand is accepted and ignored by every filter but
+/// `SubFileDecode` (none of the others take parameters we honor yet).
+/// Sources: file or string.
+///
+/// `SubFileDecode` takes `EODCount` and `EODString` as a dictionary
+/// (`source << /EODString (x) /EODCount n >> /SubFileDecode filter`, the
+/// string required) or as two operands (`source n (x) /SubFileDecode
+/// filter`). What it refuses is Ghostscript 10.07.1's (`notes/1603-...`).
 fn filter(it: &mut Interp) -> Result<(), PsError> {
     let name = match &it.pop()?.value {
         Value::Name(n) => n.clone(),
         _ => return Err(PsError::Typecheck),
     };
-    let dec = match &*name {
-        "ASCIIHexDecode" => Decoder::ascii_hex(),
-        "ASCII85Decode" => Decoder::ascii85(),
-        "RunLengthDecode" => Decoder::RunLength,
-        "FlateDecode" => Decoder::flate(),
-        "LZWDecode" => Decoder::lzw(),
-        "DCTDecode" => Decoder::dct(),
+    let (plain, sub) = match &*name {
+        "SubFileDecode" => (None, Some(subfile_params(it)?)),
+        "ASCIIHexDecode" => (Some(Decoder::ascii_hex()), None),
+        "ASCII85Decode" => (Some(Decoder::ascii85()), None),
+        "RunLengthDecode" => (Some(Decoder::RunLength), None),
+        "FlateDecode" => (Some(Decoder::flate()), None),
+        "LZWDecode" => (Some(Decoder::lzw()), None),
+        "DCTDecode" => (Some(Decoder::dct()), None),
         // Encode filters (and the one decoder we don't have,
         // CCITTFaxDecode) are undefined.
         _ => return Err(PsError::Undefined(name.to_string())),
     };
     let mut src = it.pop()?;
-    if matches!(src.value, Value::Dict(_)) {
+    if sub.is_none() && matches!(src.value, Value::Dict(_)) {
         // A parameter dict between source and name: accept, ignore.
         src = it.pop()?;
     }
     let source = match &src.value {
         Value::File(f) => f.clone(),
         // A string source is a snapshot of its current contents.
-        Value::String(s) => PsFile::from_bytes(s.to_vec()),
+        Value::String(s) => {
+            it.charge_copy(s.len())?;
+            PsFile::from_bytes(s.to_vec())
+        }
         _ => return Err(PsError::Typecheck),
     };
+    let mut made = 0usize;
+    let dec = match (plain, sub) {
+        (Some(dec), _) => dec,
+        (None, Some((eod, count))) => {
+            // The string is copied (it may change under the filter) and a
+            // match table is built over it: ask the memory cap for both,
+            // and count the pass over it, before either.
+            made = SubFileState::heap_for(eod.len());
+            it.charge_copy(made)?;
+            Decoder::subfile(eod.borrow_bytes().to_vec(), count)
+        }
+        (None, None) => return Err(PsError::Typecheck),
+    };
+    // The clock or the heap can pass a limit while a long string's table
+    // is built, after the last look: look again before publishing.
+    it.look_before_publish(made)?;
     let filtered = PsFile::filtered_limited(source, dec, it.decode_budget());
     it.push(Object::lit(Value::File(filtered)));
     Ok(())

@@ -676,6 +676,159 @@ pub enum Decoder {
     Dct {
         done: bool,
     },
+    /// PLRM `SubFileDecode`: the source up to a byte count or an
+    /// end-of-data string; see [`SubFileState`].
+    SubFile(Box<SubFileState>),
+}
+
+/// The most source bytes one `SubFileDecode` pull looks at before it gives
+/// the limits a turn: the stretch between two output bytes is as long as
+/// the EODString, which a program chooses.
+const SUBFILE_PULL_SCAN: usize = 64 * 1024;
+
+/// A `SubFileDecode` filter (PLRM 3.13.3), as Ghostscript 10.07.1 runs it:
+///
+/// * An empty EODString passes `EODCount` bytes and then ends; with an
+///   EODCount of 0 it passes the source to its end.
+/// * A non-empty EODString is searched for in the source, matches never
+///   overlapping. With an EODCount of 0 the filter ends at the first match,
+///   which it consumes and does not pass. With an EODCount of n > 0 the
+///   matches are passed with the rest of the data and the filter ends just
+///   after the n-th, so what follows it stays in the source.
+/// * Bytes held back as a partial match when the source ends are not
+///   passed, as in gs (`(abcEO)` through `(EOD)` is `abc`).
+///
+/// It reads its source a byte at a time and never past its own end, like
+/// the other decoders, so a consumer that stops early leaves the source
+/// exactly after the last byte it was given (or, for a held partial match,
+/// the bytes of that match).
+pub struct SubFileState {
+    eod: Vec<u8>,
+    /// Knuth-Morris-Pratt table: `fail[i]` is the length of the longest
+    /// proper prefix of `eod[..=i]` that is also its suffix.
+    fail: Vec<u32>,
+    /// EODCount: how many matches pass (string mode) or how many bytes
+    /// (empty string, where 0 is no limit).
+    count: u64,
+    /// Bytes of `eod` matched and held back so far.
+    k: usize,
+}
+
+impl SubFileState {
+    /// The extra heap [`Self::new`] takes for an EODString of `len` bytes:
+    /// the copy of the string and its table. The caller asks the memory cap
+    /// before building one.
+    pub(crate) fn heap_for(len: usize) -> usize {
+        len.saturating_mul(1 + std::mem::size_of::<u32>())
+    }
+
+    pub(crate) fn new(eod: Vec<u8>, count: u64) -> Self {
+        let mut fail = vec![0u32; eod.len()];
+        let mut k = 0usize;
+        for i in 1..eod.len() {
+            while k > 0 && eod[i] != eod[k] {
+                k = fail[k - 1] as usize;
+            }
+            if eod[i] == eod[k] {
+                k += 1;
+            }
+            fail[i] = k as u32;
+        }
+        SubFileState {
+            eod,
+            fail,
+            count,
+            k: 0,
+        }
+    }
+
+    /// Hand `bytes` to the consumer, asking the memory cap first when the
+    /// run is longer than one byte (a partial match released at once).
+    fn emit(
+        out: &mut VecDeque<u8>,
+        bytes: &[u8],
+        budget: Option<&DecodeBudget>,
+    ) -> Result<(), PsError> {
+        if bytes.len() > 1
+            && let Some(b) = budget
+        {
+            b.check_alloc(bytes.len())?;
+        }
+        out.extend(bytes);
+        Ok(())
+    }
+
+    /// Read source bytes until at least one is ready to pass, the filter
+    /// ends, or [`SUBFILE_PULL_SCAN`] bytes were looked at (the caller
+    /// pulls again). Bytes looked at that did not pass are charged here;
+    /// the ones that did are charged by `ensure_output`.
+    fn pull(
+        &mut self,
+        source: &FileHandle,
+        out: &mut VecDeque<u8>,
+        eod: &mut bool,
+        budget: Option<&DecodeBudget>,
+    ) -> Result<(), PsError> {
+        let next = || source.borrow_mut().read_byte();
+        if self.eod.is_empty() {
+            let Some(b) = next()? else {
+                *eod = true;
+                return Ok(());
+            };
+            out.push_back(b);
+            if self.count > 0 {
+                self.count -= 1;
+                *eod = self.count == 0;
+            }
+            return Ok(());
+        }
+        let start = out.len();
+        let mut scanned = 0usize;
+        let result = (|| -> Result<(), PsError> {
+            while scanned < SUBFILE_PULL_SCAN {
+                let Some(b) = next()? else {
+                    *eod = true;
+                    return Ok(());
+                };
+                scanned += 1;
+                // Fall back along the table until `b` extends a match; the
+                // bytes that fall out of the match are plain data.
+                while self.k > 0 && self.eod[self.k] != b {
+                    let kept = self.fail[self.k - 1] as usize;
+                    Self::emit(out, &self.eod[..self.k - kept], budget)?;
+                    self.k = kept;
+                }
+                if self.eod[self.k] == b {
+                    self.k += 1;
+                } else {
+                    out.push_back(b);
+                }
+                if self.k == self.eod.len() {
+                    self.k = 0;
+                    if self.count == 0 {
+                        *eod = true;
+                        return Ok(());
+                    }
+                    Self::emit(out, &self.eod, budget)?;
+                    self.count -= 1;
+                    if self.count == 0 {
+                        *eod = true;
+                        return Ok(());
+                    }
+                }
+                if out.len() > start {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        })();
+        let unpaid = scanned.saturating_sub(out.len() - start);
+        let charged = match budget {
+            Some(b) if unpaid > 0 => b.charge(unpaid),
+            _ => Ok(()),
+        };
+        result.and(charged)
+    }
 }
 
 pub struct LzwState {
@@ -820,6 +973,11 @@ impl Decoder {
         Decoder::Dct { done: false }
     }
 
+    /// `SubFileDecode` with the given EODString and EODCount.
+    pub fn subfile(eod: Vec<u8>, count: u64) -> Self {
+        Decoder::SubFile(Box::new(SubFileState::new(eod, count)))
+    }
+
     fn pull(
         &mut self,
         source: &FileHandle,
@@ -920,6 +1078,7 @@ impl Decoder {
                 Ok(())
             }
             Decoder::Flate(st) => st.pull(source, out, eod),
+            Decoder::SubFile(st) => st.pull(source, out, eod, budget),
             Decoder::Lzw(st) => loop {
                 // Refill the bit reservoir to one code's worth.
                 while st.nbits < st.code_width {
