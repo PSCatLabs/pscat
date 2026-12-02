@@ -381,3 +381,43 @@ fn the_library_sets_it_on_the_interpreter_and_the_page() {
     assert!(!interp.svg_pages().unwrap()[0].contains("pscat"));
     assert!(!has(&interp.pdf_document().unwrap(), "/Producer"));
 }
+
+#[test]
+fn handwrite_and_banded_renders_take_the_flags() {
+    let dir = common::scratch_dir("meta-hand-bands");
+    let out = dir.join("h.png");
+    let (ok, err) = pscat(&[
+        "handwrite",
+        "-o",
+        out.to_str().unwrap(),
+        "--no-meta",
+        "hello",
+    ]);
+    assert!(ok, "{err}");
+    assert!(png_text_chunks(&read(&out)).is_empty());
+    let out = dir.join("h2.png");
+    let (ok, err) = pscat(&[
+        "handwrite",
+        "-o",
+        out.to_str().unwrap(),
+        "--meta",
+        "Model=m",
+        "hello",
+    ]);
+    assert!(ok, "{err}");
+    assert_eq!(png_text_chunks(&read(&out)).len(), 2);
+    let card = source(&dir);
+    let out = dir.join("b.png");
+    let (ok, err) = pscat(&[
+        "--headless",
+        "--bands",
+        "2",
+        "--png",
+        out.to_str().unwrap(),
+        "--meta",
+        "Model=m",
+        card.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert_eq!(png_text_chunks(&read(&out)).len(), 2);
+}

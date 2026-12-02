@@ -26,8 +26,8 @@ exact layer). [When to use pscat](https://github.com/PSCatLabs/pscat/blob/main/d
 2. `pscat --page WxH --png out.png piece.ps` — then **look at the
    PNG**. (Every file says `pscat X.Y.Z` in its metadata. For a piece you
    will hand over, also pass `--meta Generator="<your harness>" --meta
-   Model=<your model id>` when you know them; see the `pscat` skill's
-   "Provenance metadata".) Really look: composition, color, balance, whether the idea
+   Model=<your model id>` when you know them (drop them if your `pscat` says
+   `unknown option: --meta`); see the `pscat` skill's "Provenance metadata".) Really look: composition, color, balance, whether the idea
    reads. (Over MCP: `render_postscript` returns the PNG inline.)
    Looking is not showing: that preview is visible to you, not to the user, and
    a picture inside a tool call usually does not reach them. When they asked to see the piece, save the PNG and the `.ps`, and put

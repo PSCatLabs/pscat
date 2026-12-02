@@ -89,7 +89,8 @@ or user name. When you are an agent making a file for someone, add what you know
 later can be traced. Pass only what you really know: pscat never guesses it, and leave the value out
 rather than invent one. `--no-meta` writes none, the default included; use it only when asked. The
 same flags work on `pscat chalk`, `handwrite`, `typewrite`, `photo-etch` and `sheet`. Over MCP the
-render tools carry just the default (no per-call argument yet).
+render tools carry just the default (no per-call argument yet). The flags came with the pscat release
+that includes #1071: if your `pscat` answers `unknown option: --meta`, drop them.
 
 Multi-page documents number their pages: `out.png` → `out-001.png`,
 `out-002.png`, … SVG does the same; PDF is naturally multi-page.

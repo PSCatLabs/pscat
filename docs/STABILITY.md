@@ -58,8 +58,8 @@ Tags are `v<version>`. Font packs ship separately on a calendar-versioned train
   output formats (`--png`, `--svg`, `--pdf`) and what they say about their maker:
   a PNG `Software` text chunk, an SVG `<metadata>` element and generator comment
   and a PDF `/Producer`, each `pscat X.Y.Z`, plus the entries of `--meta` and none
-  with `--no-meta` (the exact bytes of a file are not stable, the pixels and
-  that provenance are). Text on
+  with `--no-meta` (the exact bytes of a file are not stable, the provenance
+  entries and the flags are). Text on
   stderr (warnings, lint lines, error reports) is for people and may be
   reworded.
 - **Documented PostScript library procedures.** A procedure counts as

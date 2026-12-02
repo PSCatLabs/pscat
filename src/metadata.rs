@@ -37,7 +37,8 @@ pub enum MetadataError {
     /// rule, which is the strictest of the three formats).
     BadKey(String),
     /// The value is over 64 KiB, or holds a control character other than
-    /// tab, newline or carriage return (XML cannot carry one).
+    /// tab, newline or carriage return, or U+FFFE or U+FFFF (XML cannot
+    /// carry them).
     BadValue(String),
     /// Already 256 entries.
     TooMany,
@@ -54,7 +55,7 @@ impl fmt::Display for MetadataError {
             MetadataError::BadValue(k) => write!(
                 f,
                 "invalid metadata value for {k:?} (at most {MAX_VALUE_LEN} bytes, no control \
-                 characters but tab and newline)"
+                 characters but tab, newline and carriage return)"
             ),
             MetadataError::TooMany => {
                 write!(f, "too many metadata entries (at most {MAX_ENTRIES})")
@@ -136,9 +137,11 @@ impl Metadata {
             return Err(MetadataError::BadKey(key.to_string()));
         }
         let value_ok = value.len() <= MAX_VALUE_LEN
-            && !value
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'));
+            && !value.chars().any(|c| {
+                (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+                    || c == '\u{fffe}'
+                    || c == '\u{ffff}'
+            });
         if !value_ok {
             return Err(MetadataError::BadValue(key.to_string()));
         }
@@ -294,14 +297,17 @@ mod tests {
         assert!(m.set(&"k".repeat(80), "x").is_err());
         assert!(m.set("k", "a\0b").is_err());
         assert!(m.set("k", "a\u{1b}b").is_err());
+        assert!(m.set("k", "a\u{fffe}b").is_err());
+        assert!(m.set("k", "a\u{ffff}b").is_err());
+        assert!(m.set("ws", "tab\there\r\nok").is_ok());
         assert!(m.set("k", &"v".repeat(MAX_VALUE_LEN + 1)).is_err());
         m.set("Creation Time", "2026-12-02").unwrap();
         m.set("k", "1").unwrap();
         m.set("k", "2").unwrap();
-        assert_eq!(m.entries().len(), 2);
-        assert_eq!(m.entries()[1], ("k".to_string(), "2".to_string()));
+        assert_eq!(m.entries().len(), 3);
+        assert_eq!(m.entries()[2], ("k".to_string(), "2".to_string()));
         m.set_pair("Note=a=b").unwrap();
-        assert_eq!(m.entries()[2].1, "a=b");
+        assert_eq!(m.entries()[3].1, "a=b");
         assert!(m.set_pair("no equals").is_err());
         for i in 0..MAX_ENTRIES {
             let _ = m.set(&format!("k{i}"), "v");
