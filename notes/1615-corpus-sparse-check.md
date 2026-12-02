@@ -42,8 +42,12 @@ on a hairline. The ink totals of the two renders are no use: they differ by 0.8 
 **Limits.** `off` sees only marks heavy enough to move a cell's ink by 45 (a fifth covered): small text across a rule is
 outside it, and is seen by `isolated` only where it is more than 3 px from other ink. A single label immediately beside
 an axis, within 3 px of it all round, is not seen. A different gs that antialiases text differently moves the counts a
-little (the pass rows' margins are logged). Not checked: the same marks in the wrong colour (the mean sees a strong
-one), and a mark that moved more than 3 px.
+little (the pass rows' margins are logged). A mark of a few pixels (a period, a
+tick; the two-letter label is 5) is under `isolated`'s limit of 2 + core / 50000 only just. Not checked: the same marks in the
+wrong colour (the mean sees a strong one); a mark that moved more than about 6 px (a global shift of up to 3 px, then the
+3 px reach: the counts are minimised over the alignments separately, which is lenient); the 3 px border and the strip up to
+9 px at the right and bottom that the 10 px grid drops (the mean has the same gap). `marked` and `core` in the report line
+are from the alignment with the least mean difference, `isolated` and `off` the least over all of them.
 
 **Seen on the way.** The ink totals show pscat's text lighter than gs's in the Type 3 matplotlib files (0.81 to 0.88 of
 gs's ink) and heavier in `matplotlib_multi_font_type42` (1.21): a glyph-weight difference no check here fails on.
