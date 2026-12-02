@@ -119,6 +119,13 @@ pub(crate) struct ImageCtx {
     /// this context's own `source` and `data` are unused and `sample`
     /// reads component `c` from plane `c`.
     pub planes: Vec<ImageCtx>,
+    /// The files being executed when the image began (`currentfile` is the
+    /// innermost). The drain that ends an image reads a filter chain on to
+    /// its end so the program resumes after the encoded data, but never
+    /// the executing file or what lies under it: that is the program,
+    /// whose rest would be lost (#1603: an inline image inside a stream
+    /// run through `SubFileDecode`, as a `ps2write` file's PDF reader does).
+    pub executing: Vec<crate::file::FileHandle>,
     /// The plane to look at first when `planes` are procedures and one is
     /// to be called (#1576). See [`ImageCtx::fill_proc_planes`].
     plane_next: usize,
@@ -188,6 +195,7 @@ impl ImageCtx {
             data: Vec::new(),
             stencil: None,
             planes: Vec::new(),
+            executing: Vec::new(),
             plane_next: 0,
             interpolate: false,
             lut: None,
@@ -336,7 +344,7 @@ impl ImageCtx {
                 (ImageSource::File(a), ImageSource::File(b)) if std::rc::Rc::ptr_eq(a, b)
             );
             if !shared {
-                st.drain_filters()?;
+                st.drain_filters(&self.executing)?;
             }
         }
         if self.planes.is_empty() {
@@ -346,9 +354,9 @@ impl ImageCtx {
         } else if let Some(exec) = self.fill_planes()? {
             return Ok(exec);
         }
-        self.drain_filters()?;
+        self.drain_filters(&self.executing)?;
         if let Some(st) = &mut self.stencil {
-            st.drain_filters()?;
+            st.drain_filters(&self.executing)?;
         }
         // Premature EOD renders what arrived; missing samples read as 0.
         self.build_decode_lut();
@@ -415,7 +423,7 @@ impl ImageCtx {
                 // Every plane has its data: finish any filter chain left
                 // undrained because planes shared one file object.
                 for p in &mut self.planes {
-                    p.drain_filters()?;
+                    p.drain_filters(&self.executing)?;
                 }
                 return Ok(None);
             };
@@ -430,7 +438,7 @@ impl ImageCtx {
                 _ => false,
             };
             if !shared {
-                self.planes[i].drain_filters()?;
+                self.planes[i].drain_filters(&self.executing)?;
             }
         }
     }
@@ -493,11 +501,14 @@ impl ImageCtx {
     /// A filter source is drained to its own EOD marker — every
     /// layer of the chain — so the underlying file (usually the
     /// program) resumes right after the encoded data. gs-pinned
-    /// inline-image behavior.
-    fn drain_filters(&mut self) -> Result<(), PsError> {
+    /// inline-image behavior. The drain stops at a file being executed
+    /// (`executing`): that is the program itself, never encoded data.
+    fn drain_filters(&self, executing: &[crate::file::FileHandle]) -> Result<(), PsError> {
         if let ImageSource::File(f) = &self.source {
             let mut layer = f.clone();
-            while layer.borrow().is_filter() {
+            while layer.borrow().is_filter()
+                && !executing.iter().any(|e| std::rc::Rc::ptr_eq(e, &layer))
+            {
                 while layer.borrow_mut().read_byte()?.is_some() {}
                 let Some(next) = layer.borrow().filter_source() else {
                     break;

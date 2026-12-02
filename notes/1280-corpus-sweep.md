@@ -78,6 +78,20 @@ as predicted by stubbing #1269's operators before it landed.
 The sweep's rate is 29 of 42 (69%), up from 28 of 42 (67%), and with round 2's seven files 34 of 49 (69%).
 `fop_logo` passes with a mean block difference of 0.00 (see `notes/1576-filter-read-ahead.md`).
 
+**After #1603** (`SubFileDecode`; pscat at the #1603 branch, on #1576 and #1602): 29 of 42 (69%) on main before, 34 of 42
+(81%) after; with round 2's seven files (5 pass) 39 of 49 (80%), from 34 of 49 (69%).
+
+| set | files | pass | differs | error | no gs reference |
+|---|---|---|---|---|---|
+| sweep | 44 | 34 | 8 | 0 | 2 |
+
+Five files move from `error` to `pass`, and no file is `error` any more. `matplotlib_usetex_rotation` (mean 0.70) is a
+`ps2write` file whose embedded PDF reader executes every page stream through a `SubFileDecode` over `currentfile`, so it
+needed the filter and an image drain that spares the executed stream (`notes/1603-subfiledecode.md`); it drew its markers
+but none of its text until the drain was fixed. The four Adobe Illustrator 10 and CS6 files (`pillow_illu10_no_preview`,
+`pillow_illu10_preview`, `pillow_illuCS6_no_preview`, `pillow_illuCS6_preview`; mean 4.15) had stopped at `undefined
+SubFileDecode` since #1602 let them past `/Generic /Category findresource`.
+
 **After #1596** (`statusdict` device-query entries, on top of #1576): 30 of 42 (71%), up from 29 of 42 (69%, #1576's recorded figure, not a second run of the base), and with
 round 2's seven files 35 of 49 (71%, from 34). One file moves, `pillow_binary_preview_map`: `differs` to `pass`. Its
 Photoshop prolog picks colour or gray by `statusdict /processcolors get exec 1 gt`; with the entry defined (3, as gs's
@@ -131,9 +145,9 @@ differs, 5 error, 2 no gs reference, and the only file off the manifest was this
 | ~~`version` returns `(0.7.1)`~~ fixed in #1574: `(2017)`, a string `cvr` reads (gs: `(3010)`); the four Illustrator 10 and CS6 files now stop at `currentscreen` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | #1574, then #1268 |
 | ~~`shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`~~ fixed in #1575: `pass` | matplotlib_pcolormesh, imagemagick_logo | #1575 |
 | ~~`colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code~~ fixed in #1576: a decoding filter reads its source a buffer ahead, to its end marker, as gs's do; `fop_logo` renders identically | fop_logo (GIMP's PostScript plug-in) | #1576 |
-| ~~`currentblackgeneration` undefined~~ fixed in #1269: the file now stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; proposed follow-up) | matplotlib_usetex_rotation | #1269 |
+| ~~`currentblackgeneration` undefined~~ fixed in #1269, then ~~`undefined SubFileDecode`~~ fixed in #1603: `pass` | matplotlib_usetex_rotation | #1269, #1603 |
 | ~~`setscreen` undefined~~ fixed in #1268: `pass` | ghostpdl_ridt91 | #1268 |
-| ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files then stopped at `/Generic /Category findresource` (`undefinedresource`), fixed in #1602 and #1269: they now stop at `/SubFileDecode filter` (#1603); imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
+| ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files then stopped at `/Generic /Category findresource` (`undefinedresource`), fixed in #1602 and #1269, then `undefined SubFileDecode` fixed in #1603: `pass`; imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
 | `%%BoundingBox` edge cases: a blank line before the first comment (pscat misses the box), `(atend)` (neither follows the trailer) | pillow_zero_bb_emptyline, pillow_zero_bb_eof_before_boundingbox, pillow_zero_bb_trailer | `differs`, here only |
 | Palatino-Italic stands in as TeX Gyre Pagella here and URW P052 in gs: the glyphs match, the punctuation spacing differs | ghostpdl_alphabet | `differs`, here only |
 | gs draws no page (no `showpage`; a DOS header whose section runs past the end of the file, so pscat stops with a clear error too) | pillow_reqd_showpage, pillow_timeout | `noref` |

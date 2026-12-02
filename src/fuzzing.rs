@@ -194,7 +194,11 @@ pub fn filters(data: &[u8]) {
     let Some((&sel, payload)) = data.split_first() else {
         return;
     };
-    let decoder = |code: u8| match code % 8 {
+    // Code 7 is "no second decoder"; as the first (bottom) decoder it was
+    // never a chain, so it is SubFileDecode (#1603) without moving any
+    // other seed. Its EODCount is the low three bits of the payload's first
+    // byte and its EODString the next `byte >> 6` bytes.
+    let decoder = |code: u8, bottom: bool| match code % 8 {
         0 => Some(Decoder::ascii_hex()),
         1 => Some(Decoder::ascii85()),
         2 => Some(Decoder::RunLength),
@@ -202,13 +206,19 @@ pub fn filters(data: &[u8]) {
         4 => Some(Decoder::flate()),
         5 => Some(Decoder::lzw()),
         6 => Some(Decoder::dct()),
+        _ if bottom => {
+            let head = payload.first().copied().unwrap_or(0);
+            let rest = payload.get(1..).unwrap_or(&[]);
+            let eod = &rest[..usize::from(head >> 6).min(rest.len())];
+            Some(Decoder::subfile(eod.to_vec(), u64::from(head & 7)))
+        }
         _ => None,
     };
     // Every layer, bottom (the raw bytes) first, top (what is read) last.
     let build = || -> Option<Vec<FileHandle>> {
         let mut layers = vec![PsFile::from_bytes(payload.to_vec())];
-        layers.push(PsFile::filtered(layers[0].clone(), decoder(sel)?));
-        if let Some(second) = decoder(sel >> 3) {
+        layers.push(PsFile::filtered(layers[0].clone(), decoder(sel, true)?));
+        if let Some(second) = decoder(sel >> 3, false) {
             layers.push(PsFile::filtered(layers[1].clone(), second));
         }
         Some(layers)

@@ -306,6 +306,13 @@ fn read_file(
             }
         }
         spend(drained % READ_CHUNK as u64);
+        // A `SubFileDecode` ends the chain: under it is the program (often
+        // a filter being executed), which a drain must not read on to its
+        // end. An image knows the files being executed and stops exactly
+        // there; a shading has no access to them yet (#1603).
+        if layer.borrow().is_subfile() {
+            break;
+        }
         let Some(next) = layer.borrow().filter_source() else {
             break;
         };
