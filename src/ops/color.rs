@@ -910,6 +910,12 @@ fn make_shading_pattern(
             crate::shading::parse_background(&sd, devn.as_ref())?,
         )
     };
+    // A DeviceN space's calculator operations, run building the stops, a
+    // step each (Codex round 2 on #1618).
+    if let Some(dn) = &devn {
+        it.poll_limits(dn.spent.take())?;
+    }
+    let probe = it.limit_probe();
     let copy = pattern_copy(d)?;
     let to_device = it.gfx.ctm().pre_concat(matrix);
     let (sp, work) = it

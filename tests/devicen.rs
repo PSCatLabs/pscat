@@ -513,6 +513,24 @@ fn an_image_converts_only_the_cells_its_data_reached() {
 }
 
 #[test]
+fn an_axial_shadings_calculator_operations_are_charged() {
+    // Codex round 2 on #1618: the stops of an axial shading run the
+    // calculator function exactly, each a few hundred operations, charged
+    // before anything is painted (under nulldevice too).
+    let mut it = run(
+        "/sh << /ShadingType 2 /ColorSpace [/DeviceN [/A] /DeviceGray {250 {dup mul} repeat}] \
+         /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 2 >> >> def",
+    );
+    it.set_limits(Limits::none().with_max_steps(5_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("gsave nulldevice sh shfill grestore")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
 fn a_fan_of_nested_colorant_spaces_is_refused_not_walked() {
     // A /Colorants dictionary of 100 DeviceN spaces, each with one of 100,
     // three deep: a million spaces to check. gs walks them all (for

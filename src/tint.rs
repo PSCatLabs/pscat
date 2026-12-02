@@ -97,6 +97,10 @@ pub(crate) struct DeviceN {
     pub func: TintFn,
     /// [`Spec::key`]: set for a space sampled by `setcolorspace`.
     pub key: Option<Object>,
+    /// Calculator operations [`DeviceN::rgb`] has run and nobody has charged
+    /// yet: a shading's stops are built while it is parsed, and the
+    /// operator charges them before it paints (Codex round 2 on #1618).
+    pub spent: std::cell::Cell<u64>,
 }
 
 /// The function form of a tint transform.
@@ -131,7 +135,9 @@ impl DeviceN {
 
     /// The colour `x` paints, as RGB.
     pub(crate) fn rgb(&self, x: &[f64]) -> (f64, f64, f64) {
-        self.rgb_counted(x).0
+        let (c, ops) = self.rgb_counted(x);
+        self.spent.set(self.spent.get().saturating_add(ops as u64));
+        c
     }
 
     /// The colour `x` paints, and the calculator operations that took.
@@ -1284,6 +1290,7 @@ pub(crate) fn device_n(spec: Spec, func: TintFn) -> Rc<DeviceN> {
         special: spec.special,
         func,
         key: spec.key,
+        spent: std::cell::Cell::new(0),
     })
 }
 

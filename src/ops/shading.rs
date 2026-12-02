@@ -47,6 +47,12 @@ fn shfill(it: &mut Interp) -> Result<(), PsError> {
     };
     let probe = it.limit_probe();
     let spec = crate::shading::parse_shading_dict(&d.borrow(), &probe, devn.as_ref())?;
+    // A DeviceN space's calculator operations, run building the stops, a
+    // step each, before anything is painted.
+    if let Some(dn) = &devn {
+        it.poll_limits(dn.spent.take())?;
+    }
+    let probe = it.limit_probe();
     let work = match spec {
         crate::shading::ParsedShading::Gradient(g) => it.gfx.shfill_limited(g, &probe)?,
         crate::shading::ParsedShading::Function(f) => it.gfx.shfill_function_limited(f, &probe)?,

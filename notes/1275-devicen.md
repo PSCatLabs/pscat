@@ -93,6 +93,7 @@ components (`IndexedTable::alt`). `setcolor` then calls nothing, as in gs.
 | a 16-input sampled space over gray (65 536 calls) | 10.07.1 samples it; the older gs CI installs on Linux is `VMerror` (left out of the cases file) | samples it |
 | `/Process << /ColorSpace 5 ... >>` in the attributes | `typecheck`; the older Linux gs also leaves the 5 on the stack (left out of the cases file) | `typecheck`, the operand alone |
 | a function-based or mesh shading over a calculator-function tint transform | evaluated exactly a pixel | sampled on gs's grid first (within 8 levels of gs at 72 dpi) |
+| a program that redefines an operator a calculator tint transform names (`/mul {add} def`) | the calculator function uses the built-in operator (measured: `/mul {pop pop 0.25} def` with `{mul dup dup}` reads back 1.0 after `setcolorspace`), while `setcolor` runs the procedure | the same |
 | more than 65 536 names and attribute entries to check (nested `/Colorants` spaces) | walked, however long | `limitcheck` |
 | after a tint transform fails in `setcolor` | `currentcolor` gives the old components | the new ones (as for Separation's tint) |
 | a sampling call that clears its own operands (`{clear 0.3}`) | `undefinedresult` | `typecheck` |
@@ -142,6 +143,8 @@ profile; #1276).
     the clock every 1024 cells, and charged when the image is done.
   - A page-sized 1024² image whose tint transform runs 1000 operations a colour stops at once under `--max-steps`,
     and at 2 s under `--max-time 2`; before this it ran 6.5 s.
+- **Axial and radial shadings** run a calculator function exactly at their stops; the operations are counted and
+  charged, a step each, before anything is painted (under `nulldevice` too).
 - **Shadings that colour each device pixel** (types 1 and 4 to 7) take a calculator function sampled on gs's grid,
   charged a step an operation and polled every 64 points, so a pixel costs only the interpolation. Axial and radial
   shadings evaluate it exactly at their stops, a bounded number.
