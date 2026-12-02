@@ -15,7 +15,7 @@ src/gfx.rs	1	let mut rgb = Vec::with_capacity(w * h * 3);
 src/gfx.rs	1	segs: Vec::with_capacity(cap),
 src/ops/color.rs	1	Some(Value::String(s)) => s.to_vec(),
 src/ops/convert.rs	1	String::from_utf8_lossy(&out).into_owned()
-src/ops/file.rs	2	Value::String(s) => PsFile::from_bytes(s.to_vec()),
+src/ops/file.rs	1	Value::String(s) => PsFile::from_bytes(s.to_vec()),
 src/ops/file.rs	1	let access = pop_ps_string(it)?.to_vec();
 src/ops/file.rs	1	let name = name.to_vec();
 src/ops/file.rs	1	let name = pop_ps_string(it)?.to_vec();
