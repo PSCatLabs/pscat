@@ -133,7 +133,7 @@ profile; #1276).
 
 ### Sweep and gaps file
 
-No sweep file uses DeviceN, so the rate does not move (29 of 42 before and after, on the same base): see `notes/1280-corpus-sweep.md`. `tests/data/plrm_operator_gaps.txt`
+No sweep file uses DeviceN, so the rate does not move (29 of 42 before and after on #1611's base, 34 of 42 after on #1603's): see `notes/1280-corpus-sweep.md`. `tests/data/plrm_operator_gaps.txt`
 is unaffected (DeviceN is a colour space family, not an operator).
 
 ### Proposed follow-ups

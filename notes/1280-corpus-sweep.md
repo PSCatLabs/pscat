@@ -161,8 +161,8 @@ shading dictionary's `ColorSpace`, in its name or its array form.
 
 ### What is left for #1280
 
-**After #1275** (`DeviceN`; pscat at the #1275 branch, on top of #1611): 29 of 42 (69%), the rate #1611 left; no
-file moves (no sweep file uses DeviceN; the sweep matched the manifest before and after on the same base).
+**After #1275** (`DeviceN`; pscat at the #1275 branch, on top of #1603): 34 of 42 (81%), the rate #1603 left; no
+file moves (no sweep file uses DeviceN; the sweep matched the manifest at both bases the branch was measured on).
 
 Live state of the issue's list (the checkboxes in the issue body are stale). 5 PLRM operators are
 still `missing` (22 before #1267, #1268 and #1269) in `tests/data/plrm_operator_gaps.txt`.
