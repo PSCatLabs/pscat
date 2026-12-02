@@ -2650,3 +2650,51 @@ fn a_short_piece_costs_less_than_the_whole_stroke() {
         "a tenth of the stroke took {tenth:?}, the whole {whole:?}"
     );
 }
+
+/// #1608: under pscat `dkemit` computes every cell's knuckle with one
+/// `kernelarray` (`dkkrow`), and without it (Ghostscript, the shim) with the
+/// interpreted loop. Both must make the same catch to the byte, and the
+/// kernel path must really compile: under `/strict .kernelmode` a fallback
+/// is an error, and `.kernelstats` counts the calls the compiled path
+/// finished. The page covers a dot, a zero-length run, crossing runs of
+/// varying width, a rotated and anisotropically scaled CTM, a light touch
+/// that leaves many cells out, the whole-page test cells (whose integer
+/// `1 0` axis the kernel must keep an integer) and a stroke past its memo
+/// range (cells beyond +-4096).
+#[test]
+fn the_knuckles_through_a_kernel_match_the_interpreted_loop() {
+    const BODY: &str = "\
+        newpath 30 30 moveto << /Width 4 /Touch 0.6 >> dkstroke \
+        newpath 50 40 moveto 50 40 lineto << /Width 3 /Touch 0.7 >> dkstroke \
+        newpath 10 10 moveto 110 70 lineto << /Width 5 /Touch 0.5 >> dkstroke \
+        newpath 10 70 moveto 60 20 110 60 120 10 curveto << /Width 2.5 /Touch 0.9 >> dkstroke \
+        newpath 20 50 moveto 100 52 lineto << /Width 3 /Touch 0.2 >> dkstroke \
+        gsave 60 40 translate 30 rotate 1.4 0.6 scale \
+          newpath -30 0 moveto 30 5 lineto << /Width 4 /Touch 0.6 /Streak 3 >> dkstroke grestore \
+        gsave userdict /pjWholePage true put \
+          newpath 80 20 moveto 110 30 lineto << /Width 3 /Touch 0.6 >> dkstroke \
+          userdict /pjWholePage undef grestore";
+    let page = |kernels: bool, far: bool| {
+        let src = format!(
+            "{} << /Surface /drawing /Seed 3 >> dksurface 0 0 0 setrgbcolor \
+             {} /strict .kernelmode {BODY} .kernelstats",
+            if kernels { "" } else { "/dkKern false def" },
+            // the canvas shifted so its cells lie past pjmemo's range
+            if far { "gsave -30000 -30000 translate << /Surface /drawing /Seed 3 >> dksurface grestore" } else { "" },
+        );
+        let it = render(130, 80, 2.0, &src);
+        let st: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+        let px: Vec<u8> = it.gfx().pixmap.data().to_vec();
+        (px, st)
+    };
+    for far in [false, true] {
+        let (kern, kst) = page(true, far);
+        let (interp, ist) = page(false, far);
+        assert!(
+            kst[0].parse::<i64>().expect("count") >= 7 && kst[1] == "0" && kst[2] == "0",
+            "every catch should compile (far {far}): {kst:?}"
+        );
+        assert_eq!(ist, ["0", "0", "0"], "the fallback runs no kernel: {ist:?}");
+        assert!(kern == interp, "kernel and interpreted catches differ (far {far})");
+    }
+}

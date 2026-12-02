@@ -520,11 +520,14 @@
     dup 0 gt { //dkknuckle exec 1 } { pop pop pop pop 0 0 0 0 0 0 0 } ifelse
 } bind def
 
-% Whether dkemit computes the knuckles with `kernelarray` (#1608). The
-% probe reads systemdict, so lib/kernel.ps's shim (in the current dict) and
-% Ghostscript take the interpreted loop. A test sets it false to compare.
+% - -> bool   (whether dkemit computes the knuckles with `kernelarray`, #1608)
+% The probe reads systemdict, so lib/kernel.ps's shim (in the current dict)
+% and Ghostscript take the interpreted loop. A test defines it false to
+% compare the two.
 % @internal
-/dkKern systemdict /kernelarray known systemdict /.appendovals known and def
+/dkKern {
+    systemdict /kernelarray known systemdict /.appendovals known and
+} bind def
 
 % -   (builds the knuckles the band pass recorded and clips to them)
 % Cells are built in the order they were first seen, never in dict order,
