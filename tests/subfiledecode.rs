@@ -647,3 +647,177 @@ fn bytes_held_in_a_partial_match_are_charged() {
     assert_eq!(it.captured_stdout(), b"true\n97\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The names a leftover of the source can run as, each printing itself, so
+/// a byte the filter should have taken shows up in the output (#1625).
+const LEFTOVER_NAMES: &[&str] = &["EOD", "EO", "E", "OD", "D", "x", "xEOD", "yEOD"];
+
+/// A program that reads `k` bytes through `currentfile count (EOD)
+/// /SubFileDecode filter` from `n` bytes of `a` followed by `tail`, prints
+/// the length read, and then runs whatever the filter left in the source.
+fn boundary_program(n: usize, tail: &str, count: u32, k: usize) -> String {
+    let defs: String = LEFTOVER_NAMES
+        .iter()
+        .map(|n| format!("/{n} {{({n}) =}} def "))
+        .collect();
+    format!(
+        "{defs}\n{{ currentfile {count} (EOD) /SubFileDecode filter {k} string \
+         readstring pop length == }} exec\n{}{tail} (end) =\n",
+        "a".repeat(n)
+    )
+}
+
+/// `n` bytes of `a`, `EOD` and `zz`, as hex under `currentfile
+/// /ASCIIHexDecode filter`, read through `count (EOD) /SubFileDecode`: the
+/// inner filter's 2048-byte buffers cut the `EOD` at n = 2046 and 2047 (and
+/// 4094, 4095), and at n = 2048 or 4096 the outer filter's look-ahead makes
+/// the inner one refill. The byte after the `EOD` (`z`, 122) is the next
+/// one the inner filter gives.
+fn split_program(n: usize, count: u32) -> String {
+    let data: String = format!("{}EODzz", "a".repeat(n))
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!(
+        "{{ /in currentfile /ASCIIHexDecode filter def in {count} (EOD) \
+         /SubFileDecode filter {n} string readstring pop length == in read pop == }} \
+         exec\n{data}>\n(end) =\n"
+    )
+}
+
+/// What gs 10.07.1 does when the filter's output fills its 2048-byte buffer
+/// with the EODString next, or a prefix of it (#1625). A full buffer takes
+/// on the bytes that go on matching and stops at the first that does not
+/// (`EEOD` leaves `EOD`). Rows where gs's stop depends on the size of the
+/// read (a `readstring` of the whole data reads on past a partial match)
+/// are not pinned: see `notes/1625-subfiledecode-buffer-boundary.md`.
+fn boundary_cases() -> Vec<(String, String, String)> {
+    let mut cases = Vec::new();
+    let mut add = |what: String, src: String, want: String| cases.push((what, src, want));
+    for count in [0, 1] {
+        // The terminator right at, before and after the boundary, and at
+        // the second boundary; the leftover `EOD` must not run.
+        for n in [2047, 2048, 2049, 4095, 4096, 4097] {
+            add(
+                format!("{n} bytes then EOD, count {count}, read all"),
+                boundary_program(n, "EOD", count, n),
+                format!("{n}\nend\n"),
+            );
+        }
+        // A short read: the read-ahead fills the buffer all the same.
+        for (tail, left) in [
+            ("EOD", ""),
+            ("EOx", "x\n"),
+            ("ExEOD", "xEOD\n"),
+            ("EOEOD", "EOD\n"),
+            ("EEOD", "EOD\n"),
+        ] {
+            add(
+                format!("2048 bytes then {tail}, count {count}, read 100"),
+                boundary_program(2048, tail, count, 100),
+                format!("100\n{left}end\n"),
+            );
+        }
+        for n in [2046, 2047, 2048, 2049, 4094, 4095, 4096, 4097] {
+            add(
+                format!("{n} bytes then EOD under ASCIIHexDecode, count {count}"),
+                split_program(n, count),
+                format!("{n}\n122\nend\n"),
+            );
+        }
+    }
+    // A count of 2: the match at the boundary passes and the filter goes on
+    // to the second.
+    add(
+        "count 2, the first EOD at the boundary, read 100".into(),
+        boundary_program(2048, "EODyEOD", 2, 100),
+        "100\nyEOD\nend\n".into(),
+    );
+    add(
+        "count 2, the first EOD at the boundary, read all".into(),
+        boundary_program(2048, "EODyEOD", 2, 8000).replace(
+            "length ==",
+            "dup length == dup length 7 sub 7 getinterval ==",
+        ),
+        "2055\n(EODyEOD)\nend\n".into(),
+    );
+    // No names defined: a leftover `EOD` would be `undefined`.
+    for k in [100, 2048] {
+        add(
+            format!("2048 bytes then EOD, nothing defined, read {k}"),
+            format!(
+                "{{ currentfile 0 (EOD) /SubFileDecode filter {k} string readstring pop \
+                 length == }} exec\n{}EOD (end) =\n",
+                "a".repeat(2048)
+            ),
+            format!("{k}\nend\n"),
+        );
+    }
+    cases
+}
+
+#[test]
+fn the_terminator_at_the_buffer_boundary_is_taken() {
+    for (what, src, want) in boundary_cases() {
+        let mut it = Interp::with_page(100, 100).expect("test page");
+        it.capture_stdout();
+        let ran = it.run_source(src.as_bytes());
+        let got = String::from_utf8_lossy(it.captured_stdout()).into_owned();
+        assert!(ran.is_ok(), "{what}: {ran:?}, printed {got:?}");
+        assert_eq!(got, want, "{what}");
+    }
+}
+
+#[test]
+fn ghostscript_takes_the_terminator_at_the_buffer_boundary() {
+    if !common::gs_available() {
+        return;
+    }
+    let dir = common::scratch_dir("pscat-subfiledecode-boundary-gs");
+    for (i, (what, src, want)) in boundary_cases().into_iter().enumerate() {
+        let got = gs_output(&dir, &format!("b{i}.ps"), &src);
+        assert_eq!(got, want, "gs, {what}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The look-ahead at a full buffer is charged as it scans: a source whose
+/// first 2048 bytes are data and whose next 5 MB go on matching a 5 MB
+/// EODString stops a step cap inside the first `read`.
+#[test]
+fn the_look_ahead_at_a_full_buffer_is_charged() {
+    let dir = common::scratch_dir("pscat-subfiledecode-lookahead");
+    let mut eod = vec![b'b'; 5_000_000];
+    eod.push(b'c');
+    let mut src = vec![b'a'; 2048];
+    src.extend(vec![b'b'; 5_000_000]);
+    src.push(b'x');
+    let eod_path = dir.join("eod.bin");
+    let src_path = dir.join("src.bin");
+    std::fs::write(&eod_path, &eod).expect("write");
+    std::fs::write(&src_path, &src).expect("write");
+    let setup = format!(
+        "/e 5000001 string def ({}) (r) file e readstring pop pop \
+         /src ({}) (r) file def",
+        common::ps_path(&eod_path),
+        common::ps_path(&src_path)
+    );
+    // As in `bytes_held_in_a_partial_match_are_charged`: building the
+    // filter costs 29296 steps, the 5 MB the look-ahead takes on 4883.
+    let (err, steps) = stops_with(
+        Limits::none().with_max_steps(32_000),
+        &setup,
+        "src << /EODString e >> /SubFileDecode filter read",
+    );
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(steps > 0);
+    // Uncapped, the read passes the first `a`, and the source stands at the
+    // `x` that broke the match.
+    let mut it = Interp::new();
+    it.capture_stdout();
+    it.run_str(&setup).expect("setup");
+    it.run_str("src << /EODString e >> /SubFileDecode filter read = = src read pop =")
+        .expect("read");
+    assert_eq!(it.captured_stdout(), b"true\n97\n120\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
