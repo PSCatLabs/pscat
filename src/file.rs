@@ -1754,7 +1754,7 @@ mod tests {
     fn subfile_reads_the_source_on_demand() {
         let source = PsFile::from_bytes(b"abcdefEOD".to_vec());
         let f = PsFile::filtered(source.clone(), Decoder::subfile(b"EOD".to_vec(), 0));
-        for (i, want) in [b'a', b'b', b'c'].into_iter().enumerate() {
+        for (i, want) in (*b"abc").into_iter().enumerate() {
             assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(want));
             assert_eq!(source.borrow().pos(), i + 1);
         }
