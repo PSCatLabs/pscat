@@ -81,6 +81,10 @@ pub(crate) struct Spec {
     pub alt_ncomp: usize,
     pub tint: Object,
     pub special: Special,
+    /// A copy of the space's first four elements as they were when it was
+    /// sampled ([`snapshot`]), for the same-space test: the operand itself
+    /// is a mutable array a program can change and pass again.
+    pub key: Option<Object>,
 }
 
 /// What a DeviceN colour space holds (shared by the graphics states that
@@ -91,6 +95,8 @@ pub(crate) struct DeviceN {
     pub tint: Object,
     pub special: Special,
     pub func: TintFn,
+    /// [`Spec::key`]: set for a space sampled by `setcolorspace`.
+    pub key: Option<Object>,
 }
 
 /// The function form of a tint transform.
@@ -378,6 +384,7 @@ fn parse_walk(obj: &Object, depth: usize, walked: &mut usize) -> Result<Spec, Ps
         alt_ncomp,
         tint,
         special,
+        key: None,
     })
 }
 
@@ -389,6 +396,51 @@ pub(crate) fn is_devicen(obj: &Object) -> bool {
         }
         _ => false,
     }
+}
+
+/// A deep copy of `obj`'s first four elements (the family, the names, the
+/// alternate and the tint transform) for [`Spec::key`]: arrays copied all
+/// the way down, other values as they are, a string by its bytes. `None`
+/// when it is too big to keep (more than `budget` elements, nested past
+/// [`CALC_MAX_DEPTH`], a string over 1 KiB): such a space is never taken
+/// for the one in force. Counts the elements copied out of `budget`.
+pub(crate) fn snapshot(obj: &Object, budget: &mut usize) -> Option<Object> {
+    let Value::Array(a) = &obj.value else {
+        return None;
+    };
+    let head: Vec<Object> = (0..a.len().min(4)).filter_map(|i| a.get(i)).collect();
+    let items = head
+        .iter()
+        .map(|o| copy_deep(o, budget, 0))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Object::array(items))
+}
+
+fn copy_deep(o: &Object, budget: &mut usize, depth: usize) -> Option<Object> {
+    if *budget == 0 || depth > CALC_MAX_DEPTH {
+        return None;
+    }
+    *budget -= 1;
+    let mut out = o.clone();
+    match &o.value {
+        Value::Array(a) => {
+            if a.len() > *budget {
+                return None;
+            }
+            let items = (0..a.len())
+                .map(|i| a.get(i).and_then(|e| copy_deep(&e, budget, depth + 1)))
+                .collect::<Option<Vec<_>>>()?;
+            out.value = Value::Array(crate::object::PsArray::from_vec(items));
+        }
+        Value::String(st) => {
+            if st.len() > 1024 {
+                return None;
+            }
+            out.value = Value::String(crate::object::PsString::from_bytes(st.to_vec()));
+        }
+        _ => {}
+    }
+    Some(out)
 }
 
 /// Whether two colour-space operands are the same by content (gs does not
@@ -986,10 +1038,15 @@ fn quantize(v: f64) -> f32 {
     ((v * 65535.0).round() / 65535.0) as f32
 }
 
+/// The corners one evaluation of a sampled function of `n` inputs reads.
+pub(crate) fn sampled_cost(n: usize) -> usize {
+    if n <= 8 { 1 << n } else { n + 1 }
+}
+
 impl Sampled {
     /// The work of one evaluation, in operations: the corners it reads.
     pub(crate) fn cost(&self) -> usize {
-        if self.n <= 8 { 1 << self.n } else { self.n + 1 }
+        sampled_cost(self.n)
     }
 
     /// `calc` sampled on gs's grid (#1275), for a shading that evaluates its
@@ -1226,6 +1283,7 @@ pub(crate) fn device_n(spec: Spec, func: TintFn) -> Rc<DeviceN> {
         tint: spec.tint,
         special: spec.special,
         func,
+        key: spec.key,
     })
 }
 

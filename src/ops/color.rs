@@ -532,6 +532,14 @@ fn set_devicen(it: &mut Interp, obj: Object) -> Result<(), PsError> {
         crate::tint::install(&mut it.gfx, dn, obj);
         return Ok(());
     }
+    // The copy the same-space test compares with later, made (and charged)
+    // before the procedure runs and can change it.
+    const BUDGET: usize = 1 << 16;
+    let mut budget = BUDGET;
+    let key = crate::tint::snapshot(&obj, &mut budget);
+    it.check_alloc((BUDGET - budget).saturating_mul(std::mem::size_of::<Object>()))?;
+    it.poll_limits(walk_steps(BUDGET - budget))?;
+    let spec = crate::tint::Spec { key, ..spec };
     begin_sampling(it, spec, obj, |spec, src| crate::tint::Then::Space {
         spec,
         src,
@@ -544,13 +552,16 @@ fn same_sampled_space(
     it: &mut Interp,
     obj: &Object,
 ) -> Result<Option<Rc<crate::tint::DeviceN>>, PsError> {
-    let ColorSpace::DeviceN { dn, src } = it.gfx.colorspace() else {
+    let ColorSpace::DeviceN { dn, .. } = it.gfx.colorspace() else {
         return Ok(None);
     };
-    if !matches!(dn.func, crate::tint::TintFn::Sampled(_)) {
+    // Compared with the copy kept when it was sampled, not with its
+    // operand: the program may have changed that array since (Codex round
+    // 1 on #1618).
+    let Some(key) = dn.key.as_ref() else {
         return Ok(None);
-    }
-    let (Value::Array(a), Value::Array(b)) = (&obj.value, &src.value) else {
+    };
+    let (Value::Array(a), Value::Array(b)) = (&obj.value, &key.value) else {
         return Ok(None);
     };
     const BUDGET: usize = 1 << 16;
@@ -611,6 +622,13 @@ fn set_indexed_devicen(
     if spec.n > crate::tint::MAX_SAMPLED_INPUTS {
         return Err(PsError::Rangecheck);
     }
+    // The entries' conversion, done when the sampling run finishes (outside
+    // any operator), charged now: each entry reads its sampled function's
+    // corners (Codex round 1 on #1618).
+    it.poll_limits(
+        ((hival as usize + 1).saturating_mul(crate::tint::sampled_cost(spec.n)) as u64)
+            .saturating_add(walk_steps(hival as usize + 1)),
+    )?;
     it.check_alloc(
         (hival as usize + 1)
             .saturating_mul(spec.alt_ncomp)

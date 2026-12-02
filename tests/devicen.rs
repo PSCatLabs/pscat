@@ -243,6 +243,45 @@ fn a_deep_procedure_is_compared_without_deep_recursion() {
 }
 
 #[test]
+fn a_space_changed_in_place_is_sampled_again() {
+    // Codex round 1 on #1618: the same array, changed with put and set
+    // again, is a new space, not the one in force.
+    assert_eq!(
+        eval(
+            "/cs [/DeviceN [/A] /DeviceGray {/foo 0 def pop 0.25}] def cs setcolorspace \
+             cs 1 [/A /B] put cs 3 {/foo 0 def pop pop 0.25} put cs setcolorspace currentcolor"
+        ),
+        ["1.0", "1.0"]
+    );
+    assert_eq!(
+        eval(
+            "/cs [/DeviceN [/A] /DeviceGray {/foo 0 def pop 0.25}] def cs setcolorspace \
+             cs 3 get 4 0.75 put cs setcolorspace currentgray"
+        ),
+        ["0.7499962"]
+    );
+}
+
+#[test]
+fn a_sampled_indexed_conversion_is_charged() {
+    // Codex round 1 on #1618: 4096 entries over an eight-input sampled
+    // function read 256 corners each, a million steps charged before the
+    // sampling run starts, past a 10 000-step cap.
+    let lookup = "00".repeat(4096 * 8);
+    let mut it = run(&format!(
+        "/s [/Indexed [/DeviceN [/A /B /C /D /E /F /G /H] /DeviceGray {{/x pop 7 {{pop}} repeat}}] \
+         4095 <{lookup}>] def"
+    ));
+    it.set_limits(Limits::none().with_max_steps(10_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
 fn a_sampling_call_takes_its_top_results_and_drops_the_rest() {
     // gs: extras dropped, results clamped, an error in the procedure stops
     // setcolorspace with the operand still on the stack.
