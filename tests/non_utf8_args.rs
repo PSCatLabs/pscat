@@ -101,12 +101,66 @@ fn a_non_utf8_file_name_exists_and_renders() {
         assert!(dir.join(OsStr::from_bytes(&name)).exists(), "page {n}");
     }
 
-    // SVG and PDF, and a file read from a non-UTF-8 name through `-e`.
-    for flag in ["--svg", "--pdf"] {
-        let target = dir.join(OsStr::from_bytes(b"doc-\xff.out"));
+    // SVG and PDF, each its own file with its own first bytes.
+    for (flag, name, magic) in [
+        ("--svg", &b"doc-\xff.svg"[..], &b"<"[..]),
+        ("--pdf", &b"doc-\xff.pdf"[..], &b"%PDF"[..]),
+    ] {
+        let target = dir.join(OsStr::from_bytes(name));
         let out = pscat(&[OsStr::new(flag), target.as_os_str(), program.as_os_str()]);
         assert!(out.status.success(), "{flag}: {}", stderr(&out));
-        assert!(target.exists(), "{flag}");
+        let written = std::fs::read(&target).unwrap_or_else(|e| panic!("{flag}: {e}"));
+        assert!(
+            written.starts_with(magic),
+            "{flag}: {:?}",
+            &written[..8.min(written.len())]
+        );
+    }
+}
+
+/// `--read-root`, `--allow-write` and `--bands` take a directory whose name is
+/// not UTF-8 (they used to refuse one with "not a UTF-8 path" under `--bands`).
+#[test]
+fn a_non_utf8_directory_is_a_read_root_and_a_write_root_also_with_bands() {
+    let dir = common::scratch_dir("pscat-non-utf8-root");
+    let root = dir.join(OsStr::from_bytes(b"root-\xff"));
+    if let Err(e) = std::fs::create_dir(&root) {
+        if cfg!(target_os = "linux") {
+            panic!("a Linux file system takes any name but a slash and NUL: {e}");
+        }
+        eprintln!("skipped: this file system refuses a non-UTF-8 name: {e}");
+        return;
+    }
+    std::fs::write(root.join("data.txt"), "hello").unwrap();
+    let program = dir.join("roots.ps");
+    std::fs::write(
+        &program,
+        "(data.txt) (r) file 5 string readstring pop (hello) eq not { 1 0 div } if \
+         (out.txt) (w) file dup (written) writestring closefile 0 0 20 20 rectfill",
+    )
+    .unwrap();
+    for extra in [
+        &[][..],
+        &["--bands", "2", "--png", "o.png", "--page", "20x20"][..],
+    ] {
+        let _ = std::fs::remove_file(root.join("out.txt"));
+        let out = Command::new(BIN)
+            .current_dir(&root)
+            .args(["--headless", "--read-root"])
+            .arg(&root)
+            .arg("--allow-write")
+            .arg(&root)
+            .args(extra)
+            .arg(&program)
+            .stdin(Stdio::null())
+            .output_deadline()
+            .expect("spawn pscat");
+        assert!(out.status.success(), "{extra:?}: {}", stderr(&out));
+        assert_eq!(
+            std::fs::read(root.join("out.txt")).unwrap(),
+            b"written",
+            "{extra:?}"
+        );
     }
 }
 
