@@ -101,6 +101,9 @@ PDF and SVG: `pdf_and_svg_paint_what_the_page_paints` rasterises the PDF (hayro)
 four-component images, an Indexed image and an axial shading, and compares them with the page: within one level, and
 four for the shading.
 
+The issue's acceptance check, a two-ink swatch grid (64 swatches of a teal and an orange ink over RGB, 144 dpi),
+matches gs to one level: [`1275-devicen-swatches.png`](1275-devicen-swatches.png), gs left, pscat right.
+
 Pixels: fills and images agree with gs to one level, and a sampled image to two (gs rounds its interpolation in
 fixed point). Shadings agree to four levels at 72 dpi, gs's own smooth approximation, as for a device space. All
 comparisons use an RGB alternate: a CMYK alternate differs as every CMYK colour does (gs converts through its ICC
@@ -130,7 +133,7 @@ profile; #1276).
 
 ### Sweep and gaps file
 
-No sweep file uses DeviceN, so the rate does not move: see `notes/1280-corpus-sweep.md`. `tests/data/plrm_operator_gaps.txt`
+No sweep file uses DeviceN, so the rate does not move (29 of 42 before and after, on the same base): see `notes/1280-corpus-sweep.md`. `tests/data/plrm_operator_gaps.txt`
 is unaffected (DeviceN is a colour space family, not an operator).
 
 ### Proposed follow-ups
