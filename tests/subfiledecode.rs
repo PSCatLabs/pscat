@@ -109,6 +109,11 @@ const CASES: &[Case] = &[
         r#"(abc)"#,
     ),
     (
+        "a real count of 2^31-1 is a rangecheck, though the integer is taken",
+        r#"(abc) << /EODString (a) /EODCount 2147483647.0 >> /SubFileDecode filter slurp"#,
+        r#"/rangecheck"#,
+    ),
+    (
         "a fractional real count is a rangecheck",
         r#"(abcdefghij) << /EODString (EOD) /EODCount 1.5 >> /SubFileDecode filter slurp"#,
         r#"/rangecheck"#,

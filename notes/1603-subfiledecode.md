@@ -29,7 +29,7 @@ the first `%%EOF`) is the idiom that needs it.
 
 **Operands, as gs refuses them.** A dictionary needs `/EODString` (a string; missing or another type is
 `rangecheck`); `/EODCount` is optional and a whole number from 0 to 2^31-1 (negative, past the range or with a
-fraction: `rangecheck`; a real with no fraction, `3.0`, is taken; a non-number: `typecheck`). The two-operand form
+fraction: `rangecheck`; a real with no fraction, `3.0`, is taken below 2^31-1; a non-number: `typecheck`). The two-operand form
 is `count string` and takes integers and strings only (`typecheck`). Other keys are ignored. A refusal leaves the
 operands on the stack, the filter name included (gs drops the name; that is the operand ledger's usual shape here).
 

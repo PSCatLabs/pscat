@@ -669,7 +669,7 @@ fn metadata_fields(m: &std::fs::Metadata) -> [i64; 4] {
 ///
 /// A dictionary needs an `EODString` that is a string (`rangecheck`
 /// otherwise); its `EODCount` is optional (0), a whole number from 0 to
-/// 2^31-1 (a real with no fraction counts; a number outside the range or
+/// 2^31-1 (a real with no fraction counts, below 2^31-1; a number outside the range or
 /// with one is `rangecheck`, a non-number is `typecheck`). The operand form
 /// is `count string` and takes integers and strings only (`typecheck`).
 fn subfile_params(it: &mut Interp) -> Result<(PsString, u64), PsError> {
@@ -689,9 +689,7 @@ fn subfile_params(it: &mut Interp) -> Result<(PsString, u64), PsError> {
             let count = match count.as_ref().map(|o| &o.value) {
                 None => 0,
                 Some(Value::Integer(n)) if (0..=MAX_COUNT).contains(n) => *n as u64,
-                Some(Value::Real(r))
-                    if r.fract() == 0.0 && (0.0..=MAX_COUNT as f64).contains(r) =>
-                {
+                Some(Value::Real(r)) if r.fract() == 0.0 && (0.0..MAX_COUNT as f64).contains(r) => {
                     *r as u64
                 }
                 Some(Value::Integer(_) | Value::Real(_)) => return Err(PsError::Rangecheck),
