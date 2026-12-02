@@ -208,8 +208,9 @@ fn the_library_page_carries_its_scale() {
     }
 }
 
-/// The only change to the file is that chunk: remove it and what is left is
-/// the encoder's own output, so the decoded pixels cannot have moved.
+/// The only change to the file is that chunk (and, with metadata on, the
+/// text chunks of #1071): remove it and what is left is the encoder's own
+/// output, so the decoded pixels cannot have moved.
 #[test]
 fn removing_the_chunk_leaves_the_encoders_bytes_and_the_same_pixels() {
     let mut interp = pscat::Interp::with_page_scaled(40, 30, 2.0).expect("page");
@@ -217,7 +218,7 @@ fn removing_the_chunk_leaves_the_encoders_bytes_and_the_same_pixels() {
         .run_str("0.9 0.2 0.1 setrgbcolor 3 3 20 10 rectfill showpage")
         .expect("run");
     let page = &interp.pages()[0];
-    let png = page.to_png().expect("png");
+    let png = page.to_png_with(&pscat::Metadata::none()).expect("png");
     let bare = without_phys(&png);
     assert_eq!(common::png_chunk_types(&bare), ["IHDR", "IDAT", "IEND"]);
     let (w, h, data) = pixels(&png);

@@ -6,11 +6,20 @@
 //! tiny-skia's with one `pHYs` chunk (unit 1, the metre) spliced in before
 //! the first `IDAT`. `IDAT` is not touched, so the decoded pixels are exactly
 //! what the encoder alone would have given.
+//!
+//! Since #1071 the same splice carries the provenance metadata of
+//! [`Metadata`]: by default one `tEXt` chunk, `Software` = `pscat X.Y.Z`
+//! (no timestamp, so the same render at the same version is the same bytes),
+//! and an `iTXt` chunk for each entry the host added. [`encode`] and
+//! [`save`] write the default; [`encode_with`] and [`save_with`] take the
+//! [`Metadata`] to write, [`Metadata::none`] for no chunk at all.
 
 // The one place tiny-skia's own encoder is called (clippy.toml bans it elsewhere).
 #![allow(clippy::disallowed_methods)]
 
 use std::path::Path;
+
+use crate::metadata::Metadata;
 
 /// Metres per inch, exactly.
 const METRES_PER_INCH: f64 = 0.0254;
@@ -37,8 +46,19 @@ fn phys_chunk(scale: f32) -> [u8; 21] {
 }
 
 /// `pixmap` as a PNG file recording a resolution of `scale` device pixels
-/// per point (`dpi / 72`, so 1.0 is 72 dpi).
+/// per point (`dpi / 72`, so 1.0 is 72 dpi), and the default metadata
+/// (`Software` = `pscat X.Y.Z`).
 pub fn encode(pixmap: &tiny_skia::Pixmap, scale: f32) -> std::io::Result<Vec<u8>> {
+    encode_with(pixmap, scale, &Metadata::default())
+}
+
+/// [`encode`] with the metadata to record: `pHYs`, then the `tEXt` and
+/// `iTXt` chunks of `meta`, all before the first `IDAT`.
+pub fn encode_with(
+    pixmap: &tiny_skia::Pixmap,
+    scale: f32,
+    meta: &Metadata,
+) -> std::io::Result<Vec<u8>> {
     let mut png = pixmap.encode_png().map_err(std::io::Error::other)?;
     // The 8-byte signature, then chunks: length, type, data, CRC.
     let mut at = 8;
@@ -51,13 +71,25 @@ pub fn encode(pixmap: &tiny_skia::Pixmap, scale: f32) -> std::io::Result<Vec<u8>
         let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
         at += 12 + len;
     }
-    png.splice(at..at, phys_chunk(scale));
+    let mut chunks = phys_chunk(scale).to_vec();
+    chunks.extend(meta.png_chunks());
+    png.splice(at..at, chunks);
     Ok(png)
 }
 
 /// Write `pixmap` to `path` as [`encode`] gives it.
 pub fn save(pixmap: &tiny_skia::Pixmap, scale: f32, path: impl AsRef<Path>) -> std::io::Result<()> {
     std::fs::write(path, encode(pixmap, scale)?)
+}
+
+/// Write `pixmap` to `path` as [`encode_with`] gives it.
+pub fn save_with(
+    pixmap: &tiny_skia::Pixmap,
+    scale: f32,
+    meta: &Metadata,
+    path: impl AsRef<Path>,
+) -> std::io::Result<()> {
+    std::fs::write(path, encode_with(pixmap, scale, meta)?)
 }
 
 #[cfg(test)]
@@ -90,7 +122,7 @@ mod tests {
         let mut pm = tiny_skia::Pixmap::new(5, 3).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(10, 200, 30, 255));
         let plain = pm.encode_png().unwrap();
-        let png = encode(&pm, 300.0 / 72.0).unwrap();
+        let png = encode_with(&pm, 300.0 / 72.0, &Metadata::none()).unwrap();
         assert_eq!(png.len(), plain.len() + 21);
         // IHDR is 25 bytes after the signature; pHYs follows it directly.
         assert_eq!(&png[..33], &plain[..33]);
@@ -100,6 +132,23 @@ mod tests {
         assert_eq!(&png[45..49], &11811u32.to_be_bytes());
         assert_eq!(png[49], 1);
         assert_eq!(&png[54..], &plain[33..]);
+        let back = tiny_skia::Pixmap::decode_png(&png).expect("decodes, CRC included");
+        assert_eq!(back.data(), pm.data());
+    }
+
+    #[test]
+    fn the_default_adds_one_text_chunk_after_phys_and_changes_no_pixel() {
+        let mut pm = tiny_skia::Pixmap::new(5, 3).unwrap();
+        pm.fill(tiny_skia::Color::from_rgba8(10, 200, 30, 255));
+        let bare = encode_with(&pm, 1.0, &Metadata::none()).unwrap();
+        let png = encode(&pm, 1.0).unwrap();
+        // pHYs is 21 bytes, tEXt is 12 + "Software\0" + the version.
+        let text = 12 + 9 + crate::metadata::SOFTWARE.len();
+        assert_eq!(png.len(), bare.len() + text);
+        assert_eq!(&png[..54], &bare[..54]);
+        assert_eq!(&png[58..62], b"tEXt");
+        assert_eq!(&png[54 + text..], &bare[54..]);
+        assert_eq!(png, encode(&pm, 1.0).unwrap(), "deterministic");
         let back = tiny_skia::Pixmap::decode_png(&png).expect("decodes, CRC included");
         assert_eq!(back.data(), pm.data());
     }

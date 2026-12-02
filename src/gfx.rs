@@ -2240,6 +2240,9 @@ pub struct Gfx {
     /// How SVG output writes standard-font text (`--svg-text`, #1119).
     /// The recorder never needs it: `paint_glyph` decides per glyph.
     svg_text: crate::svg::SvgText,
+    /// What SVG and PDF output records about where it came from (#1071),
+    /// applied when the document is produced. PNG takes it per call.
+    metadata: crate::metadata::Metadata,
     /// PDF export recorder (`--pdf`); same seams, PDF syntax.
     pdf: Option<Box<crate::pdf::PdfRecorder>>,
     /// How PDF output writes text (`--pdf-text`, #1193); read per glyph
@@ -2580,6 +2583,7 @@ impl Gfx {
             painted_since_page: false,
             svg: None,
             svg_text: crate::svg::SvgText::Paths,
+            metadata: crate::metadata::Metadata::default(),
             pdf: None,
             pdf_text: crate::pdf::PdfText::default(),
             suppress_paint: 0,
@@ -6191,7 +6195,22 @@ impl Gfx {
     pub fn svg_pages(&self) -> Option<Vec<String>> {
         self.svg
             .as_ref()
-            .map(|svg| svg.finish(self.painted_since_page))
+            .map(|svg| svg.finish(self.painted_since_page, &self.metadata))
+    }
+
+    /// What SVG and PDF output records about where it came from (#1071).
+    /// Takes effect when the document is read out, so it may be set before
+    /// or after the program runs.
+    pub fn set_metadata(&mut self, metadata: crate::metadata::Metadata) {
+        if let Some(pdf) = self.pdf.as_mut() {
+            pdf.set_metadata(metadata.clone());
+        }
+        self.metadata = metadata;
+    }
+
+    /// The metadata set with [`set_metadata`](Self::set_metadata).
+    pub fn metadata(&self) -> &crate::metadata::Metadata {
+        &self.metadata
     }
 
     pub(crate) fn svg_wanted(&self) -> bool {
@@ -6223,10 +6242,9 @@ impl Gfx {
 
     /// Turn on PDF recording (`--pdf`).
     pub fn enable_pdf(&mut self) {
-        self.pdf = Some(Box::new(crate::pdf::PdfRecorder::new(
-            self.pixmap.width(),
-            self.pixmap.height(),
-        )));
+        let mut pdf = crate::pdf::PdfRecorder::new(self.pixmap.width(), self.pixmap.height());
+        pdf.set_metadata(self.metadata.clone());
+        self.pdf = Some(Box::new(pdf));
     }
 
     /// The finished PDF document (None when recording is off).

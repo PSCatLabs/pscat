@@ -51,6 +51,14 @@ Both render tools take **`bands`** (1 to the server's `--max-bands`, default 4):
 stitched page, and a job's `pages_done` stays 0 until it ends. The step and time limits
 apply to each band; the call's or job's wall-clock limit to the whole render.
 
+## Provenance metadata
+
+Files from both render tools, `handwrite`, `chalkboard_math` and `review_sheet` say `pscat X.Y.Z` (a PNG
+`Software` text chunk, an SVG `<metadata>` element and comment, a PDF `/Producer`), with no timestamp or
+user name. There is no per-call argument for more yet; to record a harness and a model (`--meta
+Generator=... --meta Model=...`) render with the `pscat` command instead (a `pscat` older than the release that includes #1071
+answers `unknown option: --meta`; drop the flags then).
+
 ## SVG text
 
 Both render tools take **`svg_text: true`** (`pscat --svg-text`) with `format: "svg"`: text set in

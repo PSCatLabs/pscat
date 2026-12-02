@@ -29,6 +29,9 @@ const USAGE: &str = r#"usage: pscat photo-etch [options] photo.jpg
       --ink R,G,B     stroke color, components 0..1 (default 0.08,0.07,0.05)
       --paper R,G,B   background color, components 0..1 (default 0.96,0.94,0.88)
       --dpi N         render resolution (default 72)
+      --meta KEY=VALUE  add an entry to the file's provenance metadata (PNG iTXt, SVG metadata,
+                        PDF Info; repeatable), e.g. --meta Generator="Claude Code" --meta Model=ID
+      --no-meta        write no metadata, not even the default `Software: pscat X.Y.Z`
       --max-steps N     stop a program after N interpreter steps (0 = no limit)
       --max-time SECS   stop a program after SECS of wall-clock time (0 = no limit)
       --max-memory MIB  stop a program that grows the heap by more than MIB
@@ -205,6 +208,7 @@ fn parse(mut args: Args) -> Result<Option<Opts>, String> {
             "--ink" => o.ink = rgb(&arg, &args.value(&arg)?)?,
             "--paper" => o.paper = rgb(&arg, &args.value(&arg)?)?,
             "--dpi" => o.dpi = dpi(&args.value(&arg)?)?,
+            _ if o.confine.meta.take(&arg, &mut args)? => {}
             _ if take_limit_flag(&mut o.confine.limits, &arg, &mut args)? => {}
             _ if arg.starts_with('-') => return Err(format!("unknown option: {arg}")),
             _ => {

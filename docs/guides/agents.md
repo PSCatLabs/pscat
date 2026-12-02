@@ -532,6 +532,17 @@ server does not set `--clock`, so the hosted tools read the wall clock).
   CPU (18x at one row per band), and a large band count multiplies the
   per-band step and time budgets. An agent has no measurement to tune it by.
 
+### Provenance metadata
+
+Every file the server writes says `pscat X.Y.Z` (a PNG `Software` text chunk, an
+SVG `<metadata>` element and generator comment, a PDF `/Producer`), with no
+timestamp or user name, because the server runs the same `pscat` binary. The
+render tools do not take per-call metadata yet: `--meta` and `--no-meta` are on
+the command-line `pscat` and the library (`Interp::set_metadata`), and
+`pscat-mcp` can expose them as an optional argument later. An agent that renders
+with the CLI passes `--meta Generator=... --meta Model=...` (see the `pscat`
+skill).
+
 ### SVG text
 
 `render_postscript` and `start_render` take `svg_text` (#1132), a boolean:

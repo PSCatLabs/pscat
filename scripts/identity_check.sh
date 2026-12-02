@@ -47,6 +47,9 @@
 #
 # What is compared
 #   * PNG only. SVG output varies from run to run within one tree (#258).
+#     "Byte for byte" ignores the PNG's text chunks (`Software: pscat X.Y.Z`
+#     and any `--meta`, #1071), which differ across a version bump without the
+#     picture changing; every other chunk, the pixels included, must be equal.
 #   * `--dpi N` (default 72) for examples and drivers. Gallery pieces render at
 #     `--gallery-dpi N` (default 144): the committed gallery/renders/*.png stills
 #     are 2x supersampled, so this is "the committed still's resolution".
@@ -576,7 +579,7 @@ fails_identically() {
     [ "$bl" = "$hl" ] || return 1
     [ "$(pngs_of "$b")" = "$(pngs_of "$h")" ] || return 1
     for p in $(pngs_of "$h"); do
-        cmp -s "$b/$p" "$h/$p" || return 1
+        same_png "$b/$p" "$h/$p" || return 1
     done
     return 0
 }
@@ -630,7 +633,7 @@ compare_one() {
     for p in $hl; do
         i=$((i + 1))
         npages=$((npages + 1))
-        if cmp -s "$b/$p" "$h/$p"; then
+        if same_png "$b/$p" "$h/$p"; then
             echo "identical  $label page $i"
             nident=$((nident + 1))
         elif is_expected "$label"; then
@@ -650,22 +653,35 @@ compare_one() {
     return $st
 }
 
-# Byte equality of two PNGs once any pHYs chunk is dropped from each. pscat
-# records the resolution in a pHYs chunk (#982) and the stills committed before
-# that do not have one; the pixels and every other byte are still compared.
-same_png_ignoring_phys() {
-    python3 -I - "$1" "$2" <<'PY'
+# Byte equality of two PNGs once their text chunks are dropped from each, and
+# with `--ignore-phys` their pHYs chunk too. pscat records its version in a tEXt
+# chunk (`Software`, #1071) and any `--meta` entries in iTXt chunks, so two
+# renders of one picture differ in bytes whenever the version does (a release
+# bump, or the branch that added the chunk); the pixels and every other byte are
+# still compared. pHYs (#982) is the other chunk the stills committed before it
+# existed lack. Identical files are equal at once, without the Python.
+same_png() {
+    local ignore_phys=0
+    if [ "$1" = "--ignore-phys" ]; then ignore_phys=1; shift; fi
+    cmp -s "$1" "$2" && return 0
+    python3 -I - "$ignore_phys" "$1" "$2" <<'PY'
 import struct, sys
+drop = {b"tEXt", b"iTXt", b"zTXt"}
+if sys.argv[1] == "1":
+    drop.add(b"pHYs")
 def strip(path):
     data = open(path, "rb").read()
     out, at = [data[:8]], 8
     while at < len(data):
         (n,) = struct.unpack(">I", data[at:at + 4])
-        if data[at + 4:at + 8] != b"pHYs":
+        if data[at + 4:at + 8] not in drop:
             out.append(data[at:at + 12 + n])
         at += 12 + n
     return b"".join(out)
-sys.exit(0 if strip(sys.argv[1]) == strip(sys.argv[2]) else 1)
+try:
+    sys.exit(0 if strip(sys.argv[2]) == strip(sys.argv[3]) else 1)
+except Exception:
+    sys.exit(1)
 PY
 }
 
@@ -691,7 +707,7 @@ if [ "$GALLERY_STILL" -eq 1 ]; then
         if [ ! -f "$committed" ] || [ ! -f "$got" ]; then
             echo "ERROR      alpine_lake at 2x vs committed still ($t): missing file"
             FAILED=1
-        elif same_png_ignoring_phys "$committed" "$got"; then
+        elif same_png --ignore-phys "$committed" "$got"; then
             echo "identical  alpine_lake at 2x vs the committed still ($t tree)"
         else
             echo "DIFFERS    alpine_lake at 2x vs the committed still ($t tree)"
@@ -718,7 +734,7 @@ if [ -n "$CONTROL" ]; then
     else
         cdiff=0
         for p in $(pngs_of "$h"); do
-            cmp -s "$b/$p" "$h/$p" || cdiff=1
+            same_png "$b/$p" "$h/$p" || cdiff=1
         done
         if [ "$cdiff" -eq 1 ]; then
             echo "control    differs between the trees, as it must"

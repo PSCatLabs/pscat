@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 mod common;
+use common::CommandDeadline as _;
 
 const EXAMPLE: &str = "examples/sierpinski.ps";
 /// A second tracked example that loads no library: the one the wrapper fails on.
@@ -615,4 +616,42 @@ fn pscat_args_refuse_an_unbalanced_quote_and_the_script_owned_flags() {
     assert_eq!(o.status.code(), Some(0), "{}", text(&o));
     let calls = fs::read_to_string(&su.head_log).unwrap();
     assert!(!calls.contains("--max-steps"), "{calls}");
+}
+
+/// A version bump, or the first branch to write the `Software` chunk (#1071),
+/// changes a PNG's text chunks and nothing else: the check compares the rest.
+#[test]
+fn a_difference_only_in_the_png_text_chunks_is_identical() {
+    let su = setup("textchunks", "");
+    // The base binary says something else about itself; the head is stock.
+    let script = format!(
+        "#!/bin/bash\nexec '{}' --meta Software='pscat 0.0.1' --meta Note=base \"$@\"\n",
+        env!("CARGO_BIN_EXE_pscat")
+    );
+    fs::write(&su.base_bin, script).unwrap();
+    let o = run(
+        &su,
+        &[
+            "--base-bin",
+            su.base_bin.to_str().unwrap(),
+            "--head-bin",
+            su.head_bin.to_str().unwrap(),
+        ],
+    );
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{t}");
+    assert!(t.contains("identical  examples/sierpinski.ps"), "{t}");
+    assert!(!t.contains("DIFFERS"), "{t}");
+    // The two binaries really do write different bytes (not a vacuous pass).
+    let render = |bin: &Path, name: &str| {
+        let out = su.s.0.join(name);
+        let st = Command::new(bin)
+            .args(["--headless", "-e", "0 0 10 10 rectfill", "--png"])
+            .arg(&out)
+            .status_deadline()
+            .unwrap();
+        assert!(st.success());
+        fs::read(out).unwrap()
+    };
+    assert_ne!(render(&su.base_bin, "b.png"), render(&su.head_bin, "h.png"));
 }

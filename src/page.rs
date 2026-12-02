@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use crate::metadata::Metadata;
+
 /// One rendered page: a raster of device pixels, RGBA, 8 bits per channel.
 ///
 /// The size is the interpreter's page size times its scale
@@ -121,9 +123,29 @@ impl Page {
     /// The page encoded as a PNG file, byte for byte what `pscat --png`
     /// writes for the same page (without `--halftone`). The file records
     /// the page's resolution in a `pHYs` chunk, so a 300 dpi page prints at
-    /// its true size.
+    /// its true size, and says which program made it in a `tEXt` chunk,
+    /// `Software` = `pscat X.Y.Z` (see [`Metadata`]). A page does not
+    /// know its interpreter's [`Interp::set_metadata`](crate::Interp::set_metadata):
+    /// to write other metadata, or none, use [`to_png_with`](Self::to_png_with).
     pub fn to_png(&self) -> std::io::Result<Vec<u8>> {
-        crate::png::encode(&self.pixmap, self.scale)
+        self.to_png_with(&Metadata::default())
+    }
+
+    /// [`to_png`](Self::to_png) with the metadata to record: `Metadata::none()`
+    /// for a PNG with no text chunk (`--no-meta`), or one with entries added
+    /// (`--meta`). The pixels and the `pHYs` chunk are the same either way.
+    ///
+    /// ```
+    /// let page = pscat::Page::blank(4, 4).expect("valid size");
+    /// let mut meta = pscat::Metadata::default();
+    /// meta.set("Generator", "my tool").unwrap();
+    /// let png = page.to_png_with(&meta).expect("PNG encoding");
+    /// assert!(png.windows(7).any(|w| w == b"my tool"));
+    /// let bare = page.to_png_with(&pscat::Metadata::none()).expect("PNG encoding");
+    /// assert!(!bare.windows(8).any(|w| w == b"Software"));
+    /// ```
+    pub fn to_png_with(&self, meta: &Metadata) -> std::io::Result<Vec<u8>> {
+        crate::png::encode_with(&self.pixmap, self.scale, meta)
     }
 
     /// Write the page to `path` as a PNG (see [`to_png`](Self::to_png)).

@@ -1882,6 +1882,20 @@ pub fn render_with_limits(
     run_with_limits(&d, format, limits)
 }
 
+/// [`render_with_limits`] recording `meta` in the file instead of the default
+/// `pscat X.Y.Z` (#1071): [`Metadata::none`](crate::Metadata::none) for no
+/// metadata, or entries of the host's own.
+pub fn render_with_metadata(
+    latex: &str,
+    cfg: &Config,
+    format: Format,
+    limits: Limits,
+    meta: &crate::Metadata,
+) -> Result<Vec<u8>, ChalkError> {
+    let d = driver(latex, cfg)?;
+    run_with_metadata(&d, format, limits, meta)
+}
+
 /// Run a generated program and return the page in `format`.
 pub fn run(d: &Driver, format: Format) -> Result<Vec<u8>, ChalkError> {
     run_with_limits(d, format, Limits::none())
@@ -1889,10 +1903,21 @@ pub fn run(d: &Driver, format: Format) -> Result<Vec<u8>, ChalkError> {
 
 /// [`run`] under `limits` (issue #701).
 pub fn run_with_limits(d: &Driver, format: Format, limits: Limits) -> Result<Vec<u8>, ChalkError> {
+    run_with_metadata(d, format, limits, &crate::Metadata::default())
+}
+
+/// [`run_with_limits`] recording `meta` (#1071).
+pub fn run_with_metadata(
+    d: &Driver,
+    format: Format,
+    limits: Limits,
+    meta: &crate::Metadata,
+) -> Result<Vec<u8>, ChalkError> {
     let mut interp =
         Interp::with_page_scaled(d.width, d.height, d.dpi / 72.0).ok_or_else(|| {
             ChalkError::Config(format!("unusable page size {}x{}", d.width, d.height))
         })?;
+    interp.set_metadata(meta.clone());
     match format {
         Format::Png => {}
         Format::Svg => interp.enable_svg(),
@@ -1922,7 +1947,7 @@ pub fn run_with_limits(d: &Driver, format: Format, limits: Limits) -> Result<Vec
             .pages()
             .first()
             .ok_or_else(missing)?
-            .to_png()
+            .to_png_with(meta)
             .map_err(|e| ChalkError::Render(format!("PNG encoding: {e}"))),
         Format::Svg => interp
             .svg_pages()
