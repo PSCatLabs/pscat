@@ -69,22 +69,28 @@ findresource` and `currentblackgeneration` and now stop at `undefined SubFileDec
 as predicted by stubbing #1269's operators before it landed.
 `notes/1602-category-resource-category.md` has the design and the differences from gs.
 
-**After #1603** (`SubFileDecode`; pscat at the #1603 branch, on #1602): measured on `4027680f` (28 of 42, 67%) before
-#1602 and #1603, and on #1602's head merged with this change (33 of 42, 79%); with round 2's seven files (5 pass)
-38 of 49 (78%), from 33 of 49 (67%).
+**After #1576** (a decoding filter reads ahead to its end marker; pscat at the #1576 branch, on top of #1602):
 
 | set | files | pass | differs | error | no gs reference |
 |---|---|---|---|---|---|
-| sweep | 44 | 33 | 8 | 1 | 2 |
+| sweep | 44 | 29 | 8 | 5 | 2 |
 
-Five files move from `error` to `pass`. `matplotlib_usetex_rotation` (mean 0.70) is a `ps2write` file whose embedded
-PDF reader executes every page stream through a `SubFileDecode` over `currentfile`, so it needed the filter and an
-image drain that spares the executed stream (`notes/1603-subfiledecode.md`); it drew its markers but none of its text
-until the drain was fixed. The four Adobe Illustrator 10 and CS6 files (`pillow_illu10_no_preview`,
+The sweep's rate is 29 of 42 (69%), up from 28 of 42 (67%), and with round 2's seven files 34 of 49 (69%).
+`fop_logo` passes with a mean block difference of 0.00 (see `notes/1576-filter-read-ahead.md`).
+
+**After #1603** (`SubFileDecode`; pscat at the #1603 branch, on #1576 and #1602): 29 of 42 (69%) on main before, 34 of 42
+(81%) after; with round 2's seven files (5 pass) 39 of 49 (80%), from 34 of 49 (69%).
+
+| set | files | pass | differs | error | no gs reference |
+|---|---|---|---|---|---|
+| sweep | 44 | 34 | 8 | 0 | 2 |
+
+Five files move from `error` to `pass`, and no file is `error` any more. `matplotlib_usetex_rotation` (mean 0.70) is a
+`ps2write` file whose embedded PDF reader executes every page stream through a `SubFileDecode` over `currentfile`, so it
+needed the filter and an image drain that spares the executed stream (`notes/1603-subfiledecode.md`); it drew its markers
+but none of its text until the drain was fixed. The four Adobe Illustrator 10 and CS6 files (`pillow_illu10_no_preview`,
 `pillow_illu10_preview`, `pillow_illuCS6_no_preview`, `pillow_illuCS6_preview`; mean 4.15) had stopped at `undefined
-SubFileDecode` since #1602 let them past `/Generic /Category findresource`. The one error left is `fop_logo`, still
-`undefined !SVShIK`: its GIMP prolog reads `currentfile /ASCII85Decode filter /RunLengthDecode filter`, not a
-`SubFileDecode`.
+SubFileDecode` since #1602 let them past `/Generic /Category findresource`.
 
 ### How it works
 
@@ -131,7 +137,7 @@ SubFileDecode` since #1602 let them past `/Generic /Category findresource`. The 
 | ~~`systemdict /languagelevel get` leaves an operator~~ fixed in #1573: an integer, as in gs. tk_logo and tk_pwrdlogo now differ on colour only (DeviceCMYK conversion, see #1276); imagemagick_logo stops at `currenthalftone` (#1268) | tk_logo, tk_pwrdlogo, imagemagick_logo | #1573, then #1276 and #1268 |
 | ~~`version` returns `(0.7.1)`~~ fixed in #1574: `(2017)`, a string `cvr` reads (gs: `(3010)`); the four Illustrator 10 and CS6 files now stop at `currentscreen` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | #1574, then #1268 |
 | ~~`shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`~~ fixed in #1575: `pass` | matplotlib_pcolormesh, imagemagick_logo | #1575 |
-| `colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code | fop_logo (GIMP's PostScript plug-in) | proposed follow-up (5) |
+| ~~`colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code~~ fixed in #1576: a decoding filter reads its source a buffer ahead, to its end marker, as gs's do; `fop_logo` renders identically | fop_logo (GIMP's PostScript plug-in) | #1576 |
 | ~~`currentblackgeneration` undefined~~ fixed in #1269, then ~~`undefined SubFileDecode`~~ fixed in #1603: `pass` | matplotlib_usetex_rotation | #1269, #1603 |
 | ~~`setscreen` undefined~~ fixed in #1268: `pass` | ghostpdl_ridt91 | #1268 |
 | ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files then stopped at `/Generic /Category findresource` (`undefinedresource`), fixed in #1602 and #1269, then `undefined SubFileDecode` fixed in #1603: `pass`; imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |

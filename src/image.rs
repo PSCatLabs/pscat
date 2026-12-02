@@ -126,6 +126,9 @@ pub(crate) struct ImageCtx {
     /// whose rest would be lost (#1603: an inline image inside a stream
     /// run through `SubFileDecode`, as a `ps2write` file's PDF reader does).
     pub executing: Vec<crate::file::FileHandle>,
+    /// The plane to look at first when `planes` are procedures and one is
+    /// to be called (#1576). See [`ImageCtx::fill_proc_planes`].
+    plane_next: usize,
     /// `/Interpolate true` in the image dictionary (#730). A colour image
     /// (never an `imagemask`) is then smoothed where it is magnified:
     /// the PNG raster samples bilinearly, the PDF image carries
@@ -193,6 +196,7 @@ impl ImageCtx {
             stencil: None,
             planes: Vec::new(),
             executing: Vec::new(),
+            plane_next: 0,
             interpolate: false,
             lut: None,
             waiting: false,
@@ -403,6 +407,13 @@ impl ImageCtx {
     /// A plane that completes has its filter chain drained at once, so the
     /// next plane's inline `currentfile` filter starts after its EOD marker.
     fn fill_planes(&mut self) -> Result<Option<ImageStep>, PsError> {
+        if self
+            .planes
+            .iter()
+            .all(|p| matches!(p.source, ImageSource::Proc(_)))
+        {
+            return self.fill_proc_planes();
+        }
         loop {
             let open = |p: &ImageCtx| p.data.len() < p.needed() && !p.eod;
             let Some(i) = (0..self.planes.len())
@@ -430,6 +441,61 @@ impl ImageCtx {
                 self.planes[i].drain_filters(&self.executing)?;
             }
         }
+    }
+
+    /// Procedure sources, one per component, called the way gs calls them
+    /// (#1576, probed with gs 10.07.1 on procedures that log each call).
+    ///
+    /// gs gives each plane a row buffer. A plane's string fills its buffer
+    /// from where the last one stopped, up to one row; a row is drawn once
+    /// every plane's buffer is full, and then the buffers start the next
+    /// row from what is left of the strings. A plane whose string is used
+    /// up and whose buffer is not full is asked for another string, one
+    /// plane at a time, going round the components from the one after the
+    /// plane asked last. With strings of one row each that is red, green,
+    /// blue, red, green, blue; with unequal strings the calls come in the
+    /// order gs makes them, which matters to procedures that read one file
+    /// between them (GIMP's PostScript plug-in writes three that each take
+    /// a row of one stream).
+    ///
+    /// Held as byte counts: a plane has `data.len()` bytes in all, and the
+    /// buffers hold the first `rows + 1` rows' worth of it, `rows` being the
+    /// rows every plane has in full. So a plane is asked while it has less
+    /// than `rows + 1` rows. An empty string from any plane ends the image
+    /// there, as in gs: what arrived is drawn.
+    fn fill_proc_planes(&mut self) -> Result<Option<ImageStep>, PsError> {
+        if self.planes.iter().any(|p| p.eod) {
+            return Ok(None);
+        }
+        let rows = self
+            .planes
+            .iter()
+            .map(|p| {
+                p.data
+                    .len()
+                    .checked_div(p.row_bytes())
+                    .unwrap_or(usize::MAX)
+            })
+            .min()
+            .unwrap_or(usize::MAX);
+        if rows >= self.height {
+            return Ok(None);
+        }
+        let n = self.planes.len();
+        let asked = (0..n)
+            .map(|k| (self.plane_next + k) % n)
+            .find(|&i| self.planes[i].data.len() < self.planes[i].row_bytes() * (rows + 1));
+        // Some plane is short of the next row, since `rows` is the least.
+        let Some(i) = asked else {
+            return Ok(None);
+        };
+        self.plane_next = (i + 1) % n;
+        let ImageSource::Proc(proc) = &self.planes[i].source else {
+            unreachable!("every plane is a procedure here");
+        };
+        let exec = proc.clone();
+        self.planes[i].waiting = true;
+        Ok(Some(ImageStep::Exec(exec)))
     }
 
     /// A filter source is drained to its own EOD marker — every

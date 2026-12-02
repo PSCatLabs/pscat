@@ -47,8 +47,8 @@ the gs comparison accepts either, the pinned literal is 10.07.1's.
   limits a turn. Test: a 5 MB string held back by a 6 MB source stops a step cap inside the first `read`.
   Mutation-checked: each charge removed fails its test. A held byte is charged when it is looked at and again when
   it is released (at most twice, and only for a held run, which is at most one string long).
-- Nothing buffers the source: the filter reads it a byte at a time and keeps at most the matched prefix, which is a
-  slice of the EODString and so is not stored.
+- Nothing buffers the source: the filter fills the 2048-byte read-ahead every decoder has (#1576) and never reads past
+  its own end; what it holds back is a matched prefix, which is a slice of the EODString and so is not stored.
 
 **An image's drain never reads the file being executed** (`ImageCtx::executing`, `Interp::executing_files`). `image`,
 `imagemask` and `colorimage` drain a filter chain to each layer's end so the program resumes after the encoded data. A
@@ -68,7 +68,7 @@ files, so it stops after a `SubFileDecode` layer: a shading over `currentfile /A
 before the drain fix the file "passed" at mean 5.68 with no text at all, a sign the compare is blind to sparse
 glyphs). The four Illustrator 10 and CS6 files, which stopped at `undefined SubFileDecode` once #1602 let them past
 `/Generic /Category findresource`, flip too (mean 4.15, `currentfile exch 0 exch /SubFileDecode filter` in their
-prolog): 33 of 42 (79%) with #1602, up from 28 of 42 (67%): `notes/1280-corpus-sweep.md`.
+prolog): 34 of 42 (81%) with #1576 and #1602, up from 29 of 42 (69%): `notes/1280-corpus-sweep.md`.
 
 **Known differences from gs, left.**
 
@@ -76,7 +76,7 @@ prolog): 33 of 42 (79%) with #1602, up from 28 of 42 (67%): `notes/1280-corpus-s
   /SubFileDecode filter` read for 3 bytes and closed leaves the program after all 10; the same for `ASCIIHexDecode`
   up to its `>`); pscat closes it and the source stays after the last byte read, for every filter. A program that
   reads a `currentfile` filter to its end (every use in the corpus) is not affected.
-- A consumer that stops early: gs reads the source ahead in blocks, so where the program resumes is not defined by
-  the filter; pscat resumes exactly after the last byte the consumer took (a matched partial prefix aside).
+- A consumer that stops early: gs reads the source ahead in blocks, and since #1576 so does pscat (2048 bytes of
+  output); the exact stopping point of a half-read filter is not pinned against gs.
 - A procedure as the source of a filter (`{ ... } cvx 0 () /SubFileDecode filter`, which `ps2write`'s
   `MakeStreamDumper` uses, only under `PDFR_DEBUG`) is a `typecheck`: sources are files and strings.

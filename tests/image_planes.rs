@@ -351,3 +351,108 @@ fn argument_errors_match_gs() {
         Err(PsError::Rangecheck)
     );
 }
+
+// ---- procedures that return strings of unequal length (#1576) --------------------
+
+/// `n` named procedures that log their name and return `chunk` bytes of a
+/// counter each time, so a plane's bytes are a function of its place in the
+/// plane and not of how the procedure cut them up. Returns the program text
+/// that defines them and the `{..}` list to pass.
+fn counting_procs(names: &[char], chunks: &[usize]) -> (String, String) {
+    let mut defs = String::from("/log [] def\n");
+    let mut list = String::new();
+    for (k, (n, c)) in names.iter().zip(chunks).enumerate() {
+        // The byte at place p of plane k is (p * 37 + k * 91) mod 256.
+        defs.push_str(&format!(
+            "/c{n} 0 def
+             /p{n} {{ /log [ log aload pop /{n} ] def
+               {c} string 0 1 {c} 1 sub {{ 1 index exch dup c{n} add 37 mul {} add 256 mod put }} for
+               /c{n} c{n} {c} add def }} def\n",
+            k * 91
+        ));
+        list.push_str(&format!("{{p{n}}} "));
+    }
+    (defs, list)
+}
+
+fn call_order(names: &[char], chunks: &[usize], w: usize, h: usize) -> (String, Vec<u8>) {
+    let (defs, list) = counting_procs(names, chunks);
+    let mut it = page();
+    it.run_str(&format!(
+        "{defs} 10 10 translate 80 80 scale {w} {h} 8 [{w} 0 0 {h} 0 0] {list} true {} colorimage
+         log",
+        names.len()
+    ))
+    .unwrap_or_else(|e| panic!("run failed: {}", it.error_report(&e)));
+    let log = it.pop().expect("log").repr();
+    (log, it.gfx().pixmap.data().to_vec())
+}
+
+fn names(log: &str) -> String {
+    log.trim_matches(|c| c == '[' || c == ']')
+        .split(' ')
+        .map(|n| n.trim_start_matches('/'))
+        .collect()
+}
+
+#[test]
+fn three_procedures_with_unequal_strings_are_called_as_gs_calls_them() {
+    // Red gives 7 bytes a call, green 4, blue 10; a row is 5 bytes. The order
+    // is gs 10.07.1's, from the same procedures logging their calls.
+    let (log, _) = call_order(&['R', 'G', 'B'], &[7, 4, 10], 5, 6);
+    assert_eq!(names(&log), "RGBGRGBRGGBRGGRG");
+}
+
+#[test]
+fn four_procedures_with_unequal_strings_are_called_as_gs_calls_them() {
+    let (log, _) = call_order(&['C', 'M', 'Y', 'K'], &[3, 9, 4, 5], 5, 6);
+    assert_eq!(names(&log), "CMYKCYKCMYCYKCMYKCCYKCYCMYKC");
+    let (log, _) = call_order(&['C', 'M', 'Y', 'K'], &[2, 8, 5, 1], 7, 5);
+    assert_eq!(
+        names(&log),
+        "CMYKCYKCKCKKKKCMYKCKCKKKKKCMYKCYKCKCKKKKCMYKCKCKKKKKCMYKCKCKCKKKK"
+    );
+}
+
+#[test]
+fn strings_of_one_row_are_called_component_by_component() {
+    // GIMP's shape: every procedure returns exactly a row.
+    let (log, _) = call_order(&['R', 'G', 'B'], &[100, 100, 100], 100, 3);
+    assert_eq!(names(&log), "RGBRGBRGB");
+}
+
+#[test]
+fn unequal_strings_make_the_same_picture_as_whole_rows() {
+    // However the planes are cut into strings, the samples are the same.
+    let (_, rows3) = call_order(&['R', 'G', 'B'], &[5, 5, 5], 5, 6);
+    let (_, cut3) = call_order(&['R', 'G', 'B'], &[7, 4, 10], 5, 6);
+    assert!(rows3 == cut3, "three planes cut unevenly differ");
+    let (_, rows4) = call_order(&['C', 'M', 'Y', 'K'], &[7, 7, 7, 7], 7, 5);
+    let (_, cut4) = call_order(&['C', 'M', 'Y', 'K'], &[2, 8, 5, 1], 7, 5);
+    assert!(rows4 == cut4, "four planes cut unevenly differ");
+    assert!(
+        rows3.chunks(4).any(|p| p[..3] != [255, 255, 255]),
+        "the picture is blank"
+    );
+}
+
+#[test]
+fn an_empty_string_from_one_procedure_ends_the_image() {
+    // Rows of 4 bytes, strings of 3: blue's second call returns an empty
+    // string while red and green are still short of the rows. gs stops
+    // asking there (red, green, blue, red, green, blue; pinned against gs
+    // 10.07.1), where this used to go on asking red and green; what arrived
+    // is drawn.
+    let mut it = page();
+    it.run_str(
+        "/log [] def /nB 0 def
+         /pR { /log [ log aload pop /R ] def (\\377\\377\\377) } def
+         /pG { /log [ log aload pop /G ] def (\\000\\000\\000) } def
+         /pB { /log [ log aload pop /B ] def /nB nB 1 add def
+               nB 2 ge { () } { (\\000\\000\\000) } ifelse } def
+         10 10 translate 80 80 scale 4 3 8 [4 0 0 3 0 0] {pR} {pG} {pB} true 3 colorimage
+         log",
+    )
+    .expect("runs");
+    assert_eq!(names(&it.pop().expect("log").repr()), "RGBRGB");
+}
