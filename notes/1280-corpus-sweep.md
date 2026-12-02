@@ -99,6 +99,12 @@ Photoshop prolog picks colour or gray by `statusdict /processcolors get exec 1 g
 #1603: 35 pass, 7 differs, 0 error, 2 no gs reference, nothing off the manifest. The four Illustrator files, which read
 `statusdict /product`, stay `pass` with it defined. Values and the entries left out: `notes/1596-statusdict-device-query.md`.
 
+**After #1615** (the sparse check; the harness only): 35 of 42 (83%) still, nothing moves, round 2's five `Pass` files
+also pass it (40 of 49, 82%). The mean block difference had passed a page with its text missing
+(`matplotlib_usetex_rotation`, mean 5.68 before #1603's drain fix); a second check now fails that row. No `pass` row hid
+a missing or extra mark, so the 83% is the honest figure on this corpus. Design and thresholds:
+`notes/1615-corpus-sparse-check.md`.
+
 ### How it works
 
 - **One engine.** `tests/corpus.rs` owns fetching, checksums, rendering, comparing and the report.
@@ -125,7 +131,9 @@ Photoshop prolog picks colour or gray by `statusdict /processcolors get exec 1 g
   and pscat the integer one, so the pages can sit a pixel or two apart: the compare tries every
   alignment within 3 px and keeps the best. Pages whose sizes differ by more than that are
   `differs`. The block compare is round 2's (10 px blocks, mean difference under 8, no block inked
-  in one render only, with 2 or 0.5% of the cells allowed along an edge).
+  in one render only, with 2 or 0.5% of the cells allowed along an edge), plus the sparse check (#1615):
+  no mark in one render with nothing near it in the other, and no more cells than antialiasing explains
+  that disagree on how much ink they hold.
 - **Classes.** `pass`; `differs`; `error` (pscat stopped with a PostScript error: the note must
   name that error, so a changed error is noticed); `timeout`; `noref` (gs has no page or a blank
   one, so there is nothing to compare: not counted). A `pass` file landing a little over the line

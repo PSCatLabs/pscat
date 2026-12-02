@@ -141,49 +141,126 @@ fn downsample(pm: &Pixmap, (x0, y0): (u32, u32), w: u32, h: u32) -> Vec<[f64; 3]
     cells
 }
 
-/// Block-wise difference of two `w` x `h` windows, one into each render: the
-/// number of cells inked in one render only, and the mean absolute colour
-/// difference per channel.
-fn block_diff(
-    ours: (&Pixmap, (u32, u32)),
-    theirs: (&Pixmap, (u32, u32)),
-    w: u32,
-    h: u32,
-) -> (usize, f64) {
+/// A cell with at least this much ink (mean of `255 - luminance` over its pixels;
+/// a one-pixel line across a cell is 25, a letter's cell 40 to 80) holds a mark.
+const MARK_INK: f64 = 12.0;
+/// A cell with less than this is blank (antialiasing fringe and rounding only).
+const BLANK_INK: f64 = 4.0;
+/// Two renders' cells whose ink differs by more than this (about a fifth of the
+/// cell covered in one and not in the other) disagree about a mark.
+const OFF_INK: f64 = 45.0;
+
+/// What `block_diff` found.
+#[derive(Clone, Copy, Debug)]
+struct Diff {
+    /// Cells inked in one render only (dark in one, white in the other).
+    flipped: usize,
+    /// Mean absolute colour difference per channel.
+    mean: f64,
+    /// Marks one render has and the other has nothing near: cells holding ink
+    /// whose 3 x 3 neighbourhood in the other render is blank. A glyph a little
+    /// off (another font, another antialiasing) stays inside its neighbourhood,
+    /// so these are missing or extra marks and not drift.
+    isolated: usize,
+    /// Cells whose ink the two renders disagree on by more than `OFF_INK`: a
+    /// missing or extra mark beside other ink, which `isolated` cannot see.
+    off: usize,
+    /// Cells with a mark in either render.
+    marked: usize,
+}
+
+impl Diff {
+    /// The most `isolated` marks, and then the most `off` cells, that are
+    /// antialiasing and not content. Over the sweep's `pass` files `isolated` is 0
+    /// and `off` at most 6 (a hatch pattern) in 569 marked cells; with
+    /// `matplotlib_usetex_rotation`'s text missing they are 72 and 35 of 257.
+    fn sparse_limits(&self) -> (usize, usize) {
+        (2.max(self.marked / 500), 3 + self.marked / 25)
+    }
+    /// Does the page have content the other one lacks (`isolated`), or disagree on
+    /// more of it than antialiasing explains (`off`)?
+    fn sparse_differs(&self) -> bool {
+        let (isolated, off) = self.sparse_limits();
+        self.isolated > isolated || self.off > off
+    }
+    fn sparse_detail(&self) -> String {
+        let (isolated, off) = self.sparse_limits();
+        format!(
+            "{} isolated mark cells (limit {isolated}), {} cells off by more than {OFF_INK} ink (limit {off}), of {} marked",
+            self.isolated, self.off, self.marked
+        )
+    }
+}
+
+/// Block-wise comparison of two `w` x `h` windows, one into each render. The
+/// mean catches colour and shape; `isolated` and `off` catch the sparse marks
+/// (text, hairlines) that a mean over mostly white cells cannot (#1615).
+fn block_diff(ours: (&Pixmap, (u32, u32)), theirs: (&Pixmap, (u32, u32)), w: u32, h: u32) -> Diff {
     let (a, b) = (
         downsample(ours.0, ours.1, w, h),
         downsample(theirs.0, theirs.1, w, h),
     );
+    let ink = |c: &[f64; 3]| 255.0 - (c[0] + c[1] + c[2]) / 3.0;
+    let (ia, ib): (Vec<f64>, Vec<f64>) = (a.iter().map(ink).collect(), b.iter().map(ink).collect());
+    let (bw, bh) = ((w / BLOCK) as usize, (h / BLOCK) as usize);
+    // The most ink in the cell and the eight around it.
+    let near = |v: &[f64], x: usize, y: usize| {
+        let mut m = 0f64;
+        for yy in y.saturating_sub(1)..(y + 2).min(bh) {
+            for xx in x.saturating_sub(1)..(x + 2).min(bw) {
+                m = m.max(v[yy * bw + xx]);
+            }
+        }
+        m
+    };
     let mut total = 0f64;
-    let mut flipped = 0;
-    for (ca, cb) in a.iter().zip(&b) {
+    let mut d = Diff {
+        flipped: 0,
+        mean: 0.0,
+        isolated: 0,
+        off: 0,
+        marked: 0,
+    };
+    for (i, (ca, cb)) in a.iter().zip(&b).enumerate() {
         let (la, lb) = ((ca[0] + ca[1] + ca[2]) / 3.0, (cb[0] + cb[1] + cb[2]) / 3.0);
         // Found art is denser than our hand-made examples; use the
         // text-width ink bands from golden.rs.
         if (la < 200.0 && lb > 253.0) || (lb < 200.0 && la > 253.0) {
-            flipped += 1;
+            d.flipped += 1;
         }
         for ch in 0..3 {
             total += (ca[ch] - cb[ch]).abs();
         }
+        let (x, y) = (i % bw, i / bw);
+        d.isolated += usize::from(
+            (ia[i] >= MARK_INK && near(&ib, x, y) < BLANK_INK)
+                || (ib[i] >= MARK_INK && near(&ia, x, y) < BLANK_INK),
+        );
+        d.off += usize::from((ia[i] - ib[i]).abs() > OFF_INK);
+        d.marked += usize::from(ia[i].max(ib[i]) >= MARK_INK);
     }
-    (flipped, total / (a.len() * 3) as f64)
+    d.mean = total / (a.len() * 3) as f64;
+    d
 }
 
 fn compare(name: &str, ours: &Pixmap, theirs: &Pixmap) -> Result<(), String> {
-    let (flipped, mean) = block_diff(
+    let d = block_diff(
         (ours, (0, 0)),
         (theirs, (0, 0)),
         ours.width(),
         ours.height(),
     );
-    if flipped > 0 {
+    if d.flipped > 0 {
         return Err(format!(
-            "{name}: {flipped} block(s) inked in one render only"
+            "{name}: {} block(s) inked in one render only",
+            d.flipped
         ));
     }
-    if mean >= 8.0 {
-        return Err(format!("{name}: mean block diff {mean:.2}"));
+    if d.mean >= 8.0 {
+        return Err(format!("{name}: mean block diff {:.2}", d.mean));
+    }
+    if d.sparse_differs() {
+        return Err(format!("{name}: {}", d.sparse_detail()));
     }
     Ok(())
 }
@@ -448,6 +525,81 @@ fn corpus_manifest_is_consistent() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// A white `n` x `n` page with a line of fake text: `words` dashes of glyph-like
+/// strokes (a `bar` x 6 px bar, at two thirds of full ink) from `(x, y)`, 5 px apart.
+fn text_page(n: u32, lines: &[(u32, u32)], words: u32, bar: u32) -> Pixmap {
+    let mut pm = Pixmap::new(n, n).expect("pixmap");
+    pm.fill(tiny_skia::Color::WHITE);
+    let stride = n as usize;
+    let data = pm.data_mut();
+    for &(x, y) in lines {
+        for k in 0..words {
+            for dy in 0..6 {
+                for dx in 0..bar {
+                    let i = ((y + dy) as usize * stride + (x + k * 5 + dx) as usize) * 4;
+                    data[i..i + 3].copy_from_slice(&[80, 80, 80]);
+                }
+            }
+        }
+    }
+    pm
+}
+
+/// The sparse check (no gs needed): missing or extra marks fail it where the mean
+/// block difference is far under its line, and drift, a changed glyph weight or
+/// a hairline off by a pixel do not.
+#[test]
+fn sparse_check_sees_missing_marks_and_not_drift() {
+    let n = 200;
+    // A line of text in the middle and one in the corner, and a rule under both.
+    let lines = [(23, 23), (23, 123), (23, 153)];
+    let (w, h) = (n - 2 * SHIFT, n - 2 * SHIFT);
+    let (w, h) = (w / BLOCK * BLOCK, h / BLOCK * BLOCK);
+    let diff = |a: &Pixmap, b: &Pixmap| block_diff((a, (SHIFT, SHIFT)), (b, (SHIFT, SHIFT)), w, h);
+    let full = text_page(n, &lines, 12, 3);
+
+    // The same page: nothing differs.
+    let same = diff(&full, &text_page(n, &lines, 12, 3));
+    assert_eq!((same.isolated, same.off), (0, 0));
+    assert!(!same.sparse_differs());
+
+    // The text drawn 2 px to the right (another font's metrics): drift, not a finding.
+    let drift = diff(
+        &full,
+        &text_page(n, &[(25, 23), (25, 123), (25, 153)], 12, 3),
+    );
+    assert!(!drift.sparse_differs(), "{drift:?}");
+
+    // A line of text missing: the mean is tiny and the check sees it.
+    let missing = diff(&full, &text_page(n, &lines[..2], 12, 3));
+    assert!(missing.mean < 8.0, "{missing:?}");
+    assert!(missing.sparse_differs(), "{missing:?}");
+    assert!(missing.isolated > missing.sparse_limits().0, "{missing:?}");
+    // And the same when it is the other page that has the extra line.
+    assert!(diff(&text_page(n, &lines[..2], 12, 3), &full).sparse_differs());
+
+    // Text missing beside other ink (a rule still drawn under it), so no cell is
+    // cut off from its neighbours: the cells' ink difference sees it. The strokes
+    // here are thick (four fifths of each cell); a smaller type's cells carry less
+    // ink than `OFF_INK` and only the isolated-marks check would see it missing.
+    let mut with_rule = text_page(n, &lines, 12, 4);
+    let mut rule_only = text_page(n, &[], 0, 4);
+    for pm in [&mut with_rule, &mut rule_only] {
+        let data = pm.data_mut();
+        for x in 10..190usize {
+            for &(_, y) in &lines {
+                for y in y as usize + 7..y as usize + 10 {
+                    let i = (y * n as usize + x) * 4;
+                    data[i..i + 3].copy_from_slice(&[0, 0, 0]);
+                }
+            }
+        }
+    }
+    let beside = diff(&with_rule, &rule_only);
+    assert_eq!(beside.isolated, 0, "{beside:?}");
+    assert!(beside.off > beside.sparse_limits().1, "{beside:?}");
+}
+
 /// The file's bytes, from the vendored directory or the fetch cache, fetching
 /// a missing one from its pinned URL. `None`: not available (offline). A file
 /// that is there but is not the pinned one is an error.
@@ -691,16 +843,24 @@ fn run_one(name: &str, src: &[u8], path: &Path) -> (Class, String, Option<f64>) 
             None,
         );
     }
-    let mut best: Option<(usize, f64)> = None;
+    // The alignment with the least mean difference decides the mean and the flips;
+    // the sparse counts are each the fewest over the alignments (a missing mark
+    // is missing at every one of them, a misregistered edge is not).
+    let mut best: Option<Diff> = None;
+    let (mut isolated, mut off) = (usize::MAX, usize::MAX);
     for dy in 0..=2 * SHIFT {
         for dx in 0..=2 * SHIFT {
             let d = block_diff((&ours, (dx, dy)), (&theirs, (SHIFT, SHIFT)), w, h);
-            if best.is_none_or(|b| d.1 < b.1) {
+            isolated = isolated.min(d.isolated);
+            off = off.min(d.off);
+            if best.is_none_or(|b| d.mean < b.mean) {
                 best = Some(d);
             }
         }
     }
-    let (flipped, mean) = best.expect("at least one alignment");
+    let mut d = best.expect("at least one alignment");
+    (d.isolated, d.off) = (isolated, off);
+    let (flipped, mean) = (d.flipped, d.mean);
     let cells = ((w / BLOCK) * (h / BLOCK)) as usize;
     // A block or two can still flip along an edge (antialiasing); more than
     // that is a missing or extra mark.
@@ -709,11 +869,20 @@ fn run_one(name: &str, src: &[u8], path: &Path) -> (Class, String, Option<f64>) 
         // Only a mean a little over the line (no extra or missing marks) is
         // "near": its class can flip with the gs version, so the manifest's
         // `pass` still holds for it.
-        let near = flipped <= flip_limit && mean < NEAR_MEAN;
+        let near = flipped <= flip_limit && mean < NEAR_MEAN && !d.sparse_differs();
         return (
             Class::Differs,
             format!("{flipped} blocks inked in one render only, mean {mean:.2}"),
             near.then_some(mean),
+        );
+    }
+    // The mean can pass a page with its text missing (#1615): the sparse marks
+    // are checked on their own. No mean is returned, so a `pass` row fails.
+    if d.sparse_differs() {
+        return (
+            Class::Differs,
+            format!("mean {mean:.2}, but {}", d.sparse_detail()),
+            None,
         );
     }
     (Class::Pass, format!("mean {mean:.2}"), Some(mean))

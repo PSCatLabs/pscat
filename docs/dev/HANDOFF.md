@@ -1055,7 +1055,9 @@ exempt from the time limit).
   (recorded in `licenses/assets.json`); the rest are fetched into the gitignored
   `tests/corpus/sweep/`. Each file has the class it should land in (`pass`, `differs`,
   `error`, `timeout`, `noref`), and the test fails when one moves: close a gap and the file
-  moves to `pass`, so edit its row. `scripts/corpus_sweep.sh` prints the pass rate;
+  moves to `pass`, so edit its row. A `pass` is the mean block difference and the sparse check
+  (#1615: missing or extra marks, which a mean over mostly white cells cannot see; see
+  `notes/1615-corpus-sparse-check.md`). `scripts/corpus_sweep.sh` prints the pass rate;
   `notes/1280-corpus-sweep.md` records it, the cause behind each failure and the gaps still
   open. Add a file by adding its row (pinned URL, sha256, licence) and, if vendored, its
   `assets.json` entry and licence text.

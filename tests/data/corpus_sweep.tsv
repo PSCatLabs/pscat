@@ -9,6 +9,7 @@
 #         file does today; the test fails when it moves, so a closed gap is noticed.
 # source  a raw.githubusercontent.com URL at a pinned commit (a branch would move).
 # note    why a file is not `pass`: the gap issue, or the reason. An `error` note names pscat's error.
+# A `pass` also needs the sparse check (#1615): no missing or extra marks beside the mean block difference.
 # `scripts/corpus_sweep.sh` prints the pass rate; notes/1280-corpus-sweep.md records it.
 xmlgraphics_barcode.eps	vendored	pass	Apache-2.0	cad80616ed5a41682442c6961433f69e107c5d14b56aef6d7a039d77756b47f0	https://raw.githubusercontent.com/apache/xmlgraphics-commons/cd2201404c122184e5be3b09b97a94e3ab6ce5f4/test/images/barcode.eps	
 fop_logo.eps	vendored	pass	Apache-2.0	8d876086c80cdddbc085e3c4b6c512c532d2984018c1172e35f0eec0881ffded	https://raw.githubusercontent.com/apache/xmlgraphics-fop/8c1244295bfd4077fa1a0e0bf36123579774e340/fop/test/resources/fop/image/logo.eps	
