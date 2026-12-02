@@ -449,6 +449,46 @@ fn a_small_board_renders_within_the_ci_budget() {
     assert!(!data(&it).is_empty());
 }
 
+/// The board's haze field is built with `kernelarray` and `kernelimage` when
+/// they are native (#1588), and by interpreted passes otherwise (gs, the
+/// shim). Both must give the same board to the byte, and the kernel path must
+/// really compile: under `/strict .kernelmode` a fallback is an error, and
+/// `.kernelstats` counts the calls the compiled path finished.
+#[test]
+fn the_haze_field_through_kernels_matches_the_interpreted_passes() {
+    const BOARD: &str = "20 10 200 100 << /Surface /greenboard /Seed 5 /Haze 0.7 /Tray 6 \
+         /Ghost { (old notes) 40 60 << /Size 24 /Seed 1 >> sgpath } >> dcboard";
+    // dcbuildfield's one probe, forced off: the interpreted passes
+    const PROBE: &str =
+        "/dcKern systemdict /kernelarray known systemdict /kernelimage known and def";
+    let board = |kernels: bool| {
+        let mut it = Interp::with_page_scaled(240, 120, 1.0).expect("page");
+        for path in LIBS {
+            let mut text = std::fs::read_to_string(path).expect(path);
+            if path == "lib/drychalk.ps" && !kernels {
+                assert!(text.contains(PROBE), "dcbuildfield's kernel probe moved");
+                text = text.replace(PROBE, "/dcKern false def");
+            }
+            it.run_source(text.as_bytes())
+                .unwrap_or_else(|e| panic!("{path} failed to load: {}", it.error_report(&e)));
+        }
+        it.run_str(&format!("/strict .kernelmode {BOARD} .kernelstats"))
+            .unwrap_or_else(|e| panic!("board: {}", it.error_report(&e)));
+        let st: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+        (data(&it), st)
+    };
+    let (kern, kst) = board(true);
+    let (interp, ist) = board(false);
+    // the grid and the samples are kernelarrays, the paint a kernelimage:
+    // all compiled, none partly or wholly interpreted
+    assert!(
+        kst[0].parse::<i64>().expect("count") >= 3 && kst[1] == "0" && kst[2] == "0",
+        "the kernel path should compile every call: {kst:?}"
+    );
+    assert_eq!(ist, ["0", "0", "0"], "the fallback runs no kernel: {ist:?}");
+    assert!(kern == interp, "kernel and interpreted haze fields differ");
+}
+
 /// One file holding every library and `body`, rendered by Ghostscript under
 /// its default -dSAFER (so no `run` of library files), as RGB rows.
 fn gs_rgb(body: &str, w: u32, h: u32, scale: u32, tag: &str) -> Vec<[u8; 3]> {
