@@ -4154,6 +4154,7 @@ impl Interp {
         op: crate::object::Operator,
     ) -> Result<(), PsError> {
         ctx.op = Some(op);
+        ctx.executing = self.executing_files();
         // For the SVG and PDF recorders (#1188), checked with no steps.
         ctx.probe = self.limit_probe();
         // The SVG and PDF recorders decode the whole image into a buffer of
@@ -4166,6 +4167,19 @@ impl Interp {
             self.check_alloc(bytes)?;
         }
         self.push_frame(Frame::Image(Box::new(ctx)))
+    }
+
+    /// Every file being executed, innermost first (the machine's
+    /// scanners): what a drain must not read on through (#1603).
+    pub(crate) fn executing_files(&self) -> Vec<crate::file::FileHandle> {
+        self.estack
+            .iter()
+            .rev()
+            .filter_map(|f| match f {
+                Frame::Scanner(lx) => lx.file().cloned(),
+                _ => None,
+            })
+            .collect()
     }
 
     /// `currentfile`: the topmost *file* being executed. Executable

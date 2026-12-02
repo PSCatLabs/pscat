@@ -21,10 +21,11 @@ is released as data (a Knuth-Morris-Pratt table over the string, so a long strin
 the source ends inside is dropped, as gs does (`(abcEO)` through `(EOD)` is `abc`, and a source shorter than its
 string gives nothing).
 
-**Where gs and the PLRM text part, and pscat follows gs.** For a count n above 0 the PLRM's wording reads like
-"skip n matches, end at the next". gs passes the first n and ends right after the n-th: `(xabzabyabw)` through
-`(ab)` with a count of 1 is `xab`, not `xabz`. The matplotlib prolog's `currentfile 1 (%%EOF) /SubFileDecode filter
-flushfile` (skip to the first `%%EOF`) is the idiom that needs it.
+**A rule worth knowing.** For a count n above 0 the filter does not skip n matches and end at the next (one reading of
+"EODCount": how many occurrences to skip). gs 10.07.1 passes the first n and ends right after the n-th:
+`(xabzabyabw)` through `(ab)` with a count of 1 is `xab`, not `xabz`; pscat follows gs (the PLRM passage was not
+consulted for this ticket). The matplotlib prolog's `currentfile 1 (%%EOF) /SubFileDecode filter flushfile` (skip to
+the first `%%EOF`) is the idiom that needs it.
 
 **Operands, as gs refuses them.** A dictionary needs `/EODString` (a string; missing or another type is
 `rangecheck`); `/EODCount` is optional and a whole number from 0 to 2^31-1 (negative, past the range or with a
@@ -47,13 +48,19 @@ operands on the stack, the filter name included (gs drops the name; that is the 
 - Nothing buffers the source: the filter reads it a byte at a time and keeps at most the matched prefix, which is a
   slice of the EODString and so is not stored.
 
-**A drain stops at a `SubFileDecode` layer** (`PsFile::filter_source`). `image`, `imagemask` and the mesh shadings
-drain a filter chain to each layer's end so the program resumes after the encoded data. A `SubFileDecode` over
-`currentfile` inside a stream being executed has *that stream* (another filter) as its source, and the drain read it
-to its end: the rest of the PDF page stream after its first inline image was lost, so
-`matplotlib_usetex_rotation` ran with no text. The drain now ends at the `SubFileDecode`, whose end is the end of
-the chain's data. Test: an inline image through `currentfile 0 (~>) /SubFileDecode filter /ASCII85Decode filter`
-inside an executed `SubFileDecode`.
+**An image's drain never reads the file being executed** (`ImageCtx::executing`, `Interp::executing_files`). `image`,
+`imagemask` and `colorimage` drain a filter chain to each layer's end so the program resumes after the encoded data. A
+chain on `currentfile` inside a stream being executed (`currentfile 0 (END) /SubFileDecode filter cvx exec`) has
+*that stream*, itself a filter, under it, and the drain read it to its end: the rest of the PDF page stream after its
+first inline image was lost, so `matplotlib_usetex_rotation` ran with no text. The drain now stops at any file on the
+execution stack when the image began. That was latent for any executed filter (`currentfile /ASCIIHexDecode filter
+cvx exec` hits it too) and needed `SubFileDecode` to reach in practice. gs drains the whole chain down to the program,
+a `SubFileDecode` layer included (`currentfile /ASCII85Decode filter 1 () /SubFileDecode filter imagemask` leaves the
+`~>` consumed), and so does pscat. Pinned in `FILE_CASES`: an inline image through `/ASCIIHexDecode`, through
+`/ASCII85Decode` under and over a `SubFileDecode`, and raw, each inside an executed `SubFileDecode`. The mesh shadings
+(`shfill` of type 4 to 7 with a file `/DataSource`) have the same drain in `src/mesh.rs` and no access to the executing
+files, so it stops after a `SubFileDecode` layer: a shading over `currentfile /ASCII85Decode filter 1 ()
+/SubFileDecode filter` leaves the `~>` unread (not probed against gs).
 
 **Sweep.** `matplotlib_usetex_rotation` flips from `error` to `pass` (mean 0.70, the text drawn where gs draws it;
 before the drain fix the file "passed" at mean 5.68 with no text at all, a sign the compare is blind to sparse

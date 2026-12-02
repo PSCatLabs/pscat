@@ -5,10 +5,11 @@
 //! checks them with no `gs`, and `ghostscript_prints_the_pinned_output`
 //! runs the same programs through gs where it is installed.
 //!
-//! The one place the PLRM and gs part, and pscat follows gs: with an
-//! `EODCount` of n above 0 the filter does not skip n matches and end at
-//! the next. It passes the first n and ends right after the n-th (so
-//! `(xabzabyabw)` with `(ab)` and a count of 1 is `xab`, not `xabz`).
+//! One rule to know, as gs 10.07.1 has it (the PLRM passage was not read
+//! for this): with an `EODCount` of n above 0 the filter does not skip n
+//! matches and end at the next. It passes the first n and ends right after
+//! the n-th (so `(xabzabyabw)` with `(ab)` and a count of 1 is `xab`, not
+//! `xabz`).
 //! Not covered: where the source stands after a consumer stops reading
 //! early, which gs decides by how much it read ahead (see
 //! `notes/1603-subfiledecode.md`).
@@ -373,6 +374,55 @@ END
         "an inline image through it, the program is its own source",
         r#"1 1 true [1 0 0 -1 0 1] currentfile 0 (~>) /SubFileDecode filter /ASCII85Decode filter imagemask
 !!~>
+(after the image) =
+"#,
+        "after the image\n",
+    ),
+    (
+        "an inline image through ASCIIHexDecode inside an executed stream: the stream is not drained",
+        r#"currentfile 0 (END) /SubFileDecode filter cvx exec
+1 1 true [1 0 0 -1 0 1] currentfile /ASCIIHexDecode filter imagemask
+80>
+(after the image) =
+(and more) =
+END
+(after) =
+"#,
+        "after the image\nand more\nafter\n",
+    ),
+    (
+        "an inline image straight from the executed stream",
+        r#"currentfile 0 (END) /SubFileDecode filter cvx exec
+1 1 true [1 0 0 -1 0 1] currentfile imagemask A
+(after the image) =
+END
+(after) =
+"#,
+        "after the image\nafter\n",
+    ),
+    (
+        "a SubFileDecode over ASCII85Decode under an image: the drain reaches the ~>",
+        r#"1 1 true [1 0 0 -1 0 1] currentfile /ASCII85Decode filter 1 () /SubFileDecode filter imagemask
+!!!!!~>
+(after the image) =
+"#,
+        "after the image\n",
+    ),
+    (
+        "the same inside an executed stream",
+        r#"currentfile 0 (END) /SubFileDecode filter cvx exec
+1 1 true [1 0 0 -1 0 1] currentfile /ASCII85Decode filter 1 () /SubFileDecode filter imagemask
+!!!!!~>
+(after the image) =
+END
+(after) =
+"#,
+        "after the image\nafter\n",
+    ),
+    (
+        "an image through ASCIIHexDecode on the program, no SubFileDecode (the drain is unchanged)",
+        r#"1 1 true [1 0 0 -1 0 1] currentfile /ASCIIHexDecode filter imagemask
+80>
 (after the image) =
 "#,
         "after the image\n",
