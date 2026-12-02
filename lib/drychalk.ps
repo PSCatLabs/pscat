@@ -1468,8 +1468,8 @@
 % (not lib/kernel.ps's shim), the field is two `kernelarray`s and a
 % `kernelimage` (dcKern): the coarse grid, then the bilinear samples, each
 % number computed with the same operations in the same order as the
-% interpreted pass, so the board is the same to the byte, and about 28%
-% cheaper (#1580, #1588). Ghostscript and the shim run the interpreted
+% interpreted pass, so the board is the same to the byte, and about 30%
+% fewer instructions (#1580, #1588). Ghostscript and the shim run the interpreted
 % passes.
 % @internal
 /dcbuildfield {

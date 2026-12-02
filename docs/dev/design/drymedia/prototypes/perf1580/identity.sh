@@ -1,5 +1,8 @@
 #!/bin/bash
-# identity sweep: library field vs kernel field, several boards and dpis
+# identity sweep: library field vs kernel field, several boards and dpis.
+# Since #1588 the library itself takes the kernel path, so this script's "lib" arm is the
+# kernel path too: to compare against the old interpreted passes use
+# scripts/identity_check.sh BASE_WORKTREE --loader lib/drychalk.ps.
 cd "$(git rev-parse --show-toplevel)"
 OUT=${1:?usage: identity.sh OUTDIR}
 PS=./target/release/pscat

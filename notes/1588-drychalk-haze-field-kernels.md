@@ -47,5 +47,16 @@ PNGs identical in every row.
 | chalk-proof poster, 72 dpi | 4.57 s | 4.62 s (+1%, noise) | 75.63 G | 71.84 G (-5.0%) |
 
 The board gains what #1580 measured (27 to 29% of CPU, 30 to 31% of instructions). The poster
-draws that board once among about 570,000 interpreted knuckle ellipses, so it gains the 3.8 G
+draws that board once among its chalk strokes (about 70 G instructions), so it gains the 3.8 G
 instructions of the board, 5% of the poster, which a CPU reading at that load cannot resolve.
+
+**Extremes** (head under `/strict .kernelmode` against base, 1280x720, PNGs identical):
+
+| board | `.kernelstats` | instructions base | instructions head | peak RSS base / head |
+|---|---|---:|---:|---:|
+| 72 dpi, `/Swipes 40 /Wipes 20 /Smudges 20` (the maxima) | `[23 0 0]` | 23.52 G | 9.19 G (-61%) | 52 / 57 MB |
+| 72 dpi, no features (`/Swipes 0 /Wipes 0 /Smudges 0 /Ledge 0 /Haze 0`) | `[3 0 0]` | 3.83 G | 1.84 G (-52%) | 44 / 46 MB |
+| 144 dpi, defaults | `[5 0 0]` | 11.66 G | 6.83 G (-41%) | 120 / 127 MB |
+
+The kernel path keeps the samples as a number array, where the interpreted one kept 3-byte rows:
+peak memory is 4 to 10% higher.

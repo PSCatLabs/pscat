@@ -61,7 +61,7 @@ of what `dkemit` spends is now paintkit's `pjheight`, `pjmottle` and `pjhash`
 field with two `kernelarray`s (the coarse grid, then the bilinear samples) and `dcpaintfield` paints
 it with a `kernelimage`, when both are native (`systemdict /kernelarray known`; the shim defines
 them outside `systemdict`, so Ghostscript and the shim run the interpreted passes, kept as the
-fallback). It is byte-identical, about 30% fewer instructions (27 to 36% less CPU) on `dcboard`
+fallback). It is byte-identical, about 30% fewer instructions on `dcboard` (61% fewer on a board with the maximum swipes, smudges and wipes)
 (`notes/1588-drychalk-haze-field-kernels.md`). To make `dcfield` compile its one `getinterval` was
 written as `aload pop` and `pop`s, valid because every record is 10 numbers.
 `tests/drychalk.rs` checks both paths against each other and `.kernelstats`.
