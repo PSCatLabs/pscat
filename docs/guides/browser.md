@@ -27,11 +27,36 @@ requestAnimationFrame(frame);
 `web/index.html` is a ready-made playground (editor, speed slider,
 live canvas). Errors come back REPL-style via `ps.error` with the
 standard PostScript error names. The wasm build has no window, no
-filesystem, and no clock (`usertime`/`realtime` read 0 — the one
-documented deviation: a frozen clock, and the JS API has no way to set one
-yet), so no time limit either; see
+filesystem, and no clock of its own (`usertime`/`realtime` read 0 — the one
+documented deviation: a frozen clock — until the page sets one, see
+[Setting the clock](#setting-the-clock)), so no time limit either; see
 [Stopping a runaway program](#stopping-a-runaway-program). Works under node too — `tests/wasm.rs` drives
 the real module through the same JS library.
+
+### Setting the clock
+
+`ps.setClock(ms)` (`r.setClock(ms)` in the npm package) sets what `usertime`
+and `realtime` read: one number of milliseconds for both, 0 until it is called.
+Call it before each `step()` with `Date.now()` or the page's own animation
+time, and a program in the page sees time pass:
+
+```js
+function frame(now) {
+  ps.setClock(now);               // requestAnimationFrame's timestamp
+  const more = ps.step(300);
+  ps.paintTo(canvas);
+  if (more === 1) requestAnimationFrame(frame);
+}
+```
+
+It applies to the program in progress and to every program begun after it, and
+holds until set again (`begin()` does not reset it, unlike `maxSteps`);
+`ps.setClock(0)` is the default again. A fraction is cut off toward zero; a
+non-number throws `TypeError`, and NaN, an infinity or a magnitude past
+2^53 - 1 throws `RangeError`. The clock only moves when you call it, so a
+program that waits for it to advance inside one `step()` never sees it do so:
+it is stopped by the step cap below, not by time (there is still no time
+limit). The command line's `--clock fixed:MS` is the same setting.
 
 ### Stopping a runaway program
 

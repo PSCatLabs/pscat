@@ -44,6 +44,18 @@
 //! - `ps_steps_used()` — steps run since the cap was last set or the
 //!   program began, counted only while a cap is set (0 otherwise). It
 //!   trails the true figure by up to one slice. An f64;
+//! - `ps_set_clock_ms(ms)` — what `usertime` and `realtime` read, from now
+//!   on (#1583): the one value `ms`, in milliseconds, for both, as
+//!   `ClockSource::fixed` does. A module has no clock of its own, so both
+//!   read 0 until this is called, and 0 is the way back. It applies to the
+//!   program in progress (between `ps_step` calls, which is how a page puts
+//!   its animation time or `Date.now()` into a frame) and to every program
+//!   begun after it; 0 = ok, -1 = not a finite number (NaN, an infinity)
+//!   or past +-2^53, the range a JS Number holds exactly. `ms` is an f64
+//!   so JS passes a Number; a fraction is cut off toward zero (a
+//!   `requestAnimationFrame` timestamp is fractional). Nothing else reads
+//!   it: the clock only moves between calls, so a program that waits on it
+//!   inside one `ps_step` is stopped by `ps_set_max_steps`, not by time;
 //! - `ps_output_ptr`/`ps_output_len` — what the program has printed so
 //!   far (`=`, `==`, `stack`, `pstack`, `print`), UTF-8 as written; a
 //!   wasm32 module has no stdout, so `ps_begin` captures it (#252);
@@ -84,6 +96,7 @@
 use std::cell::{Cell, RefCell};
 
 use crate::Interp;
+use crate::clock::ClockSource;
 
 thread_local! {
     static INTERP: RefCell<Option<Interp>> = const { RefCell::new(None) };
@@ -97,7 +110,15 @@ thread_local! {
     /// The step cap `ps_set_max_steps` set, for every program begun after
     /// it (the module instance outlives each `ps_begin`). 0 = none.
     static MAX_STEPS: Cell<u64> = const { Cell::new(0) };
+    /// The milliseconds `ps_set_clock_ms` set, for every program begun after
+    /// it, for the same reason. 0 = what the module read before there was a
+    /// way to set it.
+    static CLOCK_MS: Cell<i64> = const { Cell::new(0) };
 }
+
+/// Largest magnitude `ps_set_clock_ms` takes: a JS Number holds integers up
+/// to it exactly.
+const MAX_CLOCK_MS: f64 = 9_007_199_254_740_991.0;
 
 /// `ps_begin_vector` flag bits.
 const RECORD_SVG: u32 = 1;
@@ -210,6 +231,7 @@ fn install(mut it: Interp, source: &[u8]) {
     if max_steps > 0 {
         arm(&mut it, max_steps);
     }
+    it.set_clock_source(ClockSource::fixed(CLOCK_MS.with(Cell::get)));
     it.begin_source(source);
     INTERP.with(|s| *s.borrow_mut() = Some(it));
     ERROR.with(|e| e.borrow_mut().clear());
@@ -255,6 +277,24 @@ pub extern "C" fn ps_set_max_steps(steps: f64) -> i32 {
     INTERP.with(|s| {
         if let Some(it) = s.borrow_mut().as_mut() {
             arm(it, max);
+        }
+    });
+    0
+}
+
+/// Set what `usertime` and `realtime` read, now and for every program begun
+/// after: one value for both. 0 is the default (a module has no clock).
+#[unsafe(no_mangle)]
+pub extern "C" fn ps_set_clock_ms(ms: f64) -> i32 {
+    if !ms.is_finite() || ms.abs() > MAX_CLOCK_MS {
+        return -1;
+    }
+    // Cut toward zero: a fractional millisecond is not a PostScript integer.
+    let ms = ms as i64;
+    CLOCK_MS.with(|c| c.set(ms));
+    INTERP.with(|s| {
+        if let Some(it) = s.borrow_mut().as_mut() {
+            it.set_clock_source(ClockSource::fixed(ms));
         }
     });
     0

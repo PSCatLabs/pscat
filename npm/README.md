@@ -220,6 +220,35 @@ try {
   error and after a limit stop. It is not clipped to the cap: a run can end over
   it by up to one slice (less than 4096 steps; 1997 was seen for a cap of 1000).
 
+## Setting the clock
+
+The module cannot read a clock, so `usertime` and `realtime` read 0. A page that
+wants a program to see time (a gauge that shows the hour, art seeded from
+`realtime srand`, an animation that reads `usertime`) gives it one:
+
+```js
+r.begin(source, { width: 300, height: 300 });
+function frame(now) {                 // requestAnimationFrame's timestamp
+  r.setClock(now);                    // what `usertime` and `realtime` push
+  const more = r.step(5000);
+  r.paintTo(canvas);
+  if (more) requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+```
+
+- **One number for both operators**, in milliseconds. Pass `Date.now()` for wall
+  time, or your own animation time. A fraction is cut off toward zero (PostScript
+  reads an integer); NaN, an infinity or a magnitude past 2^53 - 1 throws
+  `RangeError`, and a non-number throws `TypeError`.
+- **It holds until you set it again.** `setClock` applies to the program in
+  progress and to every program begun after it; `begin()` does not reset it
+  (unlike `maxSteps`), and `setClock(0)` puts back the default.
+- **It moves only when you call it.** A program that waits inside one `step()` for
+  the clock to advance (`{ usertime t sub 1000 lt } loop`) never sees it do so, so
+  bound such a call with `maxSteps`, as in "Limiting a run". There is still no
+  time limit.
+
 ## API
 
 | | |
@@ -229,6 +258,7 @@ try {
 | `begin(source, options?)` | Queue a program on a fresh page. |
 | `step(budget = 5000)` | Run up to `budget` objects. Returns `true` while there is more to do. |
 | `frames(source, { budget, frameMaxSteps, ...page }?)` | A generator of `begin` plus one `step` per iteration. `frameMaxSteps: N` caps the steps of each frame instead of the whole program. |
+| `setClock(ms)` | Set what `usertime` and `realtime` read, in milliseconds: one number for both, `0` (the default) until you call it. Call it between `step()` calls to put `Date.now()` or your own animation time into each frame; it holds until set again, across programs. See [Setting the clock](#setting-the-clock). |
 | `stepsUsed` | Steps run since the cap was last armed (`begin`, or the latest frame under `frameMaxSteps`). 0 when no cap is set. Readable after the run, an error or a limit stop; can exceed the cap by less than 4096. |
 | `width`, `height` | The page size in pixels. |
 | `output` | What the program has printed since `begin`. |
@@ -243,7 +273,8 @@ try {
 | `addFont(name, bytes)` | Make a TrueType or OpenType font available to `findfont`. |
 | `PostScriptError` | Thrown by `render` and `step`. It has `errorName`, `command`, `line`, `file`, `runChain`, `report`, `output` and `warnings` (the font notes up to the error). |
 
-There is no file system and no clock: `usertime` and `realtime` read 0.
+There is no file system and no clock of its own: `usertime` and `realtime` read 0
+until you set them with `setClock(ms)`.
 The [browser guide](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/browser.md)
 has more.
 

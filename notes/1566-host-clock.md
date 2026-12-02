@@ -34,7 +34,8 @@ works on wasm32 (it reads no platform clock; `cargo check --target
 wasm32-unknown-unknown --no-default-features` is clean), but the C ABI in
 `src/wasm.rs` and `web/pscat.js` expose no export to set one. A browser host
 that wants `Date.now()` in `realtime` would need a `ps_set_clock_ms(f64)` export
-and a JS option; not done here (proposed follow-up).
+and a JS option; not done here (proposed follow-up; done in #1583,
+`notes/1583-wasm-host-clock.md`).
 
 **Hosted and sandboxed default (decision for pscat-mcp, not changed here).**
 Recommendation: keep the wall clock as the default for the hosted and MCP path,

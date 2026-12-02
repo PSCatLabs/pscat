@@ -207,6 +207,23 @@ export class Renderer {
   }
 
   /**
+   * Set what the program's `usertime` and `realtime` read, in milliseconds,
+   * from now on: the same number for both. Both read 0 until this is called
+   * (the module has no clock), and setClock(0) puts that back. It applies to
+   * the program in progress, so call it between step() calls (or from a
+   * frames() loop) to put `Date.now()` or a page's own animation time into
+   * each frame, and to every program begun after it: it holds until set
+   * again, and begin() does not reset it. The clock moves only when you call
+   * this, so a program that waits inside one step() for the time to advance
+   * never sees it do so: bound it with `maxSteps`. A fraction is cut off
+   * toward zero. Throws TypeError for a non-number and RangeError for NaN,
+   * an infinity or a magnitude past 2^53 - 1.
+   */
+  setClock(ms) {
+    this.#ps.setClock(ms);
+  }
+
+  /**
    * Steps run since the cap was last armed: begin() (the whole program, under
    * `maxSteps`) or the start of the latest frame (under `frameMaxSteps`).
    * Counted only while a cap is set, so it reads 0 without one, and 0 before

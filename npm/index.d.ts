@@ -174,6 +174,21 @@ export class Renderer {
    * runtime's counting (less than 4096 steps; 1997 was seen for a cap of 1000).
    */
   readonly stepsUsed: number;
+  /**
+   * Set what the program's `usertime` and `realtime` read, in milliseconds,
+   * from now on: one number for both. Both read 0 until this is called (the
+   * module has no clock of its own), and `setClock(0)` puts that back. It
+   * applies to the program in progress, so call it between `step()` calls (or
+   * inside a `frames()` loop) to put `Date.now()` or a page's own animation
+   * time into each frame, and to every program begun after it: it holds until
+   * set again, and `begin()` does not reset it, unlike `maxSteps`. The clock
+   * moves only when you call this, so a program that waits inside one
+   * `step()` for the time to advance never sees it do so; bound it with
+   * `maxSteps`. A fraction is cut off toward zero. Throws TypeError for a
+   * non-number and RangeError for NaN, an infinity or a magnitude past
+   * 2^53 - 1.
+   */
+  setClock(ms: number): void;
   /** A copy of the page as RGBA bytes. */
   pixels(): Uint8ClampedArray;
   /** The page as width, height, RGBA data, output and warnings. */

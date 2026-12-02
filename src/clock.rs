@@ -3,7 +3,10 @@
 //! `Instant::now()` and `SystemTime::now()` panic on
 //! wasm32-unknown-unknown (no clock without an imported host
 //! function). In the browser both clocks read 0 — a documented Stage
-//! 16 deviation: timing loops still run, they just measure nothing.
+//! 16 deviation: timing loops still run, they just measure nothing —
+//! until the page sets one with `ps_set_clock_ms` (`setClock(ms)` in
+//! `web/pscat.js` and the npm package, #1583), which is a [`ClockSource`]
+//! fixed at that value.
 //!
 //! What `usertime` and `realtime` read is a [`ClockSource`] (#1566): the
 //! wall clock by default, or a value or a closure the host supplies. Only
