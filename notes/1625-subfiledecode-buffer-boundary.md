@@ -37,14 +37,19 @@ asked of the memory cap when the filter was built (#1603). Its bytes are charged
 slices of 64 KiB (`SUBFILE_PULL_SCAN`), so a 5 MB string that starts right at the boundary stops a step cap
 inside the first `read` (`the_look_ahead_at_a_full_buffer_is_charged`). A passed match asks the memory cap
 and is charged before its last byte is taken, so a refusal leaves the match partial and the source unmoved
-past it. Mutation-checked: the `take_marker` case removed fails the boundary test, its charge removed fails
-the limit test.
+past it (that `check_alloc` repeats the ask the filter's construction made and has no test of its own).
+An empty EODString counts bytes and has no terminator: the look-ahead returns at once (without that guard an
+empty string read as a whole match and cut the data at the boundary; the empty-string rows pin it).
+Mutation-checked: the `take_marker` case removed fails the boundary test, the empty-string guard removed
+fails it too, the scan charge removed fails `the_look_ahead_at_a_full_buffer_is_charged`, and the charge for
+a passed match removed fails `a_match_the_look_ahead_passes_is_charged`.
 
 **Tests** (`tests/subfiledecode.rs`, every row run through gs 10.07.1 by
 `ghostscript_takes_the_terminator_at_the_buffer_boundary`): the terminator at 2047, 2048, 2049, 4095, 4096
 and 4097 bytes with counts 0 and 1; the five tails above at 2048 with a read of 100; the `EOD` split across
 the 2048-byte buffers of an `ASCIIHexDecode` under the filter (2046 to 2049 and 4094 to 4097 bytes, the inner
-filter refilling inside the look-ahead); a count of 2; and the issue's repro with no names defined, where a
+filter refilling inside the look-ahead); an empty EODString with byte counts across the boundary and with a
+count of 0 over a 3000-byte string; a count of 2; and the issue's repro with no names defined, where a
 leftover `EOD` would be `undefined`.
 
 ## Known differences left

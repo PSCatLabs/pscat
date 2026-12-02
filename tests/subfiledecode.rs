@@ -10,9 +10,10 @@
 //! matches and end at the next. It passes the first n and ends right after
 //! the n-th (so `(xabzabyabw)` with `(ab)` and a count of 1 is `xab`, not
 //! `xabz`).
-//! Not covered: where the source stands after a consumer stops reading
-//! early, which gs decides by how much it read ahead (see
-//! `notes/1603-subfiledecode.md`).
+//! Where the source stands after a consumer stops reading early is pinned
+//! only where gs's stop does not depend on the size of the read: the
+//! terminator at the 2048-byte buffer boundary (#1625,
+//! `notes/1625-subfiledecode-buffer-boundary.md`).
 
 use pscat::{Interp, Limits, PsError};
 
@@ -741,6 +742,25 @@ fn boundary_cases() -> Vec<(String, String, String)> {
         ),
         "2055\n(EODyEOD)\nend\n".into(),
     );
+    // An empty EODString has no terminator: it passes its byte count, or
+    // the whole source, across the boundary.
+    for n in [2047, 2048, 2049, 4096, 4097] {
+        add(
+            format!("an empty string with a count of {n}"),
+            boundary_program(n, "EOD", 0, n).replace("0 (EOD)", &format!("{n} ()")),
+            format!("{n}\nEOD\nend\n"),
+        );
+    }
+    for (count, n) in [(0, 3000), (3000, 3000), (0, 4096)] {
+        add(
+            format!("an empty string with a count of {count} over a string of {n}"),
+            format!(
+                "/s {n} string def s {count} () /SubFileDecode filter 8000 string \
+                 readstring pop length ==\n"
+            ),
+            format!("{n}\n"),
+        );
+    }
     // No names defined: a leftover `EOD` would be `undefined`.
     for k in [100, 2048] {
         add(
@@ -819,5 +839,50 @@ fn the_look_ahead_at_a_full_buffer_is_charged() {
     it.run_str("src << /EODString e >> /SubFileDecode filter read = = src read pop =")
         .expect("read");
     assert_eq!(it.captured_stdout(), b"true\n97\n120\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A match the look-ahead passes (an EODCount above 0) is charged as it is
+/// passed, on top of the scan: the same 5 MB string, matched in full with a
+/// count of 1, stops a cap that the scan alone stays under.
+#[test]
+fn a_match_the_look_ahead_passes_is_charged() {
+    let dir = common::scratch_dir("pscat-subfiledecode-lookahead-pass");
+    let mut eod = vec![b'b'; 5_000_000];
+    eod.push(b'c');
+    let mut src = vec![b'a'; 2048];
+    src.extend(&eod);
+    src.push(b'x');
+    let eod_path = dir.join("eod.bin");
+    let src_path = dir.join("src.bin");
+    std::fs::write(&eod_path, &eod).expect("write");
+    std::fs::write(&src_path, &src).expect("write");
+    let setup = format!(
+        "/e 5000001 string def ({}) (r) file e readstring pop pop \
+         /src ({}) (r) file def",
+        common::ps_path(&eod_path),
+        common::ps_path(&src_path)
+    );
+    // Building the filter 29297 steps, the scan 4883, passing the match
+    // 4883 more: the cap lies between the first two and all three.
+    let (err, steps) = stops_with(
+        Limits::none().with_max_steps(36_500),
+        &setup,
+        "src << /EODString e /EODCount 1 >> /SubFileDecode filter read",
+    );
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(steps > 0);
+    // Uncapped, the filter passes the data and the match, and the source
+    // stands at the `x` after it.
+    let mut it = Interp::new();
+    it.capture_stdout();
+    it.run_str(&setup).expect("setup");
+    it.run_str(
+        "src << /EODString e /EODCount 1 >> /SubFileDecode filter \
+         dup 2048 string readstring pop length = \
+         dup 6000000 string readstring pop length = pop src read pop =",
+    )
+    .expect("read");
+    assert_eq!(it.captured_stdout(), b"2048\n5000001\n120\n");
     let _ = std::fs::remove_dir_all(&dir);
 }

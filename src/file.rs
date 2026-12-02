@@ -894,6 +894,11 @@ impl SubFileState {
         eod: &mut bool,
         budget: Option<&DecodeBudget>,
     ) -> Result<(), PsError> {
+        // An empty EODString counts bytes and has no terminator to take
+        // (its `k == eod.len()` would read as a match).
+        if self.eod.is_empty() {
+            return Ok(());
+        }
         let charge = |n: usize| match budget {
             Some(b) if n > 0 => b.charge(n),
             _ => Ok(()),
