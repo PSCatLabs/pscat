@@ -497,8 +497,18 @@ fn ghostscript_prints_the_pinned_output() {
         .map(|(_, src, _)| case_program_body(src))
         .collect();
     let got = gs_output(&dir, "cases.ps", &format!("{PRELUDE}{all}"));
-    let want: String = CASES.iter().map(|(_, _, w)| format!("{w}\n")).collect();
-    assert_eq!(got, want, "the string cases through gs");
+    let got: Vec<&str> = got.lines().collect();
+    assert_eq!(got.len(), CASES.len(), "one line a case: {got:?}");
+    for ((what, src, want), got) in CASES.iter().zip(got) {
+        // A missing or mistyped EODString is a rangecheck in gs 10.07.1 and
+        // a typecheck in the older gs a Linux runner installs: not pinned.
+        let older_gs = *want == "/rangecheck"
+            && got == "/typecheck"
+            && ["EODString", "empty dictionary"]
+                .iter()
+                .any(|k| what.contains(k));
+        assert!(got == *want || older_gs, "gs, {what}: {src}\ngot {got}");
+    }
     for (i, (what, src, want)) in FILE_CASES.iter().enumerate() {
         let got = gs_output(&dir, &format!("f{i}.ps"), &format!("{PRELUDE}{src}"));
         assert_eq!(got, *want, "gs, {what}: {src}");
