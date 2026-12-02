@@ -59,7 +59,7 @@ of what `dkemit` spends is now paintkit's `pjheight`, `pjmottle` and `pjhash`
 #1608 then compiled those: under pscat `dkemit` computes every cell's knuckle with one
 `kernelarray` (`dkkrow`, reading `pjhpure`, a memo-less copy of `pjheight` that reads no
 dictionary) and gathers the passing rows for `.appendovals`. Byte-identical, 1.51x fewer
-instructions on the poster, 1.3 to 1.8x on drykit strokes and growing frames; Ghostscript and the
+instructions on the poster, 1.5 to 1.8x on drykit strokes, 1.2x on a `dcchalk` stroke with its board, 1.3x on growing frames; Ghostscript and the
 shim keep the interpreted loop (`notes/1608-dkemit-knuckles-kernelarray.md`).
 
 **A per-pixel field as kernels: drychalk's board** (#1588). `dcbuildfield` builds the board's haze

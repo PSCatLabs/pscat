@@ -572,7 +572,8 @@
                 0 eq { pop pop pop pop pop pop } if
             } for
         ]
-        /dkKA 0 def
+        % drop the references, so no buffer outlives its catch through them
+        /dkKA 0 def /dkKB 0 def /dkSB 0 def
         dup length /dkk exch def 6 0.5523 .appendovals
     } {
         /dkSB dksegbuf def
