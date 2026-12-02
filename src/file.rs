@@ -526,7 +526,7 @@ impl PsFile {
         // marker too, as a filter that read on would have.
         if !*eod
             && want > 1
-            && let Err(e) = dec.take_marker(source, eod)
+            && let Err(e) = dec.take_marker(source, out, eod, budget)
         {
             if e != PsError::Io {
                 return Err(e);
@@ -757,7 +757,10 @@ const SUBFILE_PULL_SCAN: usize = 64 * 1024;
 ///
 /// It reads its source a buffer ahead like the other decoders (#1576) and
 /// never past its own end: the source is left exactly after the EODString
-/// (count 0), after the n-th match, or after the byte count.
+/// (count 0), after the n-th match, or after the byte count. When the
+/// buffer fills, it also takes on the bytes that go on matching the string
+/// (`take_marker`, #1625), so a string that starts right at the buffer's
+/// end is consumed with the data, as in gs.
 pub struct SubFileState {
     eod: Vec<u8>,
     /// Knuth-Morris-Pratt table: `fail[i]` is the length of the longest
@@ -870,6 +873,70 @@ impl SubFileState {
             _ => Ok(()),
         };
         result.and(charged)
+    }
+
+    /// The output buffer is full (#1625): take on the source bytes that go
+    /// on matching the EODString, as gs 10.07.1 does. Its SubFileDecode
+    /// needs no output room to hold a matching byte, only to release one, so
+    /// with a full buffer it consumes the bytes that extend the match and
+    /// stops, unread, at the first that does not (2048 bytes then `EEOD`
+    /// through `(EOD)` leaves `EOD` in the source, not nothing). A whole
+    /// match ends the data (count 0) or is passed, ending the data if it was
+    /// the last of the EODCount; one match at most, since the buffer is
+    /// already full. The look-ahead is at most the rest of the string; its
+    /// bytes are charged in slices of [`SUBFILE_PULL_SCAN`] as they are
+    /// looked at, and a passed match is charged and asked of the memory cap
+    /// before its last byte is taken, so a refusal leaves the match partial.
+    fn take_marker(
+        &mut self,
+        source: &FileHandle,
+        out: &mut VecDeque<u8>,
+        eod: &mut bool,
+        budget: Option<&DecodeBudget>,
+    ) -> Result<(), PsError> {
+        // An empty EODString counts bytes and has no terminator to take
+        // (its `k == eod.len()` would read as a match).
+        if self.eod.is_empty() {
+            return Ok(());
+        }
+        let charge = |n: usize| match budget {
+            Some(b) if n > 0 => b.charge(n),
+            _ => Ok(()),
+        };
+        let mut unpaid = 0usize;
+        while self.k < self.eod.len() {
+            if unpaid >= SUBFILE_PULL_SCAN {
+                charge(std::mem::take(&mut unpaid))?;
+            }
+            let next = source.borrow_mut().peek_byte()?;
+            if next != Some(self.eod[self.k]) {
+                // A byte that breaks the match, or the end of the source:
+                // the next pull deals with it, as it would have.
+                break;
+            }
+            let last = self.k + 1 == self.eod.len();
+            if last && self.count > 0 {
+                if let Some(b) = budget {
+                    b.check_alloc(self.eod.len())?;
+                }
+                charge(std::mem::take(&mut unpaid) + self.eod.len())?;
+            }
+            source.borrow_mut().read_byte()?;
+            unpaid += 1;
+            self.k += 1;
+        }
+        let matched = self.k == self.eod.len();
+        if matched {
+            self.k = 0;
+            if self.count == 0 {
+                *eod = true;
+            } else {
+                out.extend(&self.eod);
+                self.count -= 1;
+                *eod = self.count == 0;
+            }
+        }
+        charge(unpaid)
     }
 }
 
@@ -1042,11 +1109,21 @@ impl Decoder {
     /// RunLength; blanks first for the first two) take it and end the data.
     /// Ghostscript's decoders run on until they meet it, so a program that
     /// reads exactly a buffer's worth finds the marker gone (#1576).
-    fn take_marker(&mut self, source: &FileHandle, eod: &mut bool) -> Result<(), PsError> {
+    ///
+    /// `SubFileDecode` has no fixed marker; it takes on the bytes that go on
+    /// matching its EODString ([`SubFileState::take_marker`], #1625).
+    fn take_marker(
+        &mut self,
+        source: &FileHandle,
+        out: &mut VecDeque<u8>,
+        eod: &mut bool,
+        budget: Option<&DecodeBudget>,
+    ) -> Result<(), PsError> {
         let (marker, blanks) = match self {
             Decoder::AsciiHex { hi: None } => (b'>', true),
             Decoder::Ascii85 { n: 0, .. } => (b'~', true),
             Decoder::RunLength => (128, false),
+            Decoder::SubFile(st) => return st.take_marker(source, out, eod, budget),
             _ => return Ok(()),
         };
         loop {

@@ -659,7 +659,8 @@ renders eight examples in both and compares block-downsampled output).
   (#896, `notes/896-image-bulk-read.md`); the decoders under a filter pull their
   input one byte at a time and never read past their own EOD, but a filter fills
   2048 decoded bytes when its output runs dry (`PsFile::ensure_output`), so it
-  reads on to its EOD marker, as gs's do (#1576, `notes/1576-filter-read-ahead.md`);
+  reads on to its EOD marker, as gs's do (#1576, `notes/1576-filter-read-ahead.md`;
+  a `SubFileDecode` whose buffer fills takes on the bytes still matching its EODString, #1625);
   eexec, which has no marker, decodes only what is asked. Procedure planes of a
   multi-source `colorimage` are called in gs's order (`ImageCtx::fill_proc_planes`).
 - errordict holds a handler per error name (#372, so `errordict /name
