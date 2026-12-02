@@ -129,24 +129,15 @@ fn check_options(options: &Options) -> Result<(), String> {
 /// starts, and widen what that band may reach. A resolved path has no
 /// symlink left in it, and directories cannot be renamed or removed.
 fn freeze_roots(options: &mut Options) -> Result<(), String> {
-    fn resolved(dirs: &[std::path::PathBuf]) -> Result<Vec<String>, String> {
-        dirs.iter()
-            .map(|d| {
-                d.to_str()
-                    .map(str::to_string)
-                    .ok_or_else(|| format!("{}: not a UTF-8 path", d.display()))
-            })
-            .collect()
-    }
     if !options.allow_write.is_empty() {
         let roots = pscat::write_roots::WriteRoots::new(&options.allow_write)
             .map_err(|e| format!("--allow-write: {e}"))?;
-        options.allow_write = resolved(roots.dirs())?;
+        options.allow_write = roots.dirs().to_vec();
     }
     if let Some(dirs) = &options.read_roots {
         let roots =
             pscat::read_roots::ReadRoots::new(dirs).map_err(|e| format!("--read-root: {e}"))?;
-        options.read_roots = Some(resolved(roots.dirs())?);
+        options.read_roots = Some(roots.dirs().to_vec());
     }
     Ok(())
 }

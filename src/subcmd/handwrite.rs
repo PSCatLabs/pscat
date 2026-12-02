@@ -127,7 +127,7 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         opts.dpi,
         opts.halftone,
         Format::Png,
-        &opts.out,
+        std::path::Path::new(&opts.out),
         &opts.confine,
     )
 }

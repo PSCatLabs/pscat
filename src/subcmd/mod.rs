@@ -39,9 +39,14 @@ mod typewrite;
 /// Run the subcommand named by the first argument, or `None` if it names
 /// none (the caller falls through to the flag CLI). A file literally named
 /// `handwrite` is reached as `./handwrite`.
-pub(crate) fn dispatch(mut args: impl Iterator<Item = String>) -> Option<ExitCode> {
-    let first = args.next()?;
-    let run: fn(Args) -> Result<(), Failure> = match first.as_str() {
+///
+/// The subcommands take their arguments as text (#1597): one that is not
+/// UTF-8 ends the run with the usage status (2) and a message, before the
+/// subcommand sees any of them. A file name that is not UTF-8 works with the
+/// flag CLI (`pscat FILE.ps`), not with these.
+pub(crate) fn dispatch(argv: &[std::ffi::OsString]) -> Option<ExitCode> {
+    let first = argv.first()?.to_str()?;
+    let run: fn(Args) -> Result<(), Failure> = match first {
         "handwrite" => handwrite::run,
         "typewrite" => typewrite::run,
         "photo-etch" => photo_etch::run,
@@ -51,8 +56,12 @@ pub(crate) fn dispatch(mut args: impl Iterator<Item = String>) -> Option<ExitCod
         _ => return None,
     };
     let cmd = first;
+    let rest = match crate::text_args(&argv[1..]) {
+        Ok(rest) => rest,
+        Err(e) => return Some(crate::usage_failure(cmd, e)),
+    };
     let args = Args {
-        rest: args.collect::<Vec<_>>().into_iter(),
+        rest: rest.into_iter(),
     };
     Some(match run(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -264,8 +273,9 @@ pub(crate) enum Format {
 /// (case-insensitive): `.png`, `.svg` or `.pdf`. Anything else, or no
 /// extension, is an error naming the choices, rather than a guess that
 /// writes one format's bytes into a file named for another.
-pub(crate) fn output_format(out: &str) -> Result<Format, String> {
-    let ext = std::path::Path::new(out)
+pub(crate) fn output_format(out: impl AsRef<std::path::Path>) -> Result<Format, String> {
+    let out = out.as_ref();
+    let ext = out
         .extension()
         .and_then(|e| e.to_str())
         .map(str::to_ascii_lowercase);
@@ -273,7 +283,10 @@ pub(crate) fn output_format(out: &str) -> Result<Format, String> {
         Some("png") => Ok(Format::Png),
         Some("svg") => Ok(Format::Svg),
         Some("pdf") => Ok(Format::Pdf),
-        _ => Err(format!("--out must end in .png, .svg, or .pdf, got: {out}")),
+        _ => Err(format!(
+            "--out must end in .png, .svg, or .pdf, got: {}",
+            out.display()
+        )),
     }
 }
 
@@ -291,16 +304,18 @@ const OTHER_KNOWN_EXTENSIONS: &[&str] = &[
 /// knows (`out.dat`), is accepted, so existing scripts keep working. The
 /// numbered names of a multi-page run (`out-001.png`) keep the extension, so
 /// checking the name the user typed covers them.
-pub(crate) fn check_output_name(flag: &str, out: &str, want: Format) -> Result<(), String> {
+pub(crate) fn check_output_name(
+    flag: &str,
+    out: impl AsRef<std::path::Path>,
+    want: Format,
+) -> Result<(), String> {
+    let out = out.as_ref();
     let known = match output_format(out) {
         Ok(f) if f == want => return Ok(()),
         Ok(_) => true,
         Err(_) => false,
     };
-    let ext = std::path::Path::new(out)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("");
+    let ext = out.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !known && !OTHER_KNOWN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()) {
         return Ok(());
     }
@@ -310,7 +325,8 @@ pub(crate) fn check_output_name(flag: &str, out: &str, want: Format) -> Result<(
         Format::Pdf => ("a PDF", ".pdf"),
     };
     Err(format!(
-        "{flag} writes {wants}, but {out} ends in .{ext}; name it {suffix} (or give it no extension)"
+        "{flag} writes {wants}, but {} ends in .{ext}; name it {suffix} (or give it no extension)",
+        out.display()
     ))
 }
 
@@ -326,7 +342,7 @@ pub(crate) fn render(
     dpi: f32,
     halftone: bool,
     format: Format,
-    out: &str,
+    out: &std::path::Path,
     confine: &Confine,
 ) -> Result<(), Failure> {
     let mut options = Options::new();
@@ -334,9 +350,9 @@ pub(crate) fn render(
     options.dpi = dpi;
     options.halftone = halftone;
     match format {
-        Format::Png => options.png = Some(out.to_string()),
-        Format::Svg => options.svg = Some(out.to_string()),
-        Format::Pdf => options.pdf = Some(out.to_string()),
+        Format::Png => options.png = Some(out.to_path_buf()),
+        Format::Svg => options.svg = Some(out.to_path_buf()),
+        Format::Pdf => options.pdf = Some(out.to_path_buf()),
     }
     let Some(mut interp) = Interp::with_page_scaled(page.0, page.1, dpi / 72.0) else {
         return Err(Failure::Msg(format!(
