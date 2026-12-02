@@ -32,6 +32,8 @@ the first `%%EOF`) is the idiom that needs it.
 fraction: `rangecheck`; a real with no fraction, `3.0`, is taken below 2^31-1; a non-number: `typecheck`). The two-operand form
 is `count string` and takes integers and strings only (`typecheck`). Other keys are ignored. A refusal leaves the
 operands on the stack, the filter name included (gs drops the name; that is the operand ledger's usual shape here).
+A missing or mistyped `/EODString` is `rangecheck` in gs 10.07.1 and `typecheck` in the older gs on the Linux CI runner;
+the gs comparison accepts either, the pinned literal is 10.07.1's.
 
 **Limits** (the first-pass checklist in `docs/dev/work-issue/checklist.md`):
 
