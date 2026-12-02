@@ -92,12 +92,12 @@ but none of its text until the drain was fixed. The four Adobe Illustrator 10 an
 `pillow_illu10_preview`, `pillow_illuCS6_no_preview`, `pillow_illuCS6_preview`; mean 4.15) had stopped at `undefined
 SubFileDecode` since #1602 let them past `/Generic /Category findresource`.
 
-**After #1596** (`statusdict` device-query entries, on top of #1576): 30 of 42 (71%), up from 29 of 42 (69%, #1576's recorded figure, not a second run of the base), and with
-round 2's seven files 35 of 49 (71%, from 34). One file moves, `pillow_binary_preview_map`: `differs` to `pass`. Its
+**After #1596** (`statusdict` device-query entries, on top of #1603): 35 of 42 (83%), up from 34 of 42 (81%, #1603's recorded figure, not a second run of the base), and with
+round 2's seven files 40 of 49 (82%, from 39). One file moves, `pillow_binary_preview_map`: `differs` to `pass`. Its
 Photoshop prolog picks colour or gray by `statusdict /processcolors get exec 1 gt`; with the entry defined (3, as gs's
-`png16m` says) the image draws in colour and matches gs (mean 0.00). Measured with `scripts/corpus_sweep.sh`: 30 pass, 7
-differs, 5 error, 2 no gs reference, and the only file off the manifest was this one. Values and the entries left out:
-`notes/1596-statusdict-device-query.md`.
+`png16m` says) the image draws in colour and matches gs (mean 0.00). Measured with `scripts/corpus_sweep.sh` after merging
+#1603: 35 pass, 7 differs, 0 error, 2 no gs reference, nothing off the manifest. The four Illustrator files, which read
+`statusdict /product`, stay `pass` with it defined. Values and the entries left out: `notes/1596-statusdict-device-query.md`.
 
 ### How it works
 
