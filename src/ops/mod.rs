@@ -25,6 +25,7 @@ pub mod pdfmark;
 pub mod realsio;
 pub mod shading;
 pub mod stack;
+pub(crate) mod statusdict;
 pub mod upath;
 pub mod vm;
 

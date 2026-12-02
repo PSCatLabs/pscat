@@ -195,7 +195,7 @@ impl PlrmDicts {
         }
     }
 
-    /// Bind the names in `systemdict`.
+    /// Bind the names in `systemdict`, and fill `statusdict` (#1596).
     fn install(&self, system: &mut Dict) {
         for (name, dict) in [
             ("statusdict", &self.statusdict),
@@ -205,6 +205,7 @@ impl PlrmDicts {
         ] {
             system.put(name.into(), Object::lit(Value::Dict(dict.clone())));
         }
+        crate::ops::statusdict::install(&mut self.statusdict.borrow_mut(), system);
         // The one thing gs keeps in `serverdict` that pscat defines (#1270).
         self.serverdict.borrow_mut().put(
             "exitserver".into(),
