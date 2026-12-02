@@ -51,6 +51,10 @@ enum Kind {
         /// The interpreter's limits, which every pull charges (#1187);
         /// `None` for a filter made outside an interpreter.
         budget: Option<Rc<DecodeBudget>>,
+        /// An error a read-ahead pull met after the filter had decoded some
+        /// bytes (#1576): raised when those bytes are used up, so the bytes
+        /// before the damage are still handed out first.
+        deferred: Option<PsError>,
     },
     /// A file opened for writing (issue #740). Reading one is an
     /// `ioerror`. `None` once closed (a disk file's handle is dropped).
@@ -249,6 +253,7 @@ impl PsFile {
                 out: VecDeque::new(),
                 eod: false,
                 budget,
+                deferred: None,
             },
             closed: false,
             consumed: 0,
@@ -275,8 +280,9 @@ impl PsFile {
                 out,
                 eod,
                 budget,
+                deferred,
             } => {
-                Self::ensure_output(source, dec, out, eod, budget.as_deref())?;
+                Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref())?;
                 out.pop_front()
             }
             Kind::Output(_) => return Err(PsError::Io),
@@ -340,9 +346,12 @@ impl PsFile {
                 out,
                 eod,
                 budget,
+                deferred,
             } => {
                 while buf.len() - start < max {
-                    if let Err(e) = Self::ensure_output(source, dec, out, eod, budget.as_deref()) {
+                    if let Err(e) =
+                        Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref())
+                    {
                         result = Err(e);
                         break;
                     }
@@ -424,8 +433,9 @@ impl PsFile {
                 out,
                 eod,
                 budget,
+                deferred,
             } => {
-                Self::ensure_output(source, dec, out, eod, budget.as_deref())?;
+                Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref())?;
                 let front = out.as_slices().0;
                 let (n, r) = f(front);
                 let n = n.min(front.len());
@@ -453,8 +463,9 @@ impl PsFile {
                 out,
                 eod,
                 budget,
+                deferred,
             } => {
-                Self::ensure_output(source, dec, out, eod, budget.as_deref())?;
+                Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref())?;
                 out.front().copied()
             }
             Kind::Output(_) => return Err(PsError::Io),
@@ -471,21 +482,54 @@ impl PsFile {
         dec: &mut Decoder,
         out: &mut VecDeque<u8>,
         eod: &mut bool,
+        deferred: &mut Option<PsError>,
         budget: Option<&DecodeBudget>,
     ) -> Result<(), PsError> {
-        match budget.filter(|b| b.active()) {
-            // No limits: the loop as it was, nothing more per pull.
-            None => {
-                while out.is_empty() && !*eod {
-                    dec.pull(source, out, eod, budget)?;
+        if !out.is_empty() {
+            return Ok(());
+        }
+        if let Some(e) = deferred.take() {
+            return Err(e);
+        }
+        // Fill the output buffer, not just one byte of it (#1576). A
+        // decoding filter reads its source a buffer ahead, and a program
+        // can count on it: `currentfile /ASCII85Decode filter /RunLengthDecode
+        // filter rstr readstring pop` leaves the file after the `~>` that
+        // ends the line, though the 100 bytes asked for come before the
+        // run-length EOD and the `~>` (GIMP's PostScript plug-in writes an
+        // image that way, three procedures to a row). A filter that stopped
+        // at the last byte asked for would leave the rest of the line to
+        // the next filter, or to the scanner.
+        let charged = budget.filter(|b| b.active());
+        let want = if dec.reads_ahead() { READ_AHEAD } else { 1 };
+        while out.len() < want && !*eod {
+            let before = out.len();
+            if let Err(e) = dec.pull(source, out, eod, budget) {
+                // A decode error (`ioerror`) waits behind the bytes decoded
+                // before it: it comes with the next read, as it would have
+                // without the read-ahead. A limit, from this filter or one
+                // it reads, never waits: it stops the operator that hit it.
+                if out.is_empty() || e != PsError::Io {
+                    return Err(e);
                 }
+                *deferred = Some(e);
+                return Ok(());
             }
-            Some(b) => {
-                while out.is_empty() && !*eod {
-                    dec.pull(source, out, eod, budget)?;
-                    b.charge(out.len())?;
-                }
+            // A limit stops the program now, never parked behind bytes.
+            if let Some(b) = charged {
+                b.charge(out.len() - before)?;
             }
+        }
+        // The buffer is full: if the data ends right here, take its end
+        // marker too, as a filter that read on would have.
+        if !*eod
+            && want > 1
+            && let Err(e) = dec.take_marker(source, eod)
+        {
+            if e != PsError::Io {
+                return Err(e);
+            }
+            *deferred = Some(e);
         }
         Ok(())
     }
@@ -711,6 +755,14 @@ pub struct FlateState {
     failed: bool,
 }
 
+/// How many decoded bytes a filter reads ahead when its output runs dry
+/// (#1576). Ghostscript's filter buffers hold 2048 bytes and a decoder runs
+/// until its buffer is full or its data ends, so a read of 100 bytes from a
+/// filter whose data is 150 long consumes all 150 (measured with gs 10.07.1
+/// on an ASCIIHexDecode filter over `currentfile`: 2048 decoded bytes
+/// consumed, the next one left).
+const READ_AHEAD: usize = 2048;
+
 /// The most a FlateDecode pull decodes. A bomb is drained a chunk at a
 /// time, each one charged to the limits.
 const FLATE_CHUNK: usize = 32 * 1024;
@@ -818,6 +870,47 @@ impl Decoder {
 
     pub fn dct() -> Self {
         Decoder::Dct { done: false }
+    }
+
+    /// Whether `ensure_output` fills a buffer at a time. Every decoder
+    /// whose data ends in its own marker does; eexec has none (a program
+    /// ends it with `closefile`, and the file after it, the zeros and
+    /// `cleartomark`, is the program's), so it decodes only what is asked.
+    fn reads_ahead(&self) -> bool {
+        !matches!(self, Decoder::Eexec { .. })
+    }
+
+    /// A buffer filled to the brim ends where its data may end: when the
+    /// next thing in the source is this decoder's end marker (the `>` of
+    /// ASCIIHex, the `~>` of ASCII85 after a whole group, the 128 of
+    /// RunLength; blanks first for the first two) take it and end the data.
+    /// Ghostscript's decoders run on until they meet it, so a program that
+    /// reads exactly a buffer's worth finds the marker gone (#1576).
+    fn take_marker(&mut self, source: &FileHandle, eod: &mut bool) -> Result<(), PsError> {
+        let (marker, blanks) = match self {
+            Decoder::AsciiHex { hi: None } => (b'>', true),
+            Decoder::Ascii85 { n: 0, .. } => (b'~', true),
+            Decoder::RunLength => (128, false),
+            _ => return Ok(()),
+        };
+        loop {
+            let next = source.borrow_mut().peek_byte()?;
+            match next {
+                Some(b) if blanks && is_ps_whitespace(b) => {
+                    source.borrow_mut().read_byte()?;
+                }
+                Some(b) if b == marker => {
+                    source.borrow_mut().read_byte()?;
+                    if marker == b'~' {
+                        // The '>' of the '~>' (EOF after '~' is tolerated).
+                        source.borrow_mut().read_byte()?;
+                    }
+                    *eod = true;
+                    return Ok(());
+                }
+                _ => return Ok(()),
+            }
+        }
     }
 
     fn pull(
@@ -1661,6 +1754,50 @@ mod tests {
         let f = PsFile::filtered(src.clone(), Decoder::ascii85());
         assert_eq!(drain(&f), b"hell");
         assert_eq!(src.borrow_mut().read_byte().expect("read"), Some(b'r'));
+    }
+
+    #[test]
+    fn a_filter_reads_on_to_its_end_marker_whatever_was_asked() {
+        // One byte asked of "AB": the `>` is taken too (#1576).
+        let src = PsFile::from_bytes(b"4142>rest".to_vec());
+        let f = PsFile::filtered(src.clone(), Decoder::AsciiHex { hi: None });
+        assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(b'A'));
+        assert_eq!(src.borrow_mut().read_byte().expect("read"), Some(b'r'));
+        // ASCII85 over run-length, the shape of GIMP's rows: "abc" and the
+        // EOD, five bytes, so the last ASCII85 group is partial; one byte
+        // asked, and the `~>` is behind it.
+        let src = PsFile::from_bytes(b"!b#PJJ,~>rest".to_vec());
+        let a85 = PsFile::filtered(src.clone(), Decoder::ascii85());
+        let rl = PsFile::filtered(a85, Decoder::RunLength);
+        assert!(rl.borrow_mut().read_byte().expect("read").is_some());
+        assert_eq!(src.borrow_mut().read_byte().expect("read"), Some(b'r'));
+    }
+
+    #[test]
+    fn run_length_end_marker_is_taken_at_a_full_buffer() {
+        // 2048 bytes in two runs, then the EOD: reading the lot takes the EOD.
+        let mut data = vec![127];
+        data.extend([b'x'; 128]);
+        for _ in 0..15 {
+            data.extend([127]);
+            data.extend([b'x'; 128]);
+        }
+        data.extend([128, b'R']);
+        let src = PsFile::from_bytes(data);
+        let f = PsFile::filtered(src.clone(), Decoder::RunLength);
+        assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(b'x'));
+        assert_eq!(src.borrow_mut().read_byte().expect("read"), Some(b'R'));
+    }
+
+    #[test]
+    fn bytes_before_a_decode_error_come_first() {
+        // "AB" then a bad digit: the two bytes are read, then the `ioerror`
+        // (read ahead met it first and held it).
+        let src = PsFile::from_bytes(b"4142zz>".to_vec());
+        let f = PsFile::filtered(src, Decoder::AsciiHex { hi: None });
+        assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(b'A'));
+        assert_eq!(f.borrow_mut().read_byte().expect("read"), Some(b'B'));
+        assert_eq!(f.borrow_mut().read_byte(), Err(PsError::Io));
     }
 
     #[test]

@@ -652,8 +652,12 @@ renders eight examples in both and compares block-downsampled output).
   expression (`decode_value`), so a speed-up there must stay bit-identical
   (#793, #835; `notes/835-image-rgb-at-decode-table.md`).
   `ImageCtx::fill` reads a file source with one `PsFile::read_into` per call
-  (#896, `notes/896-image-bulk-read.md`); the decoders under a filter still
-  pull their own input one byte at a time, so they never read past EOD.
+  (#896, `notes/896-image-bulk-read.md`); the decoders under a filter pull their
+  input one byte at a time and never read past their own EOD, but a filter fills
+  2048 decoded bytes when its output runs dry (`PsFile::ensure_output`), so it
+  reads on to its EOD marker, as gs's do (#1576, `notes/1576-filter-read-ahead.md`);
+  eexec, which has no marker, decodes only what is asked. Procedure planes of a
+  multi-source `colorimage` are called in gs's order (`ImageCtx::fill_proc_planes`).
 - errordict holds a handler per error name (#372, so `errordict /name
   get exec` re-raises), but a handler a program installs there is not
   consulted on a real error. A failed operator's operands are back on the

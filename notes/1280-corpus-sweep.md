@@ -63,6 +63,15 @@ stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; gs has it). The f
 `currentblackgeneration` and `currentundercolorremoval` after `/Generic /Category findresource` (#1602) and so still stop
 there; they will meet no `undefined` for these operators once #1602 lets them through.
 
+**After #1576** (a decoding filter reads ahead to its end marker; pscat at the #1576 branch, on top of #1269):
+
+| set | files | pass | differs | error | no gs reference |
+|---|---|---|---|---|---|
+| sweep | 44 | 29 | 8 | 5 | 2 |
+
+The sweep's rate is 29 of 42 (69%), up from 28 of 42 (67%), and with round 2's seven files 34 of 49 (69%).
+`fop_logo` passes with a mean block difference of 0.00 (see `notes/1576-filter-read-ahead.md`).
+
 ### How it works
 
 - **One engine.** `tests/corpus.rs` owns fetching, checksums, rendering, comparing and the report.
@@ -108,7 +117,7 @@ there; they will meet no `undefined` for these operators once #1602 lets them th
 | ~~`systemdict /languagelevel get` leaves an operator~~ fixed in #1573: an integer, as in gs. tk_logo and tk_pwrdlogo now differ on colour only (DeviceCMYK conversion, see #1276); imagemagick_logo stops at `currenthalftone` (#1268) | tk_logo, tk_pwrdlogo, imagemagick_logo | #1573, then #1276 and #1268 |
 | ~~`version` returns `(0.7.1)`~~ fixed in #1574: `(2017)`, a string `cvr` reads (gs: `(3010)`); the four Illustrator 10 and CS6 files now stop at `currentscreen` | pillow_illu10_no_preview, pillow_illuCS6_no_preview, pillow_illu10_preview, pillow_illuCS6_preview | #1574, then #1268 |
 | ~~`shfill` with `/ColorSpace [/DeviceRGB]` (a device space as an array) is a `typecheck`~~ fixed in #1575: `pass` | matplotlib_pcolormesh, imagemagick_logo | #1575 |
-| `colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code | fop_logo (GIMP's PostScript plug-in) | proposed follow-up (5) |
+| ~~`colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code~~ fixed in #1576: a decoding filter reads its source a buffer ahead, to its end marker, as gs's do; `fop_logo` renders identically | fop_logo (GIMP's PostScript plug-in) | #1576 |
 | ~~`currentblackgeneration` undefined~~ fixed in #1269: the file now stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; proposed follow-up) | matplotlib_usetex_rotation | #1269 |
 | ~~`setscreen` undefined~~ fixed in #1268: `pass` | ghostpdl_ridt91 | #1268 |
 | ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files now stop at `/Generic /Category findresource` (`undefinedresource`; pscat has no `Category` category), imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
