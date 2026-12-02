@@ -442,6 +442,89 @@ fn resourcestatus_reports_installed_pack_faces_and_not_missing_ones() {
     assert_eq!(out.trim(), "/Zztest-Regular");
 }
 
+/// Issue #1218: `resourceforall` on `Font` lists the names `findfont` loads
+/// and `resourcestatus` reports, nothing else. On a bare install that is the
+/// standard 35; installing a pack adds its faces, and a face a program
+/// defines with `definefont` is listed too. Every name listed answers `true`
+/// to `resourcestatus` (the two share `font::locate`'s names).
+#[test]
+fn resourceforall_lists_the_fonts_resourcestatus_reports() {
+    let home = common::scratch_dir("fontpack-resourceforall");
+    // One line per name: `listed status`, where status is true or false.
+    let program = "(*) { dup 100 string cvs print ( ) print \
+        cvn /Font resourcestatus { pop pop (true) } { (false) } ifelse = } 200 string /Font resourceforall";
+    let lines = |home: &Path| {
+        let (ok, out, err) = pscat_bare(home, &["-e", program]);
+        assert!(ok, "{err}");
+        out.lines().map(str::to_string).collect::<Vec<_>>()
+    };
+    let before = lines(&home);
+    assert!(
+        before.len() >= 35,
+        "the standard 35 at least: {}",
+        before.len()
+    );
+    for name in ["Helvetica", "Times-Roman", "Symbol", "Palatino-Roman"] {
+        assert!(before.contains(&format!("{name} true")), "{name} listed");
+    }
+    assert!(
+        before.iter().all(|l| l.ends_with(" true")),
+        "every listed name has a status: {:?}",
+        before.iter().find(|l| !l.ends_with(" true"))
+    );
+    assert!(
+        !before.iter().any(|l| l.starts_with("Zztest")),
+        "not installed yet"
+    );
+    // A pack's face appears, with its family name, and still agrees.
+    let serif = std::fs::read(root().join("fonts/LiberationSerif-Regular.ttf")).unwrap();
+    let file = home.join("zz.tar.zst");
+    std::fs::write(
+        &file,
+        pack(
+            "zztest",
+            "fonts-2026.10",
+            "Zztest/Zztest-Regular.ttf",
+            &serif,
+        ),
+    )
+    .unwrap();
+    let (ok, _, err) = pscat_bare(
+        &home,
+        &["fonts", "install", "--from", file.to_str().unwrap()],
+    );
+    assert!(ok, "{err}");
+    let after = lines(&home);
+    assert!(
+        after.contains(&"Zztest-Regular true".to_string()),
+        "{after:?}"
+    );
+    assert!(
+        after.contains(&"Zztest true".to_string()),
+        "the family name"
+    );
+    assert!(after.iter().all(|l| l.ends_with(" true")));
+    assert_eq!(
+        after.len(),
+        before.len() + 2,
+        "the pack adds its face and the family alias"
+    );
+    // A face the program defines is in FontDirectory, so it is listed; a
+    // template narrows the list, and `exit` stops it.
+    let (ok, out, err) = pscat_bare(
+        &home,
+        &[
+            "-e",
+            "/MyF 5 dict dup begin /FontType 3 def /FontMatrix [0.001 0 0 0.001 0 0] def \
+               /Encoding 256 array def /BuildChar { pop pop } def end definefont pop \
+             (My*) { = } 200 string /Font resourceforall \
+             (Zz*) { = exit } 200 string /Font resourceforall",
+        ],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "MyF\nZztest\n");
+}
+
 /// Issue #1214, Codex round 1: a family name (`/Zztest` for the file
 /// `Zztest-Regular`) used to miss the face cache on every lookup, so each
 /// `resourcestatus` read, parsed and kept the file again (about 10 MB per

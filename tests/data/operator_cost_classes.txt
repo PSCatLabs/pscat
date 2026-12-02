@@ -272,6 +272,8 @@ rectstroke	late (known gap)	A@0	the stroke of 250000 rectangles runs on past the
 renamefile	exempt	*	not probed: touches the file system
 repeat	runs	I@1	-
 resetfile	O1	-	-
+resourceforall	linear	S@3,S3+P2+S1+N0	-
+resourceforall	exempt (known gap)	N@0	a large name as the category is converted and looked up uncharged, as in findresource and its siblings (about 8 ms a call)
 resourcestatus	exempt (known gap)	A1+N0,D1+N0,N@0,N1+N0,P1+N0,S@1,S1+N0	a large string or name as a resource key or category is converted and looked up uncharged (about 5-15 ms a call)
 restore	exempt	*	not probed: VM snapshots: covered by tests/vm.rs and tests/limits_memory.rs
 reversepath	O1	-	-

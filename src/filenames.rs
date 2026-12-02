@@ -114,11 +114,29 @@ pub fn matching_names(
 
 /// PostScript filename matching: `*` any run, `?` one byte, `\\` quotes
 /// the next byte.
-fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
+pub(crate) fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
+    glob_match_polled(pattern, name, &mut || Ok(())).unwrap_or(false)
+}
+
+/// [`glob_match`] that calls `poll` every million steps of its loop, so a
+/// caller under a time limit can stop a long backtracking match (a name and a
+/// template of hundreds of KiB take seconds, #1602). `poll` failing is the
+/// result.
+pub(crate) fn glob_match_polled(
+    pattern: &[u8],
+    name: &[u8],
+    poll: &mut dyn FnMut() -> Result<(), PsError>,
+) -> Result<bool, PsError> {
+    let mut steps = 0u32;
     let (mut p, mut n) = (0, 0);
     // Where to resume after the last `*`: (pattern index, name index).
     let mut star: Option<(usize, usize)> = None;
     while n < name.len() {
+        steps += 1;
+        if steps == 1 << 20 {
+            steps = 0;
+            poll()?;
+        }
         match pattern.get(p) {
             Some(b'*') => {
                 star = Some((p + 1, n));
@@ -150,10 +168,10 @@ fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
                 n = sn + 1;
                 star = Some((sp, sn + 1));
             }
-            None => return false,
+            None => return Ok(false),
         }
     }
-    pattern[p..].iter().all(|&c| c == b'*')
+    Ok(pattern[p..].iter().all(|&c| c == b'*'))
 }
 
 #[cfg(test)]

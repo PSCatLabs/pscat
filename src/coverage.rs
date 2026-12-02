@@ -216,7 +216,7 @@ fn rasterize_body<const LIMITED: bool>(
     let stop = std::cell::Cell::new(false);
     if !LIMITED {
         flatten(path, x0, y0, &stop, |l| {
-            push_clipped(&mut lines, l, w as f32)
+            push_clipped(&mut lines, l, w as f32, h as f32)
         });
     } else {
         flatten(path, x0, y0, &stop, |l| {
@@ -230,12 +230,12 @@ fn rasterize_body<const LIMITED: bool>(
             units += 1;
             if let Some(acc) = &mut streamed {
                 scratch.clear();
-                push_clipped(&mut scratch, l, w as f32);
+                push_clipped(&mut scratch, l, w as f32, h as f32);
                 for e in &scratch {
                     units += lay_edge(acc, stride, band, h, e);
                 }
             } else {
-                push_clipped(&mut lines, l, w as f32);
+                push_clipped(&mut lines, l, w as f32, h as f32);
                 if lines.len() >= stream_at {
                     stream_at = usize::MAX;
                     // Asked first: a refusal keeps the edges, which the
@@ -755,11 +755,23 @@ fn cubic(
     point(p3);
 }
 
+/// An edge with a coordinate this far from the rectangle is cut to it in
+/// `f64` ([`push_clipped_far`]); `f32` cannot place a point on a page along a
+/// line a million pixels long (#1522). Every ordinary edge is inside, and
+/// goes the route it always did, so its pixels do not change.
+const FAR_EDGE: f32 = 1_048_576.0;
+
 /// Split `l` where it crosses x = 0 and x = `w`, clamp the pieces to
-/// `[0, w]`, and keep the non-horizontal ones.
-fn push_clipped(out: &mut Vec<Line>, l: Line, w: f32) {
-    if l.y0 == l.y1 || !(l.x0.is_finite() && l.x1.is_finite()) {
+/// `[0, w]`, and keep the non-horizontal ones. An edge past [`FAR_EDGE`] is
+/// also cut to the rows `[0, h]`.
+fn push_clipped(out: &mut Vec<Line>, l: Line, w: f32, h: f32) {
+    if l.y0 == l.y1
+        || !(l.x0.is_finite() && l.x1.is_finite() && l.y0.is_finite() && l.y1.is_finite())
+    {
         return;
+    }
+    if [l.x0, l.x1, l.y0, l.y1].iter().any(|c| c.abs() >= FAR_EDGE) {
+        return push_clipped_far(out, l, w, h);
     }
     let mut ts = [0.0f32, 1.0, 1.0, 1.0];
     let mut n = 1;
@@ -794,6 +806,55 @@ fn push_clipped(out: &mut Vec<Line>, l: Line, w: f32) {
                 y0: ay,
                 x1: bx,
                 y1: by,
+            });
+        }
+    }
+}
+
+/// [`push_clipped`] for an edge reaching [`FAR_EDGE`] or more from the
+/// rectangle: the same cuts, made in `f64` and also at the rows `0` and `h`
+/// (an edge above or below them touches no pixel), so the pieces kept are
+/// placed to the precision of the numbers, not of an `f32` over a billion
+/// pixels. The cuts are made on the edge, so the pieces lie on it.
+fn push_clipped_far(out: &mut Vec<Line>, l: Line, w: f32, h: f32) {
+    let (x0, y0, x1, y1) = (l.x0 as f64, l.y0 as f64, l.x1 as f64, l.y1 as f64);
+    let (w, h) = (w as f64, h as f64);
+    // An edge wholly above or below the rows touches no pixel.
+    if (y0 <= 0.0 && y1 <= 0.0) || (y0 >= h && y1 >= h) {
+        return;
+    }
+    // The part on the rows, ends found by `y` (which a `t` over a billion
+    // pixels could not tell apart), the `x` of a cut end by the slope.
+    let dxdy = (x1 - x0) / (y1 - y0);
+    let end = |y: f64, x: f64| {
+        let yc = y.clamp(0.0, h);
+        (if yc == y { x } else { x0 + dxdy * (yc - y0) }, yc)
+    };
+    let (ax, ay) = end(y0, x0);
+    let (bx, by) = end(y1, x1);
+    // Where that part crosses the columns 0 and w.
+    let mut ts = vec![0.0];
+    if ax != bx {
+        let mut cross: Vec<f64> = [0.0, w]
+            .iter()
+            .map(|edge| (edge - ax) / (bx - ax))
+            .filter(|t| *t > 0.0 && *t < 1.0)
+            .collect();
+        cross.sort_by(|a, b| a.total_cmp(b));
+        ts.extend(cross);
+    }
+    ts.push(1.0);
+    let at = |t: f64| (ax + (bx - ax) * t, ay + (by - ay) * t);
+    for pair in ts.windows(2) {
+        let (p, q) = (at(pair[0]), at(pair[1]));
+        let (px, qx) = (p.0.clamp(0.0, w) as f32, q.0.clamp(0.0, w) as f32);
+        let (py, qy) = (p.1.clamp(0.0, h) as f32, q.1.clamp(0.0, h) as f32);
+        if py != qy {
+            out.push(Line {
+                x0: px,
+                y0: py,
+                x1: qx,
+                y1: qy,
             });
         }
     }
@@ -910,6 +971,56 @@ fn accumulate_at(acc: &mut Acc, stride: usize, by: usize, bh: usize, row0: usize
 
 #[cfg(test)]
 mod tests {
+    /// An edge a billion pixels long is cut to the rectangle in `f64` (#1522):
+    /// the pieces lie on the edge, where `f32` put them tens of pixels off.
+    #[test]
+    fn a_far_edge_is_cut_to_the_rectangle_on_the_edge() {
+        let cut = |l: Line| {
+            let mut out = Vec::new();
+            push_clipped(&mut out, l, 100.0, 80.0);
+            out
+        };
+        let diag = cut(Line {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 1e9,
+            y1: 1e9,
+        });
+        assert_eq!(diag.len(), 1);
+        let d = diag[0];
+        assert_eq!((d.x0, d.y0, d.x1, d.y1), (0.0, 0.0, 80.0, 80.0));
+        // Down the page from far above to far below, one column from its left
+        // edge: the whole height, nothing else.
+        let down = cut(Line {
+            x0: 1.0,
+            y0: -1e12,
+            x1: 1.0,
+            y1: 1e12,
+        });
+        assert_eq!(down.len(), 1);
+        assert_eq!((down[0].y0, down[0].y1), (0.0, 80.0));
+        // Left of the page, then right: it collapses onto the columns 0 and w.
+        let across = cut(Line {
+            x0: -1e9,
+            y0: 40.0,
+            x1: 1e9,
+            y1: 41.0,
+        });
+        assert_eq!(across.len(), 2);
+        assert_eq!(across[0].x0, 0.0);
+        assert_eq!(across[1].x1, 100.0);
+        // Above the page: nothing.
+        assert!(
+            cut(Line {
+                x0: 5.0,
+                y0: -2e9,
+                x1: 6.0,
+                y1: -1e9,
+            })
+            .is_empty()
+        );
+    }
+
     use super::*;
     use tiny_skia::{PathBuilder, Rect};
 
@@ -1225,7 +1336,7 @@ mod tests {
         };
         let mut kept = Vec::new();
         flatten(&path, 0.0, 0.0, &std::cell::Cell::new(false), |l| {
-            push_clipped(&mut kept, l, w as f32)
+            push_clipped(&mut kept, l, w as f32, h as f32)
         });
         assert!(kept.len() > 3000, "{} edges", kept.len());
         for rule in [Rule::NonZero, Rule::EvenOdd] {

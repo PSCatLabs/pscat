@@ -806,6 +806,10 @@ renders eight examples in both and compares block-downsampled output).
   (the page grown by its own size) before the raster paints it (#1324,
   `Gfx::bbox_in_guard`; Type 1 clips to its layer, #1039). SVG and PDF
   keep the box as given.
+  A stroke with a pen past 2^24 px is drawn as a pen of 2^24 (#1522): it fills
+  the page, as gs does up to 1e7. From about 3e7 gs saturates its fixed-point
+  coordinates (2^23) and paints a one-pixel line that leaves the path; pscat
+  keeps the page fill (`notes/1522-stroke-huge-width-panic.md`).
 - Tiling patterns (#1038, `src/pattern.rs`, `notes/1038-tiling-patterns.md`):
   `makepattern` PatternType 1 (PaintType 1 and 2), `setpattern` and the
   `/Pattern` colour space, in PNG, SVG and PDF. `makepattern` runs the
@@ -1057,15 +1061,34 @@ exempt from the time limit).
   top 256) back and does one `grestore`, so a PaintProc's unmatched `gsave`
   stays, as in gs; everything `execform` allocates is asked of the limits in
   one preflight first; 64 forms open at most. `defineresource` of a
-  `Form` is `typecheck` for a non-dictionary. `notes/1271-execform.md` lists
-  the deliberate differences; `resourceforall` is still #1218.
+  `Form` is `typecheck` for a non-dictionary (now the `Category` category's
+  `InstanceType` check, below). `notes/1271-execform.md` lists
+  the deliberate differences.
 
 - `resourcestatus` of a Font (#1214) uses `font::locate`, the lookup
   `findfont` is built on (`font::resolve` = `locate` plus the missing-pack
   stand-in), so the two cannot disagree: not defined but loadable is
   `2 -1 true`, in `FontDirectory` is `0 -1 true`, a name nothing provides,
   or a pack face whose pack is missing, is `false`. Size is -1 in every
-  category now, as gs. `resourceforall` is not implemented.
+  category now, as gs.
+
+- **Resource categories** (#1602, #1218, `src/ops/level2.rs`,
+  `notes/1602-category-resource-category.md`). `Category` is a category whose
+  instances are the categories' implementation dictionaries (`/Category`,
+  `/InstanceType`, and the five PLRM procedures as thin operators), 20 of gs's
+  36 (the list and why is `BUILTIN_CATEGORIES`). A program defines more with
+  the Adobe idiom (`/Generic /Category findresource dup length dict copy
+  /X exch /Category defineresource`). `defineresource` enforces the category's
+  `InstanceType` (`typecheck`). The built-in instances (the listed categories,
+  `StandardEncoding`, `ISOLatin1Encoding`) are a second layer
+  `undefineresource` cannot remove. `resourceforall` is `filenameforall`'s
+  pattern (snapshot the keys, `forall` over `{ scratch copy proc exec }`); `Font`
+  lists `FontDirectory` and `font::catalog_entries()`. Instances live in a local
+  table (journaled) and a global one (after `true setglobal`: `restore` keeps
+  it), as gs's `.LocalInstances` and `.Instances`.
+  A category nobody listed is still accepted by every operator (gs: `undefined`)
+  and an overridden procedure in a copy is not called back: both are in the
+  note's deviations table.
 
 ## Working conventions that matter (beyond AGENTS.md)
 
@@ -1849,6 +1872,17 @@ exempt from the time limit).
   visible as a 1-2% tint (`lib/drychalk.ps`'s tray had one). Overlap away
   from what must stay clean. See `notes/692-subpixel-fill-coverage.md`.
 
+- **tiny-skia's anti-aliased fill cannot take a path far off the page** (#1522).
+  From about 2^29 (5e8) device pixels it drops the path or panics (an `unwrap`
+  in its `alpha_runs.rs`), so a stroke outline or
+  a clip mask whose bounds reach `RASTER_SAFE_COORD` (2^28) in `gfx.rs` goes to
+  `coverage.rs` instead (`stroke_limited_in`'s `by_coverage`, `clip_coverage`),
+  and `coverage::push_clipped_far` cuts an edge that far out in `f64`. A pen is
+  also at most `MAX_STROKE_WIDTH` (2^24 px) wide in `stroke_params`, so a width
+  of 1e10 or 1e300 draws as a pen that covers the page and the SVG and PDF never
+  hold an `inf`. A new call to tiny-skia's `fill_path` or `Mask::fill_path` on a
+  path the program shapes needs the same guard (`notes/1522-stroke-huge-width-panic.md`).
+
 - **Every paint runs tiny-skia's f32 pipeline** (`force_hq_pipeline`, #731).
   The default lowp pipeline rounds each blend with a bias, so a stack of
   faint layers (low `setalpha`, or sub-pixel coverage) stalled early. A new
@@ -2396,7 +2430,7 @@ exempt from the time limit).
   `GraphicsState::color_rendering` (the program's own dictionary, validated in gs's order in
   `src/colorrendering.rs`, read back by `eq`; `None` is the default sRGB CRD, built lazily into
   `Interp::default_crd` and seeded as `/DefaultColorRendering` in the `ColorRendering` resource category
-  by `resource_category`). No CIE space uses it until #1274. `findcolorrendering` is native (gs's is
+  by `level2::builtin_instances`, #1602). No CIE space uses it until #1274. `findcolorrendering` is native (gs's is
   PostScript over a `ProcSet`). `notes/1269-colour-reproduction.md` has every deviation;
   `tests/colour_reproduction.rs` pins them, and runs 975 programs through gs and pscat.
 - **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs
