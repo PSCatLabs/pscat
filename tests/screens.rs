@@ -961,10 +961,10 @@ fn a_refused_dictionary_stays_written_and_leaves_its_operands() {
     );
     // The screen in force is untouched.
     assert_eq!(
-        eval(&format!(
-            "30 0 {{pop}} setscreen {{ 20 10 << /HalftoneType 99 >> setscreen }} stopped pop clear \
+        eval(
+            "30 0 {pop} setscreen { 20 10 << /HalftoneType 99 >> setscreen } stopped pop clear \
              currentscreen pop pop"
-        )),
+        ),
         ["30.0"]
     );
 }
