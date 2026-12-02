@@ -63,6 +63,12 @@ stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; gs has it). The f
 `currentblackgeneration` and `currentundercolorremoval` after `/Generic /Category findresource` (#1602) and so still stop
 there; they will meet no `undefined` for these operators once #1602 lets them through.
 
+**After #1602** (the `Category` resource category and `resourceforall`, on top of #1269): the rate does not move (28 of 42,
+67%; 33 of 49, 67% with round 2's seven). The four Illustrator 10 and CS6 files run past `/Generic /Category
+findresource` and `currentblackgeneration` and now stop at `undefined SubFileDecode` (#1603), found in the sweep and
+as predicted by stubbing #1269's operators before it landed.
+`notes/1602-category-resource-category.md` has the design and the differences from gs.
+
 ### How it works
 
 - **One engine.** `tests/corpus.rs` owns fetching, checksums, rendering, comparing and the report.
@@ -111,7 +117,7 @@ there; they will meet no `undefined` for these operators once #1602 lets them th
 | `colorimage` with three procs that each read `currentfile /ASCII85Decode filter /RunLengthDecode filter`: the data after the sixth line is run as code | fop_logo (GIMP's PostScript plug-in) | proposed follow-up (5) |
 | ~~`currentblackgeneration` undefined~~ fixed in #1269: the file now stops at `undefined SubFileDecode` (a PLRM filter pscat lacks; proposed follow-up) | matplotlib_usetex_rotation | #1269 |
 | ~~`setscreen` undefined~~ fixed in #1268: `pass` | ghostpdl_ridt91 | #1268 |
-| ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files now stop at `/Generic /Category findresource` (`undefinedresource`; pscat has no `Category` category), imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
+| ~~`currentscreen` and `currenthalftone` undefined~~ fixed in #1268: the Illustrator files then stopped at `/Generic /Category findresource` (`undefinedresource`), fixed in #1602 and #1269: they now stop at `/SubFileDecode filter` (#1603); imagemagick_logo at `shfill` with a `/ColorSpace` array (fixed in #1575: `pass`) | pillow_illu10_no_preview, pillow_illu10_preview, pillow_illuCS6_no_preview, pillow_illuCS6_preview, imagemagick_logo | proposed follow-ups |
 | `%%BoundingBox` edge cases: a blank line before the first comment (pscat misses the box), `(atend)` (neither follows the trailer) | pillow_zero_bb_emptyline, pillow_zero_bb_eof_before_boundingbox, pillow_zero_bb_trailer | `differs`, here only |
 | Palatino-Italic stands in as TeX Gyre Pagella here and URW P052 in gs: the glyphs match, the punctuation spacing differs | ghostpdl_alphabet | `differs`, here only |
 | gs draws no page (no `showpage`; a DOS header whose section runs past the end of the file, so pscat stops with a clear error too) | pillow_reqd_showpage, pillow_timeout | `noref` |

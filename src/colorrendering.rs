@@ -395,7 +395,7 @@ pub(crate) fn find_color_rendering(it: &mut Interp) -> Result<(), PsError> {
     }
     let category: Rc<str> = "ColorRendering".into();
     let key = Object::name(&crdname);
-    let found = it.resource_category(&category).borrow().known(&key)?;
+    let found = crate::ops::level2::lookup_instance(it, &category, &key)?.is_some();
     it.look_before_publish(total)?;
     it.pop()?;
     if found {
