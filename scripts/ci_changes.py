@@ -37,9 +37,26 @@ UBUNTU, MACOS, WINDOWS = "ubuntu-latest", "macos-latest", "windows-latest"
 # (pattern, area). `dir/**` is a prefix; a pattern with `*` matches within
 # one path level (`*.md` is a root file); anything else is an exact path.
 AREA_RULES = [
-    # CI and release tooling: everything.
+    # CI and release tooling: everything. The scripts are the ones ci.yml's
+    # lane-gated jobs run, the classifier and its manifest checker, and the
+    # release and review tooling; other scripts are Rust-lane tools.
     (".github/**", "full"),
-    ("scripts/**", "full"),
+    ("scripts/ci_*", "full"),
+    ("scripts/check_test_classes.py", "full"),
+    ("scripts/gh_comment_upsert.sh", "full"),
+    ("scripts/gs_parity_summary.sh", "full"),
+    ("scripts/clean_install_test.sh", "full"),
+    ("scripts/check_package.sh", "full"),
+    ("scripts/capi_smoke.sh", "full"),
+    ("scripts/selftest.sh", "full"),
+    ("scripts/release*", "full"),
+    ("scripts/package_release.sh", "full"),
+    ("scripts/build_*", "full"),
+    ("scripts/check_workflows.py", "full"),
+    ("scripts/review_tier.py", "full"),
+    ("scripts/codeowners_check.py", "full"),
+    ("scripts/pages_guard.py", "full"),
+    ("scripts/**", "rust"),
     (".cargo/**", "full"),
     ("rust-toolchain", "full"),
     ("rust-toolchain.toml", "full"),

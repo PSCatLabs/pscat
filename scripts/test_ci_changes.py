@@ -89,6 +89,12 @@ class Lanes(unittest.TestCase):
                 # ... so the macOS job does not run the clean install again.
                 self.assertFalse(out["macos_clean_install"])
 
+    def test_a_script_ci_does_not_run_is_the_rust_lane(self):
+        for p in ("scripts/gen_encode_cases.py", "scripts/alloc_sites_baseline.txt", "scripts/check_test_vacuity.py"):
+            with self.subTest(p=p):
+                self.assertEqual(pr(p)["lane"], "rust")
+                self.assertFalse(pr(p)["macos"])
+
     def test_an_unnamed_path_fails_closed_to_full(self):
         self.assertEqual(pr("somewhere/new.thing")["lane"], "full")
         self.assertEqual(pr("docs/x.md", "Makefile")["lane"], "full")

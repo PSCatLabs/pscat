@@ -131,7 +131,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The same tarball, installed and rendered with on the other platforms users
-  # run Node on (#1348). Linux is covered by the `package` job above.
+  # run Node on (#1348). Linux is covered by the `package` job above. macOS
+  # on pushes only (#1691): pull requests keep the macOS runners for the one
+  # `macos-platform` job of ci.yml; Windows still runs on every PR.
   install-tarball:
     needs: package
     name: install-tarball (${{ matrix.os }})
@@ -139,7 +141,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: ${{ github.event_name == 'push' && fromJSON('["macos-latest","windows-latest"]') || fromJSON('["windows-latest"]') }}
     defaults:
       run:
         shell: bash
