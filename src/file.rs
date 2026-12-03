@@ -1697,9 +1697,17 @@ pub(crate) fn read_path_limited(
     loop {
         match rx.recv_timeout(READ_POLL) {
             Ok(Ok(chunk)) => {
+                // The helper allocated the chunk and this thread frees it,
+                // whichever way this arm ends: count it as this thread's
+                // own, or the free would cancel the copy in `data` out of
+                // the interpreter's memory count (`Limits::max_interp_memory`,
+                // #1567).
+                crate::memtrack::adopt(chunk.capacity() as isize);
                 make_room(&mut data, chunk.len(), poll)?;
                 data.extend_from_slice(&chunk);
-                poll(kib(chunk.len()), 0)?;
+                let n = chunk.len();
+                drop(chunk);
+                poll(kib(n), 0)?;
             }
             Ok(Err(_)) => return Ok(None),
             Err(RecvTimeoutError::Timeout) => poll(0, 0)?,

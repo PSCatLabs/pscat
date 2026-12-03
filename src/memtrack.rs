@@ -16,7 +16,14 @@
 //! ```
 //!
 //! The count is the process heap, not the resident set and not one
-//! interpreter's share: other threads' allocations are in it.
+//! interpreter's share: other threads' allocations are in it. That is what
+//! [`Limits::max_memory`](crate::Limits::max_memory) limits, the
+//! process-wide backstop. [`Limits::max_interp_memory`](crate::Limits::max_interp_memory)
+//! limits one interpreter's share instead (#1567): each thread also keeps an
+//! exact running total of what it allocated and freed, and an interpreter
+//! counts the change in it while it runs
+//! ([`Interp::interp_memory_used`](crate::Interp::interp_memory_used)). Both
+//! need this allocator installed.
 //!
 //! Each thread keeps its own running total of what it allocated and freed,
 //! and folds it into the shared count once it passes 64 KiB either way
@@ -102,6 +109,11 @@ const BATCH: isize = 64 << 10;
 thread_local! {
     /// This thread's allocations and frees not yet folded into [`LIVE`].
     static PENDING: Cell<isize> = const { Cell::new(0) };
+    /// What this thread has folded into [`LIVE`] so far, plus what
+    /// [`adopt`] took over: with [`PENDING`], the thread's exact net bytes
+    /// ([`thread_net_bytes`]). Touched only when a count is folded, so the
+    /// allocation path pays nothing for it (#1567).
+    static FOLDED: Cell<isize> = const { Cell::new(0) };
 }
 
 #[inline]
@@ -118,10 +130,22 @@ fn note(delta: isize) {
             d
         }
     });
-    let d = folded.unwrap_or(delta);
-    if d != 0 {
-        LIVE.fetch_add(d, Relaxed);
+    match folded {
+        Ok(0) => {}
+        Ok(d) => fold(d),
+        Err(_) => {
+            LIVE.fetch_add(delta, Relaxed);
+        }
     }
+}
+
+/// Fold `d` bytes this thread took out of [`PENDING`] into [`LIVE`], and
+/// note them in [`FOLDED`]. Once per 64 KiB, so kept out of line.
+#[cold]
+#[inline(never)]
+fn fold(d: isize) {
+    LIVE.fetch_add(d, Relaxed);
+    let _ = FOLDED.try_with(|f| f.set(f.get() + d));
 }
 
 /// Fold the calling thread's uncounted allocations and frees into the shared
@@ -130,8 +154,32 @@ fn note(delta: isize) {
 pub fn fold_thread() {
     let d = PENDING.try_with(|p| p.replace(0)).unwrap_or(0);
     if d != 0 {
-        LIVE.fetch_add(d, Relaxed);
+        fold(d);
     }
+}
+
+/// The calling thread's net heap bytes: everything it allocated minus
+/// everything it freed, since it started, exactly (no batching lag). Zero
+/// when [`TrackingAllocator`] is not installed. Signed: a thread that frees
+/// memory another thread allocated can go below zero.
+///
+/// An interpreter with [`Limits::max_interp_memory`](crate::Limits::max_interp_memory)
+/// set counts the change in this number while it runs as its own heap
+/// growth (#1567). Two reads of thread-locals; nothing shared.
+pub(crate) fn thread_net_bytes() -> isize {
+    let pending = PENDING.try_with(Cell::get).unwrap_or(0);
+    let folded = FOLDED.try_with(Cell::get).unwrap_or(0);
+    folded + pending
+}
+
+/// Count `bytes` that another thread allocated, and this thread will free,
+/// as this thread's own (#1567): a buffer a helper thread made and handed
+/// over (the chunks of a FIFO read), or what worker threads made and left
+/// behind (the shading kernel's). Otherwise the free here would take them
+/// off [`thread_net_bytes`], and an interpreter's own count would drift
+/// below what it holds. The process count ([`live_bytes`]) is not touched.
+pub(crate) fn adopt(bytes: isize) {
+    let _ = FOLDED.try_with(|f| f.set(f.get() + bytes));
 }
 
 /// Fold the calling thread's count once more when the thread exits, after

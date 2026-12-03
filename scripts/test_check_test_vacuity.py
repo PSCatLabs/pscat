@@ -61,6 +61,7 @@ class Steps(unittest.TestCase):
         for setter in (
             "Limits::none().with_max_time(D)",
             "Limits::none().with_max_memory(1 << 20)",
+            "Limits::none().with_max_interp_memory(1 << 20)",
             "Limits::untrusted()",
         ):
             src = NO_LIMIT.replace("    it.run_str", f"    it.set_limits({setter}).unwrap();\n    it.run_str")

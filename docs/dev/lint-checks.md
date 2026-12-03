@@ -108,7 +108,7 @@ installs a `#[global_allocator]`.
 
 **Rule 1 (steps).** Every `#[test]` fn in `tests/*.rs` and in the `#[cfg(test)]` modules of `src/` whose
 body, or the body of a helper it calls, mentions `steps_used` must also reach a limit setter:
-`with_max_steps`, `with_max_time`, `with_max_memory`, `Limits::untrusted`, or a field write such as
+`with_max_steps`, `with_max_time`, `with_max_memory`, `with_max_interp_memory`, `Limits::untrusted`, or a field write such as
 `.max_steps = `. Any of them makes the count run. `set_limits(Limits::none())` is **not** a limit.
 Helpers are found by name, transitively: in the same file, in `tests/common/`, and in `src/` only the
 helpers inside a `#[cfg(test)]` item (a test that calls shipping code which itself reads

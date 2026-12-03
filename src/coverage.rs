@@ -1332,7 +1332,7 @@ mod tests {
         let probe = LimitProbe {
             steps_left: Some(u64::MAX),
             deadline_ns: None,
-            memory: None,
+            memory: crate::limits::MemBudget::NONE,
         };
         let mut kept = Vec::new();
         flatten(&path, 0.0, 0.0, &std::cell::Cell::new(false), |l| {

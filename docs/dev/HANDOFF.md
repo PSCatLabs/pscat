@@ -2172,6 +2172,15 @@ exempt from the time limit).
   - The memory cap counts process heap growth from `pscat::TrackingAllocator`
     (`src/memtrack.rs`, `#[global_allocator]` in `main.rs`). A new binary or test
     that wants a memory limit installs it; `set_limits` refuses otherwise.
+    `Limits::max_interp_memory` (#1567) is one interpreter's own cap: the
+    change in `memtrack::thread_net_bytes()` while the interpreter is inside
+    its outermost `contained` entry (`Interp::meter_run` / `meter_park`;
+    `limits::InterpMeter` is `Running` there, `Parked` between runs). Every
+    memory look goes through `Interp::mem_budget()` / `limits::MemBudget`,
+    never `limits.max_memory` directly. Memory another thread allocates and
+    this one frees must be `memtrack::adopt`ed (the FIFO read, the kernel
+    workers), or the interpreter's count drifts low. See
+    `notes/1567-per-interpreter-memory-limit.md`.
     Memory tests live alone in `tests/limits_memory.rs` because the count is
     process-wide. An operator that can allocate a lot in one step should call
     `Interp::check_alloc(bytes)` first, as `array`, `string` and `aload` do.

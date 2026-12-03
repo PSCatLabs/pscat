@@ -933,11 +933,29 @@ where
     if threads <= 1 {
         work(&ctl);
     } else {
+        // What the workers allocated and did not free (the retired-pixel
+        // lists they merged) is freed on this thread: count it as this
+        // thread's, or those frees would take it off the interpreter's own
+        // memory count (`Limits::max_interp_memory`, #1567). And the other
+        // way: this thread allocates each worker's spawn bookkeeping, which
+        // the worker frees after its closure has returned, so it would stay
+        // on this thread's count for good, a little more each run. This
+        // thread does nothing but spawn and wait inside the scope, so its
+        // count across the scope is set to exactly what the workers left.
+        let carried = std::sync::atomic::AtomicIsize::new(0);
+        let before = crate::memtrack::thread_net_bytes();
         std::thread::scope(|s| {
             for _ in 0..threads {
-                s.spawn(|| work(&ctl));
+                s.spawn(|| {
+                    let start = crate::memtrack::thread_net_bytes();
+                    work(&ctl);
+                    let net = crate::memtrack::thread_net_bytes() - start;
+                    carried.fetch_add(net, std::sync::atomic::Ordering::Relaxed);
+                });
             }
         });
+        let spent_here = crate::memtrack::thread_net_bytes() - before;
+        crate::memtrack::adopt(carried.into_inner() - spent_here);
     }
     let steps = ctl.steps.load(std::sync::atomic::Ordering::Relaxed);
     if std::env::var_os("PSCAT_KERNEL_TIMING").is_some() {

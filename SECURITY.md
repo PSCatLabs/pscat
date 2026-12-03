@@ -338,6 +338,7 @@ output is cut off at 64 KiB.
 | Interpreter steps per program (opt in: `--max-steps N`, `Limits::max_steps`) | none by default; MCP 25,000,000,000; the site's playground 500,000 per frame, set before each `step()` (`Pscat.maxSteps`, #1210); the npm `Renderer` none, opt in per program with `maxSteps` or per frame with `frameMaxSteps` (#1223) | `src/interp.rs`, `src/wasm.rs` |
 | Wall-clock time per program (opt in: `--max-time SECS`, `Limits::max_time`) | none by default; MCP `--timeout` less a quarter, at most 5 s (55 s); a render job `--job-timeout` less the same margin (3600 s default) | `src/interp.rs` |
 | Heap growth per run (opt in: `--max-memory MIB`, `Limits::max_memory`) | none by default; MCP 1024 MiB | `src/interp.rs`, `src/memtrack.rs` |
+| One interpreter's own heap growth (library only, opt in: `Limits::max_interp_memory`, #1567) | none by default | `src/interp.rs`, `src/limits.rs`, `src/memtrack.rs` |
 
 A tail call such as `/f { f } def f` does not grow the execution stack, so the
 stack limit does not stop it.
@@ -368,6 +369,17 @@ command line and in the library, and on by default in the MCP server:
   process's heap, not the resident set and not one interpreter's share, so
   another thread's allocations count too. The MCP default is 1024 MiB; the
   heaviest gallery piece peaked at 0.4 GiB resident, canvas included.
+  A library host that runs many interpreters in one process can give each
+  its own budget instead, `Limits::max_interp_memory` (#1567): it counts the
+  heap allocated less the heap freed on the interpreter's thread while that
+  interpreter runs (exact, from a per-thread total the allocator already
+  keeps), so one heavy program stops without the others. What the host
+  allocates between runs, and what other threads hold only while they work
+  for it (the shading kernel's workers), is not counted; memory handed over
+  from another thread (a FIFO read's chunks, the kernel workers' merged
+  lists) is. `max_memory` stays as the process-wide backstop, and either
+  cap stops a program with `limitexceeded (memory)`. The CLI and the MCP
+  server use the process-wide one only.
   Writing the PDF is held to it too (#1107): the file is written as it is
   built, so beside the recorded program only one compressed page or image
   stream is alive, and a document whose stream (or, for a library caller
