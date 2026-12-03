@@ -127,6 +127,12 @@ were checked against documented sources:
 Both tables are factual lists of glyph names, and no copyright is claimed in
 them.
 
+`src/encodings/gs.rs` (#1658) holds eleven more 256-entry `Encoding` vectors
+(`WinAnsiEncoding`, `MacRomanEncoding`, `MacExpertEncoding`, `PDFDocEncoding`,
+`ExpertEncoding`, `CEEncoding` and the rest of Ghostscript's `Encoding`
+resources), dumped from Ghostscript 10.07.1 as the correctness oracle. They
+are factual lists of glyph names, and no copyright is claimed in them.
+
 Beside them, `SYMBOL_NAMES` and `DINGBAT_NAMES` (#1026) give each Symbol and
 Dingbats glyph name its Unicode value, for the text `--pdf-text` lets a reader
 extract. They are taken from the Unicode Consortium's `symbol.txt` and

@@ -167,8 +167,8 @@ const ERRORS: &[(&str, &str)] = &[
     ("[1] findencoding", "undefinedresource"),
     ("<< >> findencoding", "undefinedresource"),
     ("null findencoding", "typecheck"),
-    // An Encoding resource gs has and pscat does not would differ; a name
-    // neither has is the same error.
+    // A name neither gs nor pscat has (gs's fifteen Encoding resources are
+    // pscat's too, #1658) is the same error.
     ("/Helvetica findencoding", "undefinedresource"),
 ];
 
