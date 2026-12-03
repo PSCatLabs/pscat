@@ -327,8 +327,8 @@ pub fn records(
 pub fn codespace(items: &[Item<'_>]) -> (Vec<CodeRangeOut>, bool) {
     let mut out = Vec::new();
     let mut defect = !items.len().is_multiple_of(2);
-    for pair in items.chunks_exact(2) {
-        match (pair[0], pair[1]) {
+    for &[lo, hi] in items.as_chunks::<2>().0 {
+        match (lo, hi) {
             (Item::Code(lo), Item::Code(hi))
                 if !lo.is_empty()
                     && lo.len() <= MAX_CODE_SIZE
