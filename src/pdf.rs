@@ -802,6 +802,7 @@ impl PdfRecorder {
     /// axial). `matrix` maps the shading's space to the default space of
     /// the stream that paints with it. `mesh` is a mesh shading's decoded
     /// data (#1378). `None` when nothing is painted.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn shading_pattern(
         &mut self,
         shading: &crate::shading::ParsedShading,
@@ -810,6 +811,7 @@ impl PdfRecorder {
         background: Option<(f32, f32, f32)>,
         matrix: tiny_skia::Transform,
         mesh: Option<&crate::mesh::Mesh>,
+        transfer: Option<&crate::transfer::Transfer>,
     ) -> Option<usize> {
         let m = [
             matrix.sx, matrix.ky, matrix.kx, matrix.sy, matrix.tx, matrix.ty,
@@ -819,10 +821,12 @@ impl PdfRecorder {
         }
         let dict = |(b, f): (String, usize)| (b, Some(f), Vec::new());
         let (mut body, fidx, stream) = match (shading, gradient) {
-            (crate::shading::ParsedShading::Function(f), _) => dict(self.function_body(f)?),
+            (crate::shading::ParsedShading::Function(f), _) => {
+                dict(self.function_body(f, transfer)?)
+            }
             // A mesh pattern (#1378): the stream `shfill` writes, decoded by
             // the caller under the limits.
-            (crate::shading::ParsedShading::Mesh(m), _) => self.mesh_obj(m, mesh?)?,
+            (crate::shading::ParsedShading::Mesh(m), _) => self.mesh_obj(m, mesh?, transfer)?,
             (_, Some((kind, stops, extend))) => dict(self.gradient_body(kind, stops, extend)?),
             (_, None) => {
                 let (r, g, b) = background?;
@@ -1506,11 +1510,12 @@ Q",
         region: Option<&crate::gfx::PsPath>,
         comp: Composite,
         chain: &Chain,
+        transfer: Option<&crate::transfer::Transfer>,
     ) {
         if !ctm.iter().all(|v| v.is_finite()) {
             return;
         }
-        if let Some((body, fidx)) = self.function_body(shading) {
+        if let Some((body, fidx)) = self.function_body(shading, transfer) {
             self.paint_shading(body, fidx, ctm, region, comp, chain);
         }
     }
@@ -1521,6 +1526,7 @@ Q",
     fn function_body(
         &mut self,
         shading: &crate::shading::FunctionShading,
+        transfer: Option<&crate::transfer::Transfer>,
     ) -> Option<(String, usize)> {
         let num = |v: f64| p(v as f32);
         let [x0, x1, y0, y1] = shading.domain;
@@ -1529,7 +1535,17 @@ Q",
         if !all.all(f32::is_finite) {
             return None;
         }
-        let ([gx, gy], [(ex0, ex1), (ey0, ey1)], samples) = shading.pdf_samples();
+        // Through a transfer function (#1595) each sample is mapped. The grid
+        // keeps the source table's own nodes and puts at least 64 steps
+        // between them when there are few (`pdf_axis`), so a curved table is
+        // followed as closely as a reader's linear blend allows and no
+        // node's detail is lost.
+        let ([gx, gy], [(ex0, ex1), (ey0, ey1)], mut samples) = shading.pdf_samples();
+        if let Some(t) = transfer {
+            for (i, v) in samples.iter_mut().enumerate() {
+                *v = t.apply_u8(i % 3, *v);
+            }
+        }
         let data = deflate(&[&samples])?;
         let mut func = format!(
             "<< /FunctionType 0 /Domain [{} {} {} {}] /Range [0 1 0 1 0 1] \
@@ -1584,6 +1600,7 @@ Q",
     /// Gray and RGB (CMYK's conversion is not linear, nor in general is a
     /// DeviceN tint transform: there the PDF blends the vertex colours in
     /// RGB). `ctm` and `region` are as for `shfill`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn shfill_mesh(
         &mut self,
         shading: &crate::mesh::MeshShading,
@@ -1592,11 +1609,12 @@ Q",
         region: Option<&crate::gfx::PsPath>,
         comp: Composite,
         chain: &Chain,
+        transfer: Option<&crate::transfer::Transfer>,
     ) {
         if !ctm.iter().all(|v| v.is_finite()) {
             return;
         }
-        if let Some(key) = self.mesh_obj(shading, mesh) {
+        if let Some(key) = self.mesh_obj(shading, mesh, transfer) {
             self.paint_shading_obj(key, ctm, region, comp, chain);
         }
     }
@@ -1608,6 +1626,7 @@ Q",
         &mut self,
         shading: &crate::mesh::MeshShading,
         mesh: &crate::mesh::Mesh,
+        transfer: Option<&crate::transfer::Transfer>,
     ) -> Option<ShadingObj> {
         use crate::mesh::{Mesh, Vertex};
         let [x0, y0, mut x1, mut y1] = mesh.device_box(&[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])?;
@@ -1645,7 +1664,12 @@ Q",
                     w.put((u * 65535.0).round() as u64, 16);
                 }
                 _ => {
-                    let (r, g, b) = shading.rgb(c);
+                    let rgb = shading.rgb(c);
+                    // Through a transfer function (#1595) the vertex colours
+                    // are mapped and a reader blends them linearly, which is
+                    // what gs does; the raster maps each pixel instead, so
+                    // the two differ on a curved table.
+                    let (r, g, b) = transfer.map_or(rgb, |t| t.apply(rgb));
                     for v in [r, g, b] {
                         w.put(q(v), 16);
                     }
@@ -1702,7 +1726,11 @@ Q",
         );
         let fidx = match (&shading.ramp, span) {
             (Some(r), Some((lo, hi))) => {
-                let func = clamped_ramp(&r.stops, lo, hi).into_bytes();
+                let func = match transfer {
+                    Some(t) => clamped_ramp(&t.apply_stops(&r.stops), lo, hi),
+                    None => clamped_ramp(&r.stops, lo, hi),
+                }
+                .into_bytes();
                 Some(intern(&mut self.functions, &mut self.function_ids, func))
             }
             _ => None,
@@ -1881,7 +1909,11 @@ Q",
         PdfImage { head, smask, tail }
     }
 
-    pub(crate) fn erase(&mut self) {
+    /// `backdrop`: the colour the erase that begins the page filled, when it
+    /// is not white (a transfer function made it, #1595). A PDF page is white
+    /// unless something is painted on it, so it is a full-page rectangle,
+    /// first in the content.
+    pub(crate) fn erase(&mut self, backdrop: Option<(f32, f32, f32)>) {
         self.run = None;
         self.current_fonts.clear();
         self.content.clear();
@@ -1893,6 +1925,19 @@ Q",
         self.current_patterns.clear();
         self.current_pattern_cs = false;
         self.groups.clear();
+        if let Some((r, g, b)) = backdrop
+            && (r, g, b) != (1.0, 1.0, 1.0)
+        {
+            let _ = writeln!(
+                self.content,
+                "q {} {} {} rg 0 0 {} {} re f Q",
+                f(r),
+                f(g),
+                f(b),
+                self.width,
+                self.height
+            );
+        }
     }
 
     /// The page size from now on (`setpagedevice`, #909); finished pages

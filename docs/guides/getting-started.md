@@ -811,9 +811,15 @@ images, image masks and shadings, and to the colour the erase after a
 `showpage` fills with, so an inverting curve leaves the next page black. The
 `--svg` and `--pdf` exports write the transferred colours, so all three
 outputs agree. A curve is part of the graphics state: `gsave`, `grestore` and
-gstate objects carry it, `initgraphics` and `showpage` leave it alone. A
-shading pattern and the native PDF forms of a function-based or mesh shading
-are not transferred yet.
+gstate objects carry it, `initgraphics` and `showpage` leave it alone. The
+page's backdrop agrees too: after a `showpage` or an `erasepage` an inverting
+curve leaves the SVG and PDF page black as it does the PNG. A shading pattern
+takes the curve in force when `makepattern` made it, not the one it is painted
+under, as a tiling pattern does. A gradient is shaded in a straight line
+between its mapped stops (a leg that is linear in the source colour is not cut
+up), and the native PDF forms of a function-based or mesh shading carry the
+mapped colours; for a curved table those blend linearly between samples or
+vertices, where the PNG maps every pixel.
 
 ## Screens and halftone dictionaries
 

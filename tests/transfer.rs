@@ -518,6 +518,466 @@ fn svg_gradient_stops_are_transferred() {
     assert!(svg.contains("stop-color=\"#000000\""), "{svg}");
 }
 
+// ------------------------------------------- shading patterns (#1595)
+
+/// Shadings on a 100 x 100 page: an axial ramp red to blue, a function-based
+/// one (red, green, blue, white at the corners) and a triangle mesh.
+const AXIAL: &str = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] \
+     /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> \
+     /Extend [true true] >>";
+const TYPE1: &str = "<< /ShadingType 1 /ColorSpace /DeviceRGB /Matrix [100 0 0 100 0 0] \
+     /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [2 2] \
+        /BitsPerSample 8 /DataSource <ff0000 00ff00 0000ff ffffff> >> >>";
+const MESH: &str = "<< /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 \
+     /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1] \
+     /DataSource <00 00 00 ff 00 00  00 ff 00 00 ff 00  00 80 ff 00 00 ff> >>";
+
+/// `shading` made into a pattern under the transfer `made`, painted over
+/// the page under the transfer `used`.
+fn pattern_page(made: &str, used: &str, shading: &str) -> Interp {
+    run(&format!(
+        "{made} settransfer << /PatternType 2 /Shading {shading} >> matrix makepattern \
+         /P exch def {used} settransfer /Pattern setcolorspace P setcolor 0 0 100 100 rectfill"
+    ))
+}
+
+/// Points inside the mesh's triangle and the other two shadings' squares.
+const SPOTS: [(u32, u32); 4] = [(50, 70), (30, 90), (70, 90), (50, 40)];
+
+fn near(a: (u8, u8, u8), b: (u8, u8, u8), by: u8) -> bool {
+    a.0.abs_diff(b.0) <= by && a.1.abs_diff(b.1) <= by && a.2.abs_diff(b.2) <= by
+}
+
+#[test]
+fn a_shading_pattern_takes_the_transfer_in_force_when_it_is_made() {
+    // gs 10.07.1 (probes of #1595): a pattern made under an inversion and
+    // painted under none is inverted; made under none and painted under an
+    // inversion it is not; made and painted under it, inverted once. The
+    // same for axial, function-based and mesh shadings.
+    for (what, shading) in [("axial", AXIAL), ("type 1", TYPE1), ("mesh", MESH)] {
+        let plain = pattern_page("{}", "{}", shading);
+        let made = pattern_page(INVERT, "{}", shading);
+        let used = pattern_page("{}", INVERT, shading);
+        let both = pattern_page(INVERT, INVERT, shading);
+        for (x, y) in SPOTS {
+            let p = px(&plain, x, y);
+            let flip = (255 - p.0, 255 - p.1, 255 - p.2);
+            assert!(
+                near(px(&made, x, y), flip, 3),
+                "{what} made under: {:?} vs {flip:?}",
+                px(&made, x, y)
+            );
+            assert!(near(px(&used, x, y), p, 3), "{what} used under");
+            assert!(near(px(&both, x, y), flip, 3), "{what} both");
+        }
+        // The shading really painted: the spots are not the page's white.
+        assert_ne!(px(&plain, 50, 70), (255, 255, 255), "{what}");
+    }
+}
+
+#[test]
+fn a_shading_pattern_is_mapped_once() {
+    // An inverting table applied twice would cancel; a halving one shows it.
+    let half = "{0.5 mul}";
+    for (what, shading) in [("axial", AXIAL), ("type 1", TYPE1), ("mesh", MESH)] {
+        let plain = pattern_page("{}", "{}", shading);
+        let made = pattern_page(half, "{}", shading);
+        for (x, y) in SPOTS {
+            let p = px(&plain, x, y);
+            let want = (p.0 / 2, p.1 / 2, p.2 / 2);
+            assert!(
+                near(px(&made, x, y), want, 2),
+                "{what}: {:?} vs {want:?}",
+                px(&made, x, y)
+            );
+        }
+    }
+    // The background, once, where the shading does not reach.
+    let shading = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [40 0 60 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> \
+         /Extend [false false] /Background [0.8 0.8 0.8] >>";
+    let it = pattern_page(half, "{}", shading);
+    assert!(
+        near(px(&it, 5, 50), (102, 102, 102), 2),
+        "{:?}",
+        px(&it, 5, 50)
+    );
+    assert!(near(px(&it, 95, 50), (102, 102, 102), 2));
+}
+
+#[test]
+fn a_ramp_between_two_stops_stays_linear_between_the_mapped_stops() {
+    // gs 10.07.1: a 0 to 1 gray ramp under {dup mul} is still a straight
+    // line (its two ends map to themselves): 128 at the middle, not 64, and
+    // under {.5 sub abs 2 mul} it is 1 throughout. The stops are mapped and
+    // the colour between them is linear (#1595; #1629 item 1 noted the
+    // resampling the stops had before).
+    let ramp = "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> \
+         /Extend [true true] >> shfill";
+    let it = run(&format!("{{dup mul}} settransfer {ramp}"));
+    assert!(
+        px(&it, 50, 50).0.abs_diff(128) <= 2,
+        "{:?}",
+        px(&it, 50, 50)
+    );
+    assert!(px(&it, 25, 50).0.abs_diff(65) <= 2);
+    let it = run(&format!("{{.5 sub abs 2 mul}} settransfer {ramp}"));
+    assert!(px(&it, 10, 50).0 >= 253 && px(&it, 50, 50).0 >= 253);
+    // A shading pattern is the same.
+    let it = pattern_page(
+        "{dup mul}",
+        "{}",
+        "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> \
+         /Extend [true true] >>",
+    );
+    assert!(px(&it, 50, 50).0.abs_diff(128) <= 2);
+}
+
+/// The layer of a Type 1 or mesh pattern is mapped under the limits. Both
+/// programs set the inverting transfer once; in one the pattern is made
+/// after it (its layer is mapped), in the other before it (not mapped). The
+/// first costs the layer's pass more, and a cap between the two stops it.
+#[test]
+fn mapping_a_shading_patterns_layer_is_held_against_the_step_limit() {
+    for (what, shading) in [("type 1", TYPE1), ("mesh", MESH)] {
+        let make =
+            format!("<< /PatternType 2 /Shading {shading} >> matrix makepattern /P exch def");
+        let paint = "/Pattern setcolorspace P setcolor 0 0 100 100 rectfill";
+        let mapped_src = format!("{INVERT} settransfer {make} {paint}");
+        let plain_src = format!("{make} {INVERT} settransfer {paint}");
+        let steps = |src: &str, cap: Option<u64>| {
+            let mut it = Interp::with_page(100, 100).expect("page");
+            // Steps are counted under a limit; no cap is a very high one.
+            it.set_limits(Limits::none().with_max_steps(cap.unwrap_or(1 << 40)))
+                .expect("no memory limit");
+            let r = it.run_str(src);
+            (r, it.steps_used())
+        };
+        let (r, mapped) = steps(&mapped_src, None);
+        r.expect("runs");
+        let (r, plain) = steps(&plain_src, None);
+        r.expect("runs");
+        // The 100 x 100 layer is 10 steps of work.
+        assert!(mapped >= plain + 5, "{what}: {mapped} vs {plain}");
+        let (r, used) = steps(&plain_src, Some(plain + 1));
+        r.expect("the unmapped program fits its own count");
+        assert!(used > 0);
+        let (r, used) = steps(&mapped_src, Some(plain + 1));
+        assert_eq!(r, Err(PsError::StepsExceeded), "{what}");
+        assert!(used > 0, "{what}");
+    }
+}
+
+// --------------------------------------------- recorders: patterns, backdrop
+
+/// The bytes of the `n`th FunctionType 0 stream of `pdf`, inflated.
+fn function_stream(pdf: &[u8], n: usize) -> Vec<u8> {
+    use std::io::Read as _;
+    let key = b"/FunctionType 0";
+    let mut at = 0;
+    let mut found = 0;
+    while let Some(i) = pdf[at..].windows(key.len()).position(|w| w == key) {
+        let dict = at + i;
+        let s = dict
+            + pdf[dict..]
+                .windows(7)
+                .position(|w| w == b"stream\n")
+                .expect("stream")
+            + 7;
+        at = s;
+        if found < n {
+            found += 1;
+            continue;
+        }
+        let end = s + pdf[s..]
+            .windows(10)
+            .position(|w| w == b"\nendstream")
+            .expect("endstream");
+        let mut out = Vec::new();
+        flate2::read::ZlibDecoder::new(&pdf[s..end])
+            .read_to_end(&mut out)
+            .expect("inflates");
+        return out;
+    }
+    panic!("no FunctionType 0 stream");
+}
+
+fn recorded(src: &str) -> (Vec<String>, Vec<u8>) {
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.gfx_mut().enable_svg();
+    it.gfx_mut().enable_pdf();
+    it.run_str(src)
+        .unwrap_or_else(|e| panic!("run failed: {}", it.error_report(&e)));
+    (
+        it.gfx().svg_pages().expect("svg"),
+        it.gfx().pdf_document().expect("pdf"),
+    )
+}
+
+#[test]
+fn a_gradient_pattern_is_transferred_in_svg_and_pdf() {
+    let src = |made: &str| {
+        format!(
+            "{made} settransfer << /PatternType 2 /Shading {AXIAL} >> matrix makepattern \
+             /Pattern setcolorspace setcolor 0 0 100 100 rectfill showpage"
+        )
+    };
+    let (svg, pdf) = recorded(&src(INVERT));
+    assert!(svg[0].contains("stop-color=\"#00ffff\""), "{}", svg[0]);
+    assert!(svg[0].contains("stop-color=\"#ffff00\""), "{}", svg[0]);
+    assert!(!svg[0].contains("stop-color=\"#ff0000\""), "{}", svg[0]);
+    let text = common::pdf_text(&pdf);
+    assert!(text.contains("/C0 [0 1 1]"), "{text}");
+    assert!(text.contains("/C1 [1 1 0]"), "{text}");
+    // Made before the transfer is set: as it was.
+    let (svg, pdf) = recorded(&format!(
+        "<< /PatternType 2 /Shading {AXIAL} >> matrix makepattern /P exch def \
+         {INVERT} settransfer /Pattern setcolorspace P setcolor 0 0 100 100 rectfill showpage"
+    ));
+    assert!(svg[0].contains("stop-color=\"#ff0000\""), "{}", svg[0]);
+    assert!(common::pdf_text(&pdf).contains("/C0 [1 0 0]"));
+}
+
+#[test]
+fn a_gradient_pattern_background_is_transferred_in_svg_and_pdf() {
+    let shading = "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [40 0 60 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> \
+         /Extend [false false] /Background [1 0 0.5] >>";
+    let (svg, pdf) = recorded(&format!(
+        "{INVERT} settransfer << /PatternType 2 /Shading {shading} >> matrix makepattern \
+         /Pattern setcolorspace setcolor 0 0 100 100 rectfill showpage"
+    ));
+    assert!(
+        svg[0].contains("#00ff80") || svg[0].contains("#00ff7f"),
+        "{}",
+        svg[0]
+    );
+    assert!(common::pdf_text(&pdf).contains("/Background [0 1 0.5"));
+}
+
+#[test]
+fn the_native_pdf_function_shading_is_transferred() {
+    // The table is an 8-bit sample grid; with a transfer set each sample is
+    // mapped (here inverted).
+    let (_, plain) = recorded(&format!("{TYPE1} shfill showpage"));
+    let (_, inv) = recorded(&format!("{INVERT} settransfer {TYPE1} shfill showpage"));
+    let plain = function_stream(&plain, 0);
+    let inv = function_stream(&inv, 0);
+    // The same nodes, 3 bytes each; red and white at its corners.
+    assert_eq!(plain.len(), inv.len());
+    assert_eq!(&plain[..3], &[255, 0, 0]);
+    assert_eq!(&plain[plain.len() - 3..], &[255, 255, 255]);
+    assert_eq!(&inv[..3], &[0, 255, 255], "red, inverted");
+    assert_eq!(&inv[inv.len() - 3..], &[0, 0, 0], "white, inverted");
+    // The same through a pattern.
+    let make = |tf: &str| {
+        recorded(&format!(
+            "{tf} settransfer << /PatternType 2 /Shading {TYPE1} >> matrix makepattern \
+             /Pattern setcolorspace setcolor 0 0 100 100 rectfill showpage"
+        ))
+        .1
+    };
+    let inv = function_stream(&make(INVERT), 0);
+    assert_eq!(&inv[..3], &[0, 255, 255]);
+}
+
+#[test]
+fn a_function_shading_with_a_table_of_its_own_keeps_its_nodes_under_a_transfer() {
+    // A 129 x 2 gray table of alternating black and white along x: the PDF
+    // copy sits on its 129 nodes, so a transfer (an identity one too) maps
+    // every node and the stripes stay. (Codex round 1 on PR #1644: a fixed
+    // 65 x 65 grid sampled only the black nodes.)
+    let row: String = (0..129)
+        .map(|i| if i % 2 == 0 { "00" } else { "ff" })
+        .collect();
+    let shading = format!(
+        "<< /ShadingType 1 /ColorSpace /DeviceGray /Matrix [100 0 0 100 0 0] \
+         /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [129 2] \
+            /BitsPerSample 8 /DataSource <{row}{row}> >> >> shfill showpage"
+    );
+    let samples = |tf: &str| function_stream(&recorded(&format!("{tf} {shading}")).1, 0);
+    let plain = samples("");
+    let identity = samples("{} settransfer");
+    let inverted = samples("{1 exch sub} settransfer");
+    // Three bytes (the gray's RGB) a node, at least the 129 source nodes.
+    assert!(plain.len() >= 129 * 3);
+    assert_eq!(plain.len(), identity.len());
+    assert_eq!(plain.len(), inverted.len());
+    let nodes = |s: &[u8]| s.chunks(3).take(16).map(|c| c[0]).collect::<Vec<_>>();
+    assert_eq!(identity, plain, "an identity transfer changes nothing");
+    assert_ne!(nodes(&plain)[0], nodes(&plain)[1], "stripes in the table");
+    for (p, i) in plain.iter().zip(&inverted) {
+        assert_eq!(*i, 255 - *p);
+    }
+}
+
+/// The first PNG an SVG embeds, decoded.
+fn svg_image(svg: &str) -> tiny_skia::Pixmap {
+    let b64 = svg
+        .split("data:image/png;base64,")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("an embedded PNG");
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let bytes: Vec<u8> = b64.bytes().filter(|&c| c != b'=').map(val).collect();
+    let png: Vec<u8> = bytes
+        .chunks(4)
+        .flat_map(|q| {
+            let n = q
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &v)| n | u32::from(v) << (18 - 6 * i));
+            [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+                .into_iter()
+                .take(q.len() - 1)
+        })
+        .collect();
+    tiny_skia::Pixmap::decode_png(&png).expect("a PNG")
+}
+
+#[test]
+fn a_type_1_or_mesh_pattern_embeds_the_layer_it_was_made_under_in_svg() {
+    for (what, shading) in [("type 1", TYPE1), ("mesh", MESH)] {
+        let page = |made: &str, used: &str| {
+            let (svg, _) = recorded(&format!(
+                "{made} settransfer << /PatternType 2 /Shading {shading} >> matrix makepattern \
+                 /P exch def {used} settransfer /Pattern setcolorspace P setcolor \
+                 0 0 100 100 rectfill showpage"
+            ));
+            svg_image(&svg[0])
+        };
+        let (plain, made, used) = (page("{}", "{}"), page(INVERT, "{}"), page("{}", INVERT));
+        let at = |im: &tiny_skia::Pixmap| {
+            let p = im.pixel(im.width() / 2, im.height() / 2).expect("pixel");
+            (p.red(), p.green(), p.blue())
+        };
+        let p = at(&plain);
+        assert!(p != (0, 0, 0) && p != (255, 255, 255), "{what}: {p:?}");
+        assert!(
+            near(at(&made), (255 - p.0, 255 - p.1, 255 - p.2), 3),
+            "{what}"
+        );
+        assert!(near(at(&used), p, 3), "{what}: made before, used under");
+    }
+}
+
+/// The 16-bit colour of the first vertex of the mesh stream in `pdf`.
+fn first_mesh_vertex(pdf: &[u8]) -> [u16; 3] {
+    use std::io::Read as _;
+    let at = pdf
+        .windows(15)
+        .position(|w| w == b"/ShadingType 4 ")
+        .expect("a mesh shading");
+    let s = at
+        + pdf[at..]
+            .windows(7)
+            .position(|w| w == b"stream\n")
+            .expect("stream")
+        + 7;
+    let end = s + pdf[s..]
+        .windows(10)
+        .position(|w| w == b"\nendstream")
+        .expect("endstream");
+    let mut out = Vec::new();
+    flate2::read::ZlibDecoder::new(&pdf[s..end])
+        .read_to_end(&mut out)
+        .expect("inflates");
+    // flag 8 bits, x and y 32 bits each, then r, g, b of 16.
+    let c = |i: usize| u16::from_be_bytes([out[9 + 2 * i], out[10 + 2 * i]]);
+    [c(0), c(1), c(2)]
+}
+
+#[test]
+fn the_native_pdf_mesh_shading_is_transferred() {
+    let (_, plain) = recorded(&format!("{MESH} shfill showpage"));
+    let (_, inv) = recorded(&format!("{INVERT} settransfer {MESH} shfill showpage"));
+    assert_eq!(first_mesh_vertex(&plain), [65535, 0, 0]);
+    assert_eq!(first_mesh_vertex(&inv), [0, 65535, 65535]);
+    let (_, pat) = recorded(&format!(
+        "{INVERT} settransfer << /PatternType 2 /Shading {MESH} >> matrix makepattern \
+         /Pattern setcolorspace setcolor 0 0 100 100 rectfill showpage"
+    ));
+    assert_eq!(first_mesh_vertex(&pat), [0, 65535, 65535]);
+}
+
+#[test]
+fn a_mesh_with_a_function_has_its_ramp_transferred_in_pdf() {
+    let mesh = "<< /ShadingType 4 /ColorSpace /DeviceGray /BitsPerCoordinate 8 \
+         /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> \
+         /DataSource <00 00 00 00  00 ff 00 80  00 80 ff ff> >>";
+    let (_, plain) = recorded(&format!("{mesh} shfill showpage"));
+    let (_, inv) = recorded(&format!("{INVERT} settransfer {mesh} shfill showpage"));
+    let (plain, inv) = (common::pdf_text(&plain), common::pdf_text(&inv));
+    assert!(plain.contains("/C0 [0 0 0] /C1 [1 1 1]"), "{plain}");
+    assert!(inv.contains("/C0 [1 1 1] /C1 [0 0 0]"), "{inv}");
+}
+
+#[test]
+fn the_backdrop_of_a_new_page_follows_the_transfer_in_all_three_outputs() {
+    // gs: after `showpage` the page is erased to gray 1 through the transfer,
+    // so an inverting one leaves it black. SVG and PDF used to leave it white
+    // where the PNG was black (#1595).
+    let (svg, pdf) = recorded(&format!(
+        "{INVERT} settransfer 0.25 setgray 10 10 20 20 rectfill showpage \
+         0.25 setgray 10 10 20 20 rectfill showpage"
+    ));
+    // Page 1 is as the first page of a job is: white.
+    assert!(svg[0].contains("<rect width=\"100\" height=\"100\" fill=\"#ffffff\"/>"));
+    assert!(svg[1].contains("<rect width=\"100\" height=\"100\" fill=\"#000000\"/>"));
+    assert!(!svg[1].contains("fill=\"#ffffff\"/>"), "{}", svg[1]);
+    let pdf = common::pdf_text(&pdf);
+    assert_eq!(pdf.matches("0 0 0 rg 0 0 100 100 re f").count(), 1, "{pdf}");
+    // erasepage and setpagedevice are the same.
+    let (svg, pdf) = recorded(&format!(
+        "{INVERT} settransfer erasepage 1 0 0 setrgbcolor 10 10 20 20 rectfill showpage"
+    ));
+    assert!(svg[0].contains("fill=\"#000000\"/>"), "{}", svg[0]);
+    assert!(common::pdf_text(&pdf).contains("0 0 0 rg 0 0 100 100 re f"));
+    let (svg, pdf) = recorded(&format!(
+        "{INVERT} settransfer << /PageSize [100 100] >> setpagedevice \
+         1 0 0 setrgbcolor 10 10 20 20 rectfill showpage"
+    ));
+    assert!(
+        svg[0].contains("<rect width=\"100\" height=\"100\" fill=\"#000000\"/>"),
+        "{}",
+        svg[0]
+    );
+    assert!(common::pdf_text(&pdf).contains("0 0 0 rg 0 0 100 100 re f"));
+    // A gray ground comes out as the table says: 1 through {0.5 mul}.
+    let (svg, _) = recorded("{0.5 mul} settransfer erasepage showpage");
+    assert!(svg[0].contains("fill=\"#808080\"/>"), "{}", svg[0]);
+    // The PNG agrees.
+    let mut it = Interp::with_page(60, 60).expect("page");
+    it.run_str("{1 exch sub} settransfer showpage 0.25 setgray 0 0 10 10 rectfill showpage")
+        .expect("run");
+    let p = it.gfx().pages()[1].pixel(30, 30).expect("pixel");
+    assert_eq!((p.red(), p.green(), p.blue()), (0, 0, 0));
+}
+
+#[test]
+fn with_no_transfer_or_one_that_keeps_white_the_pages_are_as_they_were() {
+    let (plain_svg, plain_pdf) =
+        recorded("0.5 setgray 10 10 20 20 rectfill showpage erasepage showpage");
+    let (svg, pdf) =
+        recorded("{} settransfer 0.5 setgray 10 10 20 20 rectfill showpage erasepage showpage");
+    // White stays the white the recorders always wrote.
+    assert_eq!(svg, plain_svg);
+    assert_eq!(pdf, plain_pdf);
+    for page in &plain_svg {
+        assert!(page.contains("fill=\"#ffffff\"/>"));
+    }
+    assert!(!common::pdf_text(&plain_pdf).contains(" re f Q"));
+}
+
 // ------------------------------------------------------------------- limits
 
 #[test]
@@ -654,5 +1114,90 @@ fn ghostscript_paints_the_same() {
             worst <= tolerance,
             "{what}: pscat and gs differ by {worst} levels (allowed {tolerance})"
         );
+    }
+}
+
+#[test]
+fn ghostscript_paints_shading_patterns_the_same() {
+    // Whole-page fills, so what differs is the transfer alone. A mesh whose
+    // triangle reaches past the page, so its edges are off it.
+    let mesh = "<< /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 \
+         /BitsPerComponent 8 /BitsPerFlag 8 /Decode [-300 400 -300 400 0 1 0 1 0 1] \
+         /DataSource <00 00 00 ff 00 00  00 ff 00 00 ff 00  00 80 ff 00 00 ff> >>";
+    let ramp = |n: u32| {
+        format!(
+            "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] \
+             /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N {n} >> \
+             /Extend [true true] >>"
+        )
+    };
+    let pattern = |made: &str, used: &str, shading: &str| {
+        format!(
+            "{made} settransfer << /PatternType 2 /Shading {shading} >> matrix makepattern \
+             /P exch def {used} settransfer /Pattern setcolorspace P setcolor 0 0 100 100 rectfill"
+        )
+    };
+    let cases = [
+        ("axial, made inverted", pattern(INVERT, "{}", AXIAL), 2),
+        ("axial, used inverted", pattern("{}", INVERT, AXIAL), 2),
+        ("type 1, made inverted", pattern(INVERT, "{}", TYPE1), 3),
+        ("type 1, used inverted", pattern("{}", INVERT, TYPE1), 3),
+        ("mesh, made inverted", pattern(INVERT, "{}", mesh), 3),
+        ("mesh, used inverted", pattern("{}", INVERT, mesh), 3),
+        ("mesh, made halved", pattern("{0.5 mul}", "{}", mesh), 3),
+        (
+            "linear ramp, {dup mul}",
+            pattern("{dup mul}", "{}", &ramp(1)),
+            2,
+        ),
+        (
+            "linear ramp, a table with a fold",
+            pattern("{.5 sub abs 2 mul}", "{}", &ramp(1)),
+            2,
+        ),
+        (
+            // pscat paints the exact curve (171 of 255 at x = 90); gs shades a
+            // curved leg in coarser linear pieces (188), so this is loose.
+            "curved ramp, {dup mul}",
+            pattern("{dup mul}", "{}", &ramp(2)),
+            24,
+        ),
+    ];
+    for (what, body, tolerance) in cases {
+        let Some(worst) = gs_diff(&body, 100, 100) else {
+            return;
+        };
+        assert!(
+            worst <= tolerance,
+            "{what}: pscat and gs differ by {worst} levels (allowed {tolerance})"
+        );
+    }
+}
+
+#[test]
+fn ghostscript_backdrop_and_shfill_ramps_agree() {
+    let ramp = "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> \
+         /Extend [true true] >> shfill";
+    for (what, body) in [
+        (
+            "shfill under {dup mul}",
+            format!("{{dup mul}} settransfer {ramp}"),
+        ),
+        (
+            "shfill under a fold",
+            format!("{{.5 sub abs 2 mul}} settransfer {ramp}"),
+        ),
+        (
+            "page 2 of an inversion",
+            "{1 exch sub} settransfer 0.25 setgray 10 10 40 40 rectfill showpage \
+             0.25 setgray 30 30 40 40 rectfill"
+                .to_string(),
+        ),
+    ] {
+        let Some(worst) = gs_diff(&body, 100, 100) else {
+            return;
+        };
+        assert!(worst <= 2, "{what}: pscat and gs differ by {worst} levels");
     }
 }

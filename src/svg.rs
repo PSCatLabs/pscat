@@ -69,6 +69,9 @@ pub struct SvgRecorder {
     pages: Vec<String>,
     /// Omit the white backdrop rect (`--transparent`).
     transparent: bool,
+    /// The backdrop's colour when it is not white: the erase that began the
+    /// page filled it through a transfer function (#1595).
+    backdrop: Option<(f32, f32, f32)>,
     /// The text run still taking glyphs (#1119), with its clip-group
     /// open/close strings and leftover blend style, fixed when the run
     /// opened. Written to `body` when anything else is drawn, so paint
@@ -149,6 +152,7 @@ impl SvgRecorder {
             next_grad: 0,
             pages: Vec::new(),
             transparent: false,
+            backdrop: None,
             run: None,
             prefix: String::new(),
             uncolored: false,
@@ -1330,7 +1334,8 @@ impl SvgRecorder {
 
     /// The lazy showpage erase (or an explicit erasepage): the new
     /// page starts blank.
-    pub(crate) fn erase(&mut self) {
+    pub(crate) fn erase(&mut self, backdrop: Option<(f32, f32, f32)>) {
+        self.backdrop = backdrop;
         self.run = None;
         self.body.clear();
         self.defs.clear();
@@ -1360,8 +1365,10 @@ impl SvgRecorder {
                 String::new()
             } else {
                 format!(
-                    "<rect width=\"{}\" height=\"{}\" fill=\"#ffffff\"/>",
-                    self.width, self.height
+                    "<rect width=\"{}\" height=\"{}\" fill=\"{}\"/>",
+                    self.width,
+                    self.height,
+                    self.backdrop.map_or("#ffffff".to_string(), Self::color),
                 )
             },
             w = self.width,
