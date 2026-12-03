@@ -1,8 +1,13 @@
 # Publish the pscat site (Stage 17) to GitHub Pages when a release is
 # tagged, so the public site matches the released version while `main`
 # runs ahead (#1547). Release candidates (vX.Y.Z-rc.N) do not deploy.
+# A tag deploys only when it is the highest stable tag, so a patch tag on an
+# older release branch never rolls the site back (#1627; scripts/pages_guard.py).
+# The tag runs this file as it stands at the tagged commit, so a release
+# branch cut before that guard needs it cherry-picked (RELEASING.md Hotfixes).
 # "Run workflow" (workflow_dispatch) deploys the branch or tag picked under
-# "Use workflow from", for a site-only fix between releases.
+# "Use workflow from", for a site-only fix between releases; it skips the
+# guard.
 # Needs Pages enabled with "GitHub Actions" as the source in the repo
 # settings (Settings → Pages → Build and deployment), and the
 # `github-pages` environment's deployment rules must admit the `v*` tags
@@ -28,7 +33,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Is this tag the newest stable release? workflow_dispatch always is.
+  guard:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      deploy: ${{ steps.guard.outputs.deploy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: guard
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          # --refs drops the peeled ^{} lines; the checkout has no tags.
+          set -o pipefail
+          git ls-remote --tags --refs origin 'v*' \
+            | python3 scripts/pages_guard.py --event "$EVENT" --ref "$REF_NAME" \
+            >> "$GITHUB_OUTPUT"
+
   build:
+    needs: guard
+    if: needs.guard.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

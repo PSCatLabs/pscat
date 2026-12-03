@@ -210,8 +210,11 @@ secrets rule and the per-job permissions on every workflow. It runs in CI's
 
 ## One-time setup (owner)
 
-These steps change repository settings, so an agent must not run them. Each
-is a command for the owner, or a settings page where no API exists.
+These steps change repository settings, so an agent runs them only when the
+owner asks (the owner has had agents apply them, 2026-12-01). Each is a
+command, or a settings page where no API exists, which stays the owner's to
+click. Approving the `release` environment and sending the announcement stay
+the owner's alone (`merge_policy.owner_only` in [`SDLC.md`](../../SDLC.md)).
 
 1. **The `release` environment.** The owner is the required reviewer.
    Self-review must be allowed: the owner both pushes the tag and approves it,
@@ -994,9 +997,19 @@ A hotfix is a patch release on the release branch of the version users have
 3. **Tag the patch** there: `scripts/release.sh X.Y.Z+1` on `release-X.Y`,
    then the usual steps from [Cutting a release](#cutting-a-release) (a patch
    skips the candidate unless it is risky). Then forward-port it.
-4. **The hosted MCP server.** While the patch ships, tell the pscat-mcp
+4. **The public site.** `pages.yml` deploys a `vX.Y.Z` tag only when it is the
+   highest stable tag (`scripts/pages_guard.py`), so the patch tag does not
+   roll the site back to the older line; the site stays on the newest
+   release. A tag runs the workflow file as it stands at the tagged commit,
+   so a `release-X.Y` branch cut before that guard landed needs the guard
+   cherry-picked (`.github/workflows/pages.yml`, `scripts/pages_guard.py`)
+   before its first patch tag, or the tag deploys. To publish a site-only
+   fix, or to redeploy a tag on purpose, run the workflow by hand: Actions →
+   pages → Run workflow, with the branch or tag under "Use workflow from"
+   (the manual run skips the guard).
+5. **The hosted MCP server.** While the patch ships, tell the pscat-mcp
    project the last good tag, so it can re-pin its deployment to it.
-5. **Rollback** is never a deletion: yank or deprecate the bad release
+6. **Rollback** is never a deletion: yank or deprecate the bad release
    ([below](#yanking-and-deprecating)), and the fix ships as a new version.
 
 For a security fix, follow [`SECURITY.md`](../../SECURITY.md): a private

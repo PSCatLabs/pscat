@@ -618,6 +618,8 @@ jobs:
           python3 scripts/test_check_workflows.py
       - name: Release stages and release.sh
         run: python3 scripts/test_release_stages.py
+      - name: Pages deploy guard
+        run: python3 scripts/test_pages_guard.py
 
   # Dependency licences and security advisories (deny.toml).
   deny:
