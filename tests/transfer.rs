@@ -635,19 +635,18 @@ fn a_ramp_between_two_stops_stays_linear_between_the_mapped_stops() {
     assert!(px(&it, 50, 50).0.abs_diff(128) <= 2);
 }
 
-/// The layer of a Type 1 or mesh pattern is mapped under the limits: the
-/// same program with the pattern made before the transfer is set (so there
-/// is no layer to map) costs fewer steps, and a cap between the two stops
-/// the one that maps.
+/// The layer of a Type 1 or mesh pattern is mapped under the limits. Both
+/// programs set the inverting transfer once; in one the pattern is made
+/// after it (its layer is mapped), in the other before it (not mapped). The
+/// first costs the layer's pass more, and a cap between the two stops it.
 #[test]
 fn mapping_a_shading_patterns_layer_is_held_against_the_step_limit() {
     for (what, shading) in [("type 1", TYPE1), ("mesh", MESH)] {
-        let program = |made: &str| {
-            format!(
-                "{made} << /PatternType 2 /Shading {shading} >> matrix makepattern /P exch def \
-                 {INVERT} settransfer /Pattern setcolorspace P setcolor 0 0 100 100 rectfill"
-            )
-        };
+        let make =
+            format!("<< /PatternType 2 /Shading {shading} >> matrix makepattern /P exch def");
+        let paint = "/Pattern setcolorspace P setcolor 0 0 100 100 rectfill";
+        let mapped_src = format!("{INVERT} settransfer {make} {paint}");
+        let plain_src = format!("{make} {INVERT} settransfer {paint}");
         let steps = |src: &str, cap: Option<u64>| {
             let mut it = Interp::with_page(100, 100).expect("page");
             // Steps are counted under a limit; no cap is a very high one.
@@ -656,21 +655,16 @@ fn mapping_a_shading_patterns_layer_is_held_against_the_step_limit() {
             let r = it.run_str(src);
             (r, it.steps_used())
         };
-        // Made under the transfer: the layer is mapped. Made before it: not.
-        let (r, mapped) = steps(&program(&format!("{INVERT} settransfer")), None);
+        let (r, mapped) = steps(&mapped_src, None);
         r.expect("runs");
-        let (r, unmapped) = steps(&program(""), None);
+        let (r, plain) = steps(&plain_src, None);
         r.expect("runs");
-        // The 100 x 100 layer is 10 steps of work, and the two programs set
-        // the same transfer once more than the other: compare the layer's.
-        assert!(mapped > unmapped, "{what}: {mapped} vs {unmapped}");
-        let (r, used) = steps(&program(""), Some(unmapped + 1));
+        // The 100 x 100 layer is 10 steps of work.
+        assert!(mapped >= plain + 5, "{what}: {mapped} vs {plain}");
+        let (r, used) = steps(&plain_src, Some(plain + 1));
         r.expect("the unmapped program fits its own count");
         assert!(used > 0);
-        let (r, used) = steps(
-            &program(&format!("{INVERT} settransfer")),
-            Some(unmapped + 1),
-        );
+        let (r, used) = steps(&mapped_src, Some(plain + 1));
         assert_eq!(r, Err(PsError::StepsExceeded), "{what}");
         assert!(used > 0, "{what}");
     }
