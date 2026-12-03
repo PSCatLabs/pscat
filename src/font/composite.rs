@@ -220,10 +220,10 @@ static REVERSE: Mutex<Vec<(i64, Reverse)>> = Mutex::new(Vec::new());
 /// made.
 const REVERSE_POLL: u64 = 16 << 10;
 
-/// The code points a reverse map asks the face for: Unicode planes 0 to 2,
-/// where every CJK character is (the BMP, and the ideograph extensions of
-/// the SIP). A glyph only a code point past them reaches has no character.
-const REVERSE_RANGE: std::ops::Range<u32> = 0..0x3_0000;
+/// The code points a reverse map asks the face for: every Unicode scalar
+/// value's plane, U+0000 to U+10FFFF (about 50 ms once per face; CJK reaches
+/// past the BMP into planes 2 and 3).
+const REVERSE_RANGE: std::ops::Range<u32> = 0..0x11_0000;
 
 /// The character glyph `gid` of the registry face `fid` draws, by the
 /// face's Unicode `cmap` read backwards: what a CID-keyed show records and

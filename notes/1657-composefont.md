@@ -32,7 +32,7 @@ the PLRM operator list has no `missing` line left.
   subset with a `ToUnicode` map and SVG draws their outlines. The character a glyph draws is
   the face's `cmap` read backwards (`composite::char_of_glyph`), made once per face the first
   time a CID glyph is shown with PDF text or recorded text wanted, by asking the `cmap` for each
-  code point of Unicode planes 0 to 2 (about 20 ms; `Subtable::codepoints` cannot be stopped
+  code point from U+0000 to U+10FFFF (about 50 ms; `Subtable::codepoints` cannot be stopped
   and a hostile range can name four billion); it is what the page's recorded text (#1563) and
   PDF text carry. Where code points share a glyph the lowest wins, except that a CJK radical or
   compatibility ideograph gives way to the unified ideograph (Noto draws U+2F00 and U+4E00 with
