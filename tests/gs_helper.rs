@@ -1,5 +1,6 @@
-//! The shared skip rules for Ghostscript (issue #985, `common::gs_decision`) and
-//! poppler (issue #1206, `common::poppler_decision`).
+//! The shared skip rules for Ghostscript (issue #985, `common::gs_decision`),
+//! poppler (issue #1206, `common::poppler_decision`) and pipe capacity (issue
+//! #1646, `common::pipe_decision`).
 
 mod common;
 
@@ -55,4 +56,24 @@ fn poppler_missing_skips_when_not_required() {
 fn poppler_missing_is_an_error_when_required() {
     let why = common::poppler_decision(false, true).expect_err("required poppler must not skip");
     assert!(why.contains("PSCAT_REQUIRE_POPPLER"), "{why}");
+}
+
+#[test]
+fn a_pipe_that_holds_enough_runs_the_test_whether_or_not_it_is_required() {
+    for require in [false, true] {
+        assert_eq!(common::pipe_decision(65536, 65536, require), Ok(true));
+        assert_eq!(common::pipe_decision(1 << 20, 65536, require), Ok(true));
+    }
+}
+
+#[test]
+fn a_pipe_too_small_skips_when_not_required() {
+    assert_eq!(common::pipe_decision(512, 65536, false), Ok(false));
+}
+
+#[test]
+fn a_pipe_too_small_is_an_error_when_required() {
+    let why = common::pipe_decision(512, 65536, true).expect_err("required pipes must not skip");
+    assert!(why.contains("PSCAT_REQUIRE_PIPE_TESTS"), "{why}");
+    assert!(why.contains("512") && why.contains("65536"), "{why}");
 }
