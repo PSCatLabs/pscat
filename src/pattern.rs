@@ -1299,6 +1299,10 @@ pub(crate) struct ShadingPattern {
     pub(crate) context: usize,
     pub(crate) shading: crate::shading::ParsedShading,
     pub(crate) background: Option<(f32, f32, f32)>,
+    /// The transfer function the pattern was made under (#1595). A gradient's
+    /// stops and `background` are already mapped; this is for a Type 1 or
+    /// mesh shading's layer, mapped each time it is painted.
+    pub(crate) transfer: Option<Rc<crate::transfer::Transfer>>,
     /// Pattern space to the context's device space.
     pub(crate) matrix: Transform,
     /// The context's coordinates to gs's device coordinates (#1300).

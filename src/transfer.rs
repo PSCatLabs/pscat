@@ -103,36 +103,23 @@ impl Transfer {
         }
     }
 
-    /// A gradient's stops through the tables. A ramp is interpolated
-    /// between its stops, and a table is not linear, so each leg is cut into
-    /// pieces first (about 1024 stops in all, at most 32 a leg), the colour
-    /// at every piece mapped. A hard step (two stops at one position) stays
-    /// a step.
+    /// A gradient's stops through the tables: each stop's colour is mapped
+    /// and the ramp stays linear between the mapped stops. That is what gs
+    /// paints: it shades a leg that is linear in the source colour (a
+    /// `/FunctionType 2` with `/N 1`) linearly between the device colours of
+    /// its two ends, so `{dup mul}` leaves a 0 to 1 ramp a straight line and
+    /// `{.5 sub abs 2 mul}` makes it constant 1 (gs 10.07.1, #1595). A leg
+    /// that is not linear in the source already has many stops
+    /// (`shading::build_stops` samples it), and each is mapped. A hard step
+    /// (two stops at one position) stays a step.
     pub(crate) fn apply_stops(&self, stops: &[(f32, f32, f32, f32)]) -> Vec<(f32, f32, f32, f32)> {
-        const MAX_STOPS: usize = 1024;
-        const MAX_PIECES: usize = 32;
-        let legs = stops.len().saturating_sub(1).max(1);
-        let pieces = (MAX_STOPS / legs).clamp(1, MAX_PIECES);
-        let map = |t: f32, r: f32, g: f32, b: f32| {
-            let (r, g, b) = self.apply((r, g, b));
-            (t, r, g, b)
-        };
-        let mut out = Vec::with_capacity(stops.len() * pieces);
-        for (i, &(t, r, g, b)) in stops.iter().enumerate() {
-            out.push(map(t, r, g, b));
-            let Some(&(t1, r1, g1, b1)) = stops.get(i + 1) else {
-                continue;
-            };
-            if t1 <= t {
-                continue;
-            }
-            for p in 1..pieces {
-                let f = p as f32 / pieces as f32;
-                let mix = |x: f32, y: f32| x + (y - x) * f;
-                out.push(map(mix(t, t1), mix(r, r1), mix(g, g1), mix(b, b1)));
-            }
-        }
-        out
+        stops
+            .iter()
+            .map(|&(t, r, g, b)| {
+                let (r, g, b) = self.apply((r, g, b));
+                (t, r, g, b)
+            })
+            .collect()
     }
 }
 

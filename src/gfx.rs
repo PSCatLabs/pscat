@@ -2862,15 +2862,11 @@ impl Gfx {
             }
         }
         // The erase a new page device makes goes through the transfer, as in
-        // gs (#1267).
+        // gs (#1267), and the SVG and PDF pages are given the same backdrop
+        // (#1595).
         self.pixmap.fill(self.erase_fill());
         self.deep.clear();
-        if let Some(svg) = &mut self.svg {
-            svg.erase();
-        }
-        if let Some(pdf) = &mut self.pdf {
-            pdf.erase();
-        }
+        self.erase_recorders(self.transferred_white());
         self.base_ctm = self.default_matrix_of(&device);
         self.state.device = device.clone();
         self.device = device;
@@ -3282,7 +3278,14 @@ impl Gfx {
                     (x1 - x0).max(1) as u32,
                     (y1 - y0).max(1) as u32,
                 );
-                let (layer, work) = shading_layer(&sp.shading, sp.background, matrix, rect, probe)?;
+                let (layer, work) = shading_layer(
+                    &sp.shading,
+                    sp.background,
+                    sp.transfer.as_deref(),
+                    matrix,
+                    rect,
+                    probe,
+                )?;
                 // The SVG image of a use in another context is made now,
                 // under the same limits and before anything is recorded.
                 let use_work = self.svg_use_image(&sp, place.map(|p| p.hop), pen, probe, work)?;
@@ -3381,8 +3384,14 @@ impl Gfx {
             sp.svg_uses.borrow_mut().insert(key, None);
             return Ok(0);
         };
-        let (layer, work) =
-            shading_layer(&sp.shading, None, hop.pre_concat(sp.matrix), rect, probe)?;
+        let (layer, work) = shading_layer(
+            &sp.shading,
+            None,
+            sp.transfer.as_deref(),
+            hop.pre_concat(sp.matrix),
+            rect,
+            probe,
+        )?;
         // The encoder copies the pixels and writes its output, which
         // deflate bounds by about the input: both held against the cap while
         // the layer is still live, and the encoding's work against the step
@@ -3616,15 +3625,10 @@ impl Gfx {
             // The regions belong to the page `showpage` emitted, as the
             // pixels this erase clears do (#1565).
             self.hit_regions.clear();
-            self.pixmap
-                .fill(self.pending_erase_fill.take().unwrap_or(self.background));
+            let fill = self.pending_erase_fill.take();
+            self.pixmap.fill(fill.unwrap_or(self.background));
             self.deep.clear();
-            if let Some(svg) = &mut self.svg {
-                svg.erase();
-            }
-            if let Some(pdf) = &mut self.pdf {
-                pdf.erase();
-            }
+            self.erase_recorders(fill);
             self.dirty = true;
         }
     }
@@ -3919,8 +3923,8 @@ impl Gfx {
         if self.painting_off() || self.capturing_uncolored() {
             return Ok(0);
         }
-        // Through the transfer function (#1267): the ramp is cut into
-        // pieces and each stop mapped, for the raster and both recorders.
+        // Through the transfer function (#1267): each stop mapped, for the
+        // raster and both recorders.
         let shading = match self.state.transfer.clone() {
             None => shading,
             Some(t) => crate::shading::Shading {
@@ -4338,6 +4342,7 @@ impl Gfx {
                 let at = [1.0, 0.0, 0.0, 1.0, bx0 as f32, by0 as f32];
                 svg.image(&png, bw, bh, at, true, comp, &chain);
             }
+            let transfer = self.state.transfer.clone();
             if let Some(pdf) = &mut self.pdf {
                 let ctm = [ctm.sx, ctm.ky, ctm.kx, ctm.sy, ctm.tx, ctm.ty];
                 let bbox_path = bbox.map(|q| {
@@ -4353,7 +4358,14 @@ impl Gfx {
                     p.close();
                     p
                 });
-                pdf.shfill_function(&shading, ctm, bbox_path.as_ref(), comp, &chain);
+                pdf.shfill_function(
+                    &shading,
+                    ctm,
+                    bbox_path.as_ref(),
+                    comp,
+                    &chain,
+                    transfer.as_deref(),
+                );
             }
             self.dirty = true;
         }
@@ -4370,19 +4382,10 @@ impl Gfx {
         spent: u64,
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
-        let Some(t) = &self.state.transfer else {
-            return Ok(0);
-        };
-        let work = (layer.width() as u64).saturating_mul(layer.height() as u64);
-        probe.check(spent.saturating_add(work) / 1024)?;
-        let mut done = 0u64;
-        for chunk in layer.pixels_mut().chunks_mut(POLL_PIXELS) {
-            t.apply_pixels(chunk);
-            done += chunk.len() as u64;
-            // The look after the last chunk is the one after all of it.
-            probe.check(spent.saturating_add(done) / 1024)?;
+        match &self.state.transfer {
+            Some(t) => map_layer(t, layer, spent, probe),
+            None => Ok(0),
         }
-        Ok(work)
     }
 
     /// `shfill` of a mesh shading, types 4 to 7 (#1325). The mesh is
@@ -4474,6 +4477,7 @@ impl Gfx {
                 let at = [1.0, 0.0, 0.0, 1.0, bx0 as f32, by0 as f32];
                 svg.image(&png, bw, bh, at, true, comp, &chain);
             }
+            let transfer = self.state.transfer.clone();
             if let Some(pdf) = &mut self.pdf {
                 let ctm = [ctm.sx, ctm.ky, ctm.kx, ctm.sy, ctm.tx, ctm.ty];
                 let bbox_path = bbox.map(|q| {
@@ -4489,7 +4493,15 @@ impl Gfx {
                     p.close();
                     p
                 });
-                pdf.shfill_mesh(shading, &mesh, ctm, bbox_path.as_ref(), comp, &chain);
+                pdf.shfill_mesh(
+                    shading,
+                    &mesh,
+                    ctm,
+                    bbox_path.as_ref(),
+                    comp,
+                    &chain,
+                    transfer.as_deref(),
+                );
             }
             self.dirty = true;
         }
@@ -6054,13 +6066,23 @@ impl Gfx {
         self.hit_regions.clear();
         self.pixmap.fill(self.erase_fill());
         self.deep.clear();
+        self.erase_recorders(self.transferred_white());
+        self.dirty = true;
+    }
+
+    /// Start a new page in the SVG and PDF recorders. `fill` is the colour
+    /// the raster was erased to when it is not the background (white as a
+    /// transfer function makes it, #1595): the recorders paint it behind
+    /// the page, so the three outputs agree. `None` leaves their pages as
+    /// they always were, white (or transparent, `--transparent`).
+    fn erase_recorders(&mut self, fill: Option<tiny_skia::Color>) {
+        let rgb = fill.map(|c| (c.red(), c.green(), c.blue()));
         if let Some(svg) = &mut self.svg {
-            svg.erase();
+            svg.erase(rgb);
         }
         if let Some(pdf) = &mut self.pdf {
-            pdf.erase();
+            pdf.erase(rgb);
         }
-        self.dirty = true;
     }
 
     // --- pages ------------------------------------------------------------
@@ -7774,6 +7796,29 @@ impl Gfx {
     ) -> Result<(std::rc::Rc<crate::pattern::ShadingPattern>, u64), PsError> {
         use crate::shading::ParsedShading;
         let singular = matrix.invert().is_none();
+        // The transfer function in force now is the pattern's, as in gs
+        // (#1595): a pattern made under one and used under another paints
+        // with the first, as a coloured tiling pattern does. A gradient's
+        // stops and the background are mapped here, so the raster, the SVG
+        // and the PDF all read the mapped colours; a Type 1 or mesh
+        // shading's layer is mapped where it is made (`shading_layer`), and
+        // its native PDF form where it is written.
+        let transfer = self.state.transfer.clone();
+        let (shading, background) = match &transfer {
+            None => (shading, background),
+            Some(t) => (
+                match shading {
+                    ParsedShading::Gradient(g) => {
+                        ParsedShading::Gradient(crate::shading::Shading {
+                            stops: t.apply_stops(&g.stops),
+                            ..g
+                        })
+                    }
+                    other => other,
+                },
+                background.map(|c| t.apply(c)),
+            ),
+        };
         // The axial or radial shading as `shfill` records it, under this
         // matrix: geometry, its own space to device, stops, Extend, rescale.
         let gradient = match &shading {
@@ -7848,7 +7893,8 @@ impl Gfx {
             let canvas = (self.pixmap.width(), self.pixmap.height());
             let image = match shape.and_then(|b| canvas_rect(b, canvas)) {
                 Some(rect) => {
-                    let (layer, w) = shading_layer(&shading, None, matrix, rect, probe)?;
+                    let (layer, w) =
+                        shading_layer(&shading, None, transfer.as_deref(), matrix, rect, probe)?;
                     work += w;
                     // The encoder copies the pixels and writes its output,
                     // which deflate bounds by about the input: both held
@@ -7908,6 +7954,7 @@ impl Gfx {
                     background,
                     pdf_matrix,
                     mesh.as_ref(),
+                    transfer.as_deref(),
                 )
             }
             _ => None,
@@ -7916,6 +7963,7 @@ impl Gfx {
             context: self.context(),
             shading,
             background,
+            transfer,
             matrix,
             to_gs: self
                 .captures
@@ -9599,6 +9647,29 @@ fn function_domain_quad(t: &[f64; 6], [x0, x1, y0, y1]: [f64; 4]) -> [(f64, f64)
     [map(x0, y0), map(x1, y0), map(x1, y1), map(x0, y1)]
 }
 
+/// A shading's raster layer through the transfer `t` (#1267, #1595), in
+/// place. Returns the work done: a unit per pixel, held against the limits
+/// before the first pixel changes (`spent` is the work the caller has
+/// already counted), and looked at again after every [`POLL_PIXELS`] and
+/// after the last.
+fn map_layer(
+    t: &crate::transfer::Transfer,
+    layer: &mut Pixmap,
+    spent: u64,
+    probe: &crate::limits::LimitProbe,
+) -> Result<u64, PsError> {
+    let work = (layer.width() as u64).saturating_mul(layer.height() as u64);
+    probe.check(spent.saturating_add(work) / 1024)?;
+    let mut done = 0u64;
+    for chunk in layer.pixels_mut().chunks_mut(POLL_PIXELS) {
+        t.apply_pixels(chunk);
+        done += chunk.len() as u64;
+        // The look after the last chunk is the one after all of it.
+        probe.check(spent.saturating_add(done) / 1024)?;
+    }
+    Ok(work)
+}
+
 /// The `/BBox` `(llx, lly, urx, ury)` corners under `t` (pattern or user
 /// space to device), in f64.
 fn bbox_quad(t: Transform, (llx, lly, urx, ury): (f64, f64, f64, f64)) -> [(f64, f64); 4] {
@@ -9616,9 +9687,15 @@ fn bbox_quad(t: Transform, (llx, lly, urx, ury): (f64, f64, f64, f64)) -> [(f64,
 /// `two_root_layer`, `function_layer`). A matrix that is not invertible
 /// paints nothing. Returns the layer and its work, in `shfill`'s units,
 /// held against the step limit before anything is painted.
+///
+/// `transfer` (#1595) is the transfer function the pattern was made under:
+/// a Type 1 or mesh shading's own layer goes through it before it is laid
+/// over the background. A gradient's stops are mapped when the pattern is
+/// made, and `background` is given mapped, so neither goes through it again.
 pub(crate) fn shading_layer(
     shading: &crate::shading::ParsedShading,
     background: Option<(f32, f32, f32)>,
+    transfer: Option<&crate::transfer::Transfer>,
     matrix: Transform,
     (x0, y0, w, h): (i32, i32, u32, u32),
     probe: &crate::limits::LimitProbe,
@@ -9732,7 +9809,7 @@ pub(crate) fn shading_layer(
                 (inv[0] * u + inv[2] * v, inv[1] * u + inv[3] * v)
             };
             let domain = function_domain_quad(&t, f.domain);
-            let top = function_layer(
+            let mut top = function_layer(
                 f,
                 (0.0, 0.0, wu, hu),
                 to_shading,
@@ -9740,6 +9817,10 @@ pub(crate) fn shading_layer(
                 bbox.map(|q| q.to_vec()),
                 probe,
             )?;
+            let mapped = match transfer {
+                Some(t) => map_layer(t, &mut top, work, probe)?,
+                None => 0,
+            };
             layer.draw_pixmap(
                 0,
                 0,
@@ -9748,7 +9829,7 @@ pub(crate) fn shading_layer(
                 Transform::identity(),
                 None,
             );
-            work
+            work.saturating_add(mapped)
         }
         ParsedShading::Mesh(m) => {
             // A mesh pattern (#1378): decoded and painted as `shfill` paints
@@ -9761,7 +9842,7 @@ pub(crate) fn shading_layer(
             let before = shfill_work(wu, hu, 2).saturating_add(base);
             crate::mesh::check(probe, before)?;
             probe.check_alloc(wu.saturating_mul(hu).saturating_mul(8))?;
-            let top = crate::mesh::mesh_layer(
+            let mut top = crate::mesh::mesh_layer(
                 m,
                 &mesh,
                 &t,
@@ -9770,7 +9851,10 @@ pub(crate) fn shading_layer(
                 before,
                 probe,
             )?;
-            let work = before;
+            let mapped = match transfer {
+                Some(t) => map_layer(t, &mut top, before, probe)?,
+                None => 0,
+            };
             layer.draw_pixmap(
                 0,
                 0,
@@ -9779,7 +9863,7 @@ pub(crate) fn shading_layer(
                 Transform::identity(),
                 None,
             );
-            work
+            before.saturating_add(mapped)
         }
     };
     Ok((layer, work))
