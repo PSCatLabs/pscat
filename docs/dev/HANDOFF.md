@@ -2967,7 +2967,9 @@ exempt from the time limit).
   a per-run thread-local scope is reset by a drop guard or in `contained`
   (the mesh pending work). `src/failpoint.rs` lets a unit test panic at a
   named site (`dict-put`, `intern`); it is a no-op outside the crate's own
-  tests. The CLI exits 101 after a contained panic (`contained_panics`), and
+  tests. The CLI exits 101 after a contained panic (`contained_panics`) and
+  writes no PNG, SVG, PDF or `--text-json` file for that run (#1582; the
+  test hook is the debug-only `__testpanic` operator, `PSCAT_TEST_PANIC_OPERATOR`), and
   `fuzzing.rs` panics again on one, so neither hides a pscat bug.
 - A deep dict chain frees iteratively: `impl Drop for Dict` (`object.rs`,
   next to `PsArray`'s) moves nested uniquely held dicts and arrays to a

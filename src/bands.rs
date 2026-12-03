@@ -307,6 +307,12 @@ pub fn run(options: &mut Options, threads: u32) -> ExitCode {
         .png
         .as_deref()
         .expect("check_options requires --png");
+    // A band that panicked (#1560) leaves a stitched page with a hole in it:
+    // no file, as for a plain run (#1582). `main` exits 101.
+    if crate::panicked() {
+        eprintln!("pscat: a band ended in a panic, so no output file was written");
+        return ExitCode::FAILURE;
+    }
     let refs: Vec<&Pixmap> = pages.iter().collect();
     if !crate::write_pngs(
         &refs,

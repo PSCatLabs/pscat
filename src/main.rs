@@ -47,6 +47,29 @@ const EXIT_STDOUT_CLOSED: u8 = 141;
 /// a Rust program that panics on its main thread exits with.
 const EXIT_PANIC: u8 = 101;
 
+/// The hook the CLI's panic tests use (#1582): with the environment variable
+/// `PSCAT_TEST_PANIC_OPERATOR` set, a build with debug assertions (a debug
+/// build, or `--profile ci`, never a release one) has an operator,
+/// `__testpanic`, that panics on purpose, so a test can drive the real
+/// binary through a contained panic. No other build has it, and without the
+/// variable no build does, so it changes no render.
+#[cfg(debug_assertions)]
+fn register_test_panic_operator(interp: &mut Interp) {
+    if env::var_os("PSCAT_TEST_PANIC_OPERATOR").is_some() {
+        let _ = interp.register_operator("__testpanic", |_| panic!("test panic (#1582)"));
+    }
+}
+
+/// Whether this process has contained a panic in an interpreter (#1560),
+/// the condition `main` exits 101 for. A run that panicked writes no PNG,
+/// SVG, PDF or `--text-json` file (#1582): a page the panic cut short looks
+/// like a render, and a script that checks only for the file would take it
+/// for one. A program's own error is different: its partial canvas is kept
+/// on purpose, as a picture of where it died.
+fn panicked() -> bool {
+    pscat::contained_panics() > 0
+}
+
 /// Set once a `println!`/`print!` of this binary found its reader gone.
 static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -401,6 +424,8 @@ impl Options {
             interp.trace_stack_leaks();
             interp.trace_utf8_text();
         }
+        #[cfg(debug_assertions)]
+        register_test_panic_operator(&mut interp);
         // `currentfilename` (#1056) answers with the file as given; `-e`
         // wins over a file argument, `-` is stdin, which has no name, and an
         // `--interactive` file is a prelude whose name would otherwise
@@ -1500,7 +1525,7 @@ fn run_headless(interp: &mut Interp, source: &[u8], options: &Options) -> bool {
     let text = options
         .text_json
         .as_ref()
-        .is_none_or(|path| write_text_json(interp, path));
+        .is_none_or(|path| panicked() || write_text_json(interp, path));
     ok && flushed && profiled && hit && text
 }
 
@@ -1613,6 +1638,8 @@ fn pstack_text(interp: &Interp) -> String {
 
 /// Write the PNG(s) (if requested) even after an error — a partial
 /// canvas is exactly what you want when debugging a program that died.
+/// A contained panic is the exception (#1582): that is a pscat bug, not the
+/// program's error, and nothing is written (see `panicked`).
 /// One page writes the exact path given; multi-page documents write
 /// out-001.png, out-002.png, ...
 /// `--selftest`: run one library's `%%SelfTest` blocks (issue #95).
@@ -1642,6 +1669,14 @@ fn finish_headless(ok: bool, interp: &Interp, options: &Options, source: &[u8]) 
     if options.lint {
         let found = report_lint(interp, options, source, ok);
         lint_failed = options.lint_strict && found;
+    }
+    // After a contained panic nothing is written, not even the partial page
+    // an ordinary error leaves (#1582); `main` exits 101.
+    if panicked() {
+        if options.png.is_some() || options.svg.is_some() || options.pdf.is_some() {
+            eprintln!("pscat: the run ended in a panic, so no output file was written");
+        }
+        return ExitCode::FAILURE;
     }
     if let Some(path) = &options.png {
         let gfx = interp.gfx();
@@ -2052,6 +2087,8 @@ struct SweepFrame {
     flushed: bool,
     /// The seed override took effect.
     fired: bool,
+    /// The frame's interpreter panicked (#1582): its page is not written.
+    panicked: bool,
 }
 
 /// Render `source` once per sweep value (issue #21). Each frame gets
@@ -2062,7 +2099,8 @@ struct SweepFrame {
 /// per-frame PostScript error rather than aborting the whole sweep
 /// (matching this CLI's existing partial-render-on-error philosophy:
 /// `finish_headless` writes a PNG even after an error), but the
-/// overall exit code is nonzero if any frame failed.
+/// overall exit code is nonzero if any frame failed. A frame that panicked
+/// (#1582) writes no PNG, and then no contact sheet is written either.
 ///
 /// Frames are streamed, not accumulated: `--png` writes each one as
 /// it renders, and `--contact-sheet` blits each one straight into a
@@ -2149,6 +2187,7 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
     }
 
     let mut any_failed = false;
+    let mut any_panicked = false;
     let mut seed_ever_fired = false;
 
     for i in 0..n {
@@ -2201,6 +2240,7 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
             // A frame's open files go to disk now, and a failure fails the sweep.
             let flushed = flush_outputs_or_report(&mut interp);
             let fired = interp.seed_override_fired();
+            let panicked = interp.poisoned().is_some();
 
             let gfx = interp.gfx();
             let mut pages: Vec<&tiny_skia::Pixmap> = gfx.pages().iter().collect();
@@ -2226,6 +2266,7 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
                 ok,
                 flushed,
                 fired,
+                panicked,
             })
         });
         let SweepFrame {
@@ -2233,6 +2274,7 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
             ok,
             flushed,
             fired,
+            panicked: frame_panicked,
         } = match frame.and_then(|f| f) {
             Ok(f) => f,
             Err(msg) => {
@@ -2247,6 +2289,16 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
             seed_ever_fired = true;
         }
 
+        // A frame that panicked writes nothing, and the contact sheet, which
+        // would have a hole where it was, is not written either (#1582).
+        if frame_panicked {
+            any_panicked = true;
+            println!(
+                "pscat: sweep: {}/{n} {label} (panicked, not written)",
+                i + 1
+            );
+            continue;
+        }
         let status = if ok { "" } else { " (failed)" };
         match &options.png {
             Some(path) => {
@@ -2303,6 +2355,13 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
     }
 
     if let (Some((sheet, _)), Some(path)) = (&sheet, &options.contact_sheet) {
+        if any_panicked {
+            eprintln!(
+                "pscat: a sweep frame ended in a panic, so {} was not written",
+                path.display()
+            );
+            return ExitCode::FAILURE;
+        }
         if let Err(e) = pscat::png::save_with(sheet, options.scale(), &options.metadata(), path) {
             eprintln!("pscat: cannot write {}: {e}", path.display());
             return ExitCode::FAILURE;
