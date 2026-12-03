@@ -45,10 +45,10 @@ unsafe impl std::alloc::GlobalAlloc for Watching {
 #[global_allocator]
 static ALLOC: Watching = Watching;
 
-/// 20 000 one-glyph shows, each its own entry: a table of about 4 MB, made
-/// before any cap counts. The probe asks for twice the table's capacity before
-/// a glyph is painted.
-const MANY: &str = "/Helvetica 8 selectfont 0 1 19999 { pop 2 20 moveto (x) show } for";
+/// 32 768 one-glyph shows, each its own entry: the table is exactly full
+/// (about 4.5 MB), made before any cap counts. The next glyph needs it to
+/// double, which the probe asks of the cap before the glyph is painted.
+const MANY: &str = "/Helvetica 8 selectfont 0 1 32767 { pop 2 20 moveto (x) show } for";
 
 /// A glyph that would make the table grow past the cap is refused before it
 /// is painted: the call errors, the page and the table are as they were, and
@@ -60,7 +60,7 @@ fn a_glyph_whose_record_would_pass_the_cap_is_refused_before_it_paints() {
     let mut it = Interp::with_page(50, 50).expect("valid page size");
     it.set_text_recording(true);
     it.run_str(MANY).expect("setup");
-    assert_eq!(it.shown_text_count(), 20_000);
+    assert_eq!(it.shown_text_count(), 32_768);
     let pixels = it.canvas_premultiplied_rgba8().to_vec();
     it.set_limits(Limits::none().with_max_memory(2 << 20))
         .expect("limits");
@@ -71,7 +71,7 @@ fn a_glyph_whose_record_would_pass_the_cap_is_refused_before_it_paints() {
     );
     let largest = take_largest();
     assert!(largest < 1 << 20, "a {largest}-byte request");
-    assert_eq!(it.shown_text_count(), 20_000);
+    assert_eq!(it.shown_text_count(), 32_768);
     assert_eq!(
         it.canvas_premultiplied_rgba8(),
         &pixels[..],
@@ -106,5 +106,31 @@ fn reading_the_text_over_the_cap_is_refused() {
     assert!(largest < 1 << 20, "a {largest}-byte request");
     it.set_limits(Limits::none().with_max_memory(256 << 20))
         .expect("limits");
-    assert_eq!(it.shown_text().expect("within the cap").len(), 20_000);
+    assert_eq!(it.shown_text().expect("within the cap").len(), 32_768);
+}
+
+/// The table asks for more room only when it is full. 32 768 entries fill a
+/// table of that capacity exactly: the next glyph needs the table to double
+/// (about 9 MB), which a 2 MiB cap refuses; with a slot free the same cap
+/// is no obstacle.
+#[test]
+fn the_table_asks_for_room_only_on_a_doubling_boundary() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut it = Interp::with_page(50, 50).expect("valid page size");
+    it.set_text_recording(true);
+    it.run_str("/Helvetica 8 selectfont 0 1 32766 { pop 2 20 moveto (x) show } for")
+        .expect("setup");
+    assert_eq!(it.shown_text_count(), 32_767);
+    it.set_limits(Limits::none().with_max_memory(2 << 20))
+        .expect("limits");
+    // One slot is free: the glyph fits under the cap.
+    it.run_str("2 20 moveto (y) show")
+        .expect("a free slot is no growth");
+    assert_eq!(it.shown_text_count(), 32_768);
+    // Now the table is full: the next glyph would double it.
+    assert_eq!(
+        it.run_str("2 21 moveto (z) show").unwrap_err(),
+        PsError::MemoryExceeded
+    );
+    assert_eq!(it.shown_text_count(), 32_768);
 }

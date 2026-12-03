@@ -412,3 +412,72 @@ fn a_font_name_is_cut_and_a_missing_one_is_a_question_mark() {
     assert!(shown[0].font.len() <= 131, "{}", shown[0].font.len());
     assert_eq!(shown[1].font, "?");
 }
+
+/// A real Type 3 face with a FontMatrix of 0.2 (five LED rows to the em): the
+/// size is its `FontBBox` height and the box covers the ink.
+#[test]
+fn a_library_type_3_face_with_a_coarse_font_matrix() {
+    let mut it = Interp::with_page(200, 60).expect("valid page size");
+    it.set_text_recording(true);
+    it.run_str("(lib/fonts/diode5.ps) run /Diode5 10 selectfont 10 20 moveto (HELLO 42) show")
+        .expect("draw");
+    let shown = it.shown_text().expect("read");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].text, "HELLO 42");
+    assert_eq!(shown[0].font, "Diode5");
+    // FontBBox [0 0 6 5] at 2 pixels a unit: 10 pixels tall.
+    assert_eq!(shown[0].size, 10.0);
+    let b = shown[0].bbox;
+    assert!((b[3] - b[1] - 10.0).abs() < 1e-9, "{b:?}");
+    boxes_cover_ink(&it, 200, 60, 1.0);
+}
+
+/// A Type 3 glyph procedure that itself shows text is one glyph of the outer
+/// string: the outer string stays one entry, and the nested text is not a
+/// string of the page. An error inside such a procedure does not leave
+/// recording off.
+#[test]
+fn text_shown_inside_a_glyph_procedure_is_part_of_the_glyph() {
+    let mut it = Interp::with_page(200, 60).expect("valid page size");
+    it.set_text_recording(true);
+    let font = |name: &str, body: &str| {
+        format!(
+            "/{name} 8 dict def {name} begin
+               /FontName /{name} def /FontType 3 def /FontMatrix [0.001 0 0 0.001 0 0] def
+               /FontBBox [0 -100 1000 900] def /Encoding 256 array def
+               0 1 255 {{ Encoding exch /.notdef put }} for Encoding 65 /A put
+               /BuildGlyph {{ pop pop 1000 0 0 -100 1000 900 setcachedevice {body} }} def
+             end /{name} {name} definefont pop "
+        )
+    };
+    it.run_str(&font(
+        "Labelled",
+        "gsave 0 0 moveto /Helvetica 600 selectfont (x) show grestore",
+    ))
+    .expect("define");
+    it.run_str("/Labelled 20 selectfont 10 20 moveto (AAA) show")
+        .expect("draw");
+    let shown = it.shown_text().expect("read");
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0].text, "AAA");
+    // A glyph procedure that fails, caught by `stopped`, leaves recording on.
+    it.run_str(&font("Failing", "1 0 div")).expect("define");
+    it.run_str("{ /Failing 20 selectfont 10 40 moveto (A) show } stopped pop clear")
+        .expect("stopped");
+    it.run_str("/Helvetica 12 selectfont 100 20 moveto (after) show")
+        .expect("draw");
+    assert_eq!(texts(&it).last().map(String::as_str), Some("after"));
+}
+
+/// A form's `show` is recorded each time the form is run.
+#[test]
+fn a_form_that_shows_text_is_recorded_each_time_it_runs() {
+    let mut it = recording(100, 60);
+    it.run_str(
+        "/F <</FormType 1 /BBox [0 0 100 60] /Matrix [1 0 0 1 0 0]
+              /PaintProc { pop /Helvetica 12 selectfont 5 30 moveto (form) show }>> def
+         F execform 0 -20 translate F execform",
+    )
+    .expect("draw");
+    assert_eq!(texts(&it), ["form", "form"]);
+}

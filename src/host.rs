@@ -1936,8 +1936,10 @@ pub struct ShownText {
     /// The font dict's `FontName` (`?` when it has none), cut to
     /// [`MAX_UTF8_TEXT_NAME_BYTES`] bytes.
     pub font: String,
-    /// The em, 1000 glyph units, in device pixels: what `scalefont` was given
-    /// on a one-pixel-per-point page, times the CTM's and the page's scale.
+    /// The em in device pixels: what `scalefont` was given on a
+    /// one-pixel-per-point page, times the CTM's and the page's scale. A Type 1
+    /// or Type 3 font has no em that survives `scalefont`, so for those it is
+    /// the height of the `FontBBox` (the vertical span of a glyph cell).
     pub size: f64,
     /// The box of the string in device pixels, `[x0, y0, x1, y1]` with `x`
     /// from the left edge and `y` down from the top, as

@@ -57,6 +57,15 @@ does. Nothing here knows time, scenes or events.
   the page that is about to be erased, and recording must not do the erase itself, which would
   change the output); the first inked glyph starts the page, and the push comes after the paint
   that does the erase.
+- **A Type 3 face has no em that survives `scalefont`** (`lib/fonts/diode5.ps` has `FontMatrix
+  [0.2 0 0 0.2 0 0]`, five LED rows to the em; the others 0.001, and `scalefont` composes the scale
+  into the dict's own matrix), so for a Type 1 or Type 3 font `size` is the height of its
+  `FontBBox` and the box uses the same heights; a `FontBBox` of all zeros falls back to -0.25..0.95
+  of a 1000-unit em. Outline faces (builtin, catalog, Type 42) have the exact em.
+- **Text a Type 3 glyph procedure shows is not recorded** (`Gfx::glyph_procs_open`, kept by the
+  `ShowCtx` where it makes and unmakes its pending glyph): it is part of that glyph, and recording it
+  would split the outer string into one entry per glyph (the nested show's entry lands between the
+  outer glyphs).
 - **Not recorded:** painting off (`nulldevice`, a Type 3 glyph run for `stringwidth`), inside a
   pattern's `PaintProc` (a tile's device space), `charpath` and `stringwidth`. **The clip is not
   applied** (as for a hit region): text clipped away is listed. A possible follow-up.
@@ -68,8 +77,8 @@ does. Nothing here knows time, scenes or events.
 ### Limits (the first-pass checklist, `docs/dev/DISPATCH.md`)
 
 1. `check_alloc` before the allocation: `shown_text_reserve` asks, before the glyph paints, for
-   the worst case of the next record (the table doubling, the last string doubling, one font
-   name). `shown_text()` asks for its copy before cloning.
+   the next record: a new entry's strings, the table's new buffer only when it is full, the last
+   string's only when it is full (a glyph with room asks for a few hundred bytes). `shown_text()` asks for its copy before cloning.
 2. Charged by size: the bytes a record adds go to the show's `work` (a step per KiB), through
    a carry in the log (`ShownTextLog::uncharged`), because a show takes whole KiB only and a page of
    one-glyph shows would round each entry to nothing.

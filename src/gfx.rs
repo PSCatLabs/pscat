@@ -2333,6 +2333,10 @@ pub struct Gfx {
     /// state like `hit_regions`: `grestore` and `restore` leave it alone, and
     /// the erase that starts a new page clears it.
     shown_text: Option<ShownTextLog>,
+    /// Type 3 glyph procedures open now (a `ShowCtx` is waiting for its
+    /// `BuildChar`). Text a glyph procedure shows is part of that glyph, not
+    /// a string of the page, so it is not recorded (#1563).
+    glyph_procs_open: usize,
     /// The time and memory limits for a group that ends with no operator
     /// to charge it (a page boundary, a `restore`, the end of a program):
     /// its composite looks at them as it goes. Set by the interpreter.
@@ -2702,6 +2706,7 @@ impl Gfx {
             groups_opened: 0,
             hit_regions: Vec::new(),
             shown_text: None,
+            glyph_procs_open: 0,
             group_probe: crate::limits::LimitProbe::NONE,
             group_work: 0,
         })
@@ -6300,12 +6305,24 @@ impl Gfx {
 
     /// Whether a `show` now should record its glyphs: recording is on and
     /// the glyphs reach the page (not under `nulldevice`, in a metrics-only
-    /// glyph run, or in a pattern's `PaintProc`, whose device space is a
-    /// tile's). Also not while an erase `showpage` armed is still pending:
+    /// glyph run, inside a Type 3 glyph procedure, or in a pattern's
+    /// `PaintProc`, whose device space is a tile's). Also not while an erase `showpage` armed is still pending:
     /// the glyph either paints (which does the erase first) or is blank and
     /// is dropped, as SVG and PDF text drop it.
     pub(crate) fn shown_text_wanted(&self) -> bool {
-        self.shown_text.is_some() && !self.painting_off() && self.captures.is_empty()
+        self.shown_text.is_some()
+            && !self.painting_off()
+            && self.captures.is_empty()
+            && self.glyph_procs_open == 0
+    }
+
+    /// A Type 3 glyph procedure starts (`true`) or is done with (`false`).
+    pub(crate) fn glyph_proc_open(&mut self, open: bool) {
+        self.glyph_procs_open = if open {
+            self.glyph_procs_open.saturating_add(1)
+        } else {
+            self.glyph_procs_open.saturating_sub(1)
+        };
     }
 
     /// Whether the erase a `showpage` armed has not been done yet.
@@ -6323,9 +6340,10 @@ impl Gfx {
         }
     }
 
-    /// Ask the memory limit for what recording one more glyph may take, in
-    /// the worst case (a new entry, the table and a string doubling), before
-    /// the glyph is painted. A refusal changes nothing.
+    /// Ask the memory limit for what recording one more glyph may take
+    /// before the glyph is painted: a new entry's strings, the table's new
+    /// buffer if it is full, and the last string's if it is. A glyph with room
+    /// asks for a few hundred bytes only. A refusal changes nothing.
     pub(crate) fn shown_text_reserve(
         &self,
         probe: &crate::limits::LimitProbe,
@@ -6333,20 +6351,26 @@ impl Gfx {
         let Some(log) = &self.shown_text else {
             return Ok(());
         };
-        let entry = std::mem::size_of::<ShownTextEntry>();
-        let table = log
-            .entries
-            .capacity()
-            .saturating_mul(2)
-            .max(4)
-            .saturating_mul(entry);
-        let text = log
-            .entries
-            .last()
-            .map_or(0, |e| e.text.capacity().saturating_mul(2));
-        probe.check_alloc(
+        let table = &log.entries;
+        let grow_table = if table.len() == table.capacity() {
             table
-                .saturating_add(text)
+                .capacity()
+                .saturating_mul(2)
+                .max(4)
+                .saturating_mul(std::mem::size_of::<ShownTextEntry>())
+        } else {
+            0
+        };
+        let grow_text = table.last().map_or(0, |e| {
+            if e.text.len() == e.text.capacity() {
+                e.text.capacity().saturating_mul(2).max(8)
+            } else {
+                0
+            }
+        });
+        probe.check_alloc(
+            grow_table
+                .saturating_add(grow_text)
                 .saturating_add(SHOWN_TEXT_FONT_BYTES + 16),
         )
     }

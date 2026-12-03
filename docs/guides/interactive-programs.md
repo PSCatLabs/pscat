@@ -265,7 +265,8 @@ the font maps it: a Unicode-mode font's scalars, a standard face's glyph
 names (`eacute` is `é`), a Symbol glyph by that face's table (`alpha` is
 `α`), a Type 3 font's `Encoding` names. A code that has no glyph in a
 byte-mode font's `Encoding` is U+FFFD. `font` is the font dict's `FontName`,
-`size` the em in device pixels. `box` is `[x0, y0, x1, y1]` in device pixels
+`size` the em in device pixels (for a Type 1 or Type 3 font, which has no em that
+survives `scalefont`, the height of its `FontBBox`). `box` is `[x0, y0, x1, y1]` in device pixels
 (x from the left, y down, the space `hit_regions_at` takes): the glyphs'
 advances by the face's ascent and descent (a Type 1 or Type 3 font's
 `FontBBox`), so a space has a box and a click on a word's gap lands in it.
@@ -277,8 +278,8 @@ each `redraw` call starts with none and ends with its picture's, a `showpage`
 keeps it until the next page starts (so `--text-json` of a program that ends
 with `showpage` still has the last page's text; a multi-page run gives the
 last page's), and `restore` and `grestore` leave it. Not recorded: text under
-`nulldevice`, in a pattern's `PaintProc`, `charpath` and `stringwidth` (they
-draw nothing), and a blank glyph that would open a page whose erase is still
+`nulldevice`, in a pattern's `PaintProc`, inside a Type 3 glyph procedure (its text is part of
+that glyph), `charpath` and `stringwidth` (they draw nothing), and a blank glyph that would open a page whose erase is still
 pending. The clip is not applied: text clipped away is still listed. A host
 that draws again without erasing calls `clear_shown_text()`.
 

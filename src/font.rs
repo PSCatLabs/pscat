@@ -1313,12 +1313,26 @@ fn line_extent(gfx: &Gfx, fs: &FontState) -> (f64, f64, f64) {
         };
         Some((at(1)?, at(3)?))
     };
-    let (lo, hi) = from_face.or_else(from_bbox).unwrap_or((0.0, 0.0));
-    if lo.is_finite() && hi.is_finite() && hi > lo {
-        (lo, hi, unit)
-    } else {
-        (-0.25 * unit, 0.95 * unit, unit)
+    if let Some((lo, hi)) = from_face
+        && lo.is_finite()
+        && hi.is_finite()
+        && hi > lo
+    {
+        return (lo, hi, unit);
     }
+    // A Type 1 or Type 3 font has no em that survives `scalefont` (a five-row
+    // LED face has `FontMatrix [0.2 0 0 0.2 0 0]`: five glyph units to the
+    // em; most have 1000), so its box is its `FontBBox` heights and its size
+    // that height: the vertical span of its glyph cell.
+    if fs.fid == FID_NONE
+        && let Some((lo, hi)) = from_bbox()
+        && lo.is_finite()
+        && hi.is_finite()
+        && hi > lo
+    {
+        return (lo, hi, hi - lo);
+    }
+    (-0.25 * unit, 0.95 * unit, unit)
 }
 
 /// Whether a Type 3 font dict opted into Unicode-mode `BuildChar` — the
@@ -2666,6 +2680,7 @@ impl ShowCtx {
     /// uncaught error) with a glyph context still open.
     pub(crate) fn cleanup(&mut self, gfx: &mut Gfx) {
         if let Some(p) = self.pending.take() {
+            gfx.glyph_proc_open(false);
             if p.suppressed {
                 gfx.unsuppress_painting();
             }
@@ -2696,6 +2711,7 @@ impl ShowCtx {
     pub(crate) fn step(&mut self, gfx: &mut Gfx) -> Result<ShowStep, PsError> {
         // A BuildChar just finished: seal the glyph context and advance.
         if let Some(p) = self.pending.take() {
+            gfx.glyph_proc_open(false);
             if p.suppressed {
                 gfx.unsuppress_painting();
             }
@@ -2716,11 +2732,6 @@ impl ShowCtx {
         // A cshow proc just finished: the next character is measured, and
         // the proc called, with the base font again.
         self.end_cshow_proc(gfx);
-        // Recorded text asks the memory limit for this glyph's entry before
-        // the glyph paints, so a refusal leaves the page as it was (#1563).
-        if self.paints() && gfx.shown_text_wanted() {
-            gfx.shown_text_reserve(&self.probe)?;
-        }
         // The font is read per glyph — and now so is the segmentation of
         // the remaining text: a kshow proc may have changed the font,
         // and `decode_one` re-reads the *raw bytes* against whichever
@@ -2744,6 +2755,13 @@ impl ShowCtx {
             });
         };
         self.pos += len;
+        // Recorded text asks the memory limit for this glyph's entry before
+        // the glyph paints, so a refusal leaves the page as it was (#1563).
+        // Only when there is a glyph: the step that ends a string records
+        // nothing, so a full table is no reason to refuse it.
+        if self.paints() && gfx.shown_text_wanted() {
+            gfx.shown_text_reserve(&self.probe)?;
+        }
         // glyphshow's name stands in for the Encoding lookup; its
         // placeholder code is 0 (only ashow/widthshow extras read codes).
         let glyph = self.glyph.clone();
@@ -3088,6 +3106,7 @@ impl ShowCtx {
             (f64::from(self.pen.y) + off.1) as f32,
         ));
         gfx.newpath();
+        gfx.glyph_proc_open(true);
         self.pending = Some(PendingGlyph {
             code,
             width: None,
