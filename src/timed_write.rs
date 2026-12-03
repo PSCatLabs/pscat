@@ -1092,7 +1092,7 @@ mod tests {
                     let fd = writer.as_raw_fd();
                     fill_blocking(fd);
                     // A plain blocking write: nothing stops it but the close.
-                    let one = [b'x'];
+                    let one = *b"x";
                     // SAFETY: a write of a live buffer.
                     unsafe { libc::write(fd, one.as_ptr().cast(), 1) }
                 },
