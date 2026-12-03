@@ -1558,7 +1558,12 @@ impl Interp {
             .max_steps
             .map(|m| m.saturating_sub(self.steps_so_far()));
         let deadline = self.limits.max_time.map(|t| {
-            let left = (t.as_millis() as i64 - self.run_clock.elapsed_ms()).max(0) as u64;
+            // In u128, never cast: a huge `max_time` (`Duration::MAX`, or
+            // `u64::MAX` ms) must not wrap `as_millis` into a negative or
+            // small number, which put the deadline at once (#1661). A limit
+            // too far off to add saturates, and the clock never reaches it.
+            let used = self.run_clock.elapsed_ms().max(0) as u128;
+            let left = u64::try_from(t.as_millis().saturating_sub(used)).unwrap_or(u64::MAX);
             crate::clock::Clock::mono_ns().saturating_add(left.saturating_mul(1_000_000))
         });
         (steps, deadline)
@@ -5963,7 +5968,12 @@ impl Interp {
             return;
         }
         let used = std::time::Duration::from_millis(self.run_clock.elapsed_ms().max(0) as u64);
-        let deadline = std::time::Instant::now() + max.saturating_sub(used);
+        // `Instant + Duration` panics on overflow, so a limit too far off
+        // for the clock (`Duration::MAX`, #1661) records no deadline: the
+        // later send waits as long as it would with no limit.
+        let Some(deadline) = std::time::Instant::now().checked_add(max.saturating_sub(used)) else {
+            return;
+        };
         crate::timed_write::end_of_run(self.host_id, finished, deadline, keep);
     }
 
@@ -7300,5 +7310,40 @@ mod tests {
         assert!(Interp::nested_forms_too_big(5, 5_100 * 6_600));
         // 72 dpi: every depth up to the cap fits.
         assert!(!Interp::nested_forms_too_big(MAX_FORM_DEPTH, 612 * 792));
+    }
+
+    /// The deadline a limit hands to the loops inside one operator is far
+    /// off for a huge `max_time`, not already past (#1661): `as_millis`
+    /// cast to `i64` wrapped it to nothing.
+    #[test]
+    fn a_huge_max_time_puts_the_probe_deadline_beyond_reach() {
+        use std::time::Duration;
+        let year_ns = 365 * 24 * 3600 * 1_000_000_000_u64;
+        for (what, time) in [
+            ("Duration::MAX", Duration::MAX),
+            ("u64::MAX ms", Duration::from_millis(u64::MAX)),
+            ("u64::MAX s", Duration::from_secs(u64::MAX)),
+            (
+                "i64::MAX + 1 ms",
+                Duration::from_millis(i64::MAX as u64 + 1),
+            ),
+            ("a century", Duration::from_secs(100 * 365 * 24 * 3600)),
+        ] {
+            let mut it = Interp::new();
+            it.set_limits(crate::Limits::none().with_max_time(time))
+                .unwrap();
+            let deadline = it
+                .limit_probe()
+                .deadline_ns
+                .unwrap_or_else(|| panic!("{what}: no deadline"));
+            assert!(deadline > year_ns, "{what}: deadline {deadline} ns");
+            assert!(it.limit_probe().check(0).is_ok(), "{what}: already past");
+        }
+        // A short limit still gives a near deadline.
+        let mut it = Interp::new();
+        it.set_limits(crate::Limits::none().with_max_time(Duration::from_millis(50)))
+            .unwrap();
+        let near = crate::clock::Clock::mono_ns() + 10 * 1_000_000_000;
+        assert!(it.limit_probe().deadline_ns.unwrap() < near);
     }
 }

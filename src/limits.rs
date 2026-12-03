@@ -93,7 +93,9 @@ pub struct Limits {
     /// program may run.
     pub max_steps: Option<u64>,
     /// The longest wall-clock time a program may run. Not enforced in the
-    /// WebAssembly build, which has no clock.
+    /// WebAssembly build, which has no clock. Any value is taken as given:
+    /// one too long for the clock to reach (`Duration::MAX`) is a limit that
+    /// never fires, the same as no limit (#1661).
     pub max_time: Option<Duration>,
     /// The most heap, in bytes, the whole process may grow by while the
     /// program runs: every thread's allocations count, other interpreters'

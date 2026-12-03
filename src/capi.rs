@@ -478,9 +478,9 @@ unsafe fn open(opts: Option<&PscatOptions>) -> Result<PscatInterp, String> {
         limits = limits.with_max_steps(o.max_steps);
     }
     if o.timeout_ms != 0 {
-        // A deadline near the top of the clock's range wraps inside the
-        // interpreter and fires at once, so a budget past a year (a C
-        // host's UINT64_MAX for "forever") is held to a year.
+        // The core takes any duration since #1661, but `timeout_ms` is
+        // documented as a year at most (a C host's UINT64_MAX for
+        // "forever"), so that stays.
         limits.max_time = Some(Duration::from_millis(o.timeout_ms.min(MAX_TIMEOUT_MS)));
     }
     interp
