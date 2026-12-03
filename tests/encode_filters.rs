@@ -12,6 +12,8 @@
 //! disk targets, ASCII85's `%%` and `%!` line starts, and the operand checks.
 //! `notes/1685-encode-filters.md` says what was measured.
 
+mod common;
+
 use pscat::{Interp, PsError};
 
 /// Keep in step with `PRELUDE` in `scripts/gen_encode_cases.py`.
@@ -71,8 +73,7 @@ fn run(prog: &str, outfile: &str) -> Vec<u8> {
 fn every_case_writes_what_ghostscript_wrote() {
     let path = format!("{}/tests/data/encode_cases.txt", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-    let dir = std::env::temp_dir().join(format!("pscat-encode-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::scratch_dir("encode");
     let outfile = dir.join("out.bin");
     let outfile = outfile.to_str().unwrap();
     let mut failed = Vec::new();

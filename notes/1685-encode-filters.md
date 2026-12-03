@@ -37,7 +37,7 @@ state for the next call, as gs's does.
 
 ### The filter object
 
-A filter is a write file (`write`, `writestring`, `writehexstring`, `printobject` work on it;
+A filter is a write file (`write`, `writestring`, `writehexstring`, `writeobject` work on it;
 reading it is an `ioerror`, `fileposition` an `ioerror`, `status` says whether it is open). Its
 target is a file open for writing (an output file or another encode filter) or a string, filled
 from its start. gs's buffers are modelled where they change the bytes or when they come out:

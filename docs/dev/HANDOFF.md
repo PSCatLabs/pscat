@@ -1285,7 +1285,7 @@ exempt from the time limit).
    representation changes), consulting a user-installed errordict
    handler, error-time operand
    restoration, DSC-comment tolerance and more corpus files,
-   the encode filters. (`rectfill`/`rectstroke`/`rectclip` landed 2026-07-18,
+   the rest of the encode filters (#1685: CCITTFax, Flate, DCT). (`rectfill`/`rectstroke`/`rectclip` landed 2026-07-18,
    found missing by `--interactive`'s first session.)
 3. Worth knowing before touching export: SVG (`src/svg.rs`) and PDF
    (`src/pdf.rs`) both mirror the paint pipeline at the same seams

@@ -20,6 +20,10 @@
 /// full and another byte arrives, or on `flushfile` and `closefile`.
 pub(crate) const FILTER_BUFFER: usize = 2048;
 
+/// More room than any one run can fill (a run takes at most a buffer), so
+/// the encoders' signed room arithmetic never overflows, on 32 bits too.
+const UNLIMITED: usize = 1 << 30;
+
 /// gs's `%stdout` and `%stderr` buffers (`STDOUT_BUF_SIZE`).
 pub(crate) const GS_STDIO_BUFFER: usize = 128;
 
@@ -111,7 +115,7 @@ impl AsciiHexState {
     fn process(&mut self, input: &[u8], out: &mut Vec<u8>, room: usize, last: bool) -> Step {
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let rcount = input.len() as i64;
-        let mut wcount = room.min(1 << 40) as i64;
+        let mut wcount = room.min(UNLIMITED) as i64;
         let mut pos = self.count;
         let mut full = false;
         // gs's arithmetic, C's truncating division and arithmetic shift
@@ -215,7 +219,7 @@ impl Cursor<'_> {
 impl Ascii85State {
     fn process(&mut self, input: &[u8], out: &mut Vec<u8>, room: usize, last: bool) -> Step {
         const LL: i64 = A85_LINE_LIMIT;
-        let wlimit = room.min(1 << 40) as i64;
+        let wlimit = room.min(UNLIMITED) as i64;
         let mut c = Cursor {
             base: out.len(),
             out,
@@ -469,7 +473,7 @@ impl RunLengthState {
         let plimit = input.len() as u64;
         let mut p: u64 = 0;
         let start = out.len();
-        let room = room.min(1 << 40) as i64;
+        let room = room.min(UNLIMITED) as i64;
         let left = |out: &Vec<u8>| room - (out.len() - start) as i64;
         let mut rlimit = self.record_left;
         let mut run_len = self.run_len;
@@ -762,7 +766,7 @@ impl LzwEncodeState {
 
     fn process(&mut self, input: &[u8], out: &mut Vec<u8>, room: usize, last: bool) -> Step {
         let start = out.len();
-        let room = room.min(1 << 40) as i64;
+        let room = room.min(UNLIMITED) as i64;
         let left = |out: &Vec<u8>| room - (out.len() - start) as i64;
         let mut code = self.prev_code;
         let mut limit = self.limit_code();
