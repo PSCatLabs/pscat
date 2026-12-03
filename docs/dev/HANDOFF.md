@@ -2822,7 +2822,11 @@ exempt from the time limit).
   `src/window_stub.rs` stands in with the same signatures, returning an
   error. The crate is rlib-only: `scripts/build_wasm.sh` asks for the cdylib
   with `cargo rustc --crate-type cdylib`, because a cdylib in `crate-type`
-  was also built by every downstream crate. `scripts/check_package.sh` runs
+  was also built by every downstream crate. The C library (#1562, the off-by-default
+  `capi` feature, `src/capi.rs`, `include/pscat.h`) is asked for the same way,
+  `--crate-type staticlib` in `scripts/capi_smoke.sh`; `tests/capi.rs` fails
+  when the header and the exports disagree, and only the `capi` CI job builds
+  the feature (the required `test` job never compiles it). `scripts/check_package.sh` runs
   the crates.io checks against the packaged crate: the size, a dry run from
   the unpacked tree, a `default-features = false` downstream build with no
   winit, and `cargo install`. CI runs it as `crate (os)`, alongside `docs`

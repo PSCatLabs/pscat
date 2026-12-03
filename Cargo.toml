@@ -43,6 +43,7 @@ include = [
     "/fonts/README.md",
     "/fonts/packs.json",
     "/README.md",
+    "/include/pscat.h",
     "/LICENSE-MIT",
     "/LICENSE-APACHE",
     "/LICENSE-OFL",
@@ -71,6 +72,13 @@ window = ["dep:winit", "dep:softbuffer"]
 # preview. Off by default: it is a large dependency tree, and final renders
 # stay on the exact CPU path. Not available on wasm32.
 gpu = ["dep:wgpu", "dep:pollster"]
+# `capi` (issue #1562) adds the C ABI by handle (`src/capi.rs`, header
+# `include/pscat.h`): `pscat_open`, `pscat_run`, `pscat_call`, ... Off by
+# default, so no other build exports `pscat_*` symbols. It changes no Rust
+# API; `scripts/capi_smoke.sh` builds the static library with
+# `cargo rustc --features capi --crate-type staticlib` (no `crate-type`
+# here, for the reason above) and runs a C program against it.
+capi = []
 
 [package.metadata.docs.rs]
 # The documented API is the headless library; the window is a CLI concern

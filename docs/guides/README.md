@@ -36,6 +36,9 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
   a page drew, with their boxes.
 - [pscat as a Rust library](library.md): the crate's API, its `window`
   feature, the supported builds and the stability policy.
+- [pscat from C](c-api.md): the `capi` feature's static library and
+  `include/pscat.h`: interpreters by handle, inputs, `/redraw` calls, pixels
+  and errors, from C, Swift, Python or anything with a C FFI.
 
 ## Text and fonts
 
