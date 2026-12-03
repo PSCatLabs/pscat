@@ -404,6 +404,9 @@ fn readstring(it: &mut Interp) -> Result<(), PsError> {
             None => break,
         }
     }
+    if n > 0 && n == s.len() {
+        f.borrow_mut().exact_read_done()?;
+    }
     it.push(Object::lit(Value::String(s.interval(0, n)?)));
     it.push(Object::bool(n > 0 && n == s.len()));
     Ok(())
@@ -718,10 +721,63 @@ fn subfile_params(it: &mut Interp) -> Result<(PsString, u64), PsError> {
     }
 }
 
+/// The parameters of a `CCITTFaxDecode` filter, from the dictionary between
+/// the source and the filter name (none: the defaults), as Ghostscript
+/// 10.07.1 reads them (`notes/1277-ccittfaxdecode.md`). Each key is checked
+/// for its type (`typecheck`: a real is not an integer there) and its range
+/// (`rangecheck`), before anything is built. `Uncompressed` and
+/// `DamagedRowsBeforeError` are read and checked and then not used.
+fn ccitt_params(dict: Option<&Dict>) -> Result<crate::ccitt::FaxParams, PsError> {
+    use crate::ccitt::FaxParams;
+    let mut p = FaxParams::default();
+    let Some(d) = dict else { return Ok(p) };
+    let int = |key: &str, lo: i64, hi: i64| -> Result<Option<i64>, PsError> {
+        match d.get(key).map(|o| o.value) {
+            None => Ok(None),
+            Some(Value::Integer(n)) if (lo..=hi).contains(&n) => Ok(Some(n)),
+            Some(Value::Integer(_)) => Err(PsError::Rangecheck),
+            Some(_) => Err(PsError::Typecheck),
+        }
+    };
+    let flag = |key: &str| -> Result<Option<bool>, PsError> {
+        match d.get(key).map(|o| o.value) {
+            None => Ok(None),
+            Some(Value::Boolean(b)) => Ok(Some(b)),
+            Some(_) => Err(PsError::Typecheck),
+        }
+    };
+    if let Some(k) = int("K", -1_000_000, 1_000_000)? {
+        p.k = k as i32;
+    }
+    flag("Uncompressed")?;
+    if let Some(b) = flag("EndOfLine")? {
+        p.end_of_line = b;
+    }
+    if let Some(b) = flag("EncodedByteAlign")? {
+        p.encoded_byte_align = b;
+    }
+    // gs refuses Columns 0 with `dictfull`, which no PLRM operator raises;
+    // 0 is a `rangecheck` here.
+    if let Some(c) = int("Columns", 1, 54_613_333)? {
+        p.columns = c as usize;
+    }
+    if let Some(r) = int("Rows", 0, 1_000_000)? {
+        p.rows = r as usize;
+    }
+    if let Some(b) = flag("EndOfBlock")? {
+        p.end_of_block = b;
+    }
+    if let Some(b) = flag("BlackIs1")? {
+        p.black_is_1 = b;
+    }
+    int("DamagedRowsBeforeError", 0, 1_000_000)?;
+    Ok(p)
+}
+
 /// source [dict] name filter → file. Decode filters only; a parameter
 /// dict operand is accepted and ignored by every filter but
-/// `SubFileDecode` (none of the others take parameters we honor yet).
-/// Sources: file or string.
+/// `SubFileDecode` and `CCITTFaxDecode` (the others take no parameters we
+/// honor yet). Sources: file or string.
 ///
 /// `SubFileDecode` takes `EODCount` and `EODString` as a dictionary
 /// (`source << /EODString (x) /EODCount n >> /SubFileDecode filter`, the
@@ -732,20 +788,34 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
         Value::Name(n) => n.clone(),
         _ => return Err(PsError::Typecheck),
     };
+    let is_ccitt = &*name == "CCITTFaxDecode";
     let (plain, sub) = match &*name {
         "SubFileDecode" => (None, Some(subfile_params(it)?)),
+        "CCITTFaxDecode" => {
+            // The dictionary is optional: `source /CCITTFaxDecode filter`
+            // takes every default (1728 columns, no EOLs, G3 1D).
+            let params = match it.ostack.last().map(|o| &o.value) {
+                Some(Value::Dict(d)) => Some(ccitt_params(Some(&d.borrow()))?),
+                _ => None,
+            };
+            if params.is_some() {
+                it.pop()?;
+            }
+            let params = params.unwrap_or_default();
+            it.check_alloc(params.heap_bytes())?;
+            (Some(Decoder::ccitt_fax(params)), None)
+        }
         "ASCIIHexDecode" => (Some(Decoder::ascii_hex()), None),
         "ASCII85Decode" => (Some(Decoder::ascii85()), None),
         "RunLengthDecode" => (Some(Decoder::RunLength), None),
         "FlateDecode" => (Some(Decoder::flate()), None),
         "LZWDecode" => (Some(Decoder::lzw()), None),
         "DCTDecode" => (Some(Decoder::dct()), None),
-        // Encode filters (and the one decoder we don't have,
-        // CCITTFaxDecode) are undefined.
+        // The encode filters are undefined.
         _ => return Err(PsError::Undefined(name.to_string())),
     };
     let mut src = it.pop()?;
-    if sub.is_none() && matches!(src.value, Value::Dict(_)) {
+    if sub.is_none() && !is_ccitt && matches!(src.value, Value::Dict(_)) {
         // A parameter dict between source and name: accept, ignore.
         src = it.pop()?;
     }

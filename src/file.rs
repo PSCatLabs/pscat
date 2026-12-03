@@ -388,11 +388,93 @@ impl PsFile {
                         out.drain(..take);
                     }
                 }
+                if result.is_ok() && max > 0 && buf.len() - start == max {
+                    result = Self::refill_when_empty(source, dec, out, eod, deferred, budget);
+                }
             }
             Kind::Output(_) => return Err(PsError::Io),
         }
         self.count_read(&buf[start..]);
         result.map(|()| buf.len() - start)
+    }
+
+    /// A read that takes the last of the buffer makes gs fill it again at
+    /// once, so a CCITT filter whose image ends there has read its
+    /// end-of-block marker (an error found on the way waits for the next
+    /// read). Other filters fill when the next read comes.
+    fn refill_when_empty(
+        source: &FileHandle,
+        dec: &mut Decoder,
+        out: &mut VecDeque<u8>,
+        eod: &mut bool,
+        deferred: &mut Option<PsError>,
+        budget: &Option<std::rc::Rc<DecodeBudget>>,
+    ) -> Result<(), PsError> {
+        if !out.is_empty() || *eod || !dec.refills_when_empty() {
+            return Ok(());
+        }
+        match Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref()) {
+            Err(PsError::Io) => {
+                *deferred = Some(PsError::Io);
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    /// How many of the next `want` bytes this file has (a raw file's rest, or
+    /// a filter's output decoded far enough to say), without taking any:
+    /// fewer than `want` means the data ends there. A decoder that has to
+    /// look ahead of what it takes (CCITTFaxDecode, #1277) asks its source.
+    /// A decoding error waits behind the bytes before it, as in a read.
+    pub(crate) fn bytes_ahead(&mut self, want: usize) -> Result<usize, PsError> {
+        if self.closed {
+            return Ok(0);
+        }
+        match &mut self.kind {
+            Kind::Bytes { data, pos } => Ok((data.len() - *pos).min(want)),
+            Kind::Filter {
+                source,
+                dec,
+                out,
+                eod,
+                budget,
+                deferred,
+            } => {
+                let charged = budget.as_deref().filter(|b| b.active());
+                while out.len() < want && !*eod && deferred.is_none() {
+                    let before = out.len();
+                    match dec.pull(source, out, eod, budget.as_deref()) {
+                        Ok(()) => {}
+                        Err(PsError::Io) => *deferred = Some(PsError::Io),
+                        Err(e) => return Err(e),
+                    }
+                    if let Some(b) = charged {
+                        b.charge(out.len() - before)?;
+                    }
+                }
+                Ok(out.len().min(want))
+            }
+            Kind::Output(_) => Ok(0),
+        }
+    }
+
+    /// `readstring` has filled its whole string: see [`Self::refill_when_empty`].
+    pub(crate) fn exact_read_done(&mut self) -> Result<(), PsError> {
+        if self.closed {
+            return Ok(());
+        }
+        match &mut self.kind {
+            Kind::Filter {
+                source,
+                dec,
+                out,
+                eod,
+                budget,
+                deferred,
+            } => Self::refill_when_empty(source, dec, out, eod, deferred, budget),
+            _ => Ok(()),
+        }
     }
 
     /// The bookkeeping [`Self::read_byte`] does, over bytes just handed out:
@@ -503,7 +585,7 @@ impl PsFile {
         // at the last byte asked for would leave the rest of the line to
         // the next filter, or to the scanner.
         let charged = budget.filter(|b| b.active());
-        let want = if dec.reads_ahead() { READ_AHEAD } else { 1 };
+        let want = if dec.reads_ahead() { dec.fill_to() } else { 1 };
         while out.len() < want && !*eod {
             let before = out.len();
             if let Err(e) = dec.pull(source, out, eod, budget) {
@@ -736,6 +818,8 @@ pub enum Decoder {
     /// PLRM `SubFileDecode`: the source up to a byte count or an
     /// end-of-data string; see [`SubFileState`].
     SubFile(Box<SubFileState>),
+    /// `CCITTFaxDecode` (T.4 / T.6), one row a pull (#1277).
+    CcittFax(Box<crate::ccitt::FaxState>),
 }
 
 /// The most source bytes one `SubFileDecode` pull looks at before it gives
@@ -1090,6 +1174,12 @@ impl Decoder {
         Decoder::Dct { done: false }
     }
 
+    /// `CCITTFaxDecode` with the given parameters. The caller has put
+    /// `params.heap_bytes()` to the memory cap.
+    pub fn ccitt_fax(params: crate::ccitt::FaxParams) -> Self {
+        Decoder::CcittFax(Box::new(crate::ccitt::FaxState::new(params)))
+    }
+
     /// `SubFileDecode` with the given EODString and EODCount.
     pub fn subfile(eod: Vec<u8>, count: u64) -> Self {
         Decoder::SubFile(Box::new(SubFileState::new(eod, count)))
@@ -1101,6 +1191,25 @@ impl Decoder {
     /// `cleartomark`, is the program's), so it decodes only what is asked.
     fn reads_ahead(&self) -> bool {
         !matches!(self, Decoder::Eexec { .. })
+    }
+
+    /// Whether a read that takes the last of the buffer fills it again at
+    /// once (CCITTFaxDecode, measured with gs 10.07.1: a program that reads
+    /// exactly the image finds the file after the end-of-block marker).
+    fn refills_when_empty(&self) -> bool {
+        matches!(self, Decoder::CcittFax(_))
+    }
+
+    /// How many decoded bytes a filter reads ahead when its output runs
+    /// dry. CCITTFaxDecode decodes rows while it has no more than the
+    /// buffer's 2048 bytes, so a row that fills the buffer exactly is
+    /// followed by one more (measured with gs 10.07.1 on files of 1 to 2500
+    /// bytes a row: `floor(2048 / row) + 1` rows).
+    fn fill_to(&self) -> usize {
+        match self {
+            Decoder::CcittFax(_) => READ_AHEAD + 1,
+            _ => READ_AHEAD,
+        }
     }
 
     /// A buffer filled to the brim ends where its data may end: when the
@@ -1247,6 +1356,7 @@ impl Decoder {
             }
             Decoder::Flate(st) => st.pull(source, out, eod),
             Decoder::SubFile(st) => st.pull(source, out, eod, budget),
+            Decoder::CcittFax(st) => st.pull(source, out, eod, budget),
             Decoder::Lzw(st) => loop {
                 // Refill the bit reservoir to one code's worth.
                 while st.nbits < st.code_width {

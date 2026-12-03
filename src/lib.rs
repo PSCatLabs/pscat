@@ -192,6 +192,8 @@ pub(crate) mod binobj;
 #[doc(hidden)]
 pub mod capabilities;
 #[doc(hidden)]
+pub mod ccitt;
+#[doc(hidden)]
 pub mod chalk;
 pub(crate) mod clock;
 #[doc(hidden)]
