@@ -129,13 +129,22 @@ fn note(delta: isize) {
             d
         }
     });
-    let d = folded.unwrap_or(delta);
-    if d != 0 {
-        LIVE.fetch_add(d, Relaxed);
-        if folded.is_ok() {
-            let _ = FOLDED.try_with(|f| f.set(f.get() + d));
+    match folded {
+        Ok(0) => {}
+        Ok(d) => fold(d),
+        Err(_) => {
+            LIVE.fetch_add(delta, Relaxed);
         }
     }
+}
+
+/// Fold `d` bytes this thread took out of [`PENDING`] into [`LIVE`], and
+/// note them in [`FOLDED`]. Once per 64 KiB, so kept out of line.
+#[cold]
+#[inline(never)]
+fn fold(d: isize) {
+    LIVE.fetch_add(d, Relaxed);
+    let _ = FOLDED.try_with(|f| f.set(f.get() + d));
 }
 
 /// Fold the calling thread's uncounted allocations and frees into the shared
@@ -144,8 +153,7 @@ fn note(delta: isize) {
 pub fn fold_thread() {
     let d = PENDING.try_with(|p| p.replace(0)).unwrap_or(0);
     if d != 0 {
-        LIVE.fetch_add(d, Relaxed);
-        let _ = FOLDED.try_with(|f| f.set(f.get() + d));
+        fold(d);
     }
 }
 
