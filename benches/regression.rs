@@ -114,9 +114,11 @@ struct Sample {
     rss: Option<u64>,
 }
 
-/// One timed + RSS-measured invocation via `/usr/bin/time -l`
-/// (macOS). `perf.rs`/`vs_gs.rs` established this as the working
-/// peak-RSS source on this repo's actual CI platform. `Err` means the
+/// One timed + RSS-measured invocation via `/usr/bin/time`: `-l` on
+/// macOS (BSD time, peak RSS in bytes), `-v` elsewhere (GNU time, as on
+/// the Linux runner the CI job uses since #1691, peak RSS in kbytes).
+/// `perf.rs`/`vs_gs.rs` established `time -l` as the peak-RSS source on
+/// macOS. `Err` means the
 /// workload itself exited non-zero under `binary` — a content/binary
 /// mismatch, not an infra problem, so callers decide whether that's
 /// fatal (HEAD) or just "incomparable" (base). Failing to launch
@@ -125,7 +127,7 @@ struct Sample {
 fn sample(binary: &str, w: &Workload) -> Result<Sample, String> {
     let inner = pscat_cmd(binary, w);
     let mut timed = Command::new("/usr/bin/time");
-    timed.arg("-l").arg(inner.get_program());
+    timed.arg(TIME_FLAG).arg(inner.get_program());
     timed.args(inner.get_args());
     timed.stdout(std::process::Stdio::null());
 
@@ -136,20 +138,38 @@ fn sample(binary: &str, w: &Workload) -> Result<Sample, String> {
     let secs = t.elapsed().as_secs_f64();
     if !out.status.success() {
         // stderr is the workload's own error output followed by
-        // /usr/bin/time -l's resource-usage report — cap it so a
+        // /usr/bin/time's resource-usage report — cap it so a
         // failure note stays readable in a PR comment instead of
-        // dumping the full time -l block.
+        // dumping the full report.
         let stderr = String::from_utf8_lossy(&out.stderr);
         let snippet: String = stderr.chars().take(200).collect();
         return Err(format!("exited non-zero under binary {binary}: {snippet}"));
     }
-    let text = String::from_utf8_lossy(&out.stderr);
-    let rss = text
-        .lines()
-        .find(|l| l.contains("maximum resident set size"))
-        .and_then(|l| l.split_whitespace().next())
-        .and_then(|n| n.parse::<u64>().ok());
+    let rss = peak_rss_bytes(&String::from_utf8_lossy(&out.stderr));
     Ok(Sample { secs, rss })
+}
+
+/// `/usr/bin/time`'s flag for a resource report with the peak RSS.
+const TIME_FLAG: &str = if cfg!(target_os = "macos") {
+    "-l"
+} else {
+    "-v"
+};
+
+/// The peak RSS in bytes from either `time`'s report: BSD `-l` prints
+/// `  12345678  maximum resident set size` (bytes), GNU `-v` prints
+/// `\tMaximum resident set size (kbytes): 12056`.
+fn peak_rss_bytes(report: &str) -> Option<u64> {
+    for line in report.lines() {
+        let l = line.trim();
+        if let Some(kb) = l.strip_prefix("Maximum resident set size (kbytes):") {
+            return kb.trim().parse::<u64>().ok().map(|k| k * 1024);
+        }
+        if l.ends_with("maximum resident set size") {
+            return l.split_whitespace().next().and_then(|n| n.parse().ok());
+        }
+    }
+    None
 }
 
 struct Measurement {
@@ -166,7 +186,7 @@ struct Measurement {
 fn finish(mut ms: Vec<f64>, mut rss: Vec<u64>, side: &str, name: &str) -> Measurement {
     if rss.len() * 2 <= ms.len() {
         panic!(
-            "workload {name}: /usr/bin/time -l reported peak RSS for only {}/{} {side} \
+            "workload {name}: /usr/bin/time {TIME_FLAG} reported peak RSS for only {}/{} {side} \
              runs — treat as a broken measurement environment",
             rss.len(),
             ms.len()
