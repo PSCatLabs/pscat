@@ -1298,14 +1298,11 @@ impl FunctionShading {
     /// component, the first input varying fastest. On the source table's
     /// nodes when there is one (`pdf_axis`, both axes), else 65 nodes a
     /// side, uniform over the Domain.
-    pub(crate) fn pdf_samples(&self, uniform: bool) -> ([usize; 2], [(f64, f64); 2], Vec<u8>) {
+    pub(crate) fn pdf_samples(&self) -> ([usize; 2], [(f64, f64); 2], Vec<u8>) {
         let to8 = |(r, g, b): (f32, f32, f32)| {
             [r, g, b].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
         };
-        // `uniform` (a transfer function is set, #1595) takes the even grid
-        // even when the function has a table of its own: a curved map of a
-        // coarse table's nodes would be blended linearly between them.
-        if let (false, Some(ax), Some(ay)) = (uniform, self.pdf_axis(0), self.pdf_axis(1)) {
+        if let (Some(ax), Some(ay)) = (self.pdf_axis(0), self.pdf_axis(1)) {
             let mut out = Vec::with_capacity(ax.nodes * ay.nodes * 3);
             for j in 0..ay.nodes {
                 let v = ay.f0 + j as f64 / ay.k as f64;

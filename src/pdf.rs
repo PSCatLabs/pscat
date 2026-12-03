@@ -1535,11 +1535,12 @@ Q",
         if !all.all(f32::is_finite) {
             return None;
         }
-        // Through a transfer function (#1595) each sample is mapped, from the
-        // uniform grid, so a reader's bilinear blend of mapped samples
-        // follows a curved table as closely as its spacing allows.
-        let ([gx, gy], [(ex0, ex1), (ey0, ey1)], mut samples) =
-            shading.pdf_samples(transfer.is_some());
+        // Through a transfer function (#1595) each sample is mapped. The grid
+        // keeps the source table's own nodes and puts at least 64 steps
+        // between them when there are few (`pdf_axis`), so a curved table is
+        // followed as closely as a reader's linear blend allows and no
+        // node's detail is lost.
+        let ([gx, gy], [(ex0, ex1), (ey0, ey1)], mut samples) = shading.pdf_samples();
         if let Some(t) = transfer {
             for (i, v) in samples.iter_mut().enumerate() {
                 *v = t.apply_u8(i % 3, *v);

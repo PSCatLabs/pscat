@@ -33,8 +33,9 @@ Follow-up of #1267 (`notes/1267-transfer-functions.md`). Everything below was me
   the same before and after (`{dup mul}` on `N 2` paints 171 at x=90 of 100 where the curve is 171; gs
   paints 188, a coarser linear approximation of its own: the gs test allows 24 levels there).
 - **The native PDF shadings carry the mapped colours.** A Type 1 shading's FunctionType 0 table has each
-  sample mapped, from the even 65 x 65 grid (a table of its own is not used with a transfer: a curved map of a
-  coarse table's nodes would be blended linearly between them). A mesh's vertex colours are mapped (as gs
+  sample mapped, on the same nodes as before (the source table's own, with at least 64 steps between them
+  when there are few: `pdf_axis`; a first version swapped in a fixed 65 x 65 grid and lost the stripes of a
+  129-node table, Codex round 1 on PR #1644). A mesh's vertex colours are mapped (as gs
   does) and a mesh with a `/Function` has its ramp's stops mapped. A reader blends them linearly, where the
   PNG maps every pixel, so a **curved table on a mesh or function-based shading differs between the PNG and
   the PDF** (not for an inversion or any other straight line); the SVG embeds the PNG's layer.

@@ -759,15 +759,14 @@ fn a_gradient_pattern_background_is_transferred_in_svg_and_pdf() {
 
 #[test]
 fn the_native_pdf_function_shading_is_transferred() {
-    // The table is an 8-bit sample grid: with a transfer set, the even
-    // 65 x 65 one, each sample mapped (here inverted).
+    // The table is an 8-bit sample grid; with a transfer set each sample is
+    // mapped (here inverted).
     let (_, plain) = recorded(&format!("{TYPE1} shfill showpage"));
     let (_, inv) = recorded(&format!("{INVERT} settransfer {TYPE1} shfill showpage"));
     let plain = function_stream(&plain, 0);
     let inv = function_stream(&inv, 0);
-    // The even 65 x 65 grid, 3 bytes a node; red and white at its corners.
-    assert_eq!(plain.len(), 65 * 65 * 3);
-    assert_eq!(inv.len(), 65 * 65 * 3);
+    // The same nodes, 3 bytes each; red and white at its corners.
+    assert_eq!(plain.len(), inv.len());
     assert_eq!(&plain[..3], &[255, 0, 0]);
     assert_eq!(&plain[plain.len() - 3..], &[255, 255, 255]);
     assert_eq!(&inv[..3], &[0, 255, 255], "red, inverted");
@@ -785,23 +784,33 @@ fn the_native_pdf_function_shading_is_transferred() {
 }
 
 #[test]
-fn a_function_shading_with_a_table_of_its_own_takes_the_even_grid_under_a_transfer() {
-    // A 100 x 2 table: the PDF copy sits on its 100 nodes along x (65 along
-    // y) with no transfer; with one, each sample is mapped from the even
-    // 65 x 65 grid, so a curved table is not blended between coarse nodes.
-    let row: String = (0..100).map(|i| format!("{:02x}0000", i * 2)).collect();
-    let data = format!("{row}{row}");
+fn a_function_shading_with_a_table_of_its_own_keeps_its_nodes_under_a_transfer() {
+    // A 129 x 2 gray table of alternating black and white along x: the PDF
+    // copy sits on its 129 nodes, so a transfer (an identity one too) maps
+    // every node and the stripes stay. (Codex round 1 on PR #1644: a fixed
+    // 65 x 65 grid sampled only the black nodes.)
+    let row: String = (0..129)
+        .map(|i| if i % 2 == 0 { "00" } else { "ff" })
+        .collect();
     let shading = format!(
-        "<< /ShadingType 1 /ColorSpace /DeviceRGB /Matrix [100 0 0 100 0 0] \
-         /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [100 2] \
-            /BitsPerSample 8 /DataSource <{data}> >> >> shfill showpage"
+        "<< /ShadingType 1 /ColorSpace /DeviceGray /Matrix [100 0 0 100 0 0] \
+         /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [129 2] \
+            /BitsPerSample 8 /DataSource <{row}{row}> >> >> shfill showpage"
     );
-    let (_, plain) = recorded(&shading);
-    let (_, inv) = recorded(&format!("{INVERT} settransfer {shading}"));
-    assert_eq!(function_stream(&plain, 0).len(), 100 * 65 * 3);
-    let inv = function_stream(&inv, 0);
-    assert_eq!(inv.len(), 65 * 65 * 3);
-    assert_eq!(&inv[..3], &[255, 255, 255], "red 0, inverted");
+    let samples = |tf: &str| function_stream(&recorded(&format!("{tf} {shading}")).1, 0);
+    let plain = samples("");
+    let identity = samples("{} settransfer");
+    let inverted = samples("{1 exch sub} settransfer");
+    // Three bytes (the gray's RGB) a node, at least the 129 source nodes.
+    assert!(plain.len() >= 129 * 3);
+    assert_eq!(plain.len(), identity.len());
+    assert_eq!(plain.len(), inverted.len());
+    let nodes = |s: &[u8]| s.chunks(3).take(16).map(|c| c[0]).collect::<Vec<_>>();
+    assert_eq!(identity, plain, "an identity transfer changes nothing");
+    assert_ne!(nodes(&plain)[0], nodes(&plain)[1], "stripes in the table");
+    for (p, i) in plain.iter().zip(&inverted) {
+        assert_eq!(*i, 255 - *p);
+    }
 }
 
 /// The first PNG an SVG embeds, decoded.
