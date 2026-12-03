@@ -976,6 +976,16 @@ exempt from the time limit).
   copy, charges a step per 64 segments, and looks again before the push; the
   pending erase is consumed only after every check, so a refusal leaves pixels
   and regions alone. `pscat --hit X,Y` prints the answers after the run.
+  Shown text (#1563, `notes/1563-shown-text.md`): `Interp::set_text_recording(true)` makes
+  `ShowCtx::finish_glyph` (the one place every painted glyph of every font kind
+  passes, `record_shown` in `font.rs`) append to `Gfx::shown_text`, an `Option` log
+  that is `None` by default (the off cost is one test per glyph). One entry per show,
+  font and orientation; the box is the glyph's advance by the face's ascent and
+  descent in device pixels. Page state like the hit regions, cleared at the same
+  four places and in `redraw_job` (a new route that starts a page clears both).
+  `step` asks `check_alloc` (`shown_text_reserve`) before the glyph paints; the push
+  after it adds its bytes to the show's work through a carry in the log, so a page
+  of one-glyph shows is still charged. `pscat --text-json FILE` writes it.
 - `gstate .sameclip bool` (issue #488) is a third pscat extension, dot-named
   because it is non-standard (gs has no `.sameclip`): true when the clip in
   force is the very clip chain the gstate holds (both none, or the same

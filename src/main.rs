@@ -214,6 +214,9 @@ struct Options {
     /// `--hit X,Y`, repeatable (#1565): device points whose hit regions are
     /// printed after the run (and after `--call`).
     hits: Vec<(f64, f64)>,
+    /// `--text-json FILE` (#1563): after the run (and `--call`), write the
+    /// text the page drew, with device boxes, to FILE as JSON.
+    text_json: Option<PathBuf>,
     /// `--allow-write DIR`, repeatable (issue #740): the directories a
     /// program may write files in. None by default.
     allow_write: Vec<PathBuf>,
@@ -301,6 +304,7 @@ impl Options {
             call: None,
             defines: Vec::new(),
             hits: Vec::new(),
+            text_json: None,
             allow_write: Vec::new(),
             max_write_bytes: None,
             read_roots: None,
@@ -858,6 +862,7 @@ fn run_cli() -> ExitCode {
     }
 
     interp.gfx_mut().set_metadata(options.metadata());
+    interp.set_text_recording(options.text_json.is_some());
     if options.svg.is_some() {
         if options.svg_text {
             interp.gfx_mut().set_svg_text(pscat::SvgText::Text);
@@ -1261,13 +1266,17 @@ fn check_call_options(options: &Options) -> Result<(), String> {
     Ok(())
 }
 
-/// `--hit X,Y` (#1565) asks the page of one headless run, after the program
-/// (and `--call`) ran, so it refuses every mode that runs the program its
-/// own way, as `--call` does.
+/// `--hit X,Y` (#1565) and `--text-json FILE` (#1563) ask the page of one
+/// headless run, after the program (and `--call`) ran, so they refuse every
+/// mode that runs the program its own way, as `--call` does.
 fn check_hit_options(options: &Options) -> Result<(), String> {
-    if options.hits.is_empty() {
+    let flag = if !options.hits.is_empty() {
+        "--hit"
+    } else if options.text_json.is_some() {
+        "--text-json"
+    } else {
         return Ok(());
-    }
+    };
     let others: [(bool, &str); 7] = [
         (options.bands.is_some(), "--bands"),
         (options.sweep_seed.is_some(), "--sweep-seed"),
@@ -1280,13 +1289,13 @@ fn check_hit_options(options: &Options) -> Result<(), String> {
             "--selftest",
         ),
     ];
-    if let Some((_, flag)) = others.iter().find(|(on, _)| *on) {
+    if let Some((_, other)) = others.iter().find(|(on, _)| *on) {
         return Err(format!(
-            "--hit asks the page of one headless run; it doesn't combine with {flag}"
+            "{flag} asks the page of one headless run; it doesn't combine with {other}"
         ));
     }
     if options.file.is_none() && options.eval.is_none() {
-        return Err("--hit needs a program: a file, - or -e".to_string());
+        return Err(format!("{flag} needs a program: a file, - or -e"));
     }
     let headless = options.headless
         || options.eval.is_some()
@@ -1295,10 +1304,9 @@ fn check_hit_options(options: &Options) -> Result<(), String> {
         || options.pdf.is_some()
         || options.lint;
     if !headless {
-        return Err(
-            "--hit needs --headless, --png, --svg, --pdf or -e (a window would never answer it)"
-                .to_string(),
-        );
+        return Err(format!(
+            "{flag} needs --headless, --png, --svg, --pdf or -e (a window would never answer it)"
+        ));
     }
     Ok(())
 }
@@ -1489,7 +1497,66 @@ fn run_headless(interp: &mut Interp, source: &[u8], options: &Options) -> bool {
     // After the program's own output; for a failed run too, as the partial
     // picture is written.
     let hit = options.hits.is_empty() || print_hits(interp, options);
-    ok && flushed && profiled && hit
+    let text = options
+        .text_json
+        .as_ref()
+        .is_none_or(|path| write_text_json(interp, path));
+    ok && flushed && profiled && hit && text
+}
+
+/// `--text-json FILE` (#1563): the page's shown text as JSON, written after
+/// the run. One object: the canvas's `width` and `height` in device pixels
+/// and `strings`, in drawing order, each with `text`, `font`, `size` and
+/// `box` (`[x0, y0, x1, y1]`, y down). False if it could not be read or
+/// written, which is reported.
+fn write_text_json(interp: &Interp, path: &Path) -> bool {
+    let strings = match interp.shown_text() {
+        Ok(strings) => strings,
+        Err(e) => {
+            eprintln!("pscat: --text-json: {}", e.name());
+            return false;
+        }
+    };
+    let pixmap = &interp.gfx().pixmap;
+    let mut out = format!(
+        "{{\n  \"width\": {},\n  \"height\": {},\n  \"strings\": [",
+        pixmap.width(),
+        pixmap.height()
+    );
+    for (i, t) in strings.iter().enumerate() {
+        out.push_str(if i == 0 { "\n" } else { ",\n" });
+        out.push_str(&format!(
+            "    {{\"text\": {}, \"font\": {}, \"size\": {}, \"box\": [{}, {}, {}, {}]}}",
+            json_text(&t.text),
+            json_text(&t.font),
+            t.size,
+            t.bbox[0],
+            t.bbox[1],
+            t.bbox[2],
+            t.bbox[3]
+        ));
+    }
+    out.push_str(if strings.is_empty() {
+        "]\n}\n"
+    } else {
+        "\n  ]\n}\n"
+    });
+    match std::fs::write(path, out) {
+        Ok(()) => {
+            eprintln!("pscat: wrote {}", path.display());
+            true
+        }
+        Err(e) => {
+            eprintln!("pscat: cannot write {}: {e}", path.display());
+            false
+        }
+    }
+}
+
+/// `s` as a JSON string literal (serde_json's escaping: quotes, backslashes
+/// and control characters; any other Unicode as itself).
+fn json_text(s: &str) -> String {
+    serde_json::Value::from(s).to_string()
 }
 
 /// Frames of a backtrace `print_error` shows.
@@ -2851,6 +2918,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, Usage
                 let spec = args.text("--hit", "missing X,Y after --hit")?;
                 options.hits.push(parse_hit(&spec)?);
             }
+            "--text-json" => {
+                options.text_json = Some(args.path("missing FILE after --text-json")?);
+            }
             "--max-pixels" => {
                 let n = args.text("--max-pixels", "missing value after --max-pixels")?;
                 let max: u64 = n.parse().map_err(|_| {
@@ -3123,6 +3193,11 @@ fn print_usage() {
     println!(
         "                      first. Repeatable; needs --png, --svg, --pdf, --headless or -e"
     );
+    println!("      --text-json FILE  after the run (and --call), write the text the page");
+    println!("                      drew to FILE as JSON: each string with its font, size and");
+    println!("                      device box [x0,y0,x1,y1] (pixels, y down), in drawing");
+    println!("                      order. Of the last page; needs --png, --svg, --pdf,");
+    println!("                      --headless or -e");
     println!("      --max-pixels N  refuse a page of more than N device pixels, the first one");
     println!("                      or one the program's setpagedevice asks for (0 = no limit)");
     println!("      --max-memory MIB  stop a program that grows the heap by more than MIB");

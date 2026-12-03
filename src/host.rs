@@ -177,6 +177,19 @@
 //! same from the command line. The guide's "Hit regions" section has an
 //! example (`examples/buttons.ps`).
 //!
+//! # Shown text
+//!
+//! A host that has to say what a page shows (a screen reader, a test that
+//! looks for a label, a hit target for a string) asks for the text a program
+//! drew (#1563). [`Interp::set_text_recording`] turns recording on before the
+//! program runs; [`Interp::shown_text`] then gives the strings of the current
+//! page in drawing order, each a [`ShownText`] with its characters, font,
+//! size and device-space box, for a raster render as for SVG and PDF. It is
+//! off by default and then costs nothing a render could notice. The page
+//! owns it as it owns its pixels and hit regions: an erase clears it, so
+//! with the `/redraw` convention each call's text is that call's picture's.
+//! `pscat --text-json FILE` writes it from the command line.
+//!
 //! # Panics
 //!
 //! A panic is a bug in pscat or in a host operator, never something a
@@ -212,7 +225,10 @@
 //!   [`draw_page`](Interp::draw_page), the SVG and PDF writers, the hit
 //!   region calls [`hit_regions_at`](Interp::hit_regions_at),
 //!   [`hit_region_count`](Interp::hit_region_count) and
-//!   [`clear_hit_regions`](Interp::clear_hit_regions)) and the
+//!   [`clear_hit_regions`](Interp::clear_hit_regions), and the shown-text
+//!   calls [`set_text_recording`](Interp::set_text_recording),
+//!   [`shown_text`](Interp::shown_text), [`shown_text_count`](Interp::shown_text_count)
+//!   and [`clear_shown_text`](Interp::clear_shown_text)) and the
 //!   value methods here run no PostScript and are not wrapped: a panic in
 //!   one unwinds into the host as usual. A host that must never unwind
 //!   wraps those calls in its own `catch_unwind`, and treats that
@@ -1900,6 +1916,110 @@ impl Interp {
     }
 }
 
+/// One string a program drew, from [`Interp::shown_text`] (#1563).
+///
+/// A run of glyphs of one `show` (or `ashow`, `kshow`, `xshow`, `glyphshow`
+/// and the rest of the family) in one font at one size and orientation: a
+/// `kshow` that changes the font part way is two entries.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ShownText {
+    /// The characters, as Unicode where the font maps them: a Unicode-mode
+    /// font's scalars (UTF-8 in the string), else the character each glyph's
+    /// name has in its `Encoding` (a Symbol or Dingbats glyph by that face's
+    /// table), else the code's own byte read as Latin-1 (a font whose glyph
+    /// names say nothing, such as an icon face). Where a byte-mode font's
+    /// `Encoding` has no glyph at the code (`.notdef`) the character is
+    /// U+FFFD, since nothing says what was meant. A Unicode-mode scalar the
+    /// font has no glyph for is still part of the string: it was shown.
+    pub text: String,
+    /// The font dict's `FontName` (`?` when it has none), cut to
+    /// [`MAX_UTF8_TEXT_NAME_BYTES`] bytes.
+    pub font: String,
+    /// The em in device pixels: what `scalefont` was given on a
+    /// one-pixel-per-point page, times the CTM's and the page's scale. A Type 1
+    /// or Type 3 font has no em that survives `scalefont`, so for those it is
+    /// the height of the `FontBBox` (the vertical span of a glyph cell).
+    pub size: f64,
+    /// The box of the string in device pixels, `[x0, y0, x1, y1]` with `x`
+    /// from the left edge and `y` down from the top, as
+    /// [`Interp::hit_regions_at`] takes points. The union over its glyphs of
+    /// the glyph's advance by the face's ascent and descent (a Type 1 or
+    /// Type 3 font's `FontBBox` heights), so a space has a box and ink can
+    /// leave it by a tall accent or a slanted overhang. Rotated text gets
+    /// the axis-aligned box of its rotated glyph boxes.
+    pub bbox: [f64; 4],
+}
+
+impl Interp {
+    /// Turn recording of the text a program draws on or off (#1563); off is
+    /// the default. Turning it on keeps what is already recorded, so call it
+    /// before the program runs; turning it off drops it.
+    ///
+    /// Recording is of the page that `show` paints to: not under
+    /// `nulldevice`, not inside a pattern's `PaintProc`, and not for a glyph
+    /// whose paint is suppressed. The clip is not applied, so text clipped
+    /// away is still listed, as a hit region ignores the clip. Charpath and
+    /// `stringwidth` draw nothing and record nothing. A glyph that is blank
+    /// when a `showpage` erase is still pending is dropped (the page it
+    /// would belong to has not started), as SVG and PDF text drop it.
+    ///
+    /// Everything recorded answers to the limits: the memory limit is asked
+    /// before each glyph is painted (a refusal leaves the page as it was),
+    /// and the bytes kept are charged as work, a step per KiB.
+    pub fn set_text_recording(&mut self, on: bool) {
+        self.gfx_mut().set_text_recording(on);
+    }
+
+    /// The text the current page drew, in drawing order (#1563), each string
+    /// with its font, size and device box ([`ShownText`]). Empty when
+    /// recording is off ([`set_text_recording`](Self::set_text_recording)).
+    ///
+    /// The page's text is cleared as its hit regions are: by `erasepage`, by
+    /// the erase `showpage` arms (done when the next page starts, so the text
+    /// of the page a program ended with stays, as its picture does), by a new
+    /// page device and at the start of each [`redraw`](Self::redraw) call;
+    /// `restore` and `grestore` leave it. A host that draws again without
+    /// erasing calls [`clear_shown_text`](Self::clear_shown_text).
+    /// [`swap_canvas`](crate::Interp::swap_canvas) leaves it alone.
+    ///
+    /// A pure read: it runs no PostScript and the step and time limits do
+    /// not apply (the text was charged as it was drawn). The memory limit
+    /// does: the copy is asked of it first, and a refusal is
+    /// [`PsError::MemoryExceeded`]. Not contained (see "Panics").
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::with_page(200, 100).expect("valid page size");
+    /// interp.set_text_recording(true);
+    /// interp.run_str("/Helvetica 20 selectfont 10 60 moveto (Hello) show")?;
+    /// let text = interp.shown_text()?;
+    /// assert_eq!(text.len(), 1);
+    /// assert_eq!(text[0].text, "Hello");
+    /// assert_eq!(text[0].font, "Helvetica");
+    /// assert_eq!(text[0].size, 20.0);
+    /// // Device y runs down: the baseline is at y = 100 - 60 = 40.
+    /// assert!(text[0].bbox[0] == 10.0 && text[0].bbox[1] < 40.0 && text[0].bbox[3] > 40.0);
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn shown_text(&self) -> Result<Vec<ShownText>, PsError> {
+        let mut probe = self.limit_probe();
+        probe.steps_left = None;
+        probe.deadline_ns = None;
+        self.gfx().shown_text(&probe)
+    }
+
+    /// How many strings the page's text holds. See [`shown_text`](Self::shown_text).
+    pub fn shown_text_count(&self) -> usize {
+        self.gfx().shown_text_count()
+    }
+
+    /// Forget the page's recorded text, for a host that draws again without
+    /// erasing the page. Recording stays on. See [`shown_text`](Self::shown_text).
+    pub fn clear_shown_text(&mut self) {
+        self.gfx_mut().clear_shown_text();
+    }
+}
+
 /// The name a program's drawing procedure has by the `/redraw` convention.
 const REDRAW_PROCEDURE: &str = "redraw";
 
@@ -2048,6 +2168,7 @@ impl Interp {
         // Each call's regions are its own (#1565), whatever the erase did
         // (it leaves the page alone under a null device).
         self.gfx_mut().clear_hit_regions();
+        self.gfx_mut().clear_shown_text();
         let saved = crate::ops::vm::save_with_mode(self);
         let ran = self.run_procedure(procedure);
         // `restore` leaves the dictionary stack alone, and an uncaught

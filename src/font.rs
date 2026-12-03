@@ -1261,6 +1261,12 @@ fn symbolic_text_char(gfx: &Gfx, fid: i64, name: &str) -> Option<char> {
     if !gfx.pdf_text_wanted() {
         return None;
     }
+    symbolic_char(fid, name)
+}
+
+/// [`symbolic_text_char`] without the PDF gate: the text a host reads back
+/// (#1563) wants the Greek letter of a Symbol glyph whatever the output.
+fn symbolic_char(fid: i64, name: &str) -> Option<char> {
     let idx = usize::try_from(fid).ok()?.checked_sub(BUILTINS.len())?;
     let encoding = catalog().get(idx)?.encoding;
     match encoding {
@@ -1268,6 +1274,94 @@ fn symbolic_text_char(gfx: &Gfx, fid: i64, name: &str) -> Option<char> {
         CatalogEncoding::Dingbats => encodings::dingbat_name_to_char(name),
         CatalogEncoding::Standard | CatalogEncoding::Unicode => None,
     }
+}
+
+/// A hash of the font dict's `FontName`, without copying it (#1563): what
+/// tells two copies of one face apart in the page's shown text. Only the
+/// bytes an entry keeps of the name are read (the first
+/// `UTF8_FONT_NAME_MAX + 1`), however long a program made it, so the cost of
+/// a glyph does not grow with the name.
+fn font_name_hash(fs: &FontState) -> usize {
+    use std::hash::{Hash, Hasher};
+    const READ: usize = UTF8_FONT_NAME_MAX + 1;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match fs.dict.borrow().get("FontName").map(|o| o.value.clone()) {
+        Some(Value::Name(n)) => {
+            let b = n.as_bytes();
+            b[..b.len().min(READ)].hash(&mut h);
+        }
+        Some(Value::String(s)) => {
+            let b = s.borrow_bytes();
+            b[..b.len().min(READ)].hash(&mut h);
+        }
+        _ => 0u8.hash(&mut h),
+    }
+    h.finish() as usize
+}
+
+/// Glyph space → device offset from the pen, under `fm` (glyph → user) and
+/// the CTM (#1563).
+fn glyph_to_device(gfx: &Gfx, fm: [f64; 6]) -> impl Fn((f64, f64)) -> (f64, f64) + '_ {
+    move |(gx, gy)| ctm_lin(gfx, (fm[0] * gx + fm[2] * gy, fm[1] * gx + fm[3] * gy))
+}
+
+/// The character a glyph name stands for in face `fid` (#1563).
+fn glyph_char(fid: i64, name: &str) -> Option<char> {
+    symbolic_char(fid, name).or_else(|| encodings::name_to_char(name))
+}
+
+/// How far a glyph of `fs` reaches below and above its baseline, in the
+/// font's glyph units, and how many of those make an em (#1563): an outline
+/// face's descent and ascent; a Type 1 or Type 3 font's `FontBBox` heights,
+/// else a typical line. An embedded (Type 42) face's matrix maps ems, every
+/// other font's maps 1000-unit glyphs.
+fn line_extent(gfx: &Gfx, fs: &FontState) -> (f64, f64, f64) {
+    let embedded = gfx.document_fonts.get(fs.fid).cloned();
+    let unit = if embedded.is_some() { 1.0 } else { 1000.0 };
+    let of_face = |face: &Face| {
+        let em = f64::from(face.units_per_em()).max(1.0);
+        (
+            f64::from(face.descender()) / em * unit,
+            f64::from(face.ascender()) / em * unit,
+        )
+    };
+    let from_face = match &embedded {
+        Some(font) => Some(of_face(font.as_face_ref())),
+        None if fs.fid >= 0 => face_for(fs.fid).ok().map(of_face),
+        None => None,
+    };
+    let from_bbox = || {
+        let d = fs.dict.borrow();
+        let Some(Value::Array(a)) = d.get("FontBBox").map(|o| o.value) else {
+            return None;
+        };
+        let at = |i: usize| match a.get(i).map(|o| o.value) {
+            Some(Value::Integer(n)) => Some(n as f64),
+            Some(Value::Real(r)) => Some(r),
+            _ => None,
+        };
+        Some((at(1)?, at(3)?))
+    };
+    if let Some((lo, hi)) = from_face
+        && lo.is_finite()
+        && hi.is_finite()
+        && hi > lo
+    {
+        return (lo, hi, unit);
+    }
+    // A Type 1 or Type 3 font has no em that survives `scalefont` (a five-row
+    // LED face has `FontMatrix [0.2 0 0 0.2 0 0]`: five glyph units to the
+    // em; most have 1000), so its box is its `FontBBox` heights and its size
+    // that height: the vertical span of its glyph cell.
+    if fs.fid == FID_NONE
+        && let Some((lo, hi)) = from_bbox()
+        && lo.is_finite()
+        && hi.is_finite()
+        && hi > lo
+    {
+        return (lo, hi, hi - lo);
+    }
+    (-0.25 * unit, 0.95 * unit, unit)
 }
 
 /// Whether a Type 3 font dict opted into Unicode-mode `BuildChar` — the
@@ -2505,6 +2599,22 @@ pub(crate) struct ShowCtx {
     /// `ashow`/`widthshow` extra: letter-spacing a joined emoji must not
     /// space out its invisible parts. Read and cleared by `advance`.
     no_extra: bool,
+    /// This show's serial in the page's recorded text (#1563), taken at its
+    /// first recorded glyph; 0 until then.
+    text_show: u64,
+    /// What `prepare_shown` found out about the glyph about to paint, for
+    /// `record_shown` when it is done (#1563).
+    shown_pre: Option<ShownPre>,
+}
+
+/// A glyph's identity for the page's shown text, known before it paints.
+struct ShownPre {
+    font: (i64, usize),
+    frame: [f64; 4],
+    ch: char,
+    size: f64,
+    lo: f64,
+    hi: f64,
 }
 
 impl ShowCtx {
@@ -2533,6 +2643,8 @@ impl ShowCtx {
             absorb_end: 0,
             missing: Vec::new(),
             no_extra: false,
+            text_show: 0,
+            shown_pre: None,
         }
     }
 
@@ -2611,6 +2723,7 @@ impl ShowCtx {
     /// uncaught error) with a glyph context still open.
     pub(crate) fn cleanup(&mut self, gfx: &mut Gfx) {
         if let Some(p) = self.pending.take() {
+            gfx.glyph_proc_open(false);
             if p.suppressed {
                 gfx.unsuppress_painting();
             }
@@ -2641,6 +2754,7 @@ impl ShowCtx {
     pub(crate) fn step(&mut self, gfx: &mut Gfx) -> Result<ShowStep, PsError> {
         // A BuildChar just finished: seal the glyph context and advance.
         if let Some(p) = self.pending.take() {
+            gfx.glyph_proc_open(false);
             if p.suppressed {
                 gfx.unsuppress_painting();
             }
@@ -2688,6 +2802,11 @@ impl ShowCtx {
         // placeholder code is 0 (only ashow/widthshow extras read codes).
         let glyph = self.glyph.clone();
         let code = if glyph.is_some() { 0 } else { code };
+        // Recorded text asks the memory limit for this glyph's record before
+        // the glyph paints, so a refusal leaves the page as it was (#1563).
+        // Only when there is a glyph: the step that ends a string records
+        // nothing, so a full table is no reason to refuse it.
+        self.prepare_shown(gfx, &fs, code)?;
         if fs.fid != FID_NONE {
             let adv = match &glyph {
                 Some(name) => outline_glyph(
@@ -2779,6 +2898,7 @@ impl ShowCtx {
         code: u32,
         adv: (f64, f64),
     ) -> Result<ShowStep, PsError> {
+        self.record_shown(gfx, adv);
         let adv = self.advance(gfx, code, adv)?;
         if let Some(c) = &mut self.cshow {
             c.in_proc = true;
@@ -2792,6 +2912,136 @@ impl ShowCtx {
             });
         }
         Ok(self.maybe_kshow(gfx, code)?.unwrap_or(ShowStep::Again))
+    }
+
+    /// The first half of recording a glyph in the page's shown text (#1563),
+    /// before it paints: what it is (character, font, size, orientation) and
+    /// the memory its record needs, asked of the limit. A refusal leaves the
+    /// page as it was. The second half, [`record_shown`](Self::record_shown),
+    /// runs when the glyph is done and cannot fail.
+    fn prepare_shown(&mut self, gfx: &mut Gfx, fs: &FontState, code: u32) -> Result<(), PsError> {
+        self.shown_pre = None;
+        if !self.paints() || !gfx.shown_text_wanted() {
+            return Ok(());
+        }
+        let ch = self.shown_char(fs, code);
+        gfx.shown_text_show(&mut self.text_show);
+        let (lo, hi, unit) = line_extent(gfx, fs);
+        let fm = fs.matrix;
+        // Glyph space → user space → device offset from the pen.
+        let (em_x, em_y) = {
+            let to_dev = glyph_to_device(gfx, fm);
+            (to_dev((unit, 0.0)), to_dev((0.0, unit)))
+        };
+        // Which font: the registry face and the name the dict gives it (a copy
+        // under another `FontName` is another font to a reader), for a font
+        // with no face the dict itself.
+        let font = (
+            fs.fid,
+            if fs.fid == FID_NONE {
+                Rc::as_ptr(&fs.dict) as *const () as usize
+            } else {
+                font_name_hash(fs)
+            },
+        );
+        let frame = [em_x.0, em_x.1, em_y.0, em_y.1];
+        gfx.shown_text_reserve(self.text_show, font, frame, ch, &self.probe)?;
+        self.shown_pre = Some(ShownPre {
+            font,
+            frame,
+            ch,
+            size: (em_x.0 * em_y.1 - em_x.1 * em_y.0).abs().sqrt(),
+            lo,
+            hi,
+        });
+        Ok(())
+    }
+
+    /// The second half of recording a glyph in the page's shown text (#1563),
+    /// when the glyph is done. Every glyph of every font kind (outline, Type 1,
+    /// Type 3) comes through [`finish_glyph`](Self::finish_glyph) once, with the
+    /// pen before its advance, so the recording needs no case per font. A glyph
+    /// the font lacks is still part of the string (the character was shown);
+    /// an emoji ligature's absorbed scalars and ignorable ones are too, with no
+    /// width.
+    ///
+    /// The box is the glyph's line box: its advance, by the face's ascent and
+    /// descent (a Type 1 or 3 font's `FontBBox`), through the font matrix and
+    /// the CTM, in device pixels with y down. The painted ink can leave it
+    /// (a tall accent, a slanted overhang).
+    fn record_shown(&mut self, gfx: &mut Gfx, adv: (f64, f64)) {
+        let Some(pre) = self.shown_pre.take() else {
+            return;
+        };
+        // A blank glyph with a `showpage` erase pending has painted nothing,
+        // so the erase has not run: drop it, as SVG and PDF text do.
+        if !gfx.shown_text_wanted() || gfx.erase_pending() {
+            return;
+        }
+        let Some(fs) = gfx.state().font.clone() else {
+            return;
+        };
+        let fm = fs.matrix;
+        let origin = ctm_lin(gfx, (fm[4], fm[5]));
+        let (px, py) = (
+            f64::from(self.pen.x) + origin.0,
+            f64::from(self.pen.y) + origin.1,
+        );
+        let across = ctm_lin(gfx, adv);
+        let (below, above) = {
+            let to_dev = glyph_to_device(gfx, fm);
+            (to_dev((0.0, pre.lo)), to_dev((0.0, pre.hi)))
+        };
+        let mut bbox = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for (cx, cy) in [
+            (below.0, below.1),
+            (below.0 + across.0, below.1 + across.1),
+            (above.0 + across.0, above.1 + across.1),
+            (above.0, above.1),
+        ] {
+            let (x, y) = (px + cx, py + cy);
+            bbox = [
+                bbox[0].min(x),
+                bbox[1].min(y),
+                bbox[2].max(x),
+                bbox[3].max(y),
+            ];
+        }
+        let glyph = crate::gfx::ShownGlyph {
+            show: self.text_show,
+            font: pre.font,
+            frame: pre.frame,
+            ch: pre.ch,
+            size: pre.size,
+            bbox,
+        };
+        self.work += gfx.shown_text_push(&glyph, || font_name_up_to(&fs, UTF8_FONT_NAME_MAX));
+    }
+
+    /// The character the glyph at `code` stands for: a Unicode-mode font's
+    /// scalar, or the character its glyph name has (a Symbol or Dingbats
+    /// glyph by that face's own table), else the code's own byte as Latin-1
+    /// (a font whose glyph names say nothing, such as an icon face), or
+    /// U+FFFD where the Encoding has no glyph there (`.notdef`).
+    fn shown_char(&self, fs: &FontState, code: u32) -> char {
+        if let Some(name) = &self.glyph {
+            return glyph_char(fs.fid, name).unwrap_or(char::REPLACEMENT_CHARACTER);
+        }
+        if font_unicode_mode(fs) {
+            return char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
+        }
+        let byte = code as u8;
+        let name = encoding_name(fs, byte);
+        glyph_char(fs.fid, &name).unwrap_or(if &*name == ".notdef" {
+            char::REPLACEMENT_CHARACTER
+        } else {
+            char::from(byte)
+        })
     }
 
     /// Apply one glyph's advance (plus ashow/widthshow extras, or in
@@ -2931,6 +3181,7 @@ impl ShowCtx {
             (f64::from(self.pen.y) + off.1) as f32,
         ));
         gfx.newpath();
+        gfx.glyph_proc_open(true);
         self.pending = Some(PendingGlyph {
             code,
             width: None,
