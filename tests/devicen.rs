@@ -1,5 +1,7 @@
 //! The `DeviceN` colour space (#1275): `setcolorspace`, `setcolor`,
-//! `currentcolor`, images, shadings and Indexed bases. Expectations are
+//! `currentcolor`, images, shadings and Indexed bases; and Separation's
+//! `/All` and `/None` colorants and images, which share its tint function
+//! (#1638). Expectations are
 //! Ghostscript 10.07.1's (`-dNODISPLAY`, and `ppmraw` at 72 dpi for pixels),
 //! pinned by hand in the comments and re-checked against a real gs by
 //! `ghostscript_gives_the_same_answers` and `ghostscript_paints_the_same`;
@@ -572,6 +574,143 @@ fn a_shading_that_colours_each_pixel_samples_a_calculator_function_and_charges_i
     assert_eq!((p.red(), p.green(), p.blue()), (128, 128, 128));
 }
 
+// ------------------------------------------------------------ Separation
+
+/// A Separation space over RGB whose tint transform is a calculator function.
+const SEP_CALC: &str = "[/Separation /Spot /DeviceRGB {dup 0.5 mul exch dup mul 1 exch sub 0.3}]";
+
+/// The same transform with a store in it, so it is sampled; `cnt` counts
+/// its calls.
+const SEP_SAMPLED: &str = "/cnt 0 def [/Separation /Spot /DeviceRGB \
+                           {/cnt cnt 1 add store dup 0.5 mul exch dup mul 1 exch sub 0.3}]";
+
+/// A one-row 64-sample Separation image, 20 points high.
+fn sep_image(data: &str) -> String {
+    format!(
+        "gsave 64 20 scale << /ImageType 1 /Width 64 /Height 1 /BitsPerComponent 8 \
+         /Decode [0 1] /ImageMatrix [64 0 0 1 0 0] /DataSource <{data}> >> image grestore"
+    )
+}
+
+#[test]
+fn separation_all_and_none_do_not_call_the_procedure_in_setcolor() {
+    // gs: setcolor in an /All or /None space calls nothing (a spot colorant
+    // calls the procedure once); /All paints 1 - tint gray. gs samples the
+    // procedure at setcolorspace (512 calls); pscat calls it for neither
+    // colorant there (notes/1638-separation-all-none.md).
+    for (name, rgb) in [
+        ("/All", ["0.5", "0.5", "0.5"]),
+        ("(All)", ["0.5", "0.5", "0.5"]),
+        ("/None", ["0.0", "0.0", "0.0"]),
+        ("(None)", ["0.0", "0.0", "0.0"]),
+    ] {
+        let mut want = vec!["0".to_string(), "0.5".to_string()];
+        want.extend(rgb.iter().map(|s| s.to_string()));
+        assert_eq!(
+            eval(&format!(
+                "/cnt 0 def [/Separation {name} /DeviceRGB {{/cnt cnt 1 add store pop 1 0 1}}] \
+                 setcolorspace 0.5 setcolor cnt currentcolor currentrgbcolor"
+            )),
+            want,
+            "{name}"
+        );
+    }
+    // The initial colour is tint 1: black for /All.
+    assert_eq!(
+        eval("[/Separation /All /DeviceCMYK {dup dup dup}] setcolorspace currentgray"),
+        ["0.0"]
+    );
+    // A spot colorant runs the procedure in setcolor, as before.
+    assert_eq!(
+        eval(&format!("{SEP_SAMPLED} setcolorspace /cnt 0 store 0.5 setcolor cnt")),
+        ["1"]
+    );
+}
+
+#[test]
+fn separation_none_marks_nothing_and_all_paints_gray() {
+    // gs png16m: a /None colour leaves the page as it was under every
+    // marking operator; /All paints 1 - tint gray.
+    let it = run(
+        "1 0 0 setrgbcolor 0 0 100 100 rectfill \
+         [/Separation /None /DeviceRGB {pop 0 0 1}] setcolorspace 0.5 setcolor \
+         0 0 10 10 rectfill 20 0 10 10 rectstroke 0 0 moveto 100 100 lineto 4 setlinewidth stroke \
+         /Helvetica 30 selectfont 40 0 moveto (W) show \
+         gsave 70 0 translate 20 20 scale 2 1 false [2 0 0 1 0 0] {<00>} imagemask grestore \
+         gsave 0 20 translate 20 20 scale << /ImageType 1 /Width 2 /Height 1 /BitsPerComponent 8 \
+         /Decode [0 1] /ImageMatrix [2 0 0 1 0 0] /DataSource <00ff> >> image grestore \
+         [/Separation /All /DeviceRGB {pop 0 0 1}] setcolorspace 0.25 setcolor 0 50 10 10 rectfill",
+    );
+    let page = &it.gfx().pixmap;
+    for y in 0..100 {
+        for x in 0..100 {
+            let p = page.pixel(x, y).expect("pixel");
+            let want = if (0..10).contains(&x) && (40..50).contains(&y) {
+                (191, 191, 191)
+            } else {
+                (255, 0, 0)
+            };
+            assert_eq!((p.red(), p.green(), p.blue()), want, "pixel {x},{y}");
+        }
+    }
+    // A page whose only marks are /None ones comes out blank.
+    let it = run(
+        "[/Separation /None /DeviceRGB {pop 0 0 1}] setcolorspace 0 0 100 100 rectfill showpage",
+    );
+    let page = it.gfx().pages().last().expect("a page");
+    assert!(
+        (0..100).all(|y| (0..100).all(|x| page.pixel(x, y).expect("pixel").red() == 255
+            && page.pixel(x, y).expect("pixel").blue() == 255)),
+        "a /None fill marked the page"
+    );
+}
+
+#[test]
+fn a_separation_image_samples_its_procedure_and_runs_again() {
+    // The procedure is sampled on gs's 512-point grid, once an image (gs
+    // samples it once at setcolorspace), and the image painted after; the
+    // operand-form image stays DeviceGray and calls nothing. A calculator
+    // function is never called.
+    let data = "00ff";
+    let img = format!(
+        "<< /ImageType 1 /Width 2 /Height 1 /BitsPerComponent 8 /Decode [0 1] \
+         /ImageMatrix [2 0 0 1 0 0] /DataSource <{data}> >> image"
+    );
+    assert_eq!(
+        eval(&format!(
+            "{SEP_SAMPLED} setcolorspace /cnt 0 store {img} cnt {img} cnt \
+             2 1 8 [2 0 0 1 0 0] <{data}> image cnt count"
+        )),
+        ["512", "1024", "1024", "3"]
+    );
+    assert_eq!(
+        eval(&format!(
+            "/cnt 0 def /K {{/cnt cnt 1 add store}} def {SEP_CALC} setcolorspace {img} cnt count"
+        )),
+        ["0", "1"]
+    );
+    // An error in the procedure (here at a tint below the 1.0 setcolorspace
+    // runs it at) stops `image` with its dictionary on the stack.
+    let (e, stack) = fails(&format!(
+        "[/Separation /S /DeviceRGB {{0.5 lt {{(a) (b) (c)}} {{0 0 0}} ifelse /x pop}}]          setcolorspace {img}"
+    ));
+    assert_eq!(e, PsError::Typecheck);
+    assert_eq!(stack.first().map(String::as_str), Some("-dict-"));
+}
+
+#[test]
+fn a_step_limit_stops_a_separation_images_sampling_run() {
+    let mut it = run(&format!("{SEP_SAMPLED} setcolorspace"));
+    it.set_limits(Limits::none().with_max_steps(2_000))
+        .expect("no memory limit");
+    // 512 calls of a procedure of a dozen steps: past 2000 steps.
+    let err = it
+        .run_str(&sep_image("00ff"))
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
 // ------------------------------------------------------- gs, where installed
 
 /// One program per line of `tests/data/devicen_cases.txt`, run by gs and by
@@ -779,6 +918,100 @@ fn ghostscript_paints_the_same() {
     }
 }
 
+#[test]
+fn ghostscript_paints_separations_the_same() {
+    if !common::gs_available() {
+        return;
+    }
+    let ramp: String = (0..64).map(|i| format!("{:02x}", i * 4)).collect();
+    let nibbles: String = (0..64).map(|i| format!("{:x}", i % 16)).collect();
+    let sampled = "[/Separation /Spot /DeviceRGB {dup 0.5 mul exch dup mul 1 exch sub 0.3 /x pop}]";
+    let gray = "[/Separation /Spot /DeviceGray {dup mul 1 exch sub /x pop}]";
+    let ground = "1 0 0 setrgbcolor 0 0 64 40 rectfill";
+    // (what, program, tolerance) on a 64 x 40 red page.
+    let cases: Vec<(&str, String, u8)> = vec![
+        ("calculator image", format!("{SEP_CALC} setcolorspace {}", sep_image(&ramp)), 1),
+        ("sampled image", format!("{sampled} setcolorspace {}", sep_image(&ramp)), 1),
+        ("sampled image over gray", format!("{gray} setcolorspace {}", sep_image(&ramp)), 1),
+        (
+            "inverted decode",
+            format!(
+                "{SEP_CALC} setcolorspace {}",
+                sep_image(&ramp).replace("[0 1]", "[1 0]")
+            ),
+            1,
+        ),
+        (
+            "four-bit image",
+            format!(
+                "{sampled} setcolorspace {}",
+                sep_image(&nibbles).replace("/BitsPerComponent 8", "/BitsPerComponent 4")
+            ),
+            1,
+        ),
+        (
+            "Illustrator's registration colour",
+            format!(
+                "[/Separation /All /DeviceCMYK {{dup dup dup}}] setcolorspace {} \
+                 0.3 setcolor 0 20 64 20 rectfill",
+                sep_image(&ramp)
+            ),
+            1,
+        ),
+        (
+            "all fills",
+            "[/Separation /All /DeviceRGB {pop 0 0 1}] setcolorspace 0 0 10 40 rectfill \
+             0.25 setcolor 10 0 10 40 rectfill 0.5 setcolor 20 0 10 40 rectfill \
+             1 setcolor 30 0 10 40 rectfill 0 setcolor 40 0 10 40 rectfill"
+                .to_string(),
+            1,
+        ),
+        (
+            "none marks nothing",
+            format!(
+                "[/Separation (None) /DeviceRGB {{pop 0 0 1}}] setcolorspace {} 0.5 setcolor \
+                 0 0 10 10 rectfill 20 0 10 10 rectstroke 30 0 10 10 rectclip 30 0 moveto \
+                 /Helvetica 20 selectfont (W) show initclip \
+                 gsave 40 0 translate 20 20 scale 2 1 false [2 0 0 1 0 0] {{<00>}} imagemask grestore",
+                sep_image(&ramp)
+            ),
+            0,
+        ),
+        (
+            "spot fills as before",
+            format!(
+                "{SEP_CALC} setcolorspace 0.3 setcolor 0 0 30 40 rectfill \
+                 {sampled} setcolorspace 0.7 setcolor 30 0 30 40 rectfill"
+            ),
+            1,
+        ),
+        (
+            "the operand-form image is gray",
+            format!("{sampled} setcolorspace gsave 64 20 scale 64 1 8 [64 0 0 1 0 0] <{ramp}> image grestore"),
+            1,
+        ),
+    ];
+    for (what, body, tolerance) in cases {
+        let (w, h) = (64, 40);
+        let gs = gs_pixels(&format!("%!PS\n{ground} {body}\nshowpage\n"), w, h);
+        let mut it = Interp::with_page(w, h).expect("page");
+        it.run_str(&format!("{ground} {body}\nshowpage\n"))
+            .unwrap_or_else(|e| panic!("pscat failed: {}", it.error_report(&e)));
+        let page = it.gfx().pages().last().expect("a page");
+        let mut worst = 0u8;
+        for y in 0..h {
+            for x in 0..w {
+                let p = page.pixel(x, y).expect("pixel");
+                let at = ((y * w + x) * 3) as usize;
+                for (c, v) in [p.red(), p.green(), p.blue()].into_iter().enumerate() {
+                    worst = worst.max(v.abs_diff(gs[at + c]));
+                }
+            }
+        }
+        assert!(worst <= tolerance, "{what}: off by {worst}");
+    }
+}
+
 // ------------------------------------------------------ PDF and SVG output
 
 /// The page as PNG, SVG and PDF.
@@ -907,4 +1140,33 @@ fn pdf_and_svg_paint_what_the_page_paints() {
     let theirs = resvg_pixels(&svg, 64, 80);
     let worst = worst_in_rows(&png, &theirs, 62, 78);
     assert!(worst <= 4, "SVG axial shading: off by {worst}");
+}
+
+#[test]
+fn pdf_and_svg_paint_separations_as_the_page_does() {
+    // A calculator and a sampled Separation image, then /None marks over a
+    // red band, top to bottom in 20-point bands.
+    let ramp: String = (0..64).map(|i| format!("{:02x}", i * 4)).collect();
+    let src = format!(
+        "gsave 0 40 translate {SEP_CALC} setcolorspace {} grestore \
+         gsave 0 20 translate [/Separation /Spot /DeviceRGB {{dup 0.5 mul exch dup mul 1 exch sub 0.3 /x pop}}] \
+         setcolorspace {} grestore \
+         1 0 0 setrgbcolor 0 0 64 20 rectfill \
+         [/Separation /None /DeviceRGB {{pop 0 0 1}}] setcolorspace 0.5 setcolor 0 0 32 20 rectfill \
+         /Helvetica 20 selectfont 32 2 moveto (W) show {} showpage",
+        sep_image(&ramp),
+        sep_image(&ramp),
+        sep_image(&ramp),
+    );
+    let (png, svg, pdf) = three_outputs(&src, 64, 60);
+    let theirs = hayro_pixels(&pdf);
+    for (what, y0) in [("calculator image", 0), ("sampled image", 20), ("none marks", 40)] {
+        let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
+        assert!(worst <= 1, "PDF {what}: off by {worst}");
+    }
+    // resvg draws no raster images: the /None band, and two images only.
+    let theirs = resvg_pixels(&svg, 64, 60);
+    let worst = worst_in_rows(&png, &theirs, 42, 58);
+    assert_eq!(worst, 0, "SVG none marks: off by {worst}");
+    assert_eq!(svg.matches("<image").count(), 2, "{svg}");
 }

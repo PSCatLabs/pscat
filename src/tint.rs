@@ -201,6 +201,40 @@ fn colorant_kind(o: &Object) -> Option<Colorant> {
     }
 }
 
+/// A Separation space's colorant (#1638). gs paints `/All` as `1 - tint`
+/// gray and `/None` not at all, and calls the tint transform for neither in
+/// `setcolor`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SepKind {
+    /// Any other colorant: painted through the tint transform.
+    Spot,
+    All,
+    None,
+}
+
+/// The kind of a Separation space's colorant, a name or a string (compared
+/// in place); anything else is a spot colorant, as before.
+pub(crate) fn separation_kind(o: &Object) -> SepKind {
+    match colorant_kind(o) {
+        Some(Colorant::All) => SepKind::All,
+        Some(Colorant::None) => SepKind::None,
+        _ => SepKind::Spot,
+    }
+}
+
+/// A Separation space's tint transform as a one-input DeviceN one, for the
+/// function its images read (#1638).
+pub(crate) fn separation_spec(tint: Object, alt_ncomp: usize) -> Spec {
+    Spec {
+        n: 1,
+        walked: 0,
+        alt_ncomp,
+        tint,
+        special: Special::Normal,
+        key: None,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Colorant {
     All,

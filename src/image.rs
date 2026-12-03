@@ -32,11 +32,13 @@ pub(crate) enum ImageColor {
     Direct,
     /// Samples are indices into an Indexed lookup table.
     Indexed(std::rc::Rc<IndexedTable>),
-    /// Samples are Separation tints, rendered as `1 - tint` gray —
-    /// a documented approximation (running the tint transform per
-    /// pixel through the machine is not feasible; most separations
-    /// are dark inks, for which this is close).
-    SeparationApprox,
+    /// Samples are Separation `/All` tints, painted as `1 - tint` gray, as
+    /// gs paints them (#1638). A spot Separation image goes through its
+    /// tint transform's function, as [`ImageColor::DeviceN`].
+    SeparationAll,
+    /// A Separation `/None` image (#1638): its data is read, but gs marks
+    /// nothing with it.
+    NoMark,
     /// Samples are DeviceN components (#1275), through the tint transform's
     /// function to the alternate space. Every cell is converted once, before
     /// the image is painted ([`ImageCtx::convert_devicen`]), with the limits
@@ -805,7 +807,7 @@ impl ImageCtx {
                 let idx = (d0 + v * (d1 - d0)).round().max(0.0) as u32;
                 return t.rgb_at(idx.min(t.hival) as usize);
             }
-            ImageColor::SeparationApprox => {
+            ImageColor::SeparationAll => {
                 let g = 1.0
                     - match self.lut.as_deref() {
                         Some(lut) => self.decoded_by(lut, ix, iy, 0),
@@ -816,6 +818,8 @@ impl ImageCtx {
             ImageColor::DeviceN(_, cells, zero) => {
                 return cells.get(iy * self.width + ix).copied().unwrap_or(*zero);
             }
+            // Never painted (`rasterize` returns first).
+            ImageColor::NoMark => return (0.0, 0.0, 0.0),
             ImageColor::Direct => {}
         }
         // Tested once per cell, so a depth without a table (12 or 16
@@ -1158,6 +1162,9 @@ impl ImageCtx {
     fn rasterize(&self, gfx: &mut Gfx, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
         if self.width == 0 || self.height == 0 || self.bits == 0 || gfx.is_null_device() {
             return Ok(()); // nothing to paint, or `nulldevice` discards it (#739)
+        }
+        if matches!(self.color, ImageColor::NoMark) {
+            return Ok(()); // a Separation `/None` image marks nothing (#1638)
         }
         let ctm = gfx.ctm();
         let Some(inv) = ctm.invert() else {
@@ -1563,7 +1570,7 @@ mod tests {
                             let (w, h) = (17usize, 16usize);
                             let mk = || {
                                 let color = if sep {
-                                    ImageColor::SeparationApprox
+                                    ImageColor::SeparationAll
                                 } else {
                                     ImageColor::Direct
                                 };

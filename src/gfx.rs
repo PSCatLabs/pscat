@@ -1795,6 +1795,8 @@ pub(crate) enum ColorSpace {
         alt_ncomp: u32,
         tint_proc: crate::object::Object,
         src: crate::object::Object,
+        /// `/All` or `/None` (#1638): painted without the tint transform.
+        kind: crate::tint::SepKind,
     },
     /// `[/DeviceN names alt tint]` (#1275): the tint transform and the
     /// function made from it (`crate::tint`).
@@ -3525,6 +3527,10 @@ impl Gfx {
     pub(crate) fn ink(&self) -> Option<crate::pattern::Ink> {
         let rgb = self.paint_rgb();
         if !matches!(self.state.colorspace, ColorSpace::Pattern { .. }) {
+            // A Separation `/None` colour marks nothing, as in gs (#1638).
+            if self.marks_nothing() {
+                return None;
+            }
             return Some(crate::pattern::Ink::Rgb(rgb));
         }
         let p = self.state.pattern.as_ref()?;
@@ -6283,7 +6289,22 @@ impl Gfx {
     /// nor while a pattern's tile is being captured (#1038), where glyphs
     /// keep their outlines.
     fn text_ink(&self) -> bool {
-        self.captures.is_empty() && !matches!(self.state.colorspace, ColorSpace::Pattern { .. })
+        self.captures.is_empty()
+            && !matches!(self.state.colorspace, ColorSpace::Pattern { .. })
+            && !self.marks_nothing()
+    }
+
+    /// Whether the colour is a Separation `/None` one, which gs never marks
+    /// with (#1638): [`ink`](Self::ink) is `None`, as for the null pattern,
+    /// and images paint nothing.
+    pub(crate) fn marks_nothing(&self) -> bool {
+        matches!(
+            self.state.colorspace,
+            ColorSpace::Separation {
+                kind: crate::tint::SepKind::None,
+                ..
+            }
+        )
     }
 
     /// Turn on PDF recording (`--pdf`).
