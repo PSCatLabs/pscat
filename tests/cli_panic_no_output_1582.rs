@@ -128,8 +128,8 @@ fn a_multi_page_png_is_not_written_after_a_panic() {
 }
 
 #[test]
-fn eval_and_bands_write_nothing_after_a_panic() {
-    let d = fresh("eval-bands");
+fn eval_writes_nothing_after_a_panic() {
+    let d = fresh("eval");
     let png = d.join("e.png");
     let (code, _out, err) = run(
         &["--page", "40x40", "--png", s(&png), "-e", PANICS],
@@ -137,7 +137,12 @@ fn eval_and_bands_write_nothing_after_a_panic() {
         true,
     );
     assert_panicked(code, &err);
+    assert_eq!(files(&d), Vec::<String>::new());
+}
 
+#[test]
+fn bands_write_nothing_after_a_panic() {
+    let d = fresh("bands");
     let banded = d.join("b.png");
     let (code, _out, err) = run(
         &["--page", "40x40", "--bands", "2", "--png", s(&banded), "-"],
@@ -146,6 +151,26 @@ fn eval_and_bands_write_nothing_after_a_panic() {
     );
     assert_eq!(code, Some(101), "a band's panic exits 101: {err}");
     assert!(!err.contains("pscat: wrote"), "{err}");
+    assert_eq!(files(&d), Vec::<String>::new());
+}
+
+#[test]
+fn text_json_alone_is_not_written_after_a_panic() {
+    let d = fresh("text-json");
+    let json = d.join("t.json");
+    let (code, _out, err) = run(
+        &[
+            "--headless",
+            "--page",
+            "40x40",
+            "--text-json",
+            s(&json),
+            "-",
+        ],
+        PANICS,
+        true,
+    );
+    assert_eq!(code, Some(101), "{err}");
     assert_eq!(files(&d), Vec::<String>::new());
 }
 
@@ -215,4 +240,45 @@ fn an_ordinary_error_still_leaves_its_partial_canvas() {
     );
     assert_eq!(code, Some(1), "{err}");
     assert_eq!(files(&d), vec!["x.png".to_string()], "the debugging canvas");
+}
+
+#[test]
+fn a_sheet_with_a_panicked_cell_is_not_written() {
+    let d = fresh("sheet");
+    let (bad, good, out) = (d.join("bad.ps"), d.join("good.ps"), d.join("sheet.png"));
+    std::fs::write(&bad, PANICS).unwrap();
+    std::fs::write(&good, FINE).unwrap();
+    let args = ["sheet", "-o", s(&out), s(&good), s(&bad)];
+    let (code, _out, err) = run(&args, "", true);
+    assert_eq!(code, Some(101), "a cell's panic exits 101: {err}");
+    assert!(!err.contains("pscat: wrote"), "{err}");
+    assert!(!out.exists(), "no sheet with a hole in it: {err}");
+    // The control: the same sheet without the panic is written.
+    let (code, _out, err) = run(&args, "", false);
+    assert_eq!(code, Some(1), "the operator is undefined without it: {err}");
+    let (code, _out, err) = run(&["sheet", "-o", s(&out), s(&good)], "", true);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.exists(), "{err}");
+}
+
+#[test]
+fn a_contact_sheet_alone_is_not_written_when_a_frame_panicked() {
+    let d = fresh("sheet-only");
+    let sheet = d.join("sheet.png");
+    let program = format!("width 2 eq {{ {PANICS} }} {{ {FINE} }} ifelse");
+    let (code, _out, err) = run(
+        &[
+            "--page",
+            "40x40",
+            "--sweep",
+            "width=1:3",
+            "--contact-sheet",
+            s(&sheet),
+            "-",
+        ],
+        &program,
+        true,
+    );
+    assert_eq!(code, Some(101), "{err}");
+    assert_eq!(files(&d), Vec::<String>::new(), "{err}");
 }

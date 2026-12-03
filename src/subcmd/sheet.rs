@@ -325,6 +325,14 @@ pub(super) fn run(args: Args) -> Result<(), Failure> {
         }
         ComposeError::Sheet(m) => msg(m),
     })?;
+    // A cell that panicked (#1560) is a hole in the sheet: no file (#1582).
+    if pscat::contained_panics() > 0 {
+        eprintln!(
+            "pscat sheet: a cell ended in a panic, so {} was not written",
+            opts.out
+        );
+        return Err(Failure::Silent);
+    }
     // Cells of any dpi share the sheet, so it records no particular
     // resolution: 72 dpi, one pixel to the point.
     pscat::png::save_with(&out, 1.0, &meta, &opts.out)
@@ -398,6 +406,8 @@ fn render_cell_here(
 ) -> Result<(Pixmap, bool, bool), Failure> {
     let mut interp = Interp::with_page_scaled(page.0, page.1, dpi / 72.0)
         .ok_or_else(|| Failure::Msg(format!("{path}: unusable page size")))?;
+    #[cfg(debug_assertions)]
+    crate::register_test_panic_operator(&mut interp);
     // `set_limits` refuses only when the tracking allocator is missing, and
     // this binary declares it.
     interp
