@@ -227,8 +227,7 @@ this repo's own and survives regeneration.
 ## Branch protection (enforced on GitHub, not just convention)
 
 `main` requires: a PR before merging, the `ci-ok`
-check passing (the aggregator at the end of `ci.yml`, issue #1691; it fails
-unless every job the change's lane runs passed, see `docs/dev/CI.md`), 0 approving review(s), no force-pushes, no
+check(s) passing, 0 approving review(s), no force-pushes, no
 deletions. Admin bypass is on (`enforce_admins: false`).
 Release branches (`release-*`) get the same protection, as a
 ruleset sdlcify applies (Phase 4).

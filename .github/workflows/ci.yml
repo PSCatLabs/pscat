@@ -465,9 +465,11 @@ jobs:
       - name: Platform tests (FIFOs, pipes, data directory, lib package)
         env:
           PSCAT_REQUIRE_PIPE_TESTS: "1" # see the `test` job (#1646)
+        # --features gpu: tests/gpu_preview.rs compiles to nothing without it,
+        # and one feature set keeps this to one build.
         run: |
-          cargo test --profile ci --lib -- timed_write:: paths::
-          cargo test --profile ci --no-fail-fast \
+          cargo test --profile ci --features gpu --lib -- timed_write:: paths::
+          cargo test --profile ci --features gpu --no-fail-fast \
             --test stdout_deadline --test stdout_owner --test gs_helper \
             --test lib_pkg --test gpu_preview
       - name: Clean install and render outside the checkout
