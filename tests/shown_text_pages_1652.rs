@@ -606,3 +606,33 @@ fn recording_changes_no_output_byte_for_clipped_rotated_type_3_and_paged_text() 
         (&on.0, &on.1, &on.2, &on.3)
     );
 }
+
+/// The scan of a clip is held against the step limit before it is made
+/// (Codex, round 1): a glyph whose scan passes the cap is refused with the
+/// page as it was, where the same show with recording off passes the cap.
+#[test]
+fn a_clip_scan_that_passes_the_step_cap_is_refused_before_the_glyph_paints() {
+    let mut it = recording(2000, 2000);
+    it.run_str("/Helvetica 20 selectfont 0 0 100 100 rectclip")
+        .expect("clip");
+    let before = it.canvas_premultiplied_rgba8().to_vec();
+    it.set_limits(pscat::Limits::none().with_max_steps(500))
+        .expect("limits");
+    assert_eq!(
+        it.run_str("5 20 moveto (x) show").unwrap_err(),
+        pscat::PsError::StepsExceeded
+    );
+    assert_eq!(
+        it.canvas_premultiplied_rgba8(),
+        &before[..],
+        "nothing painted"
+    );
+    assert_eq!(it.shown_text_count(), 0);
+    // The control: without recording the cap is no obstacle.
+    let mut off = Interp::with_page(2000, 2000).expect("valid page size");
+    off.run_str("/Helvetica 20 selectfont 0 0 100 100 rectclip")
+        .expect("clip");
+    off.set_limits(pscat::Limits::none().with_max_steps(500))
+        .expect("limits");
+    off.run_str("5 20 moveto (x) show").expect("passes the cap");
+}

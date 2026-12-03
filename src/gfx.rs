@@ -2484,7 +2484,7 @@ impl ShownTextLog {
 
     /// The strings of the page being drawn, oldest first. A string no glyph
     /// of which reaches the visible page is not one (#1652).
-    fn live(&self) -> impl Iterator<Item = &ShownTextEntry> {
+    fn live(&self) -> impl Iterator<Item = &ShownTextEntry> + Clone {
         self.entries[self.live_from.min(self.entries.len())..]
             .iter()
             .filter(|e| e.visible)
@@ -2562,6 +2562,15 @@ fn copy_bytes<'a>(entries: impl Iterator<Item = &'a ShownTextEntry>) -> usize {
             .saturating_add(e.text.len())
             .saturating_add(e.font.len())
     })
+}
+
+/// A copy of these entries in a list made at its final size.
+fn copy_list<'a>(
+    entries: impl Iterator<Item = &'a ShownTextEntry> + Clone,
+) -> Vec<crate::host::ShownText> {
+    let mut list = Vec::with_capacity(entries.clone().count());
+    list.extend(entries.map(copy_entry));
+    list
 }
 
 fn copy_entry(e: &ShownTextEntry) -> crate::host::ShownText {
@@ -6528,7 +6537,11 @@ impl Gfx {
     /// glyph's own look at the limits follows. The mask is the exact clip, so
     /// a circular clip leaves its corners "visible" (the box is a box);
     /// a clip that leaves nothing leaves an empty box.
-    pub(crate) fn shown_text_clip(&mut self, work: &mut u64) {
+    pub(crate) fn shown_text_clip(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<(), PsError> {
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
         let page = [0.0, 0.0, f64::from(w), f64::from(h)];
         let mask = self
@@ -6538,12 +6551,12 @@ impl Gfx {
             .map(|c| c.mask.clone())
             .filter(|m| m.width() == w && m.height() == h);
         let Some(log) = &mut self.shown_text else {
-            return;
+            return Ok(());
         };
         let Some(mask) = mask else {
             log.visible = page;
             log.measured = None;
-            return;
+            return Ok(());
         };
         if log
             .measured
@@ -6551,9 +6564,14 @@ impl Gfx {
             .and_then(std::rc::Weak::upgrade)
             .is_some_and(|m| std::rc::Rc::ptr_eq(&m, &mask))
         {
-            return;
+            return Ok(());
         }
-        *work = work.saturating_add(u64::from(w) * u64::from(h));
+        // The scan's cost is held against the step and time limits before it
+        // is made, with the work the show already owes, so a glyph that would
+        // pass the cap is refused before anything is scanned or painted.
+        let scan = u64::from(w) * u64::from(h);
+        probe.check(work.saturating_add(scan) / 1024)?;
+        *work = work.saturating_add(scan);
         let width = w as usize;
         let (mut x0, mut x1, mut y0, mut y1) = (width, 0usize, usize::MAX, 0usize);
         for (y, row) in mask.data().chunks_exact(width.max(1)).enumerate() {
@@ -6571,6 +6589,7 @@ impl Gfx {
             [x0 as f64, y0 as f64, x1 as f64, y1 as f64]
         };
         log.measured = Some(std::rc::Rc::downgrade(&mask));
+        Ok(())
     }
 
     /// Whether a glyph whose box is `b` reaches the page the clip leaves
@@ -6654,6 +6673,7 @@ impl Gfx {
         font: (i64, usize),
         frame: [f64; 4],
         ch: char,
+        runs_code: bool,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(), PsError> {
         let Some(log) = &mut self.shown_text else {
@@ -6662,12 +6682,13 @@ impl Gfx {
         let extends = log.extends(show, font, frame);
         let table = &mut log.entries;
         // What a string that grows needs, and what a table with no free slot
-        // needs. Both are asked for whichever way the glyph goes: a Type 3
-        // glyph procedure that emits a page between this look and the push
-        // seals the log (`extends` turns false), and the push then starts an
-        // entry the look did not count. The slot is secured here; the entry's
-        // small strings are asked for, so the push stays inside what was
-        // looked at.
+        // needs. A glyph that runs user code (`runs_code`: a Type 3 glyph
+        // procedure) asks for both whichever way it goes: the procedure can
+        // emit a page between this look and the push, which seals the log
+        // (`extends` turns false), and the push then starts an entry the look
+        // did not count. The slot is secured here, and the entry's small
+        // strings are asked for, so the push stays inside what was looked at.
+        // Any other glyph that continues a string asks for the string alone.
         let grow_string = match table.last() {
             Some(e) if extends => {
                 let need = e.text.len() + ch.len_utf8();
@@ -6679,7 +6700,7 @@ impl Gfx {
             }
             _ => 0,
         };
-        let grow_table = if table.len() == table.capacity() {
+        let grow_table = if (!extends || runs_code) && table.len() == table.capacity() {
             table
                 .capacity()
                 .saturating_mul(2)
@@ -6688,12 +6709,16 @@ impl Gfx {
         } else {
             0
         };
-        probe.check_alloc(
-            grow_string
-                .saturating_add(grow_table)
-                .saturating_add(SHOWN_TEXT_FONT_BYTES + 16),
-        )?;
-        table.reserve(1);
+        probe.check_alloc(grow_string.saturating_add(grow_table).saturating_add(
+            if !extends || runs_code {
+                SHOWN_TEXT_FONT_BYTES + 16
+            } else {
+                0
+            },
+        ))?;
+        if !extends || runs_code {
+            table.reserve(1);
+        }
         if extends && let Some(e) = table.last_mut() {
             e.text.reserve(ch.len_utf8());
         }
@@ -6797,9 +6822,8 @@ impl Gfx {
         let Some(log) = &self.shown_text else {
             return Ok(Vec::new());
         };
-        let bytes = copy_bytes(log.live());
-        probe.check_alloc(bytes)?;
-        Ok(log.live().map(copy_entry).collect())
+        probe.check_alloc(copy_bytes(log.live()))?;
+        Ok(copy_list(log.live()))
     }
 
     /// The strings of every page the document has, parallel to
@@ -6813,6 +6837,9 @@ impl Gfx {
         let Some(log) = &self.shown_text else {
             let n = self.completed.len()
                 + usize::from(self.completed.is_empty() || self.painted_since_page);
+            probe.check_alloc(
+                n.saturating_mul(std::mem::size_of::<Vec<crate::host::ShownText>>()),
+            )?;
             return Ok(vec![Vec::new(); n]);
         };
         let page = |a: usize, b: usize| {
@@ -6828,13 +6855,13 @@ impl Gfx {
         }
         bytes = bytes.saturating_add(copy_bytes(log.live()));
         probe.check_alloc(bytes)?;
-        let mut pages: Vec<Vec<crate::host::ShownText>> = log
-            .pages
-            .iter()
-            .map(|&(a, b)| page(a, b).map(copy_entry).collect())
-            .collect();
+        // Made at the sizes that were asked for (a filtered iterator's
+        // `collect` grows by doubling, and a push past the last page doubles
+        // the outer list), so what is allocated is what `check_alloc` saw.
+        let mut pages = Vec::with_capacity(log.pages.len() + usize::from(trailing));
+        pages.extend(log.pages.iter().map(|&(a, b)| copy_list(page(a, b))));
         if trailing {
-            pages.push(log.live().map(copy_entry).collect());
+            pages.push(copy_list(log.live()));
         }
         Ok(pages)
     }

@@ -57,11 +57,11 @@ recording on/off byte identity and the limits checks of #1563 hold for each part
 
 ### Calls made after review (advisor round)
 
-- **`shown_text_reserve` secures a table slot and the new entry's small strings whichever way the
-  glyph goes.** A Type 3 `BuildGlyph` can emit a page (`copypage`) between the look and the push, which
-  seals the log: the push then starts an entry the look had counted as a continuation, and a full
-  table would double unasked. The cost is that a glyph that continues a string asks for the table's
-  doubling when the table is exactly full (at the cap, one glyph earlier than before). Pinned by
+- **`shown_text_reserve` secures a table slot and the new entry's strings for a glyph that runs user
+  code** (a procedural font: a Type 3 `BuildGlyph` can emit a page, `copypage`, between the look and the
+  push, which seals the log: the push then starts an entry the look had counted as a continuation, and a
+  full table would double unasked). Every other glyph that continues a string still asks for the string
+  alone, as #1563 pinned (`a_glyph_that_continues_an_entry_asks_for_no_table_growth`). Pinned by
   `a_glyph_that_seals_the_log_does_not_double_the_table_unasked`.
 - **A clear leaves the log sealed when an emitted page owns its last string** (`erasepage` after a
   `copypage` inside one `kshow`), or the next glyph would join the finished page's string.
@@ -69,6 +69,14 @@ recording on/off byte identity and the limits checks of #1563 hold for each part
   page edge is the outermost clip of a PostScript page, and a host that scrolls a long list under it
   would otherwise keep every row.
 - **A non-rectangular clip is judged by its bounding box** (a test pins it, so it reads as deliberate).
+
+### Codex review, round 1 (fixed)
+
+- The clip scan is held against the step and time limits before it is made
+  (`a_clip_scan_that_passes_the_step_cap_is_refused_before_the_glyph_paints`).
+- The copies are made at the sizes `check_alloc` saw (`copy_list` counts first, the outer list
+  is `with_capacity`), and the recording-off per-page lists are asked of the cap too
+  (`the_empty_lists_of_a_recording_off_document_are_asked_of_the_cap`).
 
 ### Limits (first-pass checklist)
 

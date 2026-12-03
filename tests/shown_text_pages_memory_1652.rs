@@ -117,3 +117,20 @@ fn a_glyph_that_seals_the_log_does_not_double_the_table_unasked() {
     assert_eq!(err, PsError::MemoryExceeded);
     assert!(take_largest() < 1 << 20, "the table was doubled");
 }
+
+/// With recording off, the per-page lists are still one empty `Vec` a page:
+/// the outer list is asked of the cap before it is made (Codex, round 1).
+#[test]
+fn the_empty_lists_of_a_recording_off_document_are_asked_of_the_cap() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut it = Interp::with_page(10, 10).expect("valid page size");
+    it.run_str("0 1 2999 { pop 0 0 5 5 rectfill showpage } for")
+        .expect("setup");
+    assert!(it.pages().len() >= 3000);
+    it.set_limits(Limits::none().with_max_interp_memory(1 << 10))
+        .expect("limits");
+    assert_eq!(it.shown_text_pages().unwrap_err(), PsError::MemoryExceeded);
+    assert_eq!(it.shown_text_json().unwrap_err(), PsError::MemoryExceeded);
+    it.set_limits(Limits::none()).expect("lift");
+    assert_eq!(it.shown_text_pages().expect("all").len(), it.pages().len());
+}
