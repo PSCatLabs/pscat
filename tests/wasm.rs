@@ -1015,3 +1015,74 @@ console.log('stopped after ' + ms + ' ms, ' + calls + ' calls');
         ),
     );
 }
+
+/// The browser build has no clock of its own, so `usertime` and `realtime`
+/// read 0 until the page sets them with `ps_set_clock_ms` (`setClock`,
+/// #1583): one value for both, applied to the program in progress between
+/// `ps_step` calls and to every program begun after it, held until set
+/// again, with 0 the way back. A fraction is cut off toward zero; a value
+/// that is not a finite number within +-2^53 is refused and changes nothing.
+#[test]
+fn wasm_host_clock_is_set_from_js_and_read_by_realtime_and_usertime() {
+    if !wasm_ready() {
+        return;
+    }
+    run_cap_driver(
+        "pscat-wasm-clock",
+        r#"
+const read = (src = 'realtime usertime 2 array astore ==') => {
+  if (ps.run(src, 10, 10) !== 0) fail('program failed: ' + ps.error);
+  return ps.output.trim();
+};
+// Nothing set: both read 0, as before.
+if (read() !== '[0 0]') fail('default clock: ' + read());
+
+// Set before begin: both operators read it. A value above 2^32 checks the
+// width; a fraction is cut toward zero.
+ps.setClock(1_700_000_000_123);
+if (read() !== '[1700000000123 1700000000123]') fail('set before begin: ' + read());
+ps.setClock(2500.9);
+if (read() !== '[2500 2500]') fail('fraction not cut: ' + read());
+ps.setClock(-7.5);
+if (read() !== '[-7 -7]') fail('negative: ' + read());
+
+// Set between two steps of one program: the second read sees the new value.
+ps.setClock(1000);
+ps.begin('realtime = (wait) = 1 1 add pop realtime =', 10, 10);
+if (ps.step(3) !== 1) fail('program ended early');
+ps.setClock(5000);
+if (ps.step(1000) !== 0) fail('program did not finish: ' + ps.error);
+if (ps.output.replace(/\s+/g, ' ').trim() !== '1000 wait 5000') fail('mid-program: ' + JSON.stringify(ps.output));
+
+// A new program keeps it (begin() does not reset the clock), and 0 is the way back.
+ps.setClock(42);
+if (read() !== '[42 42]') fail('next program lost it: ' + read());
+ps.setClock(0);
+if (read() !== '[0 0]') fail('back to 0: ' + read());
+
+// A refused value changes nothing; the range is what a JS Number holds exactly.
+ps.setClock(9);
+for (const bad of [NaN, Infinity, -Infinity, 2 ** 53]) {
+  let threw = false;
+  try { ps.setClock(bad); } catch (e) { threw = e instanceof RangeError; }
+  if (!threw) fail('no RangeError for ' + bad);
+}
+for (const bad of ['5', null, undefined, true, 5n]) {
+  let threw = false;
+  try { ps.setClock(bad); } catch (e) { threw = e instanceof TypeError; }
+  if (!threw) fail('no TypeError for ' + String(bad));
+}
+if (read() !== '[9 9]') fail('a refused value changed the clock: ' + read());
+ps.setClock(Number.MAX_SAFE_INTEGER);
+if (read() !== '[9007199254740991 9007199254740991]') fail('largest value: ' + read());
+
+// The clock does not move on its own, so a wait on it stops at the step cap.
+ps.setClock(100);
+ps.maxSteps = 20000;
+ps.begin('realtime 1000 add { realtime 1 index lt not { exit } if } loop', 10, 10);
+let more;
+do { more = ps.step(5000); } while (more === 1);
+if (more !== -1 || !ps.error.includes('limitexceeded (steps)')) fail('wait loop not stopped: ' + more + ' ' + ps.error);
+"#,
+    );
+}

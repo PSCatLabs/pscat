@@ -323,7 +323,8 @@ two operators read the source. `--max-time` and the other limits count real
 time, so a frozen clock cannot hold a program past its limit, though a program
 that waits for the clock to move runs until the limit stops it. On wasm32 the
 wall clock reads 0, as before; a fixed or host source works there, since it
-reads no platform clock. The command line takes `pscat --clock fixed:MS` (or
+reads no platform clock (the browser build's `setClock(ms)` sets a fixed one,
+see [the browser guide](browser.md#setting-the-clock)). The command line takes `pscat --clock fixed:MS` (or
 `--clock wall`) for the same thing.
 
 **Draw one program many times.** A program with inputs that a host draws again

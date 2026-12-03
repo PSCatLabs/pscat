@@ -96,6 +96,26 @@ export class Pscat {
   }
 
   /**
+   * What `usertime` and `realtime` read, in milliseconds, from now on: one
+   * number for both. A wasm module has no clock of its own, so both read 0
+   * until this is called, and setClock(0) puts that back. Pass
+   * `Date.now()`, or a page's own animation time, before each step() or
+   * run(): it applies to the program in progress and to every program
+   * begun after it, and holds until set again (begin() does not reset it,
+   * unlike maxSteps). It only moves when you call it, so a program that
+   * waits for the clock to advance inside one step() never sees it do so;
+   * bound such a call with maxSteps. A fraction is cut off toward zero.
+   * Throws TypeError for a non-number and RangeError for NaN, an infinity
+   * or a magnitude past 2^53 - 1.
+   */
+  setClock(ms) {
+    if (typeof ms !== 'number') throw new TypeError(`pscat: setClock needs a number of milliseconds, got ${typeof ms}`);
+    if (this.ex.ps_set_clock_ms(ms) !== 0) {
+      throw new RangeError(`pscat: setClock needs a finite number no larger than 2^53 - 1 in magnitude, got ${ms}`);
+    }
+  }
+
+  /**
    * Steps run since maxSteps was last set or the program began: counted
    * only while a cap is set, 0 otherwise, and trailing the true figure
    * by up to a slice of a few thousand.
