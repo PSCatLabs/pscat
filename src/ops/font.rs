@@ -326,6 +326,7 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
         Value::Dict(d) => d.clone(),
         _ => {
             let category: Rc<str> = Rc::from("CMap");
+            let cmap = super::level2::key_as_name(it, cmap.clone())?;
             match super::level2::lookup_instance(it, &category, &cmap)? {
                 Some(Object {
                     value: Value::Dict(d),
@@ -353,13 +354,16 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
         // refuses a base font dict.
         let dict = match &item.value {
             Value::Dict(d) => d.clone(),
-            _ => match super::level2::lookup_instance(it, &category, &item)? {
-                Some(Object {
-                    value: Value::Dict(d),
-                    ..
-                }) => d,
-                _ => return Err(PsError::InvalidFont),
-            },
+            _ => {
+                let item = super::level2::key_as_name(it, item.clone())?;
+                match super::level2::lookup_instance(it, &category, &item)? {
+                    Some(Object {
+                        value: Value::Dict(d),
+                        ..
+                    }) => d,
+                    _ => return Err(PsError::InvalidFont),
+                }
+            }
         };
         if !font::cidfont::is_cid_font(&dict.borrow()) {
             return Err(PsError::InvalidFont);
@@ -367,10 +371,12 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
         fdep.push(Object::lit(Value::Dict(dict)));
     }
     let font = font::composite::compose_dict(&key, cmap_dict, fdep);
-    // Filed under `key` and given an `FID`, as `definefont` does.
+    // Filed under `key` (a string made a name, charged) and given an `FID`,
+    // as `definefont` does; `FontName` keeps the key as given, as in gs.
+    let dir_key = super::level2::key_as_name(it, key)?;
     let font = define_font(
         it,
-        &key,
+        &dir_key,
         Object::lit(Value::Dict(Rc::new(RefCell::new(font)))),
     )?;
     it.push(font);
@@ -655,8 +661,10 @@ fn xyshow(it: &mut Interp) -> Result<(), PsError> {
 
 /// proc string cshow (Level 2, #1180): for each character, push its code
 /// and its width `wx wy` in user space and call proc, with the current
-/// font as the base font (pscat has no composite fonts, so that is the
-/// current font itself; it is set again after each call, as in gs).
+/// font as the base font (set again after each call, as in gs). On a Type 0
+/// font (#1657) the code is its last byte and the proc runs with the
+/// descendant that drew it as the current font (scaled by the Type 0 font's
+/// matrix), `rootfont` giving the Type 0 font, as in gs.
 /// cshow paints nothing and needs no current point: the proc decides
 /// what to do with each character, usually a `show` of its own.
 ///

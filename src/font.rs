@@ -1873,10 +1873,11 @@ impl Displacements {
 /// painted and the current point stays where it is.
 struct Cshow {
     proc: Object,
-    /// The font the show started with. pscat has no composite fonts, so
-    /// it is the base font the PLRM sets for the proc. Ghostscript sets it
-    /// back after every call, and after a `stop` out of the proc, so a
-    /// proc's `setfont` lasts only until the next character.
+    /// The font the show started with, set back after every call, and
+    /// after a `stop` out of the proc, as Ghostscript does, so a proc's
+    /// `setfont` lasts only until the next character. For a base font it is
+    /// also the font the proc runs with; a Type 0 font's proc runs with the
+    /// descendant that drew the character (#1657).
     base: FontState,
     /// The proc is on the stack above the show.
     in_proc: bool,
