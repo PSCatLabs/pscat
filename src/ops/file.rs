@@ -404,6 +404,9 @@ fn readstring(it: &mut Interp) -> Result<(), PsError> {
             None => break,
         }
     }
+    if n > 0 && n == s.len() {
+        f.borrow_mut().exact_read_done()?;
+    }
     it.push(Object::lit(Value::String(s.interval(0, n)?)));
     it.push(Object::bool(n > 0 && n == s.len()));
     Ok(())

@@ -388,11 +388,56 @@ impl PsFile {
                         out.drain(..take);
                     }
                 }
+                if result.is_ok() && buf.len() - start == max {
+                    result = Self::refill_when_empty(source, dec, out, eod, deferred, budget);
+                }
             }
             Kind::Output(_) => return Err(PsError::Io),
         }
         self.count_read(&buf[start..]);
         result.map(|()| buf.len() - start)
+    }
+
+    /// A read that takes the last of the buffer makes gs fill it again at
+    /// once, so a CCITT filter whose image ends there has read its
+    /// end-of-block marker (an error found on the way waits for the next
+    /// read). Other filters fill when the next read comes.
+    fn refill_when_empty(
+        source: &FileHandle,
+        dec: &mut Decoder,
+        out: &mut VecDeque<u8>,
+        eod: &mut bool,
+        deferred: &mut Option<PsError>,
+        budget: &Option<std::rc::Rc<DecodeBudget>>,
+    ) -> Result<(), PsError> {
+        if !out.is_empty() || *eod || !dec.refills_when_empty() {
+            return Ok(());
+        }
+        match Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref()) {
+            Err(PsError::Io) => {
+                *deferred = Some(PsError::Io);
+                Ok(())
+            }
+            r => r,
+        }
+    }
+
+    /// `readstring` has filled its whole string: see [`Self::refill_when_empty`].
+    pub(crate) fn exact_read_done(&mut self) -> Result<(), PsError> {
+        if self.closed {
+            return Ok(());
+        }
+        match &mut self.kind {
+            Kind::Filter {
+                source,
+                dec,
+                out,
+                eod,
+                budget,
+                deferred,
+            } => Self::refill_when_empty(source, dec, out, eod, deferred, budget),
+            _ => Ok(()),
+        }
     }
 
     /// The bookkeeping [`Self::read_byte`] does, over bytes just handed out:
@@ -1121,6 +1166,13 @@ impl Decoder {
     /// `cleartomark`, is the program's), so it decodes only what is asked.
     fn reads_ahead(&self) -> bool {
         !matches!(self, Decoder::Eexec { .. })
+    }
+
+    /// Whether a read that takes the last of the buffer fills it again at
+    /// once (CCITTFaxDecode, measured with gs 10.07.1: a program that reads
+    /// exactly the image finds the file after the end-of-block marker).
+    fn refills_when_empty(&self) -> bool {
+        matches!(self, Decoder::CcittFax(_))
     }
 
     /// How many decoded bytes a filter reads ahead when its output runs

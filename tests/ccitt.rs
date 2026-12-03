@@ -74,6 +74,22 @@ fn pscat_answer(c: &Case) -> Vec<String> {
                 err.trim_start_matches('/').into(),
             ]
         }
+        'R' => {
+            // Read `n` bytes of output, then count what is left of the
+            // program's file: the data and 16 bytes of text came after the
+            // `exec`, and nothing else.
+            let n = &c.want[0];
+            let mut prog = format!(
+                "{{ currentfile << {} >> /CCITTFaxDecode filter {n} string readstring pop pop \
+                 currentfile 100000 string readstring pop length }} exec\n",
+                c.params
+            )
+            .into_bytes();
+            prog.extend(hex_bytes(&c.data));
+            prog.extend(b"TRAILERTRAILERxx");
+            it.run_source(&prog).expect("the read runs");
+            vec![n.clone(), it.pop().unwrap().repr()]
+        }
         _ => {
             let mut prog = format!(
                 "{PRELUDE}currentfile << {} >> /CCITTFaxDecode filter drain\n",

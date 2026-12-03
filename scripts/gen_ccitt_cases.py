@@ -8,20 +8,25 @@ the images (`CCITTFaxEncode`) and decodes every case to say what gs gives:
 
 Pillow, if it is installed, adds the strips libtiff writes for Group 3 and
 Group 4 (they are what real scanners and fax software produce). `--check`
-regenerates the expectations of the cases already in the file and reports any
-that gs now answers differently, without writing.
+regenerates the whole file in memory and says `same` or `DIFFERENT` against
+the one on disk, without writing.
 
 The file has two kinds of line, tab separated:
 
     D  params  data(hex)  output(hex or -)  error
     F  params  data(hex)  what the program reads after the data
+    R  params  data(hex)  n  bytes left in the file
 
 `D` decodes a string of `data` through `<< params >> /CCITTFaxDecode filter`
 and reads it to the end: the bytes it gives, and the error that stopped it
 (`none` for the end of the data). `F` gives the filter the program's own
 file (`currentfile`), with the data in the program text and `tk NEXT` just
 after it: `NEXT` says the filter left the file exactly after the data (an
-error name, or another token, says it took more or less).
+error name, or another token, says it took more or less). `R` reads `n` bytes
+of the filter's output with `readstring` and counts the bytes left in the
+program's file after them (the data, then 16 bytes of text): where the filter
+leaves the file after a short read, which is the buffer's read-ahead, and
+after reading exactly the image, which makes gs read its end marker.
 """
 
 import argparse
@@ -34,12 +39,15 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "tests", "data", "ccitt_cases.txt")
 
+WT = BT = BM = None
+
 HEADER = """\
 # CCITTFaxDecode cases for tests/ccitt.rs (#1277). Every expectation is what gs 10.07.1
 # (`gs -q -dNODISPLAY -dNOSAFER -dBATCH -dNOPAUSE`) gave for the case. Regenerate with
 # scripts/gen_ccitt_cases.py (it needs gs; `--check` compares without writing).
 # D <TAB> params <TAB> data hex <TAB> output hex (- for none) <TAB> error name (none: the end of the data)
 # F <TAB> params <TAB> data hex <TAB> the token read after the data (NEXT: the filter left the file just after it)
+# R <TAB> params <TAB> data hex <TAB> n <TAB> bytes left in the program after `n` bytes of output are read
 # The images were encoded by gs's CCITTFaxEncode, or by libtiff (Pillow); the damaged streams are those
 # with a bit flipped, a byte cut or a tail added; the short ones are written by hand.
 """
@@ -70,15 +78,6 @@ def pdict(p):
             v = "true" if v else "false"
         out.append(f"/{k} {v}")
     return " ".join(out)
-
-
-def parse_params(text):
-    p = {}
-    toks = text.split()
-    for i in range(0, len(toks), 2):
-        k, v = toks[i][1:], toks[i + 1]
-        p[k] = True if v == "true" else False if v == "false" else int(v)
-    return p
 
 
 def gs_run(gs, program, binary=False):
@@ -126,6 +125,27 @@ def gs_file_case(gs, p, data):
         if line.startswith("Error: "):
             return "error:" + line.split("/")[1].split(" ")[0]
     return "none"
+
+
+TRAILER = b"TRAILERTRAILERxx"
+
+
+def read_program(p, data, n):
+    """The program of an R case: everything runs inside one procedure, so the
+    data that follows `exec` is what the filter and the count read."""
+    head = (
+        f"{{ currentfile << {p} >> /CCITTFaxDecode filter {n} string readstring pop pop "
+        f"currentfile 100000 string readstring pop length = }} exec"
+    )
+    return PRELUDE.encode() + head.encode() + b"\n" + data + TRAILER
+
+
+def gs_read_case(gs, p, data, n):
+    out = gs_run(gs, read_program(p, data, n))
+    for line in out.splitlines():
+        if line.strip().isdigit():
+            return line.strip()
+    return "error"
 
 
 def gs_encode_all(gs, items):
@@ -213,7 +233,7 @@ def build_cases(gs):
     cases = []  # (kind, params dict, data)
 
     def D(p, data):
-        cases.append(("D", p, data))
+        cases.append(("D", p, data, None))
 
     # Handwritten: rows, EOLs, RTC, EOFB.
     row = "1011" + "10" + "1000"
@@ -286,7 +306,8 @@ def build_cases(gs):
         m = re.search(r"const %s: \[\(&str, u16\); \d+\] = \[(.*?)\];" % name, src, re.S)
         return {int(v): c for c, v in re.findall(r'\("([01]+)", (\d+)\)', m.group(1))}
 
-    WT, BT = tbl("WHITE_TERM"), tbl("BLACK_TERM")
+    global WT, BT, BM
+    WT, BT, BM = tbl("WHITE_TERM"), tbl("BLACK_TERM"), tbl("BLACK_MAKEUP")
     r0 = "001" + WT[8] + BT[1]
     p9 = {"K": -1, "Columns": 9}
     for b in [
@@ -316,7 +337,7 @@ def build_cases(gs):
         row += [0] * (-len(row) % 8)
         img = bytes(int("".join(map(str, row[i : i + 8])), 2) for i in range(0, len(row), 8))
         for k in (0, -1):
-            cases.append(("E", {"K": k, "Columns": cols, "Rows": 1}, img))
+            cases.append(("E", {"K": k, "Columns": cols, "Rows": 1}, img, None))
     # Random images from gs's encoder.
     items = []
     for _ in range(70):
@@ -359,7 +380,40 @@ def build_cases(gs):
         D(p, data)
     # F: where the filter leaves the program's file.
     for (img, p), e in list(zip(items, enc))[:30]:
-        cases.append(("F", dict(p), e))
+        cases.append(("F", dict(p), e, None))
+    # Rows and damaged data: three good rows, then garbage.
+    for rows in range(0, 6):
+        for eob in (True, False):
+            p = {"K": -1, "Columns": 16, "EndOfBlock": eob}
+            if rows:
+                p["Rows"] = rows
+            D(p, bits("111" + "0000001111111" + "111"))
+            q = {"K": 0, "Columns": 10, "EndOfBlock": eob}
+            if rows:
+                q["Rows"] = rows
+            D(q, bits(("1011" + "10" + "1000") * 3 + "01111111" + "1011"))
+    # The last black code too close to the end of the data (gs drops the
+    # row), and the same data with a byte more, or in a file (it keeps it).
+    drop4 = bits("001" + WT[0] + BM[64] + BT[0] + "1")
+    D({"K": -1, "Columns": 1728}, drop4)
+    D({"K": -1, "Columns": 1728}, drop4 + b"\x00")
+    D({"K": -1, "Columns": 1728}, drop4 + b"\x00\x10\x01")
+    cases.append(("F", {"K": -1, "Columns": 1728}, drop4, None))
+    drop1 = bits(WT[1] + BT[16])
+    D({"K": 0, "Columns": 17, "EndOfBlock": False}, drop1)
+    D({"K": 0, "Columns": 17, "EndOfBlock": False}, drop1 + b"\x00")
+    D({"K": 0, "Columns": 17, "EndOfBlock": False}, drop1 + b"\xff")
+    # Where a short read leaves the file, and an exact one: 2048 bytes of
+    # buffer, plus the row that fills it.
+    for cols in (8, 64, 1728):
+        bpr = (cols + 7) // 8
+        base = 2048 // bpr + 1
+        for k in (-1, 0):
+            for rows in (base, base + 1):
+                p = {"K": k, "Columns": cols, "Rows": rows}
+                e = gs_encode_all(gs, [(bytes([0xFF]) * (bpr * rows), p)])[0]
+                for n in (1, bpr * rows):
+                    cases.append(("R", p, e, n))
     return cases
 
 
@@ -374,23 +428,27 @@ def main():
     cases = build_cases(a.gs)
     # E cases (one row each): encode with gs from the packed image
     fixed = []
-    for kind, p, data in cases:
+    for kind, p, data, extra in cases:
         if kind == "E":
             enc = gs_encode_all(a.gs, [(data, p)])[0]
-            fixed.append(("D", p, enc))
+            fixed.append(("D", p, enc, None))
         else:
-            fixed.append((kind, p, data))
+            fixed.append((kind, p, data, extra))
     cases = fixed
-    dec = gs_decode_all(a.gs, [(pdict(p), d) for k, p, d in cases if k == "D"])
+    dec = gs_decode_all(a.gs, [(pdict(p), d) for k, p, d, _ in cases if k == "D"])
     lines = []
     di = 0
-    for kind, p, data in cases:
+    for kind, p, data, extra in cases:
         if kind == "D":
             h, err = dec[di]
             di += 1
             lines.append(f"D\t{pdict(p)}\t{data.hex()}\t{h}\t{err}")
-        else:
+        elif kind == "F":
             lines.append(f"F\t{pdict(p)}\t{data.hex()}\t{gs_file_case(a.gs, pdict(p), data)}")
+        else:
+            lines.append(
+                f"R\t{pdict(p)}\t{data.hex()}\t{extra}\t{gs_read_case(a.gs, pdict(p), data, extra)}"
+            )
     text = HEADER + "\n".join(lines) + "\n"
     if a.check:
         old = open(OUT).read()
