@@ -378,10 +378,10 @@ mod tests {
     }
 
     #[test]
-    fn stops_are_cut_and_a_step_is_kept() {
+    fn stops_are_mapped_where_they_are_and_a_step_is_kept() {
         let t = invert();
         let two = t.apply_stops(&[(0.0, 0.0, 0.0, 0.0), (1.0, 1.0, 1.0, 1.0)]);
-        assert_eq!(two.len(), 33, "two stops, 32 pieces");
+        assert_eq!(two.len(), 2, "no piece is added between two stops (as gs)");
         assert_eq!(two[0], (0.0, 1.0, 1.0, 1.0));
         assert_eq!(*two.last().expect("stops"), (1.0, 0.0, 0.0, 0.0));
         let step = t.apply_stops(&[
@@ -390,8 +390,18 @@ mod tests {
             (0.5, 1.0, 1.0, 1.0),
             (1.0, 1.0, 1.0, 1.0),
         ]);
+        assert_eq!(step.len(), 4);
         assert!(step.iter().any(|s| s.0 == 0.5 && s.1 == 1.0));
         assert!(step.iter().any(|s| s.0 == 0.5 && s.1 == 0.0));
+        // A ramp stays straight between its mapped stops: {dup mul} keeps
+        // the ends of a 0 to 1 ramp where they were.
+        let mut sq = invert();
+        for (k, v) in sq.maps[0].iter_mut().enumerate() {
+            let x = k as f32 / (SAMPLES - 1) as f32;
+            *v = x * x;
+        }
+        let two = sq.apply_stops(&[(0.0, 0.0, 0.0, 0.0), (1.0, 1.0, 1.0, 1.0)]);
+        assert_eq!((two[0].1, two[1].1), (0.0, 1.0));
     }
 
     #[test]

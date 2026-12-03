@@ -784,6 +784,82 @@ fn the_native_pdf_function_shading_is_transferred() {
     assert_eq!(&inv[..3], &[0, 255, 255]);
 }
 
+#[test]
+fn a_function_shading_with_a_table_of_its_own_takes_the_even_grid_under_a_transfer() {
+    // A 100 x 2 table: the PDF copy sits on its 100 nodes along x (65 along
+    // y) with no transfer; with one, each sample is mapped from the even
+    // 65 x 65 grid, so a curved table is not blended between coarse nodes.
+    let row: String = (0..100).map(|i| format!("{:02x}0000", i * 2)).collect();
+    let data = format!("{row}{row}");
+    let shading = format!(
+        "<< /ShadingType 1 /ColorSpace /DeviceRGB /Matrix [100 0 0 100 0 0] \
+         /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [100 2] \
+            /BitsPerSample 8 /DataSource <{data}> >> >> shfill showpage"
+    );
+    let (_, plain) = recorded(&shading);
+    let (_, inv) = recorded(&format!("{INVERT} settransfer {shading}"));
+    assert_eq!(function_stream(&plain, 0).len(), 100 * 65 * 3);
+    let inv = function_stream(&inv, 0);
+    assert_eq!(inv.len(), 65 * 65 * 3);
+    assert_eq!(&inv[..3], &[255, 255, 255], "red 0, inverted");
+}
+
+/// The first PNG an SVG embeds, decoded.
+fn svg_image(svg: &str) -> tiny_skia::Pixmap {
+    let b64 = svg
+        .split("data:image/png;base64,")
+        .nth(1)
+        .and_then(|r| r.split('"').next())
+        .expect("an embedded PNG");
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let bytes: Vec<u8> = b64.bytes().filter(|&c| c != b'=').map(val).collect();
+    let png: Vec<u8> = bytes
+        .chunks(4)
+        .flat_map(|q| {
+            let n = q
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &v)| n | u32::from(v) << (18 - 6 * i));
+            [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+                .into_iter()
+                .take(q.len() - 1)
+        })
+        .collect();
+    tiny_skia::Pixmap::decode_png(&png).expect("a PNG")
+}
+
+#[test]
+fn a_type_1_or_mesh_pattern_embeds_the_layer_it_was_made_under_in_svg() {
+    for (what, shading) in [("type 1", TYPE1), ("mesh", MESH)] {
+        let page = |made: &str, used: &str| {
+            let (svg, _) = recorded(&format!(
+                "{made} settransfer << /PatternType 2 /Shading {shading} >> matrix makepattern \
+                 /P exch def {used} settransfer /Pattern setcolorspace P setcolor \
+                 0 0 100 100 rectfill showpage"
+            ));
+            svg_image(&svg[0])
+        };
+        let (plain, made, used) = (page("{}", "{}"), page(INVERT, "{}"), page("{}", INVERT));
+        let at = |im: &tiny_skia::Pixmap| {
+            let p = im.pixel(im.width() / 2, im.height() / 2).expect("pixel");
+            (p.red(), p.green(), p.blue())
+        };
+        let p = at(&plain);
+        assert!(p != (0, 0, 0) && p != (255, 255, 255), "{what}: {p:?}");
+        assert!(
+            near(at(&made), (255 - p.0, 255 - p.1, 255 - p.2), 3),
+            "{what}"
+        );
+        assert!(near(at(&used), p, 3), "{what}: made before, used under");
+    }
+}
+
 /// The 16-bit colour of the first vertex of the mesh stream in `pdf`.
 fn first_mesh_vertex(pdf: &[u8]) -> [u16; 3] {
     use std::io::Read as _;
@@ -1071,6 +1147,8 @@ fn ghostscript_paints_shading_patterns_the_same() {
             2,
         ),
         (
+            // pscat paints the exact curve (171 of 255 at x = 90); gs shades a
+            // curved leg in coarser linear pieces (188), so this is loose.
             "curved ramp, {dup mul}",
             pattern("{dup mul}", "{}", &ramp(2)),
             24,

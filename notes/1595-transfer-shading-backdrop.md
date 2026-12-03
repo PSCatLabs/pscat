@@ -29,8 +29,9 @@ Follow-up of #1267 (`notes/1267-transfer-functions.md`). Everything below was me
   each, which differs from gs on a leg that is linear in the source (65 at the middle of a `{dup mul}` ramp
   where gs paints 128) and also missed a band narrower than a piece (Codex nitpick #1629 item 1: it is
   now the same as gs, which misses such a band on a linear leg too). A curved leg already has many stops
-  (`shading::build_stops` samples it) and each is mapped. `{dup mul}` on `N 2` and `N 3` ramps is within
-  17 levels of gs at the far end, where its stops are sparse (it was a few finer before).
+  (`shading::build_stops` samples it) and each is mapped, so a curved ramp is the exact per-pixel curve,
+  the same before and after (`{dup mul}` on `N 2` paints 171 at x=90 of 100 where the curve is 171; gs
+  paints 188, a coarser linear approximation of its own: the gs test allows 24 levels there).
 - **The native PDF shadings carry the mapped colours.** A Type 1 shading's FunctionType 0 table has each
   sample mapped, from the even 65 x 65 grid (a table of its own is not used with a transfer: a curved map of a
   coarse table's nodes would be blended linearly between them). A mesh's vertex colours are mapped (as gs

@@ -56,12 +56,12 @@ paint against gs where gs is installed.
 | the erase after `showpage` and `erasepage` | fills gray 1 through the transfer, as gs does (an inverting one leaves page 2 black) | the same backdrop (#1595) | the same backdrop (#1595) |
 | shading patterns (`makepattern` PatternType 2) | the transfer at `makepattern` (#1595) | the same | the same |
 
-Updated by #1595: see `notes/1595-transfer-shading-backdrop.md`; the "not transferred" rows below are
-what #1267 shipped.
+The table above is as of #1595 (`notes/1595-transfer-shading-backdrop.md`); #1267 shipped shading
+patterns, the native PDF function-based and mesh shadings and the SVG and PDF backdrop untransferred.
 
 The vector exports bake the transfer into every colour they write, so the three outputs agree
-for every mark (the page's backdrop is the exception: the erase fill is a PNG-only matter, the SVG
-and PDF pages stay white; the erase a `setpagedevice` makes goes through the transfer too); this is the choice the issue asked to be stated, and
+for every mark, the page's backdrop included (the erase a `setpagedevice` makes goes through the
+transfer too); this is the choice the issue asked to be stated, and
 `svg_and_pdf_carry_the_transferred_colours` and `svg_gradient_stops_are_transferred` pin it. (gs's
 `pdfwrite` writes a `/TR` entry instead and leaves the colours alone; a PDF that carries the curve
 for the viewer to apply is a different product, and pscat's PDF is read as the page.)
@@ -78,8 +78,8 @@ through the transfer when it paints.
   (`currenttransfer` gives `{x}`) and paints black afterwards (its map is reset to zeros). pscat
   keeps the transfer that was in force, procedures and tables, since nothing is installed until the
   last procedure has run.
-- **Shading patterns, and the native PDF function-based and mesh shadings, are not transferred**
-  (above). Proposed follow-up.
+- (Shading patterns and the native PDF function-based and mesh shadings were not transferred when
+  this shipped; #1595 did them.)
 - **gs's `-dPreserveTransferFunctions`-style output (`/TR`) is not written.**
 - A transfer set inside a `PaintProc` applies inside it and is dropped with the graphics state,
   as any other state; nothing special was added.
