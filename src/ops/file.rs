@@ -621,6 +621,10 @@ fn run_encoder(it: &mut Interp, f: &FileHandle, last: bool) -> Result<(), PsErro
     Ok(())
 }
 
+/// What one run of an encoder costs on top of the bytes it moves, in the
+/// decode budget's bytes (a KiB is a step).
+const RUN_FLOOR: usize = 256;
+
 /// What [`run_encoder`] does after one [`encoder_step`].
 enum Next {
     /// The encoder took what it could and needs nothing.
@@ -664,8 +668,10 @@ fn encoder_step(it: &mut Interp, f: &FileHandle, last: bool) -> Result<Next, PsE
             return Ok(Next::Done);
         }
         let (full, took) = filter.run(&mut out, room, last);
+        // A run that moves nothing (a layer `flushfile` walks past) still
+        // costs a floor, so a loop over a deep chain is metered.
         if let Some(b) = budget {
-            b.charge(took + out.len())?;
+            b.charge(took + out.len() + RUN_FLOOR)?;
         }
         (full, took)
     };
@@ -1036,10 +1042,11 @@ fn ccitt_params(dict: Option<&Dict>) -> Result<crate::ccitt::FaxParams, PsError>
     Ok(p)
 }
 
-/// source [dict] name filter → file. Decode filters only; a parameter
-/// dict operand is accepted and ignored by every filter but
-/// `SubFileDecode` and `CCITTFaxDecode` (the others take no parameters we
-/// honor yet). Sources: file or string.
+/// source [dict] name filter → file. A decode filter's parameter dict is
+/// accepted and ignored by every filter but `SubFileDecode` and
+/// `CCITTFaxDecode` (the others take no parameters we honor yet); sources:
+/// file or string. An encode filter (a name ending `Encode`) is
+/// [`encode_filter`]'s.
 ///
 /// `SubFileDecode` takes `EODCount` and `EODString` as a dictionary
 /// (`source << /EODString (x) /EODCount n >> /SubFileDecode filter`, the
@@ -1170,10 +1177,19 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Ascii85State, AsciiHexState, EncodeFilter, Encoder, FILTER_BUFFER, LzwEncodeState,
         RunLengthState,
     };
-    let enc = match name {
-        "NullEncode" => Encoder::Null,
-        "ASCIIHexEncode" => Encoder::AsciiHex(AsciiHexState::default()),
-        "ASCII85Encode" => Encoder::Ascii85(Ascii85State::default()),
+    // The parameters first, the encoder itself only after the target is
+    // checked and the memory cap has said yes.
+    enum Spec {
+        Null,
+        Hex,
+        A85,
+        Rle(u64),
+        Lzw(bool),
+    }
+    let spec = match name {
+        "NullEncode" => Spec::Null,
+        "ASCIIHexEncode" => Spec::Hex,
+        "ASCII85Encode" => Spec::A85,
         "RunLengthEncode" => {
             let len = it.ostack.len();
             if len < 2 {
@@ -1182,12 +1198,11 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
             if let Value::Dict(d) = &it.ostack[len - 2].value {
                 dict_bool(&d.borrow(), "EndOfData")?;
             }
-            let size = match it.pop()?.value {
-                Value::Integer(n) if (0..=i64::from(u32::MAX)).contains(&n) => n as u64,
+            match it.pop()?.value {
+                Value::Integer(n) if (0..=i64::from(u32::MAX)).contains(&n) => Spec::Rle(n as u64),
                 Value::Integer(_) => return Err(PsError::Rangecheck),
                 _ => return Err(PsError::Typecheck),
-            };
-            Encoder::RunLength(Box::new(RunLengthState::new(size)))
+            }
         }
         "LZWEncode" => {
             let mut early = true;
@@ -1205,9 +1220,16 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
                     Some(_) => return Err(PsError::Rangecheck),
                 }
             }
-            Encoder::Lzw(LzwEncodeState::new(early))
+            Spec::Lzw(early)
         }
         _ => return Err(PsError::Undefined(name.to_string())),
+    };
+    let (min_out, table) = match spec {
+        Spec::Null => (1, 0),
+        Spec::Hex => (3, 0),
+        Spec::A85 => (6, 0),
+        Spec::Rle(_) => (129, std::mem::size_of::<RunLengthState>()),
+        Spec::Lzw(_) => (4, std::mem::size_of::<LzwEncodeState>()),
     };
     let mut close_target = false;
     if let Some(d) = top_dict(it) {
@@ -1235,19 +1257,27 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         }
         _ => return Err(PsError::Typecheck),
     };
-    // The input buffer and the encoder's table, asked of the memory cap
-    // before either is made.
-    it.check_alloc(2 * FILTER_BUFFER + enc.heap_bytes())?;
+    // The input buffers and the encoder's table, asked of the memory cap
+    // before any is made.
+    it.check_alloc(2 * FILTER_BUFFER + table)?;
+    let enc = match spec {
+        Spec::Null => Encoder::Null,
+        Spec::Hex => Encoder::AsciiHex(AsciiHexState::default()),
+        Spec::A85 => Encoder::Ascii85(Ascii85State::default()),
+        Spec::Rle(size) => Encoder::RunLength(Box::new(RunLengthState::new(size))),
+        Spec::Lzw(early) => Encoder::Lzw(LzwEncodeState::new(early)),
+    };
+    debug_assert_eq!(enc.min_out(), min_out);
     // gs's `filter_ensure_buf`: a file whose buffer is smaller than the
     // encoder can need at once (`%stdout`'s 128 bytes, under
     // `RunLengthEncode`) gets a buffer between, which decides when the
     // encoder's output reaches the file.
     let target = match target {
         EncodeTarget::File(g)
-            if enc.min_out() + 2 > crate::encode::GS_STDIO_BUFFER
+            if min_out + 2 > crate::encode::GS_STDIO_BUFFER
                 && matches!(g.borrow_mut().sink_mut(), Some(Sink::Stdout | Sink::Stderr)) =>
         {
-            let between = EncodeFilter::between(enc.min_out(), close_target);
+            let between = EncodeFilter::between(min_out, close_target);
             EncodeTarget::File(PsFile::encoder(
                 between,
                 EncodeTarget::File(g),

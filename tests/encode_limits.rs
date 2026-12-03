@@ -45,9 +45,16 @@ fn a_chain_of_encoders_is_charged_layer_by_layer() {
     let base = steps_of(SETUP);
     let full = steps_of(&format!("{SETUP}{WRITE}"));
     // About 2 MiB taken and made in all the layers: a step per KiB.
-    assert!(full - base > 1500, "the encoding cost {} steps", full - base);
+    assert!(
+        full - base > 1500,
+        "the encoding cost {} steps",
+        full - base
+    );
     let mut it = limited(Limits::none().with_max_steps(base + 500));
-    assert_eq!(it.run_str(&format!("{SETUP}{WRITE}")), Err(PsError::StepsExceeded));
+    assert_eq!(
+        it.run_str(&format!("{SETUP}{WRITE}")),
+        Err(PsError::StepsExceeded)
+    );
     assert!(it.steps_used() > 0);
 }
 
@@ -71,7 +78,11 @@ fn filters_are_asked_of_the_memory_cap() {
     let _g = serial();
     // Each LZWEncode filter holds its table and buffers; making them without
     // end stops at the memory cap.
-    let mut it = limited(Limits::none().with_max_memory(64 << 20).with_max_steps(1 << 40));
+    let mut it = limited(
+        Limits::none()
+            .with_max_memory(64 << 20)
+            .with_max_steps(1 << 40),
+    );
     let r = it.run_str("{ (%stdout) (w) file /LZWEncode filter } loop");
     assert_eq!(r, Err(PsError::MemoryExceeded));
     assert!(it.steps_used() > 0);
@@ -90,4 +101,24 @@ fn a_deep_chain_takes_no_stack() {
     );
     assert_eq!(r, Ok(()));
     assert_eq!(it.captured_stdout(), b"6869>");
+}
+
+#[test]
+fn flushing_a_deep_chain_is_metered_with_nothing_to_move() {
+    let _g = serial();
+    // `flushfile` walks every layer of the chain even when no layer holds a
+    // byte: each run costs a floor, so 100 flushes of 2000 layers are
+    // charged well beyond the operators that ask for them.
+    let chain = "/f 64 string /NullEncode filter def 2000 { /f f /NullEncode filter def } repeat ";
+    let idle = steps_of(&format!("{chain} 100 {{ f pop }} repeat"));
+    let flushed = steps_of(&format!("{chain} 100 {{ f flushfile }} repeat"));
+    assert!(
+        flushed - idle > 10_000,
+        "the flushes cost {} steps",
+        flushed - idle
+    );
+    let mut it = limited(Limits::none().with_max_steps(idle + 5_000));
+    let r = it.run_str(&format!("{chain} 100 {{ f flushfile }} repeat"));
+    assert_eq!(r, Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
 }

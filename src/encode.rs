@@ -95,15 +95,6 @@ impl Encoder {
             Encoder::Lzw(_) => 4,
         }
     }
-
-    /// Heap bytes the encoder holds beyond its own size (for the memory cap).
-    pub(crate) fn heap_bytes(&self) -> usize {
-        match self {
-            Encoder::Lzw(_) => std::mem::size_of::<LzwEncodeState>(),
-            Encoder::RunLength(_) => std::mem::size_of::<RunLengthState>(),
-            _ => 0,
-        }
-    }
 }
 
 // ---------------------------------------------------------------- ASCIIHex

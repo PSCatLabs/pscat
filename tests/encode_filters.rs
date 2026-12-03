@@ -52,7 +52,10 @@ fn record(data: &[u8]) -> String {
 fn run(prog: &str, outfile: &str) -> Vec<u8> {
     let mut it = Interp::new();
     it.capture_stdout();
-    if let Some(dir) = std::path::Path::new(outfile).parent().filter(|d| !d.as_os_str().is_empty()) {
+    if let Some(dir) = std::path::Path::new(outfile)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
         it.set_write_roots(&[dir]).unwrap();
     }
     let src = format!(
@@ -74,13 +77,19 @@ fn every_case_writes_what_ghostscript_wrote() {
     let outfile = outfile.to_str().unwrap();
     let mut failed = Vec::new();
     let mut n = 0;
-    for line in text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
         let f: Vec<&str> = line.split('\t').collect();
         assert_eq!(f.len(), 3, "bad line: {line}");
         n += 1;
         let got = record(&run(f[1], outfile));
         if got != f[2] {
-            failed.push(format!("{}\n  program: {}\n  gs:    {}\n  pscat: {got}", f[0], f[1], f[2]));
+            failed.push(format!(
+                "{}\n  program: {}\n  gs:    {}\n  pscat: {got}",
+                f[0], f[1], f[2]
+            ));
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -113,7 +122,12 @@ fn what_is_encoded_decodes_back() {
                      G r readstring pop d eq {{ (ok) }} {{ (BAD) }} ifelse print"
                 );
                 let out = run(&prog, "unused");
-                assert_eq!(out, b"ok", "{enc} kind {kind} n {n}: {}", String::from_utf8_lossy(&out));
+                assert_eq!(
+                    out,
+                    b"ok",
+                    "{enc} kind {kind} n {n}: {}",
+                    String::from_utf8_lossy(&out)
+                );
             }
         }
     }
@@ -149,4 +163,19 @@ fn reading_an_encode_filter_is_an_ioerror() {
     let mut it = Interp::new();
     let r = it.run_str("(%stdout) (w) file /ASCIIHexEncode filter read");
     assert_eq!(r, Err(PsError::Io));
+}
+
+/// gs's `%stdout` buffer is modelled per run: a host that runs the same
+/// program twice on one interpreter gets the same bytes.
+#[test]
+fn the_stdout_model_starts_empty_each_run() {
+    let prog = "5 { (.) print } repeat (%stdout) (w) file /ASCIIHexEncode filter \
+                dup 1000 string writestring closefile";
+    let mut it = Interp::new();
+    it.capture_stdout();
+    it.run_str(prog).unwrap();
+    let first = it.captured_stdout().to_vec();
+    it.run_str(prog).unwrap();
+    let both = it.captured_stdout().to_vec();
+    assert_eq!(&both[first.len()..], &first[..]);
 }

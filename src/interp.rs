@@ -1755,6 +1755,10 @@ impl Interp {
         self.error_chain.clear();
         self.error_trace.clear();
         self.host_steps_pending.set(0);
+        // Each run starts with gs's stdio buffers empty, as a new gs would.
+        for fill in &self.gs_stdio_fill {
+            fill.set(0);
+        }
         #[cfg(unix)]
         self.fd_kinds.set([None; 2]);
         if !self.limits.is_none() {
