@@ -21,7 +21,7 @@ Follow-up of #1267 (`notes/1267-transfer-functions.md`). Everything below was me
 
 - **`makepattern` maps what it can once.** A gradient's stops and the `/Background` are mapped when the pattern
   is made (`Gfx::make_shading_pattern`), so the PNG, the SVG and the PDF all read the mapped colours. A Type 1
-  or mesh shading's layer holds colours made per pixel, so the pattern keeps the transfer
+  or mesh shading's layer is made per pixel (a mesh now maps its own colours, #1649), so the pattern keeps the transfer
   (`ShadingPattern::transfer`) and `shading_layer` maps the shading's own layer before it is laid over the
   background (which is already mapped: nothing goes through the table twice, `a_shading_pattern_is_mapped_once`
   uses a halving table, which an inversion applied twice would hide).
@@ -36,9 +36,10 @@ Follow-up of #1267 (`notes/1267-transfer-functions.md`). Everything below was me
   sample mapped, on the same nodes as before (the source table's own, with at least 64 steps between them
   when there are few: `pdf_axis`; a first version swapped in a fixed 65 x 65 grid and lost the stripes of a
   129-node table, Codex round 1 on PR #1644). A mesh's vertex colours are mapped (as gs
-  does) and a mesh with a `/Function` has its ramp's stops mapped. A reader blends them linearly, where the
-  PNG maps every pixel, so a **curved table on a mesh or function-based shading differs between the PNG and
-  the PDF** (not for an inversion or any other straight line); the SVG embeds the PNG's layer.
+  does) and a mesh with a `/Function` has its ramp's stops mapped. A reader blends them linearly. (As first
+  written here, the PNG mapped every pixel of a mesh and so differed from the PDF and from gs under a curved
+  table; #1649 maps a mesh as gs does, which agrees with the PDF for triangles and lattices.) The SVG embeds the
+  PNG's layer.
 - **The backdrop agrees.** `Gfx::erase_recorders` gives `SvgRecorder::erase` and `PdfRecorder::erase` the colour
   the raster was erased to when a transfer made it other than the background: the SVG writes its backdrop
   `<rect>` in that colour, the PDF a full-page `q r g b rg 0 0 W H re f Q` first in the page. White (no
@@ -52,11 +53,15 @@ against the step limit before the first pixel, a look every `POLL_PIXELS` and on
 added to what `shading_layer` returns (so the mark's operator charges it).
 `mapping_a_shading_patterns_layer_is_held_against_the_step_limit` asserts the steps and a cap between the two
 programs; mutation-checked (each look deleted in turn). `apply_stops` allocates at most the stops it was
-given (no longer up to 32 times as many). The PDF sample mapping is a pass over the fixed 12 KiB grid and
-the vertex mapping over the mesh stream the recorder already writes; the backdrop is one rectangle.
+given (no longer up to 32 times as many). The PDF sample mapping is a pass over the samples `pdf_samples`
+already writes (the source table's own nodes with at least 64 steps between them, at most 257 a side, or 65 x 65
+where no table is behind the shading; it has not resampled to a fixed grid since 84e9f4dd) and the vertex mapping
+over the mesh stream the recorder already writes; the backdrop is one rectangle.
 
 ### Not done
 
-- A curved table on a mesh or Type 1 shading in the PNG maps every pixel; gs maps the vertices and blends
-  (a mesh) linearly. Equal for straight tables.
+- ~~A curved table on a mesh or Type 1 shading in the PNG maps every pixel; gs maps the vertices and blends
+  (a mesh) linearly.~~ Done in #1649, and the premise was only half right for gs: see
+  `notes/1649-transfer-mesh-vertices.md` (a mesh is mapped at its vertices, ramp stops or pixels as gs does;
+  a Type 1 shading is per pixel in gs too).
 - gs's `/TR` is still not written.

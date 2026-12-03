@@ -15,7 +15,9 @@
 //! holds its centre (later data paints over earlier, and a folded patch's
 //! larger v, then larger u, wins, as the PDF spec has it). The colour is
 //! interpolated in the shading's own components, or as `t` through the
-//! `/Function`, never in converted RGB. Coverage is a 4x4 grid of samples
+//! `/Function`, never in converted RGB, except under a transfer function
+//! (#1649), where a Gray or RGB triangle, or a patch whose colour is a
+//! plane, is mapped at its vertices and blended in RGB, as gs does. Coverage is a 4x4 grid of samples
 //! per pixel, OR-ed over all triangles, so shared edges have no seams and
 //! only the mesh's outer edge is anti-aliased.
 //!
@@ -115,6 +117,26 @@ pub(crate) struct Patch {
     pub(crate) p: [[(f64, f64); 4]; 4],
     pub(crate) c: [[f32; 4]; 4],
 }
+
+impl Patch {
+    /// The colour is affine in (u, v) across the patch: the corners' fourth
+    /// is the sum of the other two minus the opposite one, in every
+    /// component. A patch with no cross term in its colour is shaded as a
+    /// plane, which gs maps at the corners (#1649).
+    fn affine(&self) -> bool {
+        let [c0, c1, c2, c3] = [self.c[0], self.c[1], self.c[2], self.c[3]];
+        (0..4).all(|k| (c0[k] + c2[k] - c1[k] - c3[k]).abs() <= AFFINE_TOLERANCE)
+    }
+}
+
+/// How far a patch's corner colours may stray from a plane and still count
+/// as one (`Patch::affine`), in `c0 + c2 - c1 - c3`: half an 8-bit level.
+/// gs cuts a patch finer where its colour leaves a plane by more than a
+/// tolerance of its own, between a corner sum of 0.001 off (gray `0 0 1
+/// 0.999` is still shaded as a plane) and 0.005 off (cut in places, which
+/// is neither); this is between the two. A patch that gs cuts only in
+/// places is not modelled.
+const AFFINE_TOLERANCE: f32 = 0.002;
 
 /// A decoded mesh.
 pub(crate) enum Mesh {
@@ -826,8 +848,18 @@ fn device_patch(patch: &Patch, t: &[f64; 6]) -> DevicePatch {
     }
 }
 
-/// The patch surface at `(u, v)`, and its bilinear colour there.
-fn surface(p: &[[(f64, f64); 4]; 4], c: &[[f32; 4]; 4], u: f64, v: f64) -> ((f64, f64), [f32; 4]) {
+/// The patch surface at `(u, v)`, and its colour there: bilinear in the
+/// four corners, or, with `planar`, over the two triangles gs fills a patch
+/// whose corner colours were mapped at the corners with (#1649): `c0 c1 c3`
+/// where `u + v <= 1` and `c1 c2 c3` past it. The two agree when the
+/// corners are a plane, which mapped corners are not under a curved table.
+fn surface(
+    p: &[[(f64, f64); 4]; 4],
+    c: &[[f32; 4]; 4],
+    planar: bool,
+    u: f64,
+    v: f64,
+) -> ((f64, f64), [f32; 4]) {
     let (bu, bv) = (bernstein(u), bernstein(v));
     let mut s = (0.0, 0.0);
     for i in 0..4 {
@@ -838,7 +870,13 @@ fn surface(p: &[[(f64, f64); 4]; 4], c: &[[f32; 4]; 4], u: f64, v: f64) -> ((f64
         }
     }
     let (u, v) = (u as f32, v as f32);
-    let w = [(1.0 - u) * (1.0 - v), (1.0 - u) * v, u * v, u * (1.0 - v)];
+    let w = if !planar {
+        [(1.0 - u) * (1.0 - v), (1.0 - u) * v, u * v, u * (1.0 - v)]
+    } else if u + v <= 1.0 {
+        [1.0 - u - v, v, 0.0, u]
+    } else {
+        [0.0, 1.0 - u, u + v - 1.0, 1.0 - v]
+    };
     let mut col = [0.0f32; 4];
     for (k, o) in col.iter_mut().enumerate() {
         *o = (0..4).map(|q| w[q] * c[q][k]).sum();
@@ -850,17 +888,30 @@ impl Mesh {
     /// Every triangle of the mesh in device space (`t`), in paint order,
     /// to `f`; patches are tessellated (`device_patch`) on the way. Stops
     /// at `f`'s first error.
+    ///
+    /// `vertex` (#1649) maps a vertex's colour values to device RGB (in
+    /// its first three components), for the pieces a transfer function is
+    /// applied to at their vertices: a triangle's, and a patch's corners
+    /// when its colour is a plane (`Patch::affine`), so that the colour
+    /// is blended between the mapped corners and not mapped where the
+    /// patch is cut. `f` is told whether the colours it gets are such
+    /// device colours; otherwise they are colour values.
     fn for_each_triangle(
         &self,
         t: &[f64; 6],
-        mut f: impl FnMut([(f64, f64); 3], [[f32; 4]; 3]) -> Result<(), PsError>,
+        vertex: Option<VertexMap>,
+        mut f: impl FnMut([(f64, f64); 3], [[f32; 4]; 3], bool) -> Result<(), PsError>,
     ) -> Result<(), PsError> {
-        let dev = |v: &Vertex| (apply(t, (v.x, v.y)), v.c);
+        let device = vertex.is_some();
+        let dev = |v: &Vertex| {
+            let c = vertex.map_or(v.c, |m| m(&v.c));
+            (apply(t, (v.x, v.y)), c)
+        };
         match self {
             Mesh::Triangles(tris) => {
                 for tri in tris {
                     let [a, b, c] = tri.each_ref().map(dev);
-                    f([a.0, b.0, c.0], [a.1, b.1, c.1])?;
+                    f([a.0, b.0, c.0], [a.1, b.1, c.1], device)?;
                 }
             }
             Mesh::Lattice { verts, per_row } => {
@@ -870,18 +921,26 @@ impl Mesh {
                         let at = |r: usize, k: usize| dev(&verts[r * per_row + k]);
                         let (a, b) = (at(row - 1, i - 1), at(row - 1, i));
                         let (c, d) = (at(row, i - 1), at(row, i));
-                        f([a.0, b.0, c.0], [a.1, b.1, c.1])?;
-                        f([b.0, c.0, d.0], [b.1, c.1, d.1])?;
+                        f([a.0, b.0, c.0], [a.1, b.1, c.1], device)?;
+                        f([b.0, c.0, d.0], [b.1, c.1, d.1], device)?;
                     }
                 }
             }
             Mesh::Patches(patches) => {
                 for patch in patches {
                     let dp = device_patch(patch, t);
+                    // A plane of colour is mapped at the corners and the
+                    // mapped colours are blended; any other is cut finely
+                    // and mapped where it is read.
+                    let (corners, device) = match vertex {
+                        Some(m) if patch.affine() => (patch.c.map(|c| m(&c)), true),
+                        _ => (patch.c, false),
+                    };
                     let at = |i: usize, j: usize| {
                         surface(
                             &dp.p,
-                            &patch.c,
+                            &corners,
+                            device,
                             i as f64 / dp.nu as f64,
                             j as f64 / dp.nv as f64,
                         )
@@ -893,8 +952,8 @@ impl Mesh {
                         for i in 1..=dp.nu {
                             let (a, b) = (below[i - 1], below[i]);
                             let (c, d) = (above[i - 1], above[i]);
-                            f([a.0, b.0, c.0], [a.1, b.1, c.1])?;
-                            f([b.0, d.0, c.0], [b.1, d.1, c.1])?;
+                            f([a.0, b.0, c.0], [a.1, b.1, c.1], device)?;
+                            f([b.0, d.0, c.0], [b.1, d.1, c.1], device)?;
                         }
                         below = above;
                     }
@@ -989,6 +1048,16 @@ impl TriBox {
 /// (work the caller is about to do) every `LAYER_POLL` units, so a hostile mesh (a patch whose tessellation's
 /// boxes overlap many times over, Codex round 2 on #1376/#1377) stops at
 /// the limit, before the page is touched, not after.
+///
+/// `transfer` is the transfer function the colours go through (#1267),
+/// where gs applies it (#1649), once each: a `/Function`'s ramp is mapped at
+/// its stops and read straight between them (`Colouring::ramp`); a
+/// triangle of a Gray or RGB mesh, or a patch whose colour is a plane, has
+/// its three vertices mapped and the colour blended linearly between them
+/// (`Colouring::vertex_colours`); anything else, a patch with a cross term
+/// in its colour or a CMYK or DeviceN mesh, is mapped at every pixel
+/// (`Colouring::pixel`). So the caller never maps the layer again.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn mesh_layer(
     shading: &MeshShading,
     mesh: &Mesh,
@@ -996,8 +1065,25 @@ pub(crate) fn mesh_layer(
     (x0, y0, w, h): (f64, f64, usize, usize),
     bbox: Option<&[(f64, f64)]>,
     before: u64,
+    transfer: Option<&crate::transfer::Transfer>,
     probe: &crate::limits::LimitProbe,
 ) -> Result<tiny_skia::Pixmap, PsError> {
+    // A mapped copy of the ramp: its stops only, never the shading's data.
+    let mapped_ramp = match (transfer, &shading.ramp) {
+        (Some(tr), Some(r)) => {
+            probe.check_alloc(r.stops.len().saturating_mul(STOP_BYTES))?;
+            Some(Ramp {
+                stops: tr.apply_stops(&r.stops),
+                domain: r.domain,
+            })
+        }
+        _ => None,
+    };
+    let colouring = Colouring {
+        shading,
+        ramp: mapped_ramp.as_ref(),
+        transfer: transfer.filter(|_| shading.ramp.is_none()),
+    };
     let mut layer = tiny_skia::Pixmap::new(w as u32, h as u32).ok_or(PsError::Limitcheck)?;
     let mut cover = vec![0u16; w * h];
     let mut owned = vec![false; w * h];
@@ -1005,7 +1091,13 @@ pub(crate) fn mesh_layer(
     let t = [t[0], t[1], t[2], t[3], t[4] - x0, t[5] - y0];
     let px = layer.data_mut();
     let mut since = 0u64;
-    mesh.for_each_triangle(&t, |p, c| {
+    let vertex_transfer = colouring.vertex_transfer();
+    let vertex = |v: &[f32; 4]| {
+        let (r, g, b) = vertex_transfer.map_or((0.0, 0.0, 0.0), |t| t.apply(shading.rgb(v)));
+        [r, g, b, 0.0]
+    };
+    let vertex_map: Option<VertexMap> = vertex_transfer.map(|_| &vertex as _);
+    mesh.for_each_triangle(&t, vertex_map, |p, c, device| {
         let pixels = TriBox::of(&p, w, h).map_or(0, |b| b.area());
         let work = TRIANGLE_WORK.saturating_add(pixels.saturating_mul(PIXEL_WORK));
         spend(work);
@@ -1014,7 +1106,7 @@ pub(crate) fn mesh_layer(
             since = 0;
             check(probe, before)?;
         }
-        raster_triangle(shading, p, c, w, h, px, &mut cover, &mut owned);
+        raster_triangle(&colouring, device, p, c, w, h, px, &mut cover, &mut owned);
         Ok(())
     })?;
     check(probe, before)?;
@@ -1055,13 +1147,53 @@ pub(crate) fn mesh_layer(
     Ok(layer)
 }
 
+/// What maps a vertex's colour values to device RGB (in the first three
+/// components) for `Mesh::for_each_triangle`.
+type VertexMap<'a> = &'a dyn Fn(&[f32; 4]) -> [f32; 4];
+
+/// Bytes a ramp stop costs, for the allocation check.
+const STOP_BYTES: usize = std::mem::size_of::<(f32, f32, f32, f32)>();
+
+/// How one `mesh_layer` turns interpolated colour values into RGB, with
+/// the transfer function's say in it (#1649).
+struct Colouring<'a> {
+    shading: &'a MeshShading,
+    /// The shading's ramp with the transfer already applied to its stops;
+    /// the colour is read from it straight, never mapped again.
+    ramp: Option<&'a Ramp>,
+    /// The transfer to map with: only without a ramp.
+    transfer: Option<&'a crate::transfer::Transfer>,
+}
+
+impl Colouring<'_> {
+    /// The transfer that maps a vertex's colour values to device RGB, when
+    /// one is set and the colour is RGB's own components (Gray or RGB: a
+    /// CMYK or DeviceN mesh converts, and neither is linear, so it is
+    /// mapped at each pixel instead). gs maps the vertices and blends them
+    /// linearly (gs 10.07.1, #1649).
+    fn vertex_transfer(&self) -> Option<&crate::transfer::Transfer> {
+        self.transfer.filter(|_| self.shading.cs.is_rgb_linear())
+    }
+
+    /// The colour of interpolated values `val` at one pixel: through the
+    /// mapped ramp, or mapped here, at the pixel.
+    fn pixel(&self, val: &[f32; 4]) -> (f32, f32, f32) {
+        match (self.ramp, self.transfer) {
+            (Some(r), _) => r.at(val[0]),
+            (None, Some(t)) => t.apply(self.shading.rgb(val)),
+            (None, None) => self.shading.rgb(val),
+        }
+    }
+}
+
 /// One triangle into the layer: its coverage samples OR-ed into `cover`,
 /// and its colour into every pixel whose centre it holds (`owned` from
 /// then on) or, at an edge, into a pixel no triangle's centre holds yet,
 /// from the nearest point of the triangle.
 #[allow(clippy::too_many_arguments)]
 fn raster_triangle(
-    shading: &MeshShading,
+    colouring: &Colouring,
+    device: bool,
     mut p: [(f64, f64); 3],
     mut c: [[f32; 4]; 3],
     w: usize,
@@ -1160,7 +1292,13 @@ fn raster_triangle(
                     + l[1] * f64::from(c[1][j])
                     + l[2] * f64::from(c[2][j])) as f32;
             }
-            let (r, g, bl) = shading.rgb(&val);
+            // Device colours (already mapped at the vertices) are read as
+            // they are; colour values are converted, and mapped here.
+            let (r, g, bl) = if device {
+                (val[0], val[1], val[2])
+            } else {
+                colouring.pixel(&val)
+            };
             let to8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             px[k * 4..k * 4 + 3].copy_from_slice(&[to8(r), to8(g), to8(bl)]);
         }
@@ -1184,6 +1322,22 @@ mod tests {
             _ => panic!("a type"),
         };
         parse(&d, ty, CsKind::Rgb, &crate::limits::LimitProbe::NONE).expect("parses")
+    }
+
+    #[test]
+    fn a_patch_colour_is_a_plane_when_the_corners_sum_across() {
+        // Corners in the order c00, c03, c33, c30 (`surface`'s): a gray
+        // 0 0 1 1 is a plane, 0 1 0 1 is a saddle, and a nearly flat one
+        // within the tolerance still counts.
+        let patch = |c: [f32; 4]| Patch {
+            p: [[(0.0, 0.0); 4]; 4],
+            c: c.map(|g| [g, g, g, 0.0]),
+        };
+        assert!(patch([0.0, 0.0, 1.0, 1.0]).affine());
+        assert!(patch([0.2, 0.5, 0.9, 0.6]).affine());
+        assert!(!patch([0.0, 1.0, 0.0, 1.0]).affine());
+        assert!(patch([0.0, 0.0, 1.0, 1.0 + AFFINE_TOLERANCE / 2.0]).affine());
+        assert!(!patch([0.0, 0.0, 1.0, 1.0 + AFFINE_TOLERANCE * 4.0]).affine());
     }
 
     #[test]

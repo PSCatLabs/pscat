@@ -532,6 +532,39 @@ const MESH: &str = "<< /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 
      /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1] \
      /DataSource <00 00 00 ff 00 00  00 ff 00 00 ff 00  00 80 ff 00 00 ff> >>";
 
+/// Meshes for the gs-pinned tests below (#1649), on the 100 x 100 page: a
+/// triangle and a lattice, then flat square patches whose colour is a plane
+/// (gray 0, 0, 1, 1 at the corners) or has a cross term.
+const MESH_RGB: &str = "<< /ShadingType 4 /ColorSpace /DeviceRGB /DataSource \
+     [0 0 0 1 0 0  0 100 0 0 1 0  0 50 100 0 0 1] >>";
+const LATTICE: &str = "<< /ShadingType 5 /ColorSpace /DeviceRGB /VerticesPerRow 2 \
+     /DataSource [0 0 1 0 0  100 0 0 1 0  0 100 0 0 1  100 100 1 1 1] >>";
+/// A Coons patch whose gray colour is a plane (corners 0 0 1 1).
+const PATCH_PLANE: &str = "<< /ShadingType 6 /ColorSpace /DeviceGray /DataSource [0 \
+     0 0  0 33  0 66  0 100  33 100  66 100  100 100  100 66  100 33  100 0  66 0  33 0 \
+     0 0 1 1] >>";
+/// A Coons patch with a red, green, white and blue corner: a cross term.
+const PATCH_CROSS: &str = "<< /ShadingType 6 /ColorSpace /DeviceRGB /DataSource [0 \
+     0 0  0 33  0 66  0 100  33 100  66 100  100 100  100 66  100 33  100 0  66 0  33 0 \
+     1 0 0  0 1 0  1 1 1  0 0 1] >>";
+/// A tensor patch whose gray colour is a plane (corners 0 0 1 1).
+const TENSOR_PLANE: &str = "<< /ShadingType 7 /ColorSpace /DeviceGray /DataSource [0 \
+     0 0  0 33  0 66  0 100  33 100  66 100  100 100  100 66  100 33  100 0  66 0  33 0 \
+     33 33  33 66  66 66  66 33  0 0 1 1] >>";
+/// A CMYK triangle whose cyan and black both vary: its colour is not linear
+/// in RGB, so it is blended in CMYK and converted at each pixel.
+const MESH_CMYK: &str = "<< /ShadingType 4 /ColorSpace /DeviceCMYK /DataSource \
+     [0 0 0 1 0 0 0  0 100 0 0 0 0 1  0 50 100 0 0 0 0] >>";
+/// A triangle whose `/Function` is linear in the vertex's `t`: 0 at the
+/// base, 1 at the top.
+const MESH_RAMP: &str = "<< /ShadingType 4 /ColorSpace /DeviceGray \
+     /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> \
+     /DataSource [0  0 0 0  0 100 0 0  0 0 100 1] >>";
+/// A function-based shading whose gray is x, from a 2 x 2 table.
+const TYPE1_X: &str = "<< /ShadingType 1 /ColorSpace /DeviceGray /Matrix [100 0 0 100 0 0] \
+     /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [2 2] \
+        /BitsPerSample 8 /DataSource <00 ff 00 ff> >> >>";
+
 /// `shading` made into a pattern under the transfer `made`, painted over
 /// the page under the transfer `used`.
 fn pattern_page(made: &str, used: &str, shading: &str) -> Interp {
@@ -635,36 +668,315 @@ fn a_ramp_between_two_stops_stays_linear_between_the_mapped_stops() {
     assert!(px(&it, 50, 50).0.abs_diff(128) <= 2);
 }
 
-/// The layer of a Type 1 or mesh pattern is mapped under the limits. Both
-/// programs set the inverting transfer once; in one the pattern is made
-/// after it (its layer is mapped), in the other before it (not mapped). The
-/// first costs the layer's pass more, and a cap between the two stops it.
+// Ghostscript 10.07.1 maps a mesh's colours as follows under a curved
+// transfer (`{dup mul}`), measured on `png16m` at 72 dpi (#1649); each
+// expected value below is a gs pixel, and pscat is held to within 2 levels
+// of it. The unmapped colour at the same pixel is far away, so a program
+// that maps each pixel (the old behaviour) or maps twice fails.
+//
+// - Type 4 and 5 (and a patch whose colour is a plane): the vertex colours
+//   are mapped and the colour is blended linearly between them.
+// - A `/Function`: its stops are mapped, the colour straight between.
+// - A function-based shading, and a patch with a cross term in its colour:
+//   mapped at each pixel (gs cuts them fine).
+/// `((x, y), (r, g, b))`: a pixel and what gs painted there.
+type Spot = ((u32, u32), (u8, u8, u8));
+
+/// `shading` painted by `shfill` under `{dup mul}`.
+fn square(shading: &str) -> Interp {
+    run(&format!("{{dup mul}} settransfer {shading} shfill"))
+}
+
+fn assert_near(what: &str, it: &Interp, spots: &[Spot]) {
+    for &((x, y), want) in spots {
+        let got = px(it, x, y);
+        assert!(
+            near(got, want, 3),
+            "{what} at ({x}, {y}): {got:?}, gs {want:?}"
+        );
+    }
+}
+
+#[test]
+fn a_triangle_mesh_is_mapped_at_its_vertices_and_blended_as_gs_does() {
+    // gs 10.07.1: (50,70) is 35% red, 35% green, 30% blue, so mapped at
+    // the vertices and blended it is about (89, 89, 77) (88, 91, 75); mapped
+    // at the pixel it would be (31, 31, 23).
+    let spots = [
+        ((50, 70), (88, 91, 75)),
+        ((25, 75), (158, 33, 62)),
+        ((30, 90), (165, 65, 24)),
+        ((50, 40), (50, 52, 151)),
+    ];
+    assert_near("type 4", &square(MESH_RGB), &spots);
+    // The same pattern is painted by `shading_layer`, made under the transfer.
+    assert_near(
+        "type 4 pattern",
+        &pattern_page("{dup mul}", "{}", MESH_RGB),
+        &spots,
+    );
+    // A lattice (type 5): red, green over blue, white.
+    assert_near(
+        "type 5",
+        &square(LATTICE),
+        &[
+            ((50, 70), (50, 128, 75)),
+            ((25, 75), (127, 65, 62)),
+            ((30, 90), (152, 77, 24)),
+        ],
+    );
+}
+
+#[test]
+fn a_mesh_function_is_mapped_at_its_stops_and_read_straight_as_gs_does() {
+    // t runs 0 to 1 up the triangle and {dup mul} keeps both ends: gs reads
+    // the ramp straight between them (t itself), not t squared.
+    let spots = [
+        ((25, 75), (62, 62, 62)),
+        ((50, 70), (75, 75, 75)),
+        ((20, 50), (126, 126, 126)),
+        ((10, 90), (24, 24, 24)),
+    ];
+    assert_near("type 4 function", &square(MESH_RAMP), &spots);
+    assert_near(
+        "type 4 function pattern",
+        &pattern_page("{dup mul}", "{}", MESH_RAMP),
+        &spots,
+    );
+    // A curved function keeps its curve: t squared, then mapped, is t to
+    // the fourth (gs: 3 at (50,70) where t = .3, 24 at 25 on the page).
+    let curved = MESH_RAMP.replace("/N 1", "/N 2");
+    assert_near(
+        "type 4 curved function",
+        &square(&curved),
+        &[((50, 70), (3, 3, 3)), ((25, 75), (0, 0, 0))],
+    );
+}
+
+#[test]
+fn a_patch_is_mapped_at_its_corners_when_its_colour_is_a_plane_and_per_pixel_otherwise() {
+    // Corner colours 0 0 1 1 make the colour a plane over the patch: gs
+    // maps the corners and blends (128 at the middle, not 64).
+    let plane = [
+        ((50, 70), (128, 128, 128)),
+        ((25, 75), (65, 65, 65)),
+        ((40, 85), (103, 103, 103)),
+        ((20, 50), (52, 52, 52)),
+    ];
+    assert_near("coons plane", &square(PATCH_PLANE), &plane);
+    assert_near("tensor plane", &square(TENSOR_PLANE), &plane);
+    assert_near(
+        "coons plane pattern",
+        &pattern_page("{dup mul}", "{}", PATCH_PLANE),
+        &plane,
+    );
+    // A plane that varies along both axes (corners 0 0.5 1 0.5): gs fills
+    // the patch as two triangles, c0 c1 c3 and c1 c2 c3, over the mapped
+    // corners (0, .25, 1, .25), so the middle is .25 (64) and not the .5625
+    // a bilinear blend of the mapped corners gives (Codex round 1).
+    assert_near(
+        "a plane over both axes",
+        &square(&PATCH_PLANE.replace("0 0 1 1]", "0 0.5 1 0.5]")),
+        &[
+            ((50, 50), (64, 64, 64)),
+            ((75, 25), (159, 159, 159)),
+            ((25, 75), (32, 32, 32)),
+            ((50, 25), (111, 111, 111)),
+        ],
+    );
+    // Gray corners 0 0 1 0.999 are still a plane to gs (128 at the middle),
+    // and 0 0 1 0.9 is not (56: mapped at each pixel).
+    let nearly = |last: &str| PATCH_PLANE.replace("0 0 1 1]", &format!("0 0 1 {last}]"));
+    assert_near(
+        "a nearly flat patch",
+        &square(&nearly("0.999")),
+        &[((50, 70), (128, 128, 128)), ((25, 75), (65, 65, 65))],
+    );
+    assert_near(
+        "a patch that is not flat",
+        &square(&nearly("0.9")),
+        &[((50, 70), (56, 56, 56)), ((25, 75), (14, 14, 14))],
+    );
+    // A cross term (red, green, white, blue corners): gs maps each pixel.
+    assert_near(
+        "coons cross term",
+        &square(PATCH_CROSS),
+        &[
+            ((50, 70), (63, 23, 65)),
+            ((25, 75), (99, 15, 16)),
+            ((50, 50), (63, 62, 65)),
+            ((10, 90), (172, 2, 2)),
+        ],
+    );
+    assert_near(
+        "coons cross term pattern",
+        &pattern_page("{dup mul}", "{}", PATCH_CROSS),
+        &[((50, 70), (63, 23, 65)), ((25, 75), (99, 15, 16))],
+    );
+}
+
+#[test]
+fn a_function_based_shading_is_still_mapped_at_each_pixel_as_gs_does() {
+    // gs 10.07.1 cuts a Type 1 shading finely and maps each piece, even
+    // where its table is a plane (gray = x here): 65 at x = 50, which is
+    // 0.5 squared, not 128. So nothing changed for it in #1649.
+    let spots = [
+        ((50, 50), (65, 65, 65)),
+        ((25, 75), (16, 16, 16)),
+        ((75, 25), (145, 145, 145)),
+        ((90, 50), (208, 208, 208)),
+    ];
+    assert_near("type 1", &square(TYPE1_X), &spots);
+    assert_near(
+        "type 1 pattern",
+        &pattern_page("{dup mul}", "{}", TYPE1_X),
+        &spots,
+    );
+    // The corners of a 2 x 2 RGB table, and a point inside it.
+    assert_near(
+        "type 1 rgb",
+        &square(TYPE1),
+        &[
+            ((50, 70), (63, 65, 22)),
+            ((30, 90), (110, 23, 2)),
+            ((75, 75), (35, 144, 15)),
+        ],
+    );
+}
+
+#[test]
+fn a_mesh_pattern_and_a_shfill_agree_and_every_colour_is_mapped_once() {
+    // A halving table applied twice would be a quarter. For each kind of
+    // mapping (vertex, ramp, pixel), under {0.5 mul}, whatever the colour
+    // is, the pattern is half of the unmapped pattern, and under {dup mul}
+    // the pattern and the `shfill` are the same page.
+    for (what, shading) in [
+        ("type 4", MESH_RGB),
+        ("type 5", LATTICE),
+        ("function mesh", MESH_RAMP),
+        ("plane patch", PATCH_PLANE),
+        ("cross patch", PATCH_CROSS),
+        ("tensor plane", TENSOR_PLANE),
+    ] {
+        let plain = pattern_page("{}", "{}", shading);
+        let halved = pattern_page("{0.5 mul}", "{}", shading);
+        for (x, y) in [(50, 70), (25, 75), (30, 90), (40, 70), (35, 60)] {
+            let p = px(&plain, x, y);
+            let want = (p.0 / 2, p.1 / 2, p.2 / 2);
+            assert!(
+                near(px(&halved, x, y), want, 2),
+                "{what} at ({x}, {y}): {:?} vs {want:?}",
+                px(&halved, x, y)
+            );
+        }
+        let made = pattern_page("{dup mul}", "{}", shading);
+        let filled = square(shading);
+        for (x, y) in [(50, 70), (25, 75), (30, 90), (40, 70), (35, 60)] {
+            assert!(
+                near(px(&made, x, y), px(&filled, x, y), 2),
+                "{what} at ({x}, {y}): pattern {:?}, shfill {:?}",
+                px(&made, x, y),
+                px(&filled, x, y)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cmyk_mesh_is_still_mapped_at_each_pixel() {
+    // Its colour is blended in CMYK and converted at each pixel, which is not
+    // linear in RGB, so mapping the converted vertices would change the
+    // picture even for a straight table. Not modelled on gs, whose CMYK
+    // conversion is its own: the mapping is per pixel, as it was.
+    let plain = run(&format!("{MESH_CMYK} shfill"));
+    let squared = square(MESH_CMYK);
+    for (x, y) in [(50, 70), (40, 80), (60, 85), (35, 60)] {
+        let p = px(&plain, x, y);
+        let sq = |c: u8| (f32::from(c) / 255.0).powi(2) * 255.0;
+        let want = (sq(p.0) as u8, sq(p.1) as u8, sq(p.2) as u8);
+        assert!(
+            near(px(&squared, x, y), want, 2),
+            "({x}, {y}): {:?} vs {want:?}",
+            px(&squared, x, y)
+        );
+    }
+}
+
+#[test]
+fn a_straight_transfer_leaves_every_kind_of_mesh_as_it_was() {
+    // Inversion is a straight line, so mapping the vertices and blending is
+    // the same as blending and mapping: the new path and the old agree.
+    for (what, shading) in [
+        ("type 4", MESH_RGB),
+        ("type 5", LATTICE),
+        ("function mesh", MESH_RAMP),
+        ("plane patch", PATCH_PLANE),
+        ("cross patch", PATCH_CROSS),
+        ("cmyk", MESH_CMYK),
+    ] {
+        let plain = run(&format!("{shading} shfill"));
+        let inverted = run(&format!("{INVERT} settransfer {shading} shfill"));
+        for (x, y) in [(50, 70), (25, 75), (30, 90), (40, 70), (35, 60)] {
+            let p = px(&plain, x, y);
+            let want = (255 - p.0, 255 - p.1, 255 - p.2);
+            assert!(
+                near(px(&inverted, x, y), want, 2),
+                "{what} at ({x}, {y}): {:?} vs {want:?}",
+                px(&inverted, x, y)
+            );
+        }
+    }
+}
+
+/// The layer of a Type 1 pattern is mapped under the limits. Both programs
+/// set the inverting transfer once; in one the pattern is made after it (its
+/// layer is mapped), in the other before it (not mapped). The first costs
+/// the layer's pass more, and a cap between the two stops it. A mesh is
+/// mapped as it is painted (at its vertices, or at each pixel it already
+/// charges for, #1649): no pass of its own, so the same steps either way.
 #[test]
 fn mapping_a_shading_patterns_layer_is_held_against_the_step_limit() {
-    for (what, shading) in [("type 1", TYPE1), ("mesh", MESH)] {
+    let steps = |src: &str, cap: Option<u64>| {
+        let mut it = Interp::with_page(100, 100).expect("page");
+        // Steps are counted under a limit; no cap is a very high one.
+        it.set_limits(Limits::none().with_max_steps(cap.unwrap_or(1 << 40)))
+            .expect("no memory limit");
+        let r = it.run_str(src);
+        (r, it.steps_used())
+    };
+    let pair = |shading: &str| {
         let make =
             format!("<< /PatternType 2 /Shading {shading} >> matrix makepattern /P exch def");
         let paint = "/Pattern setcolorspace P setcolor 0 0 100 100 rectfill";
-        let mapped_src = format!("{INVERT} settransfer {make} {paint}");
-        let plain_src = format!("{make} {INVERT} settransfer {paint}");
-        let steps = |src: &str, cap: Option<u64>| {
-            let mut it = Interp::with_page(100, 100).expect("page");
-            // Steps are counted under a limit; no cap is a very high one.
-            it.set_limits(Limits::none().with_max_steps(cap.unwrap_or(1 << 40)))
-                .expect("no memory limit");
-            let r = it.run_str(src);
-            (r, it.steps_used())
-        };
+        (
+            format!("{INVERT} settransfer {make} {paint}"),
+            format!("{make} {INVERT} settransfer {paint}"),
+        )
+    };
+    let (mapped_src, plain_src) = pair(TYPE1);
+    let (r, mapped) = steps(&mapped_src, None);
+    r.expect("runs");
+    let (r, plain) = steps(&plain_src, None);
+    r.expect("runs");
+    // The 100 x 100 layer is 10 steps of work.
+    assert!(mapped >= plain + 5, "type 1: {mapped} vs {plain}");
+    let (r, used) = steps(&plain_src, Some(plain + 1));
+    r.expect("the unmapped program fits its own count");
+    assert!(used > 0);
+    let (r, used) = steps(&mapped_src, Some(plain + 1));
+    assert_eq!(r, Err(PsError::StepsExceeded), "type 1");
+    assert!(used > 0, "type 1");
+    // A mesh is charged for what it paints, mapped or not, and a cap below
+    // that still stops it.
+    for (what, shading) in [("triangles", MESH), ("patch", PATCH_CROSS)] {
+        let (mapped_src, plain_src) = pair(shading);
         let (r, mapped) = steps(&mapped_src, None);
         r.expect("runs");
         let (r, plain) = steps(&plain_src, None);
         r.expect("runs");
-        // The 100 x 100 layer is 10 steps of work.
-        assert!(mapped >= plain + 5, "{what}: {mapped} vs {plain}");
-        let (r, used) = steps(&plain_src, Some(plain + 1));
-        r.expect("the unmapped program fits its own count");
-        assert!(used > 0);
-        let (r, used) = steps(&mapped_src, Some(plain + 1));
+        assert!(plain > 0, "{what}");
+        assert_eq!(mapped, plain, "{what}: mapping is no pass of its own");
+        let (r, used) = steps(&mapped_src, Some(plain - 1));
         assert_eq!(r, Err(PsError::StepsExceeded), "{what}");
         assert!(used > 0, "{what}");
     }

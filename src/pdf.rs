@@ -1666,9 +1666,12 @@ Q",
                 _ => {
                     let rgb = shading.rgb(c);
                     // Through a transfer function (#1595) the vertex colours
-                    // are mapped and a reader blends them linearly, which is
-                    // what gs does; the raster maps each pixel instead, so
-                    // the two differ on a curved table.
+                    // are mapped and a reader blends them linearly. gs does
+                    // that for triangles and lattices (types 4 and 5) and
+                    // the raster now does too (#1649); a patch whose colour
+                    // has a cross term, or a CMYK or DeviceN mesh, is
+                    // mapped at each pixel in the raster, so a curved table
+                    // differs there.
                     let (r, g, b) = transfer.map_or(rgb, |t| t.apply(rgb));
                     for v in [r, g, b] {
                         w.put(q(v), 16);
