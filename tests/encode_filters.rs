@@ -62,7 +62,9 @@ fn run(prog: &str, outfile: &str) -> Vec<u8> {
     }
     let src = format!(
         "{PRELUDE}\n{{ {} }} stopped {{ (\\n%ERR ) print $error /errorname get 40 string cvs print }} if flush",
-        prog.replace("OUTFILE", outfile)
+        // In a PostScript string a backslash escapes: a Windows path's must
+        // be doubled.
+        prog.replace("OUTFILE", &outfile.replace('\\', "\\\\"))
     );
     it.run_str(&src)
         .unwrap_or_else(|e| panic!("{prog}: {}", it.error_report(&e)));
