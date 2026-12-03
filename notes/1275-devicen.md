@@ -86,8 +86,8 @@ components (`IndexedTable::alt`). `setcolor` then calls nothing, as in gs.
 | a calculator function that fails (too few results, a bad operand) | `setcolorspace` succeeds; the readback or the paint is `rangecheck`/`typecheck` | the colour is the alternate's zero, no error |
 | out-of-range calculator results (`{pop pop 2 -1 0.5}`) | `currentrgbcolor` is a `rangecheck` | clamped, as everywhere in pscat |
 | a calculator function | no cap | at most 1024 operations an evaluation (a `repeat` loop is not a colour function; past it the colour is the alternate's zero), and at most 65 536 procedure elements, nesting 32 deep (a longer or deeper procedure is sampled) |
-| `[/Pattern [/DeviceN ...]]` (an uncoloured pattern over DeviceN) | accepted | `undefined`, as any non-device pattern base (unchanged) |
-| Indexed over Separation | accepted | `typecheck` (unchanged) |
+| `[/Pattern [/DeviceN ...]]` (an uncoloured pattern over DeviceN) | accepted | done in #1639 (`notes/1639-indexed-separation-pattern-devicen.md`) |
+| Indexed over Separation | accepted | done in #1639 |
 | DeviceN with more than 4 components in a function-based (type 1) or mesh (4-7) shading | accepted | `rangecheck` (those hold four components a colour); axial and radial take any number |
 | sampled interpolation with more than 8 inputs | multilinear (2^n corners) | simplex (n + 1 corners), equal for a linear function |
 | a 16-input sampled space over gray (65 536 calls) | 10.07.1 samples it; the older gs CI installs on Linux is `VMerror` (left out of the cases file) | samples it |
@@ -169,5 +169,5 @@ is unaffected (DeviceN is a colour space family, not an operator).
 
 - Done in #1638 (`notes/1638-separation-all-none.md`): Separation `/None` and `/All` as gs paints them, and
   Separation images through the tint transform's function.
-- Indexed over Separation and Pattern over DeviceN, sharing the same function form.
+- Done in #1639: Indexed over Separation and Pattern over DeviceN, sharing the same function form.
 - `#1273` can reuse `tint::Calc` for `FunctionType` 4.

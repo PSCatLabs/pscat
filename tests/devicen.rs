@@ -1060,6 +1060,462 @@ fn ghostscript_paints_separations_the_same() {
     }
 }
 
+// ------------------------------------------- Indexed and Pattern bases (#1639)
+
+/// A Separation space over RGB whose tint transform is a calculator function
+/// that reads one input: `(0.8t, 0.3t, 0.5t)`.
+const SEP_LINEAR: &str =
+    "[/Separation /Foo /DeviceRGB {dup 0.8 mul exch dup 0.3 mul exch 0.5 mul}]";
+
+/// The same transform with a store in it, so it is sampled.
+const SEP_LINEAR_S: &str = "[/Separation /Foo /DeviceRGB \
+                            {/cnt cnt 1 add store dup 0.8 mul exch dup 0.3 mul exch 0.5 mul}]";
+
+/// An uncoloured 8-point tile that fills its whole cell.
+const PAT: &str = "<< /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 \
+                   /YStep 8 /PaintProc { pop 0 0 8 8 rectfill } >> matrix makepattern";
+
+/// The page pixel at PostScript point `(x, y)` on the 100-point test page.
+fn rgb_at(it: &Interp, x: u32, y: u32) -> (u8, u8, u8) {
+    let p = it.gfx().pixmap.pixel(x, 99 - y).expect("pixel");
+    (p.red(), p.green(), p.blue())
+}
+
+#[test]
+fn an_indexed_space_over_a_separation_converts_its_entries_once() {
+    // Index 2 is byte 0xaa = 2/3 of the tint, through (0.8t, 0.3t, 0.5t).
+    assert_eq!(
+        eval(&format!(
+            "[/Indexed {SEP_LINEAR} 3 <00 55 aa ff>] setcolorspace 2 setcolor \
+             currentcolor currentrgbcolor"
+        )),
+        ["2", "0.53333336", "0.2", "0.33333334"]
+    );
+    // Sampled: the base is sampled at setcolorspace (gs: 512 calls), and
+    // setcolor calls nothing.
+    assert_eq!(
+        eval(&format!(
+            "/cnt 0 def [/Indexed {SEP_LINEAR_S} 3 <00 55 aa ff>] setcolorspace cnt 2 setcolor cnt"
+        )),
+        ["512", "512"]
+    );
+    // ... every time, with no same-space shortcut.
+    assert_eq!(
+        eval(&format!(
+            "/cnt 0 def [/Indexed {SEP_LINEAR_S} 1 <00 ff>] setcolorspace \
+             [/Indexed {SEP_LINEAR_S} 1 <00 ff>] setcolorspace cnt"
+        )),
+        ["1024"]
+    );
+    // `/All` entries are 1 - tint gray; `/None` ones black. gs samples the
+    // procedure for both at setcolorspace (512 calls); pscat calls it for
+    // neither (notes/1639-indexed-separation-pattern-devicen.md).
+    assert_eq!(
+        eval(
+            "/cnt 0 def [/Indexed [/Separation /All /DeviceRGB {/cnt cnt 1 add store pop 1 0 1}] \
+             3 <00 55 aa ff>] setcolorspace 1 setcolor cnt currentcolor currentrgbcolor"
+        ),
+        ["0", "1", "0.6666666", "0.6666666", "0.6666666"]
+    );
+    assert_eq!(
+        eval(
+            "[/Indexed [/Separation (None) /DeviceRGB {pop 1 0 1}] 3 <00 55 aa ff>] setcolorspace \
+             1 setcolor currentcolor currentrgbcolor"
+        ),
+        ["1", "0.0", "0.0", "0.0"]
+    );
+    // Checked in gs's order: the hival, the lookup, then the base, then the
+    // lookup's length.
+    for (src, want) in [
+        (
+            "[/Indexed [/Separation /Foo /Bogus {}] -1 <00>]",
+            PsError::Rangecheck,
+        ),
+        (
+            "[/Indexed [/Separation /Foo /Bogus {}] /x <00>]",
+            PsError::Typecheck,
+        ),
+        (
+            "[/Indexed [/Separation /Foo /Bogus {}] 1 <00>]",
+            PsError::Undefined("Bogus".into()),
+        ),
+        (
+            "[/Indexed [/Separation /Foo /DeviceRGB {}] 3 <00 55 aa>]",
+            PsError::Rangecheck,
+        ),
+        (
+            "[/Indexed [/Separation /Foo /DeviceRGB] 3 <00 55 aa ff>]",
+            PsError::Rangecheck,
+        ),
+        (
+            "[/Indexed [/Separation 5 /DeviceRGB {}] 3 <00 55 aa ff>]",
+            PsError::Typecheck,
+        ),
+        (
+            "[/Indexed [/Separation /Foo /DeviceRGB 5] 3 <00 55 aa ff>]",
+            PsError::Typecheck,
+        ),
+        (
+            "[/Indexed [/Separation /Foo [] {}] 3 <00 55 aa ff>]",
+            PsError::Rangecheck,
+        ),
+        (
+            "[/Indexed [/Separation /Foo [/Separation /B /DeviceRGB {}] {}] 3 <00 55 aa ff>]",
+            PsError::Rangecheck,
+        ),
+        (
+            "[/Indexed [/Separation /Foo [/Indexed /DeviceRGB 1 <000000ffffff>] {}] 3 <00 55 aa ff>]",
+            PsError::Typecheck,
+        ),
+    ] {
+        let (e, stack) = fails(&format!("{src} setcolorspace"));
+        assert_eq!(e, want, "{src}");
+        assert_eq!(stack.len(), 1, "{src}: the operand stays: {stack:?}");
+    }
+}
+
+#[test]
+fn an_indexed_space_over_a_separation_that_marks_nothing_marks_nothing() {
+    // A /None base: fills, strokes, text, image masks and images leave the
+    // page alone (gs-pinned by `ghostscript_paints_indexed_and_pattern_bases_the_same`).
+    let it = run("1 0 0 setrgbcolor 0 0 100 100 rectfill \
+         [/Indexed [/Separation /None /DeviceRGB {pop 0 1 0}] 3 <00 55 aa ff>] setcolorspace 2 setcolor \
+         0 0 20 20 rectfill 30 0 20 20 rectstroke /Helvetica 20 selectfont 60 2 moveto (W) show \
+         gsave 80 0 translate 20 20 scale << /ImageType 1 /Width 4 /Height 1 /BitsPerComponent 8 \
+         /Decode [0 255] /ImageMatrix [4 0 0 1 0 0] /DataSource <00010203> >> image grestore");
+    for y in (0..100).step_by(7) {
+        for x in (0..100).step_by(7) {
+            assert_eq!(rgb_at(&it, x, y), (255, 0, 0), "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn indexed_over_a_separation_is_charged_against_the_step_limit() {
+    // A sampled base: 512 calls past a 2000-step cap.
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.run_str("/cnt 0 def").expect("define");
+    it.set_limits(Limits::none().with_max_steps(2_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str(&format!(
+            "[/Indexed {SEP_LINEAR_S} 255 <{}>] setcolorspace",
+            "00".repeat(256)
+        ))
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    // 4096 entries through a calculator function of 30-odd operations.
+    let lookup = "ff".repeat(4096);
+    let sep = "[/Separation /Foo /DeviceRGB {dup dup 0.5 mul exch 0.5 mul 0.25 add exch dup mul \
+               3 1 roll 2 copy mul 3 1 roll 2 copy add 3 1 roll 2 copy sub abs 3 1 roll pop pop pop \
+               dup 0.5 mul exch dup mul 1 exch sub 0.3}]";
+    let mut it = run(&format!("/s [/Indexed {sep} 4095 <{lookup}>] def"));
+    it.set_limits(Limits::none().with_max_steps(20_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    // `/All` and `/None` read no function but still convert every entry.
+    for colorant in ["/All", "/None"] {
+        let mut it = run(&format!(
+            "/s [/Indexed [/Separation {colorant} /DeviceRGB {{pop 0 0 0}}] 4095 <{lookup}>] def"
+        ));
+        it.set_limits(Limits::none().with_max_steps(20))
+            .expect("no memory limit");
+        let err = it
+            .run_str("s setcolorspace")
+            .expect_err("over the step limit");
+        assert_eq!(err, PsError::StepsExceeded, "{colorant}");
+        assert!(it.steps_used() > 0);
+        it.set_limits(Limits::none()).expect("no limits");
+        it.run_str("currentcolorspace 0 get").expect("readback");
+        assert_eq!(
+            it.operand_stack().last().expect("space").repr(),
+            "/DeviceGray",
+            "{colorant}: nothing installed"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_space_over_devicen_takes_its_components_through_the_function() {
+    // (0.2 + 0.8) / 2 = 0.5, half that, and a quarter of it: 0.5 0.25 0.125.
+    let it = run(&format!(
+        "[/Pattern {DN2}] setcolorspace {PAT} /p exch def 0.2 0.8 p setcolor \
+         currentcolor 0 0 32 32 rectfill"
+    ));
+    let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+    assert_eq!(&stack[..2], ["0.2", "0.8"], "{stack:?}");
+    assert_eq!(stack.len(), 3, "the pattern follows the components");
+    assert_eq!(rgb_at(&it, 4, 4), (128, 64, 32));
+    // The space reads back as given, and setcolor on a coloured pattern
+    // takes none of them.
+    assert_eq!(
+        eval(&format!(
+            "[/Pattern {DN2}] setcolorspace currentcolorspace 1 get 1 get"
+        )),
+        ["[/A /B]"]
+    );
+    let it = run(&format!(
+        "[/Pattern {DN2}] setcolorspace << /PatternType 1 /PaintType 1 /TilingType 1 \
+         /BBox [0 0 8 8] /XStep 8 /YStep 8 /PaintProc {{ pop 0 1 0 setrgbcolor 0 0 8 8 rectfill }} >> \
+         matrix makepattern setcolor 0 0 32 32 rectfill"
+    ));
+    assert_eq!(rgb_at(&it, 4, 4), (0, 255, 0));
+    // setpattern in a DeviceN space makes it the pattern's base (gs).
+    let it = run(&format!(
+        "{DN2} setcolorspace {PAT} /p exch def 0.2 0.8 p setpattern currentcolorspace 0 32 32 32 rectfill"
+    ));
+    assert_eq!(rgb_at(&it, 4, 36), (128, 64, 32));
+    assert_eq!(
+        eval(&format!(
+            "{DN2} setcolorspace 0.2 0.8 {PAT} setpattern currentcolorspace 0 get"
+        )),
+        ["/Pattern"]
+    );
+}
+
+#[test]
+fn a_pattern_over_devicen_checks_and_calls_what_gs_does() {
+    // Sampled at setcolorspace, every time (gs: 1296 calls), never in
+    // setcolor.
+    assert_eq!(
+        eval(&format!(
+            "{DN2S} /b exch def [/Pattern b] setcolorspace cnt [/Pattern b] setcolorspace cnt \
+             {PAT} 0.2 0.8 3 -1 roll setcolor cnt"
+        )),
+        ["1296", "2592", "2592"]
+    );
+    // setcolor checks every operand before it takes any.
+    let (e, stack) = fails(&format!(
+        "[/Pattern {DN2}] setcolorspace {PAT} /p exch def (a) 0.8 p setcolor"
+    ));
+    assert_eq!(e, PsError::Typecheck);
+    assert_eq!(stack.len(), 3, "{stack:?}");
+    let (e, stack) = fails(&format!(
+        "[/Pattern {DN2}] setcolorspace {PAT} /p exch def 0.8 p setcolor"
+    ));
+    assert_eq!(e, PsError::StackUnderflow);
+    assert_eq!(stack.len(), 2, "{stack:?}");
+    // Components are clamped to 0..1.
+    let it = run(&format!(
+        "[/Pattern {DN2}] setcolorspace {PAT} /p exch def 5 7 p setcolor 0 0 8 8 rectfill"
+    ));
+    assert_eq!(rgb_at(&it, 4, 4), (255, 128, 64));
+    // A space with more than four colorants takes all of them, and the
+    // alternate says how it paints: three colorants over gray are gray.
+    let it = run(&format!(
+        "[/Pattern [/DeviceN [/A /B /C /D /E] /DeviceRGB {{pop pop pop pop 0.5 0.25 0.75}}]] \
+         setcolorspace {PAT} /p exch def 0 0 0 0 1 p setcolor 0 0 8 8 rectfill \
+         [/Pattern [/DeviceN [/A /B /C] /DeviceGray {{pop pop pop 0.5}}]] setcolorspace \
+         0 0 0 p setcolor 8 0 8 8 rectfill"
+    ));
+    assert_eq!(rgb_at(&it, 4, 4), (128, 64, 191));
+    assert_eq!(rgb_at(&it, 12, 4), (128, 128, 128));
+    // The base is checked as setcolorspace checks it.
+    for (base, want) in [
+        ("[/DeviceN [/A] /DeviceRGB]", PsError::Rangecheck),
+        ("[/DeviceN [/A] /Foo {}]", PsError::Undefined("Foo".into())),
+        ("[/DeviceN [] /DeviceRGB {}]", PsError::Typecheck),
+        ("[/DeviceN [/A] /DeviceRGB 5]", PsError::Typecheck),
+        ("[/Separation /A /DeviceRGB]", PsError::Rangecheck),
+        ("[/Separation 5 /DeviceRGB {}]", PsError::Typecheck),
+        ("[/Pattern]", PsError::Typecheck),
+    ] {
+        let (e, stack) = fails(&format!("[/Pattern {base}] setcolorspace"));
+        assert_eq!(e, want, "{base}");
+        assert_eq!(stack.len(), 1, "{base}: the operand stays: {stack:?}");
+    }
+}
+
+#[test]
+fn a_pattern_over_a_separation_paints_through_its_function() {
+    // Spot: (0.8t, 0.3t, 0.5t) at 0.5, from a calculator function and from a
+    // sampled procedure (512 calls at setcolorspace, none in setcolor).
+    let it = run(&format!(
+        "[/Pattern {SEP_LINEAR}] setcolorspace {PAT} /p exch def 0.5 p setcolor 0 0 8 8 rectfill"
+    ));
+    assert_eq!(rgb_at(&it, 4, 4), (102, 38, 64));
+    assert_eq!(
+        eval(&format!(
+            "/cnt 0 def [/Pattern {SEP_LINEAR_S}] setcolorspace cnt {PAT} 0.5 exch setcolor cnt"
+        )),
+        ["512", "512"]
+    );
+    // `/All` is 1 - tint gray, `/None` black, neither calls the procedure
+    // (gs raises `unregistered` at the first mark in a /None base).
+    let it = run(&format!(
+        "/cnt 0 def [/Pattern [/Separation /All /DeviceRGB {{/cnt cnt 1 add store pop 1 0 0}}]] \
+         setcolorspace {PAT} /p exch def 0.3 p setcolor 0 0 8 8 rectfill \
+         [/Pattern [/Separation /None /DeviceRGB {{pop 1 0 0}}]] setcolorspace \
+         0.3 p setcolor 8 0 8 8 rectfill cnt"
+    ));
+    assert_eq!(it.operand_stack()[0].repr(), "0");
+    assert_eq!(rgb_at(&it, 4, 4), (179, 179, 179));
+    assert_eq!(rgb_at(&it, 12, 4), (0, 0, 0));
+}
+
+#[test]
+fn a_patterns_calculator_operations_are_charged() {
+    // About 900 calculator operations a colour, 1000 colours: far past a
+    // 100 000-step cap. The space is made before the cap is set.
+    let space = "[/DeviceN [/A] /DeviceRGB {pop 0 300 {1 add 0.5 mul} repeat dup dup}]";
+    let mut it = run(&format!(
+        "[/Pattern {space}] setcolorspace {PAT} /p exch def"
+    ));
+    it.set_limits(Limits::none().with_max_steps(100_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("1000 { 0.5 p setcolor } repeat")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    // A refused setcolor leaves its operands and the colour as they were.
+    let mut it = run(&format!(
+        "[/Pattern {space}] setcolorspace {PAT} /p exch def 0.3 p setcolor"
+    ));
+    it.run_str("clear").expect("clear");
+    it.set_limits(Limits::none().with_max_steps(300))
+        .expect("no memory limit");
+    let err = it
+        .run_str("0.5 p setcolor")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    it.set_limits(Limits::none()).expect("no limits");
+    assert_eq!(
+        it.operand_stack().len(),
+        2,
+        "the components and the pattern stay"
+    );
+    it.run_str("currentcolor pop").expect("readback");
+    assert_eq!(
+        it.operand_stack().last().expect("component").repr(),
+        "0.3",
+        "the colour was not changed"
+    );
+    // Reading a procedure of 200 000 elements to see if it is a calculator
+    // function is charged a step per 64 of them, here too.
+    let mut it = run(
+        "/p [ 100000 { 0 /pop cvx } repeat ] cvx def /s [/Pattern [/DeviceN [/A] /DeviceGray /p load]] def",
+    );
+    it.set_limits(Limits::none().with_max_steps(2_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    // A sampling run stops at the cap too.
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.run_str("/cnt 0 def").expect("define");
+    it.set_limits(Limits::none().with_max_steps(5_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str(&format!("[/Pattern {DN2S}] setcolorspace"))
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+/// `cases` (what, program, tolerance) painted on a `w` x `h` page over `ground`
+/// by gs and by pscat, pixel for pixel.
+fn assert_paints_like_gs(cases: Vec<(&str, String, u8)>, w: u32, h: u32, ground: &str) {
+    for (what, body, tolerance) in cases {
+        let gs = gs_pixels(&format!("%!PS\n{ground} {body}\nshowpage\n"), w, h);
+        let mut it = Interp::with_page(w, h).expect("page");
+        it.run_str(&format!("{ground} {body}\nshowpage\n"))
+            .unwrap_or_else(|e| panic!("pscat failed for {what}: {}", it.error_report(&e)));
+        let page = it.gfx().pages().last().expect("a page");
+        let mut worst = 0u8;
+        for y in 0..h {
+            for x in 0..w {
+                let p = page.pixel(x, y).expect("pixel");
+                let at = ((y * w + x) * 3) as usize;
+                for (c, v) in [p.red(), p.green(), p.blue()].into_iter().enumerate() {
+                    worst = worst.max(v.abs_diff(gs[at + c]));
+                }
+            }
+        }
+        assert!(worst <= tolerance, "{what}: off by {worst}");
+    }
+}
+
+/// A four-sample, 20-point-high Indexed image row at the origin.
+const INDEX_ROW: &str = "gsave 20 20 scale << /ImageType 1 /Width 4 /Height 1 /BitsPerComponent 8 \
+                         /Decode [0 255] /ImageMatrix [4 0 0 1 0 0] /DataSource <00010203> >> image grestore";
+
+#[test]
+fn ghostscript_paints_indexed_and_pattern_bases_the_same() {
+    if !common::gs_available() {
+        return;
+    }
+    let sampled =
+        "[/Separation /Foo /DeviceRGB {dup 0.8 mul exch dup 0.3 mul exch 0.5 mul /x pop}]";
+    let all = "[/Separation /All /DeviceRGB {pop 0 1 0}]";
+    let none = "[/Separation (None) /DeviceRGB {pop 0 1 0}]";
+    let index = |base: &str| format!("[/Indexed {base} 3 <00 55 aa ff>] setcolorspace");
+    let fills = "1 setcolor 0 0 20 20 rectfill 2 setcolor 20 0 20 20 rectfill \
+                 3 setcolor 40 0 20 20 rectfill";
+    let image_at = |x: u32| format!("gsave {x} 20 translate {INDEX_ROW} grestore");
+    let dn_calc = "[/DeviceN [/A /B] /DeviceRGB {2 copy mul 3 1 roll}]";
+    let dn_sampled = "[/DeviceN [/A /B] /DeviceRGB {2 copy mul 3 1 roll /x pop}]";
+    let tile = |base: &str, comps: &str| {
+        format!(
+            "[/Pattern {base}] setcolorspace {PAT} /p exch def {comps} p setcolor 0 40 64 20 rectfill"
+        )
+    };
+    let cases: Vec<(&str, String, u8)> = vec![
+        (
+            "calculator fills and image",
+            format!("{} {fills} {}", index(SEP_LINEAR), image_at(60)),
+            1,
+        ),
+        (
+            "sampled fills and image",
+            format!("{} {fills} {}", index(sampled), image_at(60)),
+            1,
+        ),
+        (
+            "all fills and image",
+            format!("{} {fills} {}", index(all), image_at(60)),
+            1,
+        ),
+        (
+            "none marks nothing, whatever the operator",
+            format!(
+                "{} 2 setcolor 0 0 20 20 rectfill 30 0 20 20 rectstroke /Helvetica 20 selectfont \
+                 60 2 moveto (W) show {} gsave 80 60 translate 20 20 scale 2 1 false \
+                 [2 0 0 1 0 0] {{<00>}} imagemask grestore",
+                index(none),
+                image_at(60),
+            ),
+            0,
+        ),
+        (
+            "pattern over a calculator DeviceN",
+            tile(dn_calc, "0.7 0.4"),
+            1,
+        ),
+        (
+            "pattern over a sampled DeviceN",
+            tile(dn_sampled, "0.7 0.4"),
+            1,
+        ),
+        (
+            "pattern over a calculator Separation",
+            tile(SEP_LINEAR, "0.6"),
+            1,
+        ),
+        ("pattern over a sampled Separation", tile(sampled, "0.6"), 1),
+        ("pattern over /All", tile(all, "0.3"), 1),
+    ];
+    assert_paints_like_gs(cases, 100, 100, "1 0 0 setrgbcolor 0 0 100 100 rectfill");
+}
+
 // ------------------------------------------------------ PDF and SVG output
 
 /// The page as PNG, SVG and PDF.
@@ -1234,4 +1690,49 @@ fn pdf_and_svg_paint_separations_as_the_page_does() {
         assert_eq!(worst, 0, "SVG {what}: off by {worst}");
     }
     assert_eq!(svg.matches("<image").count(), 2, "{svg}");
+}
+
+#[test]
+fn pdf_and_svg_paint_indexed_and_pattern_bases_as_the_page_does() {
+    // Bottom to top in 20-point bands on a 100-point page: fills in an Indexed
+    // space over a calculator Separation, an Indexed image over a sampled one,
+    // /None marks over a red band, a pattern over DeviceN and one over a
+    // Separation.
+    let src = format!(
+        "[/Indexed {SEP_LINEAR} 3 <00 55 aa ff>] setcolorspace 1 setcolor 0 0 30 20 rectfill \
+         2 setcolor 30 0 30 20 rectfill 3 setcolor 60 0 30 20 rectfill \
+         gsave 0 20 translate [/Indexed [/Separation /Foo /DeviceRGB {{dup 0.8 mul exch dup 0.3 mul exch 0.5 mul /x pop}}] \
+         3 <00 55 aa ff>] setcolorspace 100 20 scale << /ImageType 1 /Width 4 /Height 1 /BitsPerComponent 8 \
+         /Decode [0 255] /ImageMatrix [4 0 0 1 0 0] /DataSource <00010203> >> image grestore \
+         1 0 0 setrgbcolor 0 40 100 20 rectfill \
+         [/Indexed [/Separation /None /DeviceRGB {{pop 0 0 1}}] 3 <00 55 aa ff>] setcolorspace 2 setcolor \
+         0 40 50 20 rectfill /Helvetica 20 selectfont 50 42 moveto (W) show \
+         [/Pattern {DN2}] setcolorspace {PAT} /p exch def 0.7 0.4 p setcolor 0 60 50 20 rectfill \
+         [/Pattern {SEP_LINEAR}] setcolorspace 0.6 p setcolor 50 60 50 20 rectfill \
+         [/Pattern [/Separation /All /DeviceRGB {{pop 0 1 0}}]] setcolorspace 0.3 p setcolor 0 80 100 20 rectfill \
+         showpage"
+    );
+    let (png, svg, pdf) = three_outputs(&src, 100, 100);
+    let theirs = hayro_pixels(&pdf);
+    for (what, y0, tolerance) in [
+        ("indexed fills", 80, 1),
+        ("indexed image", 60, 1),
+        ("none marks", 40, 0),
+        ("pattern over DeviceN and Separation", 20, 1),
+        ("pattern over /All", 0, 1),
+    ] {
+        let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
+        assert!(worst <= tolerance, "PDF {what}: off by {worst}");
+    }
+    // resvg draws no raster images: the vector bands only.
+    let theirs = resvg_pixels(&svg, 100, 100);
+    for (what, y0, tolerance) in [
+        ("indexed fills", 80, 1),
+        ("none marks", 40, 0),
+        ("pattern over DeviceN and Separation", 20, 1),
+        ("pattern over /All", 0, 1),
+    ] {
+        let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
+        assert!(worst <= tolerance, "SVG {what}: off by {worst}");
+    }
 }

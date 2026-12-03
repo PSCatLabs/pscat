@@ -478,7 +478,8 @@ operator needing a procedure's result; DeviceN, #1275, adds the
 calculator-function and sampled forms of a tint transform in
 `src/tint.rs`, for images, shadings and Indexed bases; Separation images
 read the same function, and `/All` and `/None` paint as gs paints them,
-#1638); **Level 2 odds and ends**
+#1638; an Indexed space over a Separation base and a Pattern space over a
+DeviceN or Separation one use it too, #1639); **Level 2 odds and ends**
 (`ops/level2.rs`); and **corpus round 2** (`tests/corpus.rs`): tiger,
 golfer, escher, colorcir, doretree render block-identical to gs.
 Stage 9 delivered the output targets: real multi-page `showpage`

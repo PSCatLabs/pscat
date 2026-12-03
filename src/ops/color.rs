@@ -8,10 +8,14 @@
 //! machine as a `Frame::PostOp` continuation (`interp.rs`), never by
 //! recursing into the interpreter.
 //!
+//! An Indexed space takes a device, DeviceN or Separation base, and a
+//! Pattern space a device, DeviceN or Separation one (#1639).
+//!
 //! Documented gaps: Indexed lookup *procedures* (strings are what
-//! Photoshop-era EPS emits) and Indexed/Separation bases of an Indexed
-//! space are typecheck errors (a DeviceN base is taken); CIE-based spaces
-//! are undefined.
+//! Photoshop-era EPS emits) and Indexed bases of an Indexed space are
+//! typecheck errors; CIE-based spaces are undefined; an Indexed space as a
+//! Pattern's base is `undefined`, and `setpattern` in a Separation or Indexed
+//! space paints with no base.
 
 use std::rc::Rc;
 

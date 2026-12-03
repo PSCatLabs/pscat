@@ -31,7 +31,9 @@
 //!
 //! A Separation space's images read the same kind of function, made from its
 //! tint transform as a one-input DeviceN one when an image needs it
-//! ([`separation_spec`], #1638).
+//! ([`separation_spec`], #1638). So do an Indexed space's entries over a
+//! Separation base and the components of an uncoloured pattern in a Pattern
+//! space over a DeviceN or Separation one ([`parse_separation`], #1639).
 
 use std::rc::Rc;
 
