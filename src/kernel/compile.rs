@@ -4610,6 +4610,7 @@ fn type_name(o: &Object) -> &'static str {
         Value::File(_) => "a file",
         Value::Save(_) => "a save object",
         Value::GState(_) => "a gstate",
+        Value::CMap(_) => "a CMap code map",
     }
 }
 

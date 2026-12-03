@@ -46,6 +46,7 @@ fn objects_equal(a: &Object, b: &Object) -> bool {
         (File(x), File(y)) => Rc::ptr_eq(x, y),
         (Save(x), Save(y)) => Rc::ptr_eq(x, y),
         (GState(x), GState(y)) => Rc::ptr_eq(x, y),
+        (CMap(x), CMap(y)) => Rc::ptr_eq(x, y),
         _ => false,
     }
 }

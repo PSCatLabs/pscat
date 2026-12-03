@@ -295,6 +295,11 @@ pub enum Value {
     /// chain's `Rc` (mask, paths and rules), so `setgstate` brings a
     /// clip back exactly, nested and `eoclip` links included.
     GState(Rc<RefCell<crate::gfx::GraphicsState>>),
+    /// A CMap's code map (#1655): the `CodeMap` entry of a CMap dictionary,
+    /// which `show` decodes a Type 0 font's strings through. Opaque to a
+    /// program, as gs's `gs_cmap_adobe1_t` structure is, and immutable: the
+    /// CIDInit operators replace it, so `eq` is identity.
+    CMap(Rc<crate::cmap::CMap>),
 }
 
 #[derive(Clone)]
@@ -500,6 +505,8 @@ impl Object {
             Value::File(_) => "filetype",
             Value::Save(_) => "savetype",
             Value::GState(_) => "gstatetype",
+            // Ghostscript's name for the structure (`CodeMap type`).
+            Value::CMap(_) => "gs_cmap_adobe1_t",
         }
     }
 
@@ -523,7 +530,8 @@ impl Object {
             | Value::Dict(_)
             | Value::File(_)
             | Value::Save(_)
-            | Value::GState(_) => "--nostringval--".to_string(),
+            | Value::GState(_)
+            | Value::CMap(_) => "--nostringval--".to_string(),
         }
     }
 
@@ -640,6 +648,10 @@ impl Object {
             }
             Value::GState(_) => {
                 out.push_str("-gstate-");
+                false
+            }
+            Value::CMap(_) => {
+                out.push_str("-gs_cmap_adobe1_t-");
                 false
             }
             Value::Name(n) => {
@@ -1010,6 +1022,7 @@ enum ExoticKey {
     FileId(usize),
     SaveId(usize),
     GStateId(usize),
+    CMapId(usize),
 }
 
 enum KeyClass {
@@ -1041,6 +1054,7 @@ fn classify_key(key: &Object) -> Result<KeyClass, PsError> {
         Value::File(f) => KeyClass::Exotic(ExoticKey::FileId(Rc::as_ptr(f) as usize)),
         Value::Save(h) => KeyClass::Exotic(ExoticKey::SaveId(Rc::as_ptr(h) as usize)),
         Value::GState(g) => KeyClass::Exotic(ExoticKey::GStateId(Rc::as_ptr(g) as usize)),
+        Value::CMap(m) => KeyClass::Exotic(ExoticKey::CMapId(Rc::as_ptr(m) as usize)),
         // The one type the PLRM forbids as a key.
         Value::Null => return Err(PsError::Typecheck),
     })
@@ -1101,6 +1115,12 @@ impl Dict {
     #[inline(always)]
     pub(crate) fn get_id_ref(&self, id: u32) -> Option<&Object> {
         self.names.get(&id)
+    }
+
+    /// The value under the interned name `id`, to change in place (a
+    /// caller that journals the dictionary first, #1655).
+    pub(crate) fn get_id_mut(&mut self, id: u32) -> Option<&mut Object> {
+        self.names.get_mut(&id)
     }
 
     #[inline]

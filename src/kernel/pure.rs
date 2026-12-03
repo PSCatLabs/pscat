@@ -266,7 +266,11 @@ impl Scan<'_> {
                 }
                 // Data a pure operator cannot use; run, it would be code no
                 // scan has seen.
-                Value::String(_) | Value::File(_) | Value::Save(_) | Value::GState(_) => {
+                Value::String(_)
+                | Value::File(_)
+                | Value::Save(_)
+                | Value::GState(_)
+                | Value::CMap(_) => {
                     if o.executable {
                         flag(format!("an executable {}", o.type_name()));
                     }
