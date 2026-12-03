@@ -19,6 +19,7 @@ pub fn install(dict: &mut Dict) {
     op(dict, "setfont", setfont);
     op(dict, "currentfont", currentfont);
     op(dict, "rootfont", rootfont);
+    op(dict, "composefont", composefont);
     op(dict, "definefont", definefont);
     op(dict, "selectfont", selectfont);
     op(dict, "show", show);
@@ -136,6 +137,14 @@ enum NewFid {
 pub(crate) fn definefont(it: &mut Interp) -> Result<(), PsError> {
     let font_obj = it.pop()?;
     let key = it.pop()?;
+    let font = define_font(it, &key, font_obj)?;
+    it.push(font);
+    Ok(())
+}
+
+/// `definefont`'s work, on operands already taken: file `font_obj` under
+/// `key` and give it an `FID` if it lacks one; returns the font.
+fn define_font(it: &mut Interp, key: &Object, font_obj: Object) -> Result<Object, PsError> {
     let Value::Dict(d) = &font_obj.value else {
         return Err(PsError::Typecheck);
     };
@@ -174,7 +183,7 @@ pub(crate) fn definefont(it: &mut Interp) -> Result<(), PsError> {
     };
     let dir = font_directory(it)?;
     it.journal_dict(&dir);
-    dir.borrow_mut().put_obj(&key, font_obj.clone())?;
+    dir.borrow_mut().put_obj(key, font_obj.clone())?;
     if let Some(new_fid) = new_fid {
         let fid = match new_fid {
             NewFid::Known(fid) => fid,
@@ -183,8 +192,7 @@ pub(crate) fn definefont(it: &mut Interp) -> Result<(), PsError> {
         it.journal_dict(d);
         d.borrow_mut().put("FID".into(), Object::int(fid));
     }
-    it.push(font_obj);
-    Ok(())
+    Ok(font_obj)
 }
 
 fn read_matrix6(obj: &Object) -> Result<[f64; 6], PsError> {
@@ -251,13 +259,21 @@ fn font_state_of(d: Rc<RefCell<Dict>>) -> Result<FontState, PsError> {
         // A dict never passed through findfont/definefont isn't a font.
         _ => return Err(PsError::InvalidFont),
     };
+    if font::cidfont::is_cid_font(&d.borrow()) {
+        // Its em-unit glyph space as the 1000-unit space the painter takes
+        // (`cid glyphshow`, #1657).
+        let identity = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        return font::composite::cid_state(d, identity);
+    }
     let matrix = font_matrix_of(&d)?;
-    let cid = font::cidfont::is_cid_font(&d.borrow());
+    let composite = font::composite::of_font(&d.borrow());
     Ok(FontState {
         dict: d,
         fid,
         matrix,
-        cid,
+        cid: false,
+        composite,
+        root: None,
     })
 }
 
@@ -275,14 +291,87 @@ fn currentfont(it: &mut Interp) -> Result<(), PsError> {
 }
 
 /// – rootfont → font (PLRM 8.2, LanguageLevel 2): the font `show` was given,
-/// when the current font is a descendant of a composite (Type 0) font. pscat
-/// has no composite fonts (#1272: `composefont` is still missing, and a
-/// `/FontType 0` dictionary is drawn with the stand-in face), so the root
-/// font is always the current font, as Ghostscript 10.07.1 also answers
-/// outside a composite font (after `setfont` and inside a Type 3
-/// `BuildChar`). With no font set it is `invalidfont`, as `currentfont`.
+/// when the current font is a descendant of a composite (Type 0) font: the
+/// Type 0 font while a `cshow` procedure runs with its descendant as the
+/// current font (#1657), the only place a descendant is ever current, since
+/// a CIDFont's glyphs run no procedure. Otherwise the current font, as
+/// Ghostscript 10.07.1 answers after `setfont` and inside a Type 3
+/// `BuildChar`. With no font set it is `invalidfont`, as `currentfont`.
 fn rootfont(it: &mut Interp) -> Result<(), PsError> {
-    currentfont(it)
+    let fs = it.gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
+    let root = fs.root.clone().unwrap_or_else(|| fs.dict.clone());
+    it.push(Object::lit(Value::Dict(root)));
+    Ok(())
+}
+
+/// key cmap array composefont → font (LanguageLevel 3, #1657): a Type 0
+/// font with `FMapType` 9 that `show` decodes through `cmap` (a `CMap`
+/// resource name, or a CMap dictionary `defineresource` has built) into the
+/// CIDFonts of `array` (dictionaries, or `CIDFont` resource names), defined
+/// as a font under `key`, as gs's `composefont` (`gs_cmap.ps`) defines it.
+/// Errors as gs raises them: `typecheck` for a `cmap` or `array` of the
+/// wrong type, `undefinedresource` for a CMap or CIDFont that does not
+/// exist, `invalidfont` for a CMap dictionary that is not built.
+/// Deviation: a base font (a `Font` resource) as a descendant, which gs
+/// takes, is `invalidfont`.
+fn composefont(it: &mut Interp) -> Result<(), PsError> {
+    let array = it.pop()?;
+    let cmap = it.pop()?;
+    let key = it.pop()?;
+    let Value::Array(fonts) = &array.value else {
+        return Err(PsError::Typecheck);
+    };
+    let cmap_dict = match &cmap.value {
+        Value::Dict(d) => d.clone(),
+        Value::Name(_) | Value::String(_) => {
+            let category: Rc<str> = Rc::from("CMap");
+            match super::level2::lookup_instance(it, &category, &cmap)? {
+                Some(Object {
+                    value: Value::Dict(d),
+                    ..
+                }) => d,
+                Some(_) => return Err(PsError::Typecheck),
+                None => return Err(PsError::UndefinedResource),
+            }
+        }
+        _ => return Err(PsError::Typecheck),
+    };
+    if font::composite::built_cmap(&cmap_dict.borrow()).is_none() {
+        return Err(PsError::InvalidFont);
+    }
+    // The descendants, each looked up (a CIDFont's face is read and charged
+    // by the lookup, #1656) and polled for.
+    it.charge_slots(fonts.len())?;
+    let category: Rc<str> = Rc::from("CIDFont");
+    let mut fdep = Vec::with_capacity(fonts.len());
+    for i in 0..fonts.len() {
+        if i % 1024 == 1023 {
+            it.poll_limits(1)?;
+        }
+        let item = fonts.get(i).ok_or(PsError::Rangecheck)?;
+        let dict = match &item.value {
+            Value::Dict(d) => d.clone(),
+            Value::Name(_) | Value::String(_) => {
+                match super::level2::lookup_instance(it, &category, &item)? {
+                    Some(Object {
+                        value: Value::Dict(d),
+                        ..
+                    }) => d,
+                    _ => return Err(PsError::UndefinedResource),
+                }
+            }
+            _ => return Err(PsError::Typecheck),
+        };
+        if !font::cidfont::is_cid_font(&dict.borrow()) {
+            return Err(PsError::InvalidFont);
+        }
+        fdep.push(Object::lit(Value::Dict(dict)));
+    }
+    let font = font::composite::compose_dict(&key, cmap_dict, fdep);
+    // Filed under `key` and given an `FID`, as `definefont` does.
+    let font = define_font(it, &key, Object::lit(Value::Dict(Rc::new(RefCell::new(font)))))?;
+    it.push(font);
+    Ok(())
 }
 
 /// key scale|matrix selectfont — Level 2 shorthand for
@@ -361,9 +450,26 @@ fn show(it: &mut Interp) -> Result<(), PsError> {
 /// the Encoding holds: how a program reaches `/eacute` in a
 /// StandardEncoding font. Only a name is accepted (a string is a
 /// typecheck, as in Ghostscript).
+///
+/// cid glyphshow, with a CIDFont current (#1657): the glyph of that CID, as
+/// gs draws it; a negative CID is `rangecheck` (before the current point),
+/// a CID the font has no glyph for draws CID 0. A Type 0 font refuses a name
+/// with `invalidfont` and an integer with `typecheck`, as gs does.
 fn glyphshow(it: &mut Interp) -> Result<(), PsError> {
-    let name = match &it.pop()?.value {
+    let operand = it.pop()?;
+    let fs = it.gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
+    let (cid_font, composite) = (fs.cid, fs.composite.is_some());
+    let name = match &operand.value {
+        Value::Name(_) if composite => return Err(PsError::InvalidFont),
         Value::Name(n) => n.clone(),
+        Value::Integer(cid) if cid_font => {
+            let cid = u32::try_from(*cid).map_err(|_| PsError::Rangecheck)?;
+            let pen = it
+                .gfx
+                .device_current_point()
+                .ok_or(PsError::NoCurrentPoint)?;
+            return it.begin_show(font::ShowCtx::cid(cid, pen));
+        }
         _ => return Err(PsError::Typecheck),
     };
     show_font(it)?;
@@ -392,10 +498,23 @@ fn ashow(it: &mut Interp) -> Result<(), PsError> {
 /// space (code 32) to justify a line — is well under 256 regardless of
 /// font, so there's no call to widen this past `u8` for a capability
 /// nothing exercises.
-fn pop_char_code(it: &mut Interp) -> Result<u32, PsError> {
+///
+/// On a composite font (#1657) it is compared with each code as a whole
+/// (its bytes big-endian) and may be any integer, as in gs: one no code can
+/// be (negative, or past four bytes) widens nothing (`None`).
+fn pop_char_code(it: &mut Interp) -> Result<Option<u32>, PsError> {
     let c = it.pop_int()?;
+    if it
+        .gfx
+        .state()
+        .font
+        .as_ref()
+        .is_some_and(|fs| fs.composite.is_some())
+    {
+        return Ok(u32::try_from(c).ok());
+    }
     u8::try_from(c)
-        .map(u32::from)
+        .map(|b| Some(u32::from(b)))
         .map_err(|_| PsError::Rangecheck)
 }
 
@@ -408,7 +527,7 @@ fn widthshow(it: &mut Interp) -> Result<(), PsError> {
     let cx = it.pop_f64()?;
     let params = ShowParams {
         extra: (0.0, 0.0),
-        char_extra: Some((ch, (cx, cy))),
+        char_extra: ch.map(|ch| (ch, (cx, cy))),
     };
     begin_show(it, s, params, ShowMode::Paint, None)
 }
@@ -423,7 +542,7 @@ fn awidthshow(it: &mut Interp) -> Result<(), PsError> {
     let cx = it.pop_f64()?;
     let params = ShowParams {
         extra: (ax, ay),
-        char_extra: Some((ch, (cx, cy))),
+        char_extra: ch.map(|ch| (ch, (cx, cy))),
     };
     begin_show(it, s, params, ShowMode::Paint, None)
 }
@@ -436,6 +555,16 @@ fn kshow(it: &mut Interp) -> Result<(), PsError> {
     let proc = it.pop()?;
     if !proc.executable || !matches!(proc.value, Value::Array(_)) {
         return Err(PsError::Typecheck);
+    }
+    // The PLRM's rule, and gs's: no `kshow` on a composite font (#1657).
+    if it
+        .gfx
+        .state()
+        .font
+        .as_ref()
+        .is_some_and(|fs| fs.composite.is_some())
+    {
+        return Err(PsError::InvalidFont);
     }
     begin_show(it, s, ShowParams::default(), ShowMode::Paint, Some(proc))
 }
@@ -463,7 +592,16 @@ fn positioned_show(it: &mut Interp, axes: Axes) -> Result<(), PsError> {
     }
     let nums = crate::numstring::NumOperand::of(&nums)?;
     let text = s.to_vec();
-    let glyphs = font::glyph_count(&it.gfx, &text)?;
+    let glyphs = match it
+        .gfx
+        .state()
+        .font
+        .as_ref()
+        .and_then(|fs| fs.composite.clone())
+    {
+        Some(comp) => composite_codes(it, &comp.cmap, &text)?,
+        None => font::glyph_count(&it.gfx, &text)?,
+    };
     if nums.len() < glyphs.saturating_mul(axes.per_glyph()) {
         return Err(PsError::Rangecheck);
     }
@@ -475,6 +613,29 @@ fn positioned_show(it: &mut Interp, axes: Axes) -> Result<(), PsError> {
     show_font(it)?;
     let displace = font::Displacements::new(nums.into_numbers()?, axes);
     it.begin_show(font::ShowCtx::positioned(text, displace, pen))
+}
+
+/// How many codes `text` decodes to through `cmap`: the glyphs a Type 0
+/// font's `xshow` places (#1657; gs counts codes, not bytes). The lookups'
+/// work is charged a step a record visited, with a look at the limits every
+/// 1024 codes.
+fn composite_codes(
+    it: &mut Interp,
+    cmap: &crate::cmap::CMap,
+    text: &[u8],
+) -> Result<usize, PsError> {
+    let (mut pos, mut n, mut work) = (0, 0usize, 0u64);
+    while pos < text.len() {
+        let d = cmap.decode_next(&text[pos..]);
+        pos += d.consumed;
+        n += 1;
+        work = work.saturating_add(d.work as u64);
+        if n % 1024 == 0 {
+            it.poll_limits(std::mem::take(&mut work))?;
+        }
+    }
+    it.poll_limits(work)?;
+    Ok(n)
 }
 
 fn xshow(it: &mut Interp) -> Result<(), PsError> {
