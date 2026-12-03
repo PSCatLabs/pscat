@@ -91,9 +91,14 @@ does. Nothing here knows time, scenes or events.
 6. `text_is_charged_as_work_and_the_charge_is_proportional` sets `max_steps` and reads
    `steps_used()` (5000 entries cost at least 400 steps more, at most 2000; one 3000-glyph string
    costs about nothing more).
-7. Mutation-checked: no `shown_text_reserve` call fails the memory test; no `check_alloc` in the
-   accessor fails the read test; dropping `self.work +=` fails the charge test.
-8. The heap tests use 20 000 strings (not interned names): `tests/shown_text_memory_1563.rs`.
+7. Mutation-checked: no `shown_text_reserve` call fails both memory tests; no `check_alloc` in the
+   accessor fails the read test; dropping `self.work +=` fails the charge test; dropping the
+   glyph-procedure counter fails the nested-show test; dropping each clear in `erase()`,
+   `consume_pending_erase` and the page-device change fails `the_text_belongs_to_the_page`. The
+   clear in `redraw_job` is not caught by any test: today `erase()` has already cleared the page by
+   then (the job starts with `initgraphics`, which ends a null device), so it is kept only in step
+   with the hit regions' identical clear, for a path that erases differently later.
+8. The heap tests use 32 768 strings (not interned names), the table's exact doubling boundary: `tests/shown_text_memory_1563.rs`.
 9. No review finding yet; each repro goes in a test in the same commit as its fix.
 
 ### How #1562 (the C interface) exposes it
