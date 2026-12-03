@@ -330,6 +330,45 @@ const CASES: &[(&str, &str, &str)] = &[
         "0",
     ),
     (
+        "findresource in global VM does not see a local instance",
+        "/k 1 CAT defineresource pop true setglobal \
+         { /k CAT findresource b } stopped { (!) print $error /errorname get b } if \
+         false setglobal clear",
+        "!undefinedresource",
+    ),
+    (
+        "resourcestatus in global VM is false for a local instance, true in local VM",
+        "/k 1 CAT defineresource pop true setglobal /k CAT resourcestatus b \
+         false setglobal /k CAT resourcestatus b pop pop",
+        "false true",
+    ),
+    (
+        "findencoding in global VM does not see a local Encoding instance",
+        "/rsEncL [ 1 2 3 ] /Encoding defineresource pop true setglobal \
+         { /rsEncL findencoding b } stopped { (!) print $error /errorname get b } if \
+         false setglobal clear /rsEncL findencoding length b",
+        "!undefinedresource 3",
+    ),
+    (
+        "global VM still finds a global instance and the built-in layer",
+        "true setglobal /k 2 CAT defineresource pop /k CAT findresource b \
+         /Generic /Category resourcestatus b pop pop /StandardEncoding findencoding length b \
+         false setglobal",
+        "2 true 256",
+    ),
+    (
+        "a global instance is not hidden by a local one of the same key in global VM",
+        "true setglobal /k 2 CAT defineresource pop false setglobal /k 1 CAT defineresource pop \
+         true setglobal /k CAT findresource b false setglobal /k CAT findresource b",
+        "2 1",
+    ),
+    (
+        "findcolorrendering in global VM does not see a local CRD",
+        "/Local.none.none currentcolorrendering dup length dict copy /ColorRendering defineresource pop \
+         /Local findcolorrendering b pop true setglobal /Local findcolorrendering b pop false setglobal",
+        "true false",
+    ),
+    (
         "resourceforall lists local and global instances in local VM, global ones in global VM",
         "/a 1 CAT defineresource pop true setglobal /b 2 CAT defineresource pop \
          0 (*) { pop 1 add } 20 string CAT resourceforall false setglobal b \
@@ -568,6 +607,24 @@ fn a_category_nobody_defined_still_takes_instances() {
          0 (*) { pop 1 add } 20 string /Cat resourceforall ==",
     );
     assert_eq!(got, "5\n5\n0\nfalse\n1\n");
+}
+
+#[test]
+fn a_local_category_still_checks_the_type_of_a_global_define() {
+    // Deviation (#1636): gs cannot make a category in local VM (`invalidaccess`,
+    // since `Category`'s table is global), pscat can. Its instances are looked
+    // up in the program's local table too in global VM mode, but the category
+    // itself is still found there, so a global define into it is type-checked
+    // as in local VM. (An instance of it is found by `findresource` only in the
+    // VM mode that made it, as in gs.)
+    let got = printed(
+        "/Generic /Category findresource dup length dict copy dup /InstanceType /arraytype put \
+         /LocalCat exch /Category defineresource pop \
+         true setglobal \
+         { /k 1 /LocalCat defineresource pop } stopped { $error /errorname get == } if \
+         /k [ 1 ] /LocalCat defineresource pop false setglobal /k /LocalCat findresource ==",
+    );
+    assert_eq!(got, "/typecheck\n[1]\n");
 }
 
 #[test]
