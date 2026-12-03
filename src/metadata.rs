@@ -31,6 +31,7 @@ pub const MAX_ENTRIES: usize = 256;
 
 /// Why [`Metadata::set`] refused an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MetadataError {
     /// The key is empty, over 79 characters, has a character outside
     /// printable ASCII, or starts or ends with a space (the PNG keyword
