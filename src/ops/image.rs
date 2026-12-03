@@ -80,6 +80,17 @@ fn default_decode(ncomp: u32) -> Vec<f32> {
 /// Level 1: width height bits matrix datasrc image (DeviceGray), or
 /// Level 2: dict image (components from the current color space).
 fn image(it: &mut Interp) -> Result<(), PsError> {
+    // A Separation space's tint transform is made a function first, the
+    // dictionary still on the stack: sampling it runs `image` again after.
+    let sep = if matches!(it.ostack.last().map(|o| &o.value), Some(Value::Dict(_))) {
+        match separation_function(it)? {
+            None => return Ok(()),
+            Some(sep) => sep,
+        }
+    } else {
+        it.gfx.pending_tint = None;
+        None
+    };
     let top = it.pop()?;
     if let Value::Dict(d) = &top.value {
         let ncomp = it.gfx.colorspace_ncomp();
@@ -87,9 +98,9 @@ fn image(it: &mut Interp) -> Result<(), PsError> {
             d.borrow().get("ImageType").as_ref().map(|o| &o.value),
             Some(Value::Integer(3))
         ) {
-            return image_type3(it, d.clone(), ncomp);
+            return image_type3(it, d.clone(), ncomp, sep);
         }
-        return dict_image(it, d.clone(), ncomp, None);
+        return dict_image(it, d.clone(), ncomp, None, sep);
     }
     let source = data_source(&top)?;
     let matrix = read_matrix6(&it.pop()?)?;
@@ -133,7 +144,7 @@ fn imagemask(it: &mut Interp) -> Result<(), PsError> {
     }
     let top = it.pop()?;
     if let Value::Dict(d) = &top.value {
-        return dict_image(it, d.clone(), 1, Some(true));
+        return dict_image(it, d.clone(), 1, Some(true), None);
     }
     let source = data_source(&top)?;
     let matrix = read_matrix6(&it.pop()?)?;
@@ -220,14 +231,66 @@ fn with_sources(mut ctx: ImageCtx, mut sources: Vec<ImageSource>, multi: bool) -
     }
 }
 
+/// A spot Separation space's function for an image, if it has one (#1638).
+type SepFn = Option<std::rc::Rc<crate::tint::DeviceN>>;
+
+/// A Separation space's tint transform as the function its image reads
+/// (#1638), as a DeviceN image reads its own (#1275): `Some(None)` when the
+/// space is not a spot Separation one, `Some(Some(space))` when its tint
+/// transform has a function (a calculator function, or one sampled for this
+/// `image`), and `None` when the procedure is being sampled now: `image`
+/// runs again when that is done, its operands as they were. gs samples it at
+/// `setcolorspace`; pscat waits for an image, so fills, which run the
+/// procedure itself, are as they were.
+fn separation_function(it: &mut Interp) -> Result<Option<SepFn>, PsError> {
+    let ColorSpace::Separation {
+        alt_ncomp,
+        tint_proc,
+        kind: crate::tint::SepKind::Spot,
+        ..
+    } = it.gfx.colorspace()
+    else {
+        // A function left by a run whose operator then failed before it
+        // got here is not for this one.
+        it.gfx.pending_tint = None;
+        return Ok(Some(None));
+    };
+    let spec = crate::tint::separation_spec(tint_proc.clone(), *alt_ncomp as usize);
+    if let Some(calc) = super::color::compile_tint(it, &spec)? {
+        it.gfx.pending_tint = None;
+        let func = crate::tint::TintFn::Calc(std::rc::Rc::new(calc));
+        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+    }
+    if let Some(sampled) = crate::tint::take_pending(&mut it.gfx, &spec) {
+        let func = crate::tint::TintFn::Sampled(sampled);
+        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+    }
+    it.check_alloc(crate::tint::Run::table_bytes(spec.n, spec.alt_ncomp))?;
+    let run = crate::tint::Run::new(
+        spec.tint.clone(),
+        spec.n,
+        spec.alt_ncomp,
+        crate::tint::Then::Pending,
+    );
+    it.begin_tint(
+        run,
+        Some(Operator {
+            name: "image",
+            func: image,
+        }),
+    )?;
+    Ok(None)
+}
+
 /// The Level 2 dict form, shared by image and imagemask.
 fn dict_image(
     it: &mut Interp,
     d: std::rc::Rc<std::cell::RefCell<Dict>>,
     ncomp: u32,
     mask: Option<bool>,
+    sep: SepFn,
 ) -> Result<(), PsError> {
-    let ctx = image_ctx(it, &d.borrow(), ncomp, mask)?;
+    let ctx = image_ctx(it, &d.borrow(), ncomp, mask, sep.as_ref())?;
     let op = if mask.is_some() {
         Operator {
             name: "imagemask",
@@ -254,6 +317,7 @@ fn image_type3(
     it: &mut Interp,
     d: std::rc::Rc<std::cell::RefCell<Dict>>,
     ncomp: u32,
+    sep: SepFn,
 ) -> Result<(), PsError> {
     let d = d.borrow();
     match d.get("InterleaveType").as_ref().map(|o| &o.value) {
@@ -273,8 +337,8 @@ fn image_type3(
     {
         return Err(PsError::Rangecheck);
     }
-    let image = image_ctx(it, &data_dict.borrow(), ncomp, None)?;
-    let mut stencil = image_ctx(it, &mask_dict.borrow(), 1, Some(true))?;
+    let image = image_ctx(it, &data_dict.borrow(), ncomp, None, sep.as_ref())?;
+    let mut stencil = image_ctx(it, &mask_dict.borrow(), 1, Some(true), None)?;
     if mask_dict.borrow().get("Decode").is_none() {
         // gs-pinned: a MaskDict with no Decode paints the 1s, unlike a
         // plain `imagemask` dict, whose default [0 1] paints the 0s.
@@ -288,7 +352,13 @@ fn image_type3(
 }
 
 /// Build the engine context for one Level 2 image dictionary.
-fn image_ctx(it: &Interp, d: &Dict, ncomp: u32, mask: Option<bool>) -> Result<ImageCtx, PsError> {
+fn image_ctx(
+    it: &Interp,
+    d: &Dict,
+    ncomp: u32,
+    mask: Option<bool>,
+    sep: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+) -> Result<ImageCtx, PsError> {
     let geti = |k: &str| -> Result<i64, PsError> {
         match d.get(k).as_ref().map(|o| &o.value) {
             Some(Value::Integer(n)) => Ok(*n),
@@ -343,7 +413,15 @@ fn image_ctx(it: &Interp, d: &Dict, ncomp: u32, mask: Option<bool>) -> Result<Im
     } else {
         match it.gfx.colorspace() {
             ColorSpace::Indexed { table, .. } => ImageColor::Indexed(table.clone()),
-            ColorSpace::Separation { .. } => ImageColor::SeparationApprox,
+            // Through the tint transform's function (#1638), `/All` as
+            // `1 - tint` gray, and `/None` not at all, as gs paints them.
+            ColorSpace::Separation { kind, .. } => match (kind, sep) {
+                (crate::tint::SepKind::None, _) => ImageColor::NoMark,
+                (crate::tint::SepKind::Spot, Some(dn)) => {
+                    ImageColor::DeviceN(dn.clone(), Vec::new(), (0.0, 0.0, 0.0))
+                }
+                _ => ImageColor::SeparationAll,
+            },
             ColorSpace::DeviceN { dn, .. } => {
                 ImageColor::DeviceN(dn.clone(), Vec::new(), (0.0, 0.0, 0.0))
             }

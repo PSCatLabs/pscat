@@ -324,8 +324,10 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     if a.len() != 4 {
                         return Err(PsError::Rangecheck);
                     }
-                    // a[1] is the colorant name (name or string) — kept
-                    // only inside `src` for currentcolorspace.
+                    // a[1] is the colorant name (name or string): `/All`
+                    // and `/None` paint without the tint transform (#1638);
+                    // otherwise it is kept only inside `src`.
+                    let kind = crate::tint::separation_kind(&a.get(1).expect("len checked"));
                     let alt = base_ncomp(&a.get(2).expect("len checked"))?;
                     let proc = a.get(3).expect("len checked");
                     if !proc.executable || !matches!(proc.value, Value::Array(_)) {
@@ -335,10 +337,15 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                         alt_ncomp: alt,
                         tint_proc: proc.clone(),
                         src: obj.clone(),
+                        kind,
                     });
                     // Initial color is tint 1.0 (full colorant), per the
                     // PLRM — run the transform like any setcolor.
                     it.gfx.set_spot(1.0);
+                    if kind != crate::tint::SepKind::Spot {
+                        set_special_separation(it, kind, 1.0);
+                        return Ok(());
+                    }
                     it.begin_postop(
                         PostOp::SeparationColor { alt_ncomp: alt },
                         vec![Object::real(1.0)],
@@ -473,10 +480,15 @@ fn setcolor(it: &mut Interp) -> Result<(), PsError> {
         ColorSpace::Separation {
             alt_ncomp,
             tint_proc,
+            kind,
             ..
         } => {
             let tint = it.pop_f64()?.clamp(0.0, 1.0);
             it.gfx.set_spot(tint);
+            if kind != crate::tint::SepKind::Spot {
+                set_special_separation(it, kind, tint);
+                return Ok(());
+            }
             it.begin_postop(
                 PostOp::SeparationColor { alt_ncomp },
                 vec![Object::real(tint)],
@@ -486,6 +498,19 @@ fn setcolor(it: &mut Interp) -> Result<(), PsError> {
         ColorSpace::DeviceN { dn, .. } => set_devicen_color(it, dn),
         ColorSpace::Pattern { base, .. } => set_pattern_color(it, base.as_deref()),
     }
+}
+
+/// The colour of a Separation `/All` or `/None` tint (#1638), with no call
+/// of the tint transform, as gs's `setcolor` makes it: `/All` paints
+/// `1 - tint` gray whatever the alternate; `/None` paints nothing (the
+/// colour reads back 0 0 0, as gs reads it back).
+fn set_special_separation(it: &mut Interp, kind: crate::tint::SepKind, tint: f64) {
+    let g = if kind == crate::tint::SepKind::All {
+        1.0 - if tint.is_nan() { 0.0 } else { tint }
+    } else {
+        0.0
+    };
+    it.gfx.set_rgb(g, g, g);
 }
 
 /// The steps a walk of `elements` procedure or attribute elements is charged.
