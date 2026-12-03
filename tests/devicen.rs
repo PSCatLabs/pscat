@@ -779,7 +779,9 @@ fn ghostscript_gives_the_same_answers() {
          /RGB { currentrgbcolor } def\n\
          /cnt 0 def /K { /cnt cnt 1 add store } def\n\
          /dn2 { [/DeviceN [/A /B] /DeviceRGB {add 2 div dup 0.5 mul 1 index 0.25 mul}] } def\n\
-         /dn2s { [/DeviceN [/A /B] /DeviceRGB {K add 2 div dup 0.5 mul 1 index 0.25 mul}] } def\n",
+         /dn2s { [/DeviceN [/A /B] /DeviceRGB {K add 2 div dup 0.5 mul 1 index 0.25 mul}] } def\n\
+         /sp1 { [/Separation /Foo /DeviceRGB {dup 0.5 mul exch dup 0.25 mul exch 0.8 mul}] } def\n\
+         /sp1s { [/Separation /Foo /DeviceRGB {K dup 0.5 mul exch dup 0.25 mul exch 0.8 mul}] } def\n",
     );
     for case in &cases {
         program.push_str(&format!("{{ /cnt 0 store {case} }} T\n"));

@@ -203,19 +203,11 @@ fn device_space(name: &str) -> Option<ColorSpace> {
 }
 
 /// A base-space operand for Indexed/Separation: a device-space name,
-/// or a one-element array wrapping one.
+/// or a one-element array wrapping one. Errors as gs gives them (#1639):
+/// an unknown name is `undefined`, an empty array or a Separation base
+/// `rangecheck`, any other space or kind of object `typecheck`.
 fn base_ncomp(obj: &Object) -> Result<u32, PsError> {
-    let name = match &obj.value {
-        Value::Name(n) => n.clone(),
-        Value::Array(a) => match a.get(0).as_ref().map(|o| &o.value) {
-            Some(Value::Name(n)) => n.clone(),
-            _ => return Err(PsError::Typecheck),
-        },
-        _ => return Err(PsError::Typecheck),
-    };
-    device_space(&name)
-        .map(|cs| cs.ncomp())
-        .ok_or(PsError::Typecheck)
+    crate::tint::alternate_ncomp(obj).map(|m| m as u32)
 }
 
 fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
@@ -249,39 +241,61 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     if a.len() != 4 {
                         return Err(PsError::Rangecheck);
                     }
-                    let base_obj = a.get(1).expect("len checked");
-                    // A DeviceN base (#1275): its entries go through the
-                    // tint transform once, now.
-                    let devn = if crate::tint::is_devicen(&base_obj) {
-                        Some(crate::tint::parse(&base_obj, 0)?)
-                    } else {
-                        None
-                    };
-                    let base = match &devn {
-                        Some(spec) => spec.n as u32,
-                        None => base_ncomp(&base_obj)?,
-                    };
+                    // gs checks the hival, then the lookup's type, then the
+                    // base, then the lookup's length (#1639).
                     let hival = match a.get(2).as_ref().map(|o| &o.value) {
                         Some(Value::Integer(n)) if (0..=4095).contains(n) => *n as u32,
                         Some(Value::Integer(_)) => return Err(PsError::Rangecheck),
                         _ => return Err(PsError::Typecheck),
                     };
-                    let lookup = match a.get(3).as_ref().map(|o| &o.value) {
-                        Some(Value::String(s)) => s.to_vec(),
+                    let lookup = match a.get(3).map(|o| o.value) {
+                        Some(Value::String(s)) => s,
                         // Procedure lookups: documented gap (module doc).
                         _ => return Err(PsError::Typecheck),
+                    };
+                    let base_obj = a.get(1).expect("len checked");
+                    // A DeviceN or Separation base (#1275, #1639): its entries
+                    // go through the tint transform's function once, now.
+                    let devn = if crate::tint::is_devicen(&base_obj) {
+                        Some((
+                            crate::tint::parse(&base_obj, 0)?,
+                            crate::tint::SepKind::Spot,
+                        ))
+                    } else if crate::tint::is_separation(&base_obj) {
+                        Some(crate::tint::parse_separation(&base_obj)?)
+                    } else {
+                        None
+                    };
+                    let base = match &devn {
+                        Some((spec, _)) => spec.n as u32,
+                        None => base_ncomp(&base_obj)?,
                     };
                     if lookup.len() < ((hival + 1) * base) as usize {
                         return Err(PsError::Rangecheck);
                     }
-                    if let Some(spec) = devn {
-                        return set_indexed_devicen(it, spec, hival, lookup, obj);
+                    let lookup = lookup.to_vec();
+                    match devn {
+                        Some((spec, crate::tint::SepKind::Spot)) => {
+                            return set_indexed_devicen(it, spec, hival, lookup, obj);
+                        }
+                        Some((spec, kind)) => {
+                            // `/All` and `/None` need no function: no call.
+                            it.poll_limits(walk_steps(spec.walked + hival as usize + 1))?;
+                            it.check_alloc(
+                                (hival as usize + 1).saturating_mul(std::mem::size_of::<f32>()),
+                            )?;
+                            let table = crate::tint::indexed_special(kind, hival, lookup);
+                            crate::tint::install_indexed(&mut it.gfx, Rc::new(table), obj);
+                            return Ok(());
+                        }
+                        None => {}
                     }
                     let table = Rc::new(IndexedTable {
                         base_ncomp: base,
                         hival,
                         lookup,
                         alt: None,
+                        no_ink: false,
                     });
                     // Initial color for Indexed is index 0, per the PLRM.
                     crate::tint::install_indexed(&mut it.gfx, table, obj);
@@ -297,6 +311,10 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                         1 => (None, Object::array(vec![Object::name("Pattern")])),
                         2 => {
                             let b = a.get(1).expect("len checked");
+                            // A DeviceN or Separation base (#1639).
+                            if crate::tint::is_devicen(&b) || crate::tint::is_separation(&b) {
+                                return set_pattern_over(it, b, obj);
+                            }
                             let name = match &b.value {
                                 Value::Name(n) => n.clone(),
                                 Value::Array(inner) if !inner.is_empty() => {
@@ -307,6 +325,10 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                                 }
                                 _ => return Err(PsError::Typecheck),
                             };
+                            // gs: a Pattern base is a `typecheck` (#1639).
+                            if &*name == "Pattern" {
+                                return Err(PsError::Typecheck);
+                            }
                             let cs = device_space(&name)
                                 .ok_or_else(|| PsError::Undefined(name.to_string()))?;
                             let src = Object::array(vec![
@@ -704,11 +726,71 @@ fn set_devicen_color(it: &mut Interp, dn: Rc<crate::tint::DeviceN>) -> Result<()
     )
 }
 
+/// `[/Pattern base] setcolorspace` over a DeviceN or Separation `base` (#1639):
+/// an uncoloured pattern's components are the base's, and take their colour
+/// from the tint transform's function, as in gs (which samples it here, every
+/// time, and calls nothing in `setcolor`). A calculator function is installed
+/// at once; any other procedure is sampled first, as `setcolorspace` of the
+/// base itself would (`obj`, the operand, stays under the calls). A `/All`
+/// Separation base paints `1 - tint` gray and `/None` black (gs raises
+/// `unregistered` at the first mark in a `/None` one), with no call.
+fn set_pattern_over(it: &mut Interp, base: Object, obj: Object) -> Result<(), PsError> {
+    let (spec, kind) = if crate::tint::is_devicen(&base) {
+        (crate::tint::parse(&base, 0)?, crate::tint::SepKind::Spot)
+    } else {
+        crate::tint::parse_separation(&base)?
+    };
+    it.poll_limits(walk_steps(spec.walked))?;
+    match kind {
+        crate::tint::SepKind::None => {
+            it.gfx.set_colorspace(ColorSpace::Pattern {
+                base: Some(Box::new(ColorSpace::Separation {
+                    alt_ncomp: spec.alt_ncomp as u32,
+                    tint_proc: spec.tint,
+                    src: base,
+                    kind,
+                })),
+                src: obj,
+            });
+            return Ok(());
+        }
+        crate::tint::SepKind::All => {
+            let func = crate::tint::TintFn::Calc(Rc::new(crate::tint::Calc::empty()));
+            crate::tint::install_pattern(&mut it.gfx, crate::tint::device_n(spec, func), base, obj);
+            return Ok(());
+        }
+        crate::tint::SepKind::Spot => {}
+    }
+    if let Some(calc) = compile_tint(it, &spec)? {
+        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)));
+        crate::tint::install_pattern(&mut it.gfx, dn, base, obj);
+        return Ok(());
+    }
+    if spec.n > crate::tint::MAX_SAMPLED_INPUTS {
+        return Err(PsError::Rangecheck);
+    }
+    begin_sampling(it, spec, obj, |spec, src| crate::tint::Then::Pattern {
+        spec,
+        base,
+        src,
+    })
+}
+
 /// The current colour's components in a device `base` space, as
 /// `currentcolor` gives them.
 fn base_components(it: &Interp, base: &ColorSpace) -> Vec<Object> {
     let real = |v: f64| Object::real(f32_readback(v));
     match base {
+        ColorSpace::DeviceN { dn, .. } => {
+            let comps = it.gfx.devn();
+            (0..dn.n)
+                .map(|k| {
+                    real(f64::from(
+                        comps.and_then(|c| c.get(k)).copied().unwrap_or(1.0),
+                    ))
+                })
+                .collect()
+        }
         ColorSpace::Rgb => {
             let (r, g, b) = it.gfx.rgb();
             vec![real(r), real(g), real(b)]
@@ -747,16 +829,45 @@ fn set_pattern_color(it: &mut Interp, base: Option<&ColorSpace>) -> Result<(), P
     if len < n + 1 {
         return Err(PsError::StackUnderflow);
     }
-    let mut comps = [0f64; 4];
+    // alloc-checked: n is at most MAX_COLORANTS (64).
+    let mut comps = [0f64; crate::tint::MAX_COLORANTS];
     for (slot, o) in comps.iter_mut().zip(&it.ostack[len - 1 - n..len - 1]) {
         *slot = o.num().ok_or(PsError::Typecheck)?.to_f64();
     }
+    // A DeviceN or Separation base (#1639): the colour from its function, made
+    // and charged before anything is taken or set, so a stop leaves the
+    // operands as they were.
+    let painted = match base {
+        Some(ColorSpace::DeviceN { dn, .. }) if n > 0 => {
+            for v in &mut comps[..n] {
+                *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+            }
+            let (painted, ops) = crate::tint::color_of(dn, &comps[..n]);
+            it.poll_limits(ops as u64)?;
+            Some(painted)
+        }
+        _ => None,
+    };
     it.ostack.truncate(len - 1 - n);
-    match n {
-        1 => it.gfx.set_rgb(comps[0], comps[0], comps[0]),
-        3 => it.gfx.set_rgb(comps[0], comps[1], comps[2]),
-        4 => it.gfx.set_cmyk(comps[0], comps[1], comps[2], comps[3]),
-        _ => {}
+    if let Some(painted) = painted {
+        it.gfx.set_devn(
+            comps[..n]
+                .iter()
+                .map(|&v| v as f32)
+                .collect::<Vec<_>>()
+                .into(),
+        );
+        crate::tint::set_painted(&mut it.gfx, painted);
+    } else if n > 0 && matches!(base, Some(ColorSpace::Separation { .. })) {
+        // A `/None` base: no ink to take a colour from.
+        it.gfx.set_rgb(0.0, 0.0, 0.0);
+    } else {
+        match n {
+            1 => it.gfx.set_rgb(comps[0], comps[0], comps[0]),
+            3 => it.gfx.set_rgb(comps[0], comps[1], comps[2]),
+            4 => it.gfx.set_cmyk(comps[0], comps[1], comps[2], comps[3]),
+            _ => {}
+        }
     }
     it.gfx.set_pattern(crate::gfx::PatternColor {
         pattern: tile,
@@ -774,9 +885,10 @@ fn setpattern(it: &mut Interp) -> Result<(), PsError> {
     top_pattern(it)?;
     if !matches!(it.gfx.colorspace(), ColorSpace::Pattern { .. }) {
         let base = match it.gfx.colorspace() {
-            cs @ (ColorSpace::Gray | ColorSpace::Rgb | ColorSpace::Cmyk) => {
-                Some(Box::new(cs.clone()))
-            }
+            cs @ (ColorSpace::Gray
+            | ColorSpace::Rgb
+            | ColorSpace::Cmyk
+            | ColorSpace::DeviceN { .. }) => Some(Box::new(cs.clone())),
             _ => None,
         };
         currentcolorspace(it)?;

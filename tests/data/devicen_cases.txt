@@ -186,3 +186,121 @@ dn2s setcolorspace 0.2 0.3 setcolor dn2s setcolorspace currentcolor
 dn2 setcolorspace << /ImageType 1 /Width 1 /Height 1 /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [1 0 0 1 0 0] /DataSource <80ff> >> image count
 dn2 setcolorspace << /ImageType 1 /Width 1 /Height 1 /BitsPerComponent 8 /Decode [0 1 0 1] /ImageMatrix [1 0 0 1 0 0] /MultipleDataSources true /DataSource [<80> <ff>] >> image count
 dn2s setcolorspace << /ImageType 1 /Width 2 /Height 1 /BitsPerComponent 4 /Decode [0 1 0 1] /ImageMatrix [2 0 0 1 0 0] /DataSource <8fff> >> image cnt
+## Indexed over a Separation base (#1639)
+sp1 setcolorspace currentcolorspace length
+[/Indexed sp1 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed sp1 3 <00 55 aa ff>] setcolorspace 2 setcolor currentcolor
+[/Indexed sp1s 3 <00 55 aa ff>] setcolorspace cnt
+[/Indexed sp1s 3 <00 55 aa ff>] setcolorspace 2 setcolor cnt
+[/Indexed [/Separation /Foo /DeviceRGB {dup 0.5 mul exch dup 0.25 mul exch 0.8 mul}] 3 <00 55 aa ff>] setcolorspace cnt
+[/Indexed [/Separation /Foo /DeviceRGB {K pop 1 0 0}] 3 <00 55 aa ff>] setcolorspace 7 setcolor currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {K pop 1 0 0}] 3 <00 55 aa>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB {K pop 1 0 0}] 3 <00 55 aa ff 11>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB] 3 <00 55 aa ff>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB 5] 3 <00 55 aa ff>] setcolorspace
+[/Indexed [/Separation /Foo /Bogus {pop 1 0 0}] 3 <00 55 aa ff>] setcolorspace
+[/Indexed [/Separation 5 /DeviceRGB {pop 1 0 0}] 3 <00 55 aa ff>] setcolorspace
+[/Indexed [/Separation [] /DeviceRGB {pop 1 0 0}] 3 <00 55 aa ff>] setcolorspace
+[/Indexed [/Separation (Foo) /DeviceRGB {pop 1 0 0}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo [/DeviceGray] {pop 1}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo [/Indexed /DeviceRGB 1 <000000ffffff>] {pop 1}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo [/Separation /B /DeviceRGB {}] {pop 1}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo [/DeviceN [/B] /DeviceRGB {}] {pop 1}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo [/Pattern] {pop 1}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 0 0}] 3 (\000U\252\377)] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 0 0}] -1 <00>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 0 0}] 4096 <00>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 0 0}] 3.5 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 0 0}] 3] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 0 0}] 3 <00 55 aa ff> 9] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 0 0} 9] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 0}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {/x pop 1 0}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1 1 1}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceCMYK {pop 1 1 1 1}] 3 <00 55 aa ff>] setcolorspace currentcolor
+[/Indexed [/Separation /Foo /DeviceCMYK {pop 1 1 1 1}] 3 <00 55 aa ff>] setcolorspace 2 setcolor currentcolor
+[/Indexed [/Separation /Foo /DeviceGray {pop 1}] 3 <00 55 aa ff>] setcolorspace 2 setcolor currentcolor
+[/Indexed [/Separation /Foo [/DeviceRGB] {pop 1 1 1}] 3 <00 55 aa ff>] setcolorspace 2 setcolor currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1 1}] 3 <00 55 aa ff>] setcolorspace currentcolorspace 1 get length
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1 1}] 3 <00 55 aa ff>] setcolorspace currentcolorspace 1 get 1 get
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1 1}] 3 <00 55 aa ff>] setcolorspace currentcolorspace 1 get 3 get
+[/Indexed sp1s 3 <00 55 aa ff>] setcolorspace [/Indexed sp1s 3 <00 55 aa ff>] setcolorspace cnt
+[/Indexed [/Separation /Foo /Bogus {}] -1 <00>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB {}] -1 <00>] setcolorspace
+[/Indexed [/Separation /Foo /Bogus {}] 1 <00>] setcolorspace
+[/Indexed [/Separation 5 /Bogus 6] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo /Bogus 6] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB 6] 1 <00>] setcolorspace
+[/Indexed [/Separation 5 /DeviceRGB {}] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB {}] /x <00>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB {}] 1 /x] setcolorspace
+[/Indexed [/Separation /Foo /Bogus 6] 1 /x] setcolorspace
+[/Indexed [/Separation /Foo] 1 <00>] setcolorspace
+[/Indexed [/Separation] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1}] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo [] {pop 1 1}] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo [/Pattern /DeviceRGB] {pop 1 1}] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo [/Bogus] {pop 1 1}] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo [5] {pop 1 1}] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo 5 {pop 1 1}] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo (DeviceRGB) {pop 1 1}] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1} /x] 1 <00>] setcolorspace
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1}] 1 <00 ff>] setcolorspace 1 setcolor currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1}] 1 <00 ff>] setcolorspace -3 setcolor currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1}] 1 <00 ff>] setcolorspace (a) setcolor currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1}] 1 <00 ff>] setcolorspace setcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1}] 1 <00 ff>] setcolorspace 1 1 setcolor currentcolor
+[/Indexed [/Separation /Foo /DeviceRGB {pop 1 1 1}] 1 <00 ff>] setcolorspace 1 setcolor 1 sub
+[/Indexed [/Separation /None /DeviceRGB {pop 1 1 1}] 1 <00 ff>] setcolorspace 1 setcolor currentcolor
+[/Indexed [/Separation /All /DeviceRGB {pop 1 1 1}] 1 <00 ff>] setcolorspace 1 setcolor currentcolor
+[/Indexed [/Separation /All /DeviceRGB {pop 1 1 1}] 1 <00 ff>] setcolorspace currentcolor
+[/Indexed /Bogus -1 <00>] setcolorspace
+[/Indexed /Bogus /x <00>] setcolorspace
+[/Indexed /Bogus 1 /x] setcolorspace
+[/Indexed /Bogus 1 <00>] setcolorspace
+[/Indexed 5 -1 <00>] setcolorspace
+[/Indexed 5 /x <00>] setcolorspace
+[/Indexed 5 1 /x] setcolorspace
+[/Indexed /DeviceRGB -1 /x] setcolorspace
+[/Indexed /DeviceRGB /x /x] setcolorspace
+[/Indexed /DeviceRGB 1 <00>] setcolorspace
+[/Indexed [/DeviceN [/A] /DeviceRGB {}] -1 <00>] setcolorspace
+[/Indexed [/DeviceN [/A] /Bogus {}] -1 <00>] setcolorspace
+[/Indexed [/DeviceN [/A] /Bogus {}] /x <00>] setcolorspace
+[/Indexed [/DeviceN [/A] /DeviceRGB {}] /x <00>] setcolorspace
+[/Indexed [/DeviceN [/A] /DeviceRGB {}] 1 /x] setcolorspace
+[/Indexed [/DeviceN [/A] /DeviceRGB {}] 1 <00>] setcolorspace
+[/Indexed [/DeviceN [/A] /DeviceRGB {pop 1 1}] 1 <00 ff>] setcolorspace currentcolor
+[/Indexed [/DeviceN [/A] /DeviceRGB {pop 1 1}] 1 <00 ff>] setcolorspace 1 setcolor currentcolor
+[/Indexed [/DeviceN [/A] /DeviceRGB {pop pop 1 1}] 1 <00 ff>] setcolorspace currentcolor
+## Pattern over a DeviceN or Separation base (#1639)
+[/Pattern dn2] setcolorspace currentcolorspace length
+[/Pattern dn2s] setcolorspace cnt
+[/Pattern dn2s] setcolorspace currentcolorspace 1 get length
+[/Pattern sp1] setcolorspace currentcolorspace 1 get length
+[/Pattern sp1s] setcolorspace cnt
+[/Pattern [/DeviceN [/A] /DeviceRGB]] setcolorspace
+[/Pattern [/DeviceN [/A] /Foo {}]] setcolorspace
+[/Pattern [/DeviceN [/A] 5 {}]] setcolorspace
+[/Pattern [/DeviceN [] /DeviceRGB {}]] setcolorspace
+[/Pattern [/DeviceN [/A] /DeviceRGB 5]] setcolorspace
+[/Pattern [/DeviceN [/A] /DeviceRGB {} 5]] setcolorspace
+[/Pattern [/Separation /A /DeviceRGB]] setcolorspace
+[/Pattern [/Separation /A /Foo {}]] setcolorspace
+[/Pattern [/Separation 5 /DeviceRGB {}]] setcolorspace
+[/Pattern [/Separation /A /DeviceRGB 5]] setcolorspace
+[/Pattern [/Separation /A /DeviceRGB {} 5]] setcolorspace
+[/Pattern [/Pattern]] setcolorspace
+[/Pattern [/Pattern /DeviceRGB]] setcolorspace
+[/Pattern [/Foo]] setcolorspace
+[/Pattern /Foo] setcolorspace
+[/Pattern dn2 5] setcolorspace
+[/Pattern dn2] setcolorspace currentcolor
+[/Pattern dn2] setcolorspace dn2 setcolorspace currentcolorspace length
+[/Pattern] setcolorspace [/Pattern dn2] setcolorspace currentcolor
+/DeviceRGB setcolorspace [/Pattern dn2] setcolorspace currentcolor
+dn2 setcolorspace [/Pattern dn2] setcolorspace currentcolor
+dn2 setcolorspace 0.2 0.8 setcolor [/Pattern dn2] setcolorspace currentcolor
+[/Pattern dn2s] setcolorspace [/Pattern dn2s] setcolorspace cnt
+dn2s setcolorspace [/Pattern dn2s] setcolorspace cnt
+[/Pattern dn2s] setcolorspace dn2s setcolorspace cnt

@@ -114,29 +114,7 @@ pub(crate) enum TintFn {
     Sampled(Rc<Sampled>),
 }
 
-impl TintFn {
-    /// The alternate-space colour of `x` (n components, each clamped to
-    /// 0..1), or `None` when a calculator function fails on it.
-    pub(crate) fn eval(&self, x: &[f64], m: usize) -> Option<[f64; 4]> {
-        match self {
-            TintFn::Calc(c) => c.eval(x, m).map(|(v, _)| v),
-            TintFn::Sampled(s) => Some(s.eval(x)),
-        }
-    }
-}
-
 impl DeviceN {
-    /// The alternate-space components of the colour `x`, clamped to 0..1;
-    /// zero where the function fails. For `[/All]`, a gray of `1 - tint`
-    /// (one component, whatever the alternate).
-    pub(crate) fn alt_components(&self, x: &[f64]) -> [f64; 4] {
-        let mut out = self.func.eval(x, self.alt_ncomp).unwrap_or([0.0; 4]);
-        for v in &mut out {
-            *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-        }
-        out
-    }
-
     /// The colour `x` paints, as RGB.
     pub(crate) fn rgb(&self, x: &[f64]) -> (f64, f64, f64) {
         let (c, ops) = self.rgb_counted(x);
@@ -239,6 +217,52 @@ pub(crate) fn separation_spec(tint: Object, alt_ncomp: usize) -> Spec {
     }
 }
 
+/// Whether `obj` is a Separation array (its first element the name
+/// `Separation`).
+pub(crate) fn is_separation(obj: &Object) -> bool {
+    match &obj.value {
+        Value::Array(a) => {
+            matches!(a.get(0).map(|e| e.value), Some(Value::Name(n)) if &*n == "Separation")
+        }
+        _ => false,
+    }
+}
+
+/// A Separation array checked as gs checks it where it is the base of
+/// another space (an Indexed or Pattern space, #1639): the length (exactly
+/// four, `rangecheck`), the colorant (a name or a string), the tint
+/// transform (a procedure), then the alternate (a device space; as for
+/// DeviceN, a Separation alternate is a `rangecheck`, an unknown name
+/// `undefined`, anything else `typecheck`). Gives the space as a one-input
+/// function spec and the colorant's kind: `/All` and `/None` need no
+/// function (gs paints `1 - tint` gray and nothing).
+pub(crate) fn parse_separation(obj: &Object) -> Result<(Spec, SepKind), PsError> {
+    let Value::Array(a) = &obj.value else {
+        return Err(PsError::Typecheck);
+    };
+    if a.len() != 4 {
+        return Err(PsError::Rangecheck);
+    }
+    let get = |i: usize| a.get(i).ok_or(PsError::Rangecheck);
+    let kind = match colorant_kind(&get(1)?) {
+        Some(Colorant::All) => SepKind::All,
+        Some(Colorant::None) => SepKind::None,
+        Some(Colorant::Other) => SepKind::Spot,
+        None => return Err(PsError::Typecheck),
+    };
+    let tint = get(3)?;
+    if !is_proc(&tint) {
+        return Err(PsError::Typecheck);
+    }
+    let alt_ncomp = alternate_ncomp(&get(2)?)?;
+    let mut spec = separation_spec(tint, alt_ncomp);
+    spec.walked = 4;
+    if kind == SepKind::All {
+        spec.special = Special::All;
+    }
+    Ok((spec, kind))
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Colorant {
     All,
@@ -265,7 +289,7 @@ fn walk(walked: &mut usize, n: usize) -> Result<(), PsError> {
 /// gs: an unknown name is `undefined`; a Separation `rangecheck`; any other
 /// special space, a non-name, or an empty array `typecheck` (the empty array
 /// `rangecheck`).
-fn alternate_ncomp(o: &Object) -> Result<usize, PsError> {
+pub(crate) fn alternate_ncomp(o: &Object) -> Result<usize, PsError> {
     let name = match &o.value {
         Value::Name(n) => n.to_string(),
         Value::Array(a) => match a.get(0).map(|e| e.value) {
@@ -663,6 +687,12 @@ fn exec_name(o: &Object) -> Option<String> {
 }
 
 impl Calc {
+    /// A function that holds nothing: it fails on every input. The stand-in
+    /// for the one a `/All` colorant never reads.
+    pub(crate) fn empty() -> Calc {
+        Calc { body: Vec::new() }
+    }
+
     /// The calculator form of `proc`, or `None` if it uses anything a
     /// calculator function cannot hold: numbers, booleans, the `FunctionType`
     /// 4 operators by name (an operator object or an executable name), and
@@ -1208,6 +1238,15 @@ pub(crate) enum Then {
         lookup: Vec<u8>,
         src: Object,
     },
+    /// `setcolorspace` of a Pattern space over a DeviceN or Separation one
+    /// (#1639): install the Pattern space with the sampled function as the
+    /// base of its uncoloured patterns. `base` is the base array, `src` the
+    /// whole operand.
+    Pattern {
+        spec: Spec,
+        base: Object,
+        src: Object,
+    },
     /// A shading's DeviceN space (`shfill`, `makepattern`): leave the
     /// function for the operator, which runs again next.
     Pending,
@@ -1382,20 +1421,49 @@ pub(crate) fn convert_entries(
     Ok(out)
 }
 
+/// The colour `x` paints in `dn`'s space, from the function (not the
+/// procedure), or `[/All]`'s gray; and the work that took (calculator
+/// operations, or a sampled function's corners).
+pub(crate) enum Painted {
+    Rgb(f64, f64, f64),
+    Cmyk(f64, f64, f64, f64),
+}
+
+pub(crate) fn color_of(dn: &DeviceN, x: &[f64]) -> (Painted, usize) {
+    if dn.special == Special::All {
+        let g = 1.0 - x.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
+        return (Painted::Rgb(g, g, g), 0);
+    }
+    let (mut c, ops) = match &dn.func {
+        TintFn::Calc(calc) => match calc.eval(x, dn.alt_ncomp) {
+            Some(r) => r,
+            None => ([0.0; 4], CALC_BUDGET),
+        },
+        TintFn::Sampled(s) => (s.eval(x), s.cost()),
+    };
+    for v in &mut c {
+        *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    }
+    let painted = match dn.alt_ncomp {
+        1 => Painted::Rgb(c[0], c[0], c[0]),
+        3 => Painted::Rgb(c[0], c[1], c[2]),
+        _ => Painted::Cmyk(c[0], c[1], c[2], c[3]),
+    };
+    (painted, ops)
+}
+
+/// Make a colour from [`color_of`] the current colour.
+pub(crate) fn set_painted(gfx: &mut crate::gfx::Gfx, p: Painted) {
+    match p {
+        Painted::Rgb(r, g, b) => gfx.set_rgb(r, g, b),
+        Painted::Cmyk(c, m, y, k) => gfx.set_cmyk(c, m, y, k),
+    }
+}
+
 /// Make `x` the current colour of `dn`'s space: the alternate's colour from
 /// the function (not the procedure), or `[/All]`'s gray.
 pub(crate) fn apply_color(gfx: &mut crate::gfx::Gfx, dn: &DeviceN, x: &[f64]) {
-    if dn.special == Special::All {
-        let g = 1.0 - x.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
-        gfx.set_rgb(g, g, g);
-        return;
-    }
-    let c = dn.alt_components(x);
-    match dn.alt_ncomp {
-        1 => gfx.set_rgb(c[0], c[0], c[0]),
-        3 => gfx.set_rgb(c[0], c[1], c[2]),
-        _ => gfx.set_cmyk(c[0], c[1], c[2], c[3]),
-    }
+    set_painted(gfx, color_of(dn, x).0);
 }
 
 /// Install `dn` as the colour space, with its initial colour: every
@@ -1423,6 +1491,49 @@ pub(crate) fn install_indexed(
     gfx.set_colorspace(crate::gfx::ColorSpace::Indexed { table, src });
 }
 
+/// Install a Pattern space whose uncoloured patterns take their components
+/// in `dn`'s space (#1639). `base` is the base array as the program gave
+/// it, `src` the whole `[/Pattern base]` operand, which `currentcolorspace`
+/// gives back.
+pub(crate) fn install_pattern(
+    gfx: &mut crate::gfx::Gfx,
+    dn: Rc<DeviceN>,
+    base: Object,
+    src: Object,
+) {
+    gfx.set_colorspace(crate::gfx::ColorSpace::Pattern {
+        base: Some(Box::new(crate::gfx::ColorSpace::DeviceN { dn, src: base })),
+        src,
+    });
+}
+
+/// The Indexed table over a Separation `/All` or `/None` base (#1639): `/All`
+/// entries are `1 - tint` gray, `/None` ones black and marking nothing, as gs
+/// paints them. No function is read, so the tint transform is never called
+/// (gs samples it at `setcolorspace`; see the notes).
+pub(crate) fn indexed_special(
+    kind: SepKind,
+    hival: u32,
+    lookup: Vec<u8>,
+) -> crate::gfx::IndexedTable {
+    let conv = (0..=hival as usize)
+        .map(|e| {
+            if kind == SepKind::All {
+                1.0 - f32::from(lookup.get(e).copied().unwrap_or(0)) / 255.0
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    crate::gfx::IndexedTable {
+        base_ncomp: 1,
+        hival,
+        lookup,
+        alt: Some((1, conv)),
+        no_ink: kind == SepKind::None,
+    }
+}
+
 /// The Indexed table over `dn` for `lookup` (the bytes as given, `n` an
 /// entry), its entries converted. Gives the calculator operations run.
 pub(crate) fn indexed_table(
@@ -1442,6 +1553,7 @@ pub(crate) fn indexed_table(
         hival,
         lookup,
         alt: Some((m as u32, conv)),
+        no_ink: false,
     })
 }
 
@@ -1461,6 +1573,9 @@ pub(crate) fn finish(gfx: &mut crate::gfx::Gfx, run: &mut Run, sampled: Rc<Sampl
             if let Ok(table) = indexed_table(&dn, hival, lookup, &mut |_| Ok(())) {
                 install_indexed(gfx, Rc::new(table), src);
             }
+        }
+        Then::Pattern { spec, base, src } => {
+            install_pattern(gfx, device_n(spec, TintFn::Sampled(sampled)), base, src)
         }
         Then::Pending => gfx.pending_tint = Some((run.proc.clone(), sampled)),
     }
