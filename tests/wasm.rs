@@ -1119,9 +1119,13 @@ if (run('(parts/a.ps) run a =') !== '11\n') fail('a refusal changed the store');
 // Listing is charged to the step cap: 1500 files, and a loop of listings.
 for (let i = 0; i < 1500; i++) ps.addFile('many/f' + i + '.ps', '1');
 ps.maxSteps = 100000;
+// A template that matches none of them, so the procedure adds no steps: what
+// is counted is the listing itself, a step for each of the 1500 files.
+ps.begin('(many/*.zzz) { pop } 40 string filenameforall', 10, 10);
+if (ps.step(1 << 16) !== 0) fail('listing: ' + ps.error);
+if (ps.stepsUsed < 1500 || ps.stepsUsed > 1700) fail('listing not charged: ' + ps.stepsUsed);
 ps.begin('0 (many/*) { pop 1 add } 40 string filenameforall =', 10, 10);
 if (ps.step(1 << 16) !== 0 || ps.output.trim() !== '1500') fail('listing: ' + ps.error + ps.output);
-if (ps.stepsUsed < 1500) fail('listing not charged: ' + ps.stepsUsed);
 ps.begin('1000000 { (many/*) { pop } 40 string filenameforall } repeat', 10, 10);
 let more;
 do { more = ps.step(5000); } while (more === 1);

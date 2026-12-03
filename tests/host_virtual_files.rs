@@ -513,11 +513,14 @@ fn listing_virtual_files_is_charged_to_the_step_cap() {
     }
     it.set_limits(Limits::none().with_max_steps(100_000))
         .unwrap();
+    // A template that matches none of them: the program's own steps are few,
+    // so what is counted is the listing, a step an entry looked at.
+    it.run_str("(many/*.zzz) { pop } 40 string filenameforall")
+        .unwrap();
+    assert!(it.steps_used() >= 400, "steps {}", it.steps_used());
     it.run_str("0 (many/*) { pop 1 add } 40 string filenameforall")
         .unwrap();
     assert_eq!(it.pop_int().unwrap(), 400);
-    // Each listing costs a step an entry at least, and the store scan.
-    assert!(it.steps_used() >= 400, "steps {}", it.steps_used());
     // A loop of listings meets the cap rather than running on.
     assert_eq!(
         it.run_str("1000000 { (many/*) { pop } 40 string filenameforall } repeat"),

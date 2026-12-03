@@ -84,3 +84,28 @@ fn a_borrowed_registration_is_refused_by_the_memory_cap_before_the_copy() {
     assert_eq!(it.run_str("(big.ps) run"), Err(PsError::UndefinedFilename));
     it.add_virtual_file("big.ps", big).unwrap();
 }
+
+/// Listing copies the names of the virtual files in a directory out of the
+/// store, so the copy is held to the memory cap first: a program cannot turn
+/// a megabyte of registered names into several at will (#1407).
+#[test]
+fn listing_virtual_names_is_held_to_the_memory_cap_before_the_copy() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut it = Interp::with_page(10, 10).unwrap();
+    let pad = "x".repeat(3000);
+    for i in 0..1000 {
+        it.add_virtual_file(&format!("many/{pad}{i}"), Vec::new())
+            .unwrap();
+    }
+    it.add_virtual_file("few/a.ps", b"1").unwrap();
+    it.set_limits(Limits::none().with_max_memory(1 << 20))
+        .unwrap();
+    assert_eq!(
+        // Matches none of them, so only the copy out of the store is at issue.
+        it.run_str("{ (many/*.zzz) { pop } 10 string filenameforall } stopped"),
+        Err(PsError::MemoryExceeded)
+    );
+    // A directory whose names fit still lists, and the interpreter is whole.
+    it.run_str("(few/*) { pop } 10 string filenameforall")
+        .unwrap();
+}

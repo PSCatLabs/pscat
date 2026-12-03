@@ -26,6 +26,8 @@
 //!   only names that would open, so an absolute template outside them
 //!   yields nothing (Ghostscript's `-dSAFER` skips files it may not open the
 //!   same way; the PLRM lists no `invalidfileaccess` for `filenameforall`).
+//!   A host's virtual files (#1407) are the exception on both counts: the
+//!   roots never gate reading them, so they are listed wherever they are.
 //!
 //! Special files inside a root (a FIFO in the working directory) are the
 //! user's own and read as they would without roots, under the execution
