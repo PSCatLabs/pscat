@@ -292,14 +292,42 @@ fn writable_table(it: &mut Interp, category: &Rc<str>) -> Rc<RefCell<Dict>> {
     d
 }
 
-/// The instance `key` of a non-Font `category`: the program's own
-/// definition in local VM, then in global VM, then the built-in layer.
+/// The instance `key` of a non-Font `category` as `findresource` and
+/// `resourcestatus` see it: in local VM the program's own definition in local
+/// VM, then in global VM, then the built-in layer; in global VM only the last
+/// two. Ghostscript's `.GetInstance` reads `.Instances` alone when the
+/// allocation mode is global, so a local-only instance is `undefinedresource`
+/// there (measured, 10.07.1), and `resourceforall` already skips it (#1624).
 pub(crate) fn lookup_instance(
     it: &mut Interp,
     category: &Rc<str>,
     key: &Object,
 ) -> Result<Option<Object>, PsError> {
+    lookup_in_tables(it, category, key, it.vm_mode.global)
+}
+
+/// `lookup_instance` in whichever VM mode: both tables, then the built-in
+/// layer. Only the `Category` lookup of `check_instance_type` uses it.
+fn lookup_any_instance(
+    it: &mut Interp,
+    category: &Rc<str>,
+    key: &Object,
+) -> Result<Option<Object>, PsError> {
+    lookup_in_tables(it, category, key, false)
+}
+
+/// The tables in order: the local one unless `global_only`, then the global
+/// one, then the built-in layer.
+fn lookup_in_tables(
+    it: &mut Interp,
+    category: &Rc<str>,
+    key: &Object,
+    global_only: bool,
+) -> Result<Option<Object>, PsError> {
     for global in [false, true] {
+        if global_only && !global {
+            continue;
+        }
         let Some(own) = it.existing_resource_category(category, global) else {
             continue;
         };
@@ -317,7 +345,10 @@ pub(crate) fn lookup_instance(
 /// `instance` must have the type `/InstanceType` of the category's
 /// implementation dictionary names (`typecheck`, as Ghostscript): a `Form` is
 /// a dictionary (#1271), an `Encoding` an array. A category that is not in
-/// `Category`, or whose dictionary names no type, takes anything.
+/// `Category`, or whose dictionary names no type, takes anything. The category
+/// is looked up in both tables whatever the VM mode: gs cannot make a local
+/// category (`invalidaccess`), pscat can, and a global define into one still
+/// gets its type checked (#1636).
 fn check_instance_type(
     it: &mut Interp,
     category: &Rc<str>,
@@ -328,7 +359,7 @@ fn check_instance_type(
     let Some(Object {
         value: Value::Dict(implementation),
         ..
-    }) = lookup_instance(it, &category_category, &key)?
+    }) = lookup_any_instance(it, &category_category, &key)?
     else {
         return Ok(());
     };

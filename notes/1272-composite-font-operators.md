@@ -5,7 +5,7 @@ exist, each matched to Ghostscript 10.07.1 (`tests/composite_font_operators.rs` 
 runs the same cases through gs when it is installed). `composefont` is still missing.
 
 - **`findencoding`** (`src/ops/level2.rs`) is `key /Encoding findresource`, as gs defines it: the
-  program's own `Encoding` instances (local, then global), then the built-in `StandardEncoding` and
+  program's own `Encoding` instances (local, then global; global only in global VM mode, #1636), then the built-in `StandardEncoding` and
   `ISOLatin1Encoding`, which survive `undefineresource`. A missing key is `undefinedresource`, a
   `null` key `typecheck`, a string key is the name.
 - **`undefinefont`** is `key /Font undefineresource`, as gs defines it: the entry goes from

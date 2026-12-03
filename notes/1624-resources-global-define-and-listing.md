@@ -18,8 +18,5 @@ tests in `tests/resource_categories_limits.rs` (the charge is mutation-checked).
 
 ### Deviation left open
 
-gs also hides local instances from `findresource` and `resourcestatus` in global VM mode (`false setglobal /k ...
-defineresource pop true setglobal /k /ProcSet findresource` is `undefinedresource`, `resourcestatus` gives
-`false`). pscat's `lookup_instance` still looks at the local table in global mode, so there a local-only key is
-listed by nothing but found by `findresource`. Left out of this fix (it feeds `check_instance_type` and every
-resource lookup).
+Closed by #1636 (`notes/1636-resource-lookups-in-global-vm.md`): `findresource` and `resourcestatus` now
+hide a local-only instance in global VM mode, as gs does and as `resourceforall` already did.

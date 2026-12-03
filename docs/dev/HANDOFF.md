@@ -1116,6 +1116,8 @@ exempt from the time limit).
   lists `FontDirectory` and `font::catalog_entries()`. Instances live in a local
   table (journaled) and a global one (after `true setglobal`: `restore` keeps
   it), as gs's `.LocalInstances` and `.Instances`.
+  `lookup_instance` (`findresource`, `resourcestatus`, `findencoding`, `findcolorrendering`) reads the
+  local table only in local VM mode, as gs's `.GetInstance` does (#1636); `check_instance_type` reads both.
   A category nobody listed is still accepted by every operator (gs: `undefined`)
   and an overridden procedure in a copy is not called back: both are in the
   note's deviations table.

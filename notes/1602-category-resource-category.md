@@ -41,7 +41,7 @@ for run in `tests/resource_categories.rs` (50 cases in one table, run by pscat a
 - **Two instance tables, as gs's `.LocalInstances` and `.Instances`.** A `defineresource` or
   `undefineresource` made after `true setglobal` goes to a global table that `restore` does not roll back;
   one made in local VM goes to the local table, which is journaled as before. `findresource`,
-  `resourcestatus` and `resourceforall` read local, then global, then the built-in layer. Pinned against gs:
+  `resourcestatus` and `resourceforall` read local, then global, then the built-in layer in local VM, and global then the built-in layer in global VM (#1624, #1636). Pinned against gs:
   a global category, instance and undefine survive `restore`; a global write after a local one in the same
   category survives it too (one save, and two); and a local `undefineresource` leaves a global instance.
   pscat has one VM (`ops/vm.rs`), so the `setglobal` flag decides which table; nothing else about VM is modelled.
@@ -70,7 +70,7 @@ false here until #1272. A program that needs one defines it.
 | `resourceforall` operand types | checked as it iterates (a category with nothing in it never looks) | checked first, as `filenameforall` |
 | keys of any kind | order by hash | strings sorted, other keys after them in definition order |
 | a dictionary made and filled under a `save` in global VM (a category's dictionary, a global `Form`) | kept whole across `restore` | the table keeps the entry, but `restore` reverts the dictionary's contents to what they were when it first changed: pscat has one VM and journals every write to a dictionary made after the `save` (#1146). A dictionary made before the `save`, or a program that never `restore`s, is unaffected |
-| `defineresource` into `Category` in local VM | `invalidaccess` | accepted (the Adobe idiom sets global VM first, which works in both) |
+| `defineresource` into `Category` in local VM | `invalidaccess` | accepted (the Adobe idiom sets global VM first, which works in both); such a local category is hidden from `findresource` and `resourcestatus` in global VM like any local instance, but still type-checks a global define (`notes/1636-resource-lookups-in-global-vm.md`) |
 | a key too long for `scratch` | the stack keeps the key as a name after the `rangecheck` | the key as a string |
 | a template ending in a lone `\` | matches everything | matches nothing, as `filenameforall` does |
 | a face `findfont` has loaded | status 1 with the file size | `0 -1` (#1218's item 3, unchanged and low value) |
