@@ -474,7 +474,7 @@ impl FaxState {
             return true;
         }
         match c.source.borrow().raw_bytes_left() {
-            Some(bytes) => (have as usize) + bytes * 8 >= n as usize,
+            Some(bytes) => (have as usize).saturating_add(bytes.saturating_mul(8)) >= n as usize,
             None => true,
         }
     }
@@ -552,8 +552,8 @@ impl FaxState {
             // data than that for the end of it: a row whose last black code
             // is within a few bits of the end of the data is lost with it.
             if !white && len > 7 {
-                let need = if v >> (len - 6) == 0 { 13 } else { 12 };
-                if !self.bits_left_at_least(c, need - len) {
+                let need: u32 = if v >> (len - 6) == 0 { 13 } else { 12 };
+                if !self.bits_left_at_least(c, need.saturating_sub(len)) {
                     return Err(RowErr::Eof);
                 }
             }
