@@ -605,6 +605,12 @@ pub struct Interp {
     /// The message of the panic that stopped a run, once one has: this
     /// interpreter then runs nothing more ([`Interp::poisoned`], #1560).
     pub(crate) poisoned: Option<String>,
+    /// Whether a panic this interpreter contains counts toward the process's
+    /// [`contained_panics`](crate::contained_panics), the CLI's exit-101
+    /// latch. False only for an interpreter pscat runs for itself whose
+    /// failure the caller absorbs (the handwriting glyph discovery, #1668),
+    /// so its panic cannot suppress a render that does not depend on it.
+    pub(crate) counts_panics: bool,
     /// How many contained entries (`run_source`, `begin_source`,
     /// `step_n`) are running now: only the outermost catches a panic, so a
     /// host operator that runs a nested program cannot swallow it.
@@ -1092,6 +1098,7 @@ impl Interp {
             host_op_names: Vec::new(),
             host_id: crate::host::next_interp_id(),
             poisoned: None,
+            counts_panics: true,
             contain_depth: 0,
             host_steps_pending: std::cell::Cell::new(0),
             interrupt: None,

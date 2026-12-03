@@ -62,7 +62,7 @@ fn register_test_panic_operator(interp: &mut Interp) {
 
 /// Whether this process has contained a panic in an interpreter (#1560),
 /// the condition `main` exits 101 for. A run that panicked writes no PNG,
-/// SVG, PDF or `--text-json` file (#1582): a page the panic cut short looks
+/// SVG, PDF, `--text-json` or `--profile-json PATH` file (#1582, #1668): a page the panic cut short looks
 /// like a render, and a script that checks only for the file would take it
 /// for one. A program's own error is different: its partial canvas is kept
 /// on purpose, as a picture of where it died.
@@ -1452,6 +1452,11 @@ fn print_profile(interp: &Interp, options: &Options) -> bool {
         None => Some(DEFAULT_PROFILE_TOP),
     };
     if let Some(path) = &options.profile_json_path {
+        // A run that ended in a contained panic writes no file (#1582, #1668);
+        // finish_headless says so.
+        if panicked() {
+            return true;
+        }
         // Resolved again here: what the program did to the directory since
         // the check before the run (a rename, a new symlink) counts.
         let written = interp
@@ -1673,7 +1678,12 @@ fn finish_headless(ok: bool, interp: &Interp, options: &Options, source: &[u8]) 
     // After a contained panic nothing is written, not even the partial page
     // an ordinary error leaves (#1582); `main` exits 101.
     if panicked() {
-        if options.png.is_some() || options.svg.is_some() || options.pdf.is_some() {
+        if options.png.is_some()
+            || options.svg.is_some()
+            || options.pdf.is_some()
+            || options.text_json.is_some()
+            || options.profile_json_path.is_some()
+        {
             eprintln!("pscat: the run ended in a panic, so no output file was written");
         }
         return ExitCode::FAILURE;
@@ -2347,7 +2357,9 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
         }
     }
 
-    if matches!(axis, SweepAxis::Seed(_)) && !seed_ever_fired {
+    // A frame that panicked never got to its `srand`, so with one the
+    // warning would be a guess (#1668).
+    if matches!(axis, SweepAxis::Seed(_)) && !seed_ever_fired && !any_panicked {
         eprintln!(
             "pscat: sweep: warning: source never called srand or sampled noise -- --sweep-seed had no effect, \
              every frame is identical"
