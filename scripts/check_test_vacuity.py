@@ -11,7 +11,8 @@ Two ways a test of a limit passes without testing anything:
    asserts against 0: `assert!(used < 40)` passes whatever the code does.
    The test, or a same-file helper it calls (followed transitively), must
    set a limit: `with_max_steps`, `with_max_time`, `with_max_memory`,
-   `Limits::untrusted()` or a `.max_steps =` style field write.
+   `with_max_interp_memory`, `Limits::untrusted()` or a `.max_steps =`
+   style field write.
    `set_limits(Limits::none())` is not a limit.
 2. `memtrack::live_bytes()` reads 0 unless the test binary installs a
    `#[global_allocator]` (`pscat::TrackingAllocator`, or a counting
@@ -45,7 +46,8 @@ HELPERS_THAT_SET_LIMITS = ()
 
 STEPS_RE = re.compile(r"\bsteps_used\b")
 LIMIT_RE = re.compile(
-    r"\bwith_max_(?:steps|time|memory)\b|\bLimits::untrusted\b|\.max_(?:steps|time|memory)\s*=(?!=)"
+    r"\bwith_max_(?:steps|time|memory|interp_memory)\b|\bLimits::untrusted\b"
+    r"|\.max_(?:steps|time|memory|interp_memory)\s*=(?!=)"
 )
 LIVE_RE = re.compile(r"\blive_bytes\s*\(")
 ALLOCATOR_RE = re.compile(r"#\s*\[\s*global_allocator\s*\]")
