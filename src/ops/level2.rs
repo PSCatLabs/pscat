@@ -61,6 +61,8 @@ pub fn install(dict: &mut Dict) {
     op(dict, "resourcestatus", resourcestatus);
     op(dict, "resourceforall", resourceforall);
     op(dict, "undefineresource", undefineresource);
+    op(dict, "findencoding", findencoding);
+    op(dict, "undefinefont", undefinefont);
     op(dict, "defineuserobject", defineuserobject);
     op(dict, "execuserobject", execuserobject);
     op(dict, "undefineuserobject", undefineuserobject);
@@ -471,13 +473,17 @@ fn resourcestatus(it: &mut Interp) -> Result<(), PsError> {
 /// encodings) stays.
 /// Removing a category from `Category` leaves its instances stored and
 /// unreachable until the category is defined again.
+///
+/// A `null` key removes nothing and is no error, as in Ghostscript 10.07.1
+/// (`null /Form undefineresource`), although `null` cannot be a key (#1272).
 fn undefineresource(it: &mut Interp) -> Result<(), PsError> {
     let category = pop_category(it)?;
     let key = it.pop()?;
+    if matches!(key.value, Value::Null) {
+        return Ok(());
+    }
     if &*category == "Font" {
-        let d = super::font::font_directory(it)?;
-        it.journal_dict(&d);
-        return d.borrow_mut().undef(&key);
+        return undefine_font(it, &key);
     }
     // Removed in global VM, an instance is gone from local VM too, as in gs
     // (the local one comes back when a `restore` made before the undefine
@@ -489,6 +495,67 @@ fn undefineresource(it: &mut Interp) -> Result<(), PsError> {
     }
     let d = writable_table(it, &category);
     d.borrow_mut().undef(&key)
+}
+
+/// Remove `key` from `FontDirectory` (journaled, so a `restore` brings it
+/// back): `/Font undefineresource` and `undefinefont`. The journal's copy of
+/// `FontDirectory`, the first write to it at a save level, is asked of the
+/// limits before it is made.
+fn undefine_font(it: &mut Interp, key: &Object) -> Result<(), PsError> {
+    let d = super::font::font_directory(it)?;
+    it.charge_slots(it.dict_snapshot_slots(&d))?;
+    it.journal_dict(&d);
+    d.borrow_mut().undef(key)?;
+    Ok(())
+}
+
+/// A string used as a key is made a name before the lookup, as a dictionary
+/// does with it: its text is copied (each byte that is not UTF-8 becoming the
+/// three bytes of U+FFFD) and interned. `findencoding` and `undefinefont` make
+/// that name here, asking the memory cap for both copies and counting them as
+/// work before they are made, and look at the limits again once it is made,
+/// before anything is changed or pushed (#1272). Any other key is used as it is.
+fn key_as_name(it: &mut Interp, key: Object) -> Result<Object, PsError> {
+    let Value::String(s) = &key.value else {
+        return Ok(key);
+    };
+    let len = s.len();
+    it.charge_copy(len.saturating_mul(6))?;
+    let name = Object::name(&s.text());
+    it.look_before_publish(len)?;
+    Ok(name)
+}
+
+/// key findencoding → array (PLRM 8.2, LanguageLevel 3): the `Encoding`
+/// resource `key`, as `key /Encoding findresource` finds it, built-in
+/// `StandardEncoding` and `ISOLatin1Encoding` included; `undefinedresource`
+/// when there is none, as in Ghostscript 10.07.1 (#1272). Ghostscript defines
+/// it as a procedure; here it is an operator.
+fn findencoding(it: &mut Interp) -> Result<(), PsError> {
+    let key = it.pop()?;
+    let key = key_as_name(it, key)?;
+    let category: Rc<str> = "Encoding".into();
+    match lookup_instance(it, &category, &key)? {
+        Some(o) => {
+            it.push(o);
+            Ok(())
+        }
+        None => Err(PsError::UndefinedResource),
+    }
+}
+
+/// key undefinefont → – (PLRM 8.2, LanguageLevel 2): `key /Font
+/// undefineresource`, as Ghostscript 10.07.1 defines it (#1272): the entry
+/// goes from `FontDirectory`, any key type is accepted, a missing key or a
+/// `null` is no error. The font dictionary itself is untouched (a program
+/// still holding it can `setfont` it).
+fn undefinefont(it: &mut Interp) -> Result<(), PsError> {
+    let key = it.pop()?;
+    if matches!(key.value, Value::Null) {
+        return Ok(());
+    }
+    let key = key_as_name(it, key)?;
+    undefine_font(it, &key)
 }
 
 /// A name or string key's bytes, for matching a `resourceforall` template.

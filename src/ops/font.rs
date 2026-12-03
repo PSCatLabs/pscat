@@ -18,6 +18,7 @@ pub fn install(dict: &mut Dict) {
     op(dict, "makefont", makefont);
     op(dict, "setfont", setfont);
     op(dict, "currentfont", currentfont);
+    op(dict, "rootfont", rootfont);
     op(dict, "definefont", definefont);
     op(dict, "selectfont", selectfont);
     op(dict, "show", show);
@@ -269,6 +270,17 @@ fn currentfont(it: &mut Interp) -> Result<(), PsError> {
     let fs = it.gfx.state().font.clone().ok_or(PsError::InvalidFont)?;
     it.push(Object::lit(Value::Dict(fs.dict)));
     Ok(())
+}
+
+/// – rootfont → font (PLRM 8.2, LanguageLevel 2): the font `show` was given,
+/// when the current font is a descendant of a composite (Type 0) font. pscat
+/// has no composite fonts (#1272: `composefont` is still missing, and a
+/// `/FontType 0` dictionary is drawn with the stand-in face), so the root
+/// font is always the current font, as Ghostscript 10.07.1 also answers
+/// outside a composite font (after `setfont` and inside a Type 3
+/// `BuildChar`). With no font set it is `invalidfont`, as `currentfont`.
+fn rootfont(it: &mut Interp) -> Result<(), PsError> {
+    currentfont(it)
 }
 
 /// key scale|matrix selectfont — Level 2 shorthand for

@@ -17,10 +17,7 @@
 #  * Not carried over from the PLRM: the 27 error names (typecheck, VMerror, ...) are not operators
 #    (handleerror is one of them and is also a systemdict procedure; the test does not check it); DeviceGray, DeviceRGB,
 #    DeviceCMYK and /Font are names inside signatures, not operators.
-missing	composefont	#1272	composite fonts
-missing	findencoding	#1272	composite fonts
-missing	rootfont	#1272	composite fonts
-missing	undefinefont	#1272	composite fonts
+missing	composefont	#1272	composite fonts: needs CMap and CIDFont resources and Type 0 show (findencoding, rootfont, undefinefont landed in #1272's first slice)
 omitted	beginbfchar	-	member of the CIDInit procedure set (CMap file syntax), not a systemdict name; pscat has no ProcSet resources and gs's absence from systemdict agrees. Loading CMaps belongs with #1272
 omitted	beginbfrange	-	member of the CIDInit procedure set (CMap file syntax), not a systemdict name; pscat has no ProcSet resources and gs's absence from systemdict agrees. Loading CMaps belongs with #1272
 omitted	begincidchar	-	member of the CIDInit procedure set (CMap file syntax), not a systemdict name; pscat has no ProcSet resources and gs's absence from systemdict agrees. Loading CMaps belongs with #1272

@@ -253,8 +253,11 @@ paints as paths is not attempted; documented deviation).
 - **`charpath` capturing Type 3 outlines** — see Decision 6.
 - **FontID as a distinct object type** — see Decision 2.
 - **Symbol** — substituted, not mapped; revisit with Type 1.
-- **`rootfont`/composite (Type 0) fonts, CID fonts** — Level 2/3
-  machinery, far beyond found-file needs.
+- **Composite (Type 0) fonts, CID fonts, `composefont`** — Level 2/3
+  machinery (CMap and CIDFont resources, Type 0 decoding in `show`).
+  `findencoding`, `rootfont` and `undefinefont` exist (#1272): with no
+  composite fonts, `rootfont` is always the current font
+  (`notes/1272-composite-font-operators.md`).
 
 ## Stage 18 addendum — the runtime catalog
 
