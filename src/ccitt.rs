@@ -727,8 +727,12 @@ impl FaxState {
             while pi < self.reference.len() && i64::from(self.reference[pi]) <= a0 {
                 pi += 1;
             }
-            let white = self.cur.len() % 2 == 0;
-            let bi = if (pi % 2 == 0) == white { pi } else { pi + 1 };
+            let white = self.cur.len().is_multiple_of(2);
+            let bi = if pi.is_multiple_of(2) == white {
+                pi
+            } else {
+                pi + 1
+            };
             let b1 = self.reference.get(bi).map_or(cols, |&v| i64::from(v));
             let b2 = self.reference.get(bi + 1).map_or(cols, |&v| i64::from(v));
             match self.mode(c)? {
