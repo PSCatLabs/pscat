@@ -269,6 +269,12 @@ pub(crate) mod type1;
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub mod wasm;
+// The C ABI by handle (#1562): off by default, so no build that does not ask
+// for it exports `pscat_*` symbols. Its documentation is `include/pscat.h`
+// and `docs/guides/c-api.md`, not rustdoc.
+#[cfg(all(feature = "capi", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub mod capi;
 #[cfg(all(feature = "window", not(target_arch = "wasm32")))]
 #[doc(hidden)]
 pub mod window;
