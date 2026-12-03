@@ -908,6 +908,9 @@ fn a_sweep_frames_stdout_is_held_to_the_limit_and_a_drop_is_reported() {
     let sheet = sheet.to_str().expect("a UTF-8 path");
     for (limit, dropped) in [("0.2", true), ("5", false)] {
         let (stdout, prefilled, drained) = pipe_drained_after(Duration::from_secs(1));
+        if !common::pipe_holds(prefilled, common::NORMAL_PIPE) {
+            return;
+        }
         let child = spawn(
             &[
                 "--sweep-seed",

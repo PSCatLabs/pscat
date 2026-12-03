@@ -17,8 +17,8 @@ pipe takes 512 bytes (non-blocking fill, a page and then single bytes) while
   `PSCAT_REQUIRE_PIPE_TESTS=1`, fails. `NORMAL_PIPE` is 64 KiB (16 Linux
   pages, what a macOS pipe grows to), the need of every pipe test here: they
   fill a pipe and expect a stopped write to find it full at its largest.
-- `tests/stdout_deadline.rs`: the tests that fill a pipe gate on it (the ones
-  that prefill gate on what their own prefill took). They already waited on
+- `tests/stdout_deadline.rs`: the tests that fill a pipe gate on a fresh
+  pipe or, where they prefill their own, on what that prefill took. They already waited on
   the child with `common::wait_with_deadline`, so none could hang.
 - `src/timed_write.rs` unit tests: the same rule (a unit test cannot reach
   `tests/common`, so the few lines are mirrored) and `guarded`, which runs the
@@ -33,8 +33,9 @@ pipe takes 512 bytes (non-blocking fill, a page and then single bytes) while
   job). The release and npm workflows' test steps do not set it: they only
   re-run what CI ran.
 
-**Not fixed here (a product limit, see `notes/1457-stdout-write-deadline.md`
-"Limits of the guarantee").** `timed_write` takes the room from `fstat`
+**Not fixed here (a product limit; `notes/1457-stdout-write-deadline.md`
+"Limits of the guarantee" covers only a full pipe below 64 KiB that cannot
+grow, not this case).** `timed_write` takes the room from `fstat`
 (`st_blksize - st_size`) on macOS. A pipe that cannot grow reports 16 KiB but
 holds 512 bytes, so the blocking `write` of the "free" 15 KiB sleeps in the
 kernel and `--max-time` cannot stop it: the hang is the real code behaving as

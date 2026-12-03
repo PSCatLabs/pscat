@@ -1865,6 +1865,12 @@ exempt from the time limit).
   (`pdftotext`, `pdftoppm`) use `common::poppler_available(tool)` and
   `PSCAT_REQUIRE_POPPLER=1` the same way (#1206), set only on the Linux job
   that installs `poppler-utils`; the other jobs skip them.
+- **Pipe-capacity tests measure the pipe** (#1646, `common::pipes_hold`,
+  `notes/1646-pipe-capacity-tests.md`). A Mac short of pipe memory has
+  512-byte pipes; those tests skip with a `SKIPPED (a pipe holds ...)` line, and
+  `PSCAT_REQUIRE_PIPE_TESTS=1` (set on the CI test jobs) makes a small pipe fail
+  instead. The `timed_write` unit tests that can block run under a 30 s
+  watchdog (`guarded`).
 
 - **An anisotropic CTM strokes in pen space** (#1196, `Gfx::stroke_space`,
   `notes/1196-anisotropic-stroke-pen.md`). `stroke`, `strokepath` and
