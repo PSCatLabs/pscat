@@ -312,7 +312,9 @@ pub fn hand_over_stdout() -> std::io::Result<()> {
 /// How many panics this process has contained at an `Interp` boundary
 /// (#1560): each came back to its caller as `PsError::Panicked`. The CLI
 /// exits with a crash's status (101) when this is nonzero, so a pscat bug
-/// still fails a script that runs it.
+/// still fails a script that runs it. An interpreter pscat runs for itself
+/// and whose failure it absorbs (the handwriting glyph discovery, #1668) is
+/// not counted.
 #[doc(hidden)]
 pub fn contained_panics() -> u64 {
     host::contained_panics()

@@ -2243,6 +2243,19 @@ impl Interp {
 /// one, whichever interpreter (a band, a sweep variant) had it.
 static CONTAINED_PANICS: AtomicU64 = AtomicU64::new(0);
 
+// The same count for the current thread, so a unit test can tell its own
+// panics from those of tests running beside it.
+#[cfg(test)]
+thread_local! {
+    static COUNTED_ON_THREAD: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Panics counted by interpreters on this thread (tests only).
+#[cfg(test)]
+pub(crate) fn contained_panics_on_thread() -> u64 {
+    COUNTED_ON_THREAD.with(std::cell::Cell::get)
+}
+
 /// How many panics this process has contained at an [`Interp`] boundary.
 pub(crate) fn contained_panics() -> u64 {
     CONTAINED_PANICS.load(Ordering::Relaxed)
@@ -2367,13 +2380,28 @@ impl Interp {
         })
     }
 
+    /// Leave this interpreter's contained panics out of the process-wide
+    /// [`contained_panics`](crate::contained_panics) count (#1668). For an
+    /// interpreter pscat runs for its own purposes and whose failure the
+    /// caller absorbs, as the handwriting glyph discovery does: the panic
+    /// still poisons this interpreter and still comes back to the caller as
+    /// [`PsError::Panicked`], but it must not make the CLI exit 101 and
+    /// write no output for a render that did not depend on it.
+    pub(crate) fn uncount_panics(&mut self) {
+        self.counts_panics = false;
+    }
+
     /// What every contained panic does, whether it unwound to the outer
     /// catch or a host operator caught it in a nested run: poison this
     /// interpreter with `message`, clear the thread's per-run residue, and
     /// count it for the CLI's exit status.
     fn note_contained_panic(&mut self, message: String) -> PsError {
         crate::mesh::reset_pending();
-        CONTAINED_PANICS.fetch_add(1, Ordering::Relaxed);
+        if self.counts_panics {
+            CONTAINED_PANICS.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            COUNTED_ON_THREAD.with(|n| n.set(n.get() + 1));
+        }
         self.poisoned = Some(message.clone());
         PsError::Panicked(message)
     }

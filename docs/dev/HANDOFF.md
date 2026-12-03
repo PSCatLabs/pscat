@@ -2992,9 +2992,11 @@ exempt from the time limit).
   (the mesh pending work). `src/failpoint.rs` lets a unit test panic at a
   named site (`dict-put`, `intern`); it is a no-op outside the crate's own
   tests. The CLI exits 101 after a contained panic (`contained_panics`) and
-  writes no PNG, SVG, PDF or `--text-json` file for that run (#1582; the
+  writes no PNG, SVG, PDF, `--text-json` or `--profile-json PATH` file for that run (#1582, #1668; the
   test hook is the debug-only `__testpanic` operator, `PSCAT_TEST_PANIC_OPERATOR`), and
-  `fuzzing.rs` panics again on one, so neither hides a pscat bug.
+  `fuzzing.rs` panics again on one, so neither hides a pscat bug. The
+  handwriting glyph-discovery interpreter opts out of the count
+  (`Interp::uncount_panics`): its panic is absorbed as an empty glyph table.
 - A deep dict chain frees iteratively: `impl Drop for Dict` (`object.rs`,
   next to `PsArray`'s) moves nested uniquely held dicts and arrays to a
   worklist, so a 100000-level chain neither overflows the stack at `Interp`
