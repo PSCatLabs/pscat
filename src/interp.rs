@@ -3377,8 +3377,12 @@ impl Interp {
                         crate::screen::Step::Call(x, y, spot) => {
                             Action::ExecWith(vec![Object::real(x), Object::real(y)], spot)
                         }
-                        crate::screen::Step::Done(h) => {
+                        crate::screen::Step::Done(h, short) => {
                             gfx.set_halftone(Some(h));
+                            // gs installs the screen, then runs out of operands.
+                            if short {
+                                return Err(PsError::StackUnderflow);
+                            }
                             Action::Pop
                         }
                     },

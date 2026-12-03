@@ -41,8 +41,9 @@ inch), so it is left as a follow-up. The default path is byte-identical (`script
   inclusive: `1.5` is a `rangecheck`, a string a `typecheck`, nothing left a `stackunderflow`. `setscreen` and
   `setcolorscreen` take the top of the stack as the result and leave whatever else the function left (gs: the
   `{pop dup}` function leaves a value a call). `sethalftone` wants exactly one result above its dictionary
-  (anything else is a `typecheck`), and on any error in a spot function leaves just the dictionary
-  (`ostack=1` in gs whatever the function left).
+  (anything else is a `typecheck`), and on any error in a spot function cuts the stack back to its depth with the
+  dictionary on it (#1637 corrected this: it is not "just the dictionary"; a function that ate its way below the
+  dictionary leaves what is left, and the dictionary is not put back).
 
 ### Readbacks
 
@@ -51,7 +52,7 @@ inch), so it is left as a follow-up. The default path is byte-identical (`script
 | nothing set | the device default: `4.4997 0.0 {proc}` at 72 dpi | that four times | a type 1 dictionary with 4 entries (a fresh one each call) |
 | `setscreen` | `f a proc` as reals | the same four times | a fresh type 1 dictionary, 4 entries, no `/Actual*` |
 | `setcolorscreen` | the gray screen | red, green, blue, gray as set (reals) | a fresh type 2 dictionary, 13 entries |
-| `sethalftone` type 1 | `/Frequency /Angle /SpotFunction` **as given** (30 stays an integer) | that four times | **the very dictionary** (`eq`; a key added later shows) |
+| `sethalftone` type 1 | `/Frequency /Angle <the dictionary>` **as given** (30 stays an integer), read when asked, so a key changed since shows; `currentscreen setscreen` reinstalls the very dictionary (#1637 fixed the third value: it was the spot function) | that four times | **the very dictionary** (`eq`; a key added later shows) |
 | `sethalftone` of any other type | `60.0 0.0 <dictionary>` | `60.0 0.0 <dictionary>` four times | the very dictionary |
 
 A type 1 dictionary the program gave that already has `/ActualFrequency` or `/ActualAngle` gets them filled in;
