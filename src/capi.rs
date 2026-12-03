@@ -800,9 +800,9 @@ pub unsafe extern "C" fn pscat_copy_pixels(h: *mut PscatInterp, buf: *mut u8, ca
             out.copy_from_slice(pixmap.data());
         } else {
             // The same conversion as `Page::rgba8`, without its `Vec`.
-            for (dst, p) in out.chunks_exact_mut(4).zip(pixmap.pixels()) {
+            for (dst, p) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.pixels()) {
                 let c = p.demultiply();
-                dst.copy_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+                *dst = [c.red(), c.green(), c.blue(), c.alpha()];
             }
         }
         size
