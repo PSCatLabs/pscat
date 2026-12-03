@@ -196,16 +196,6 @@ pub(crate) enum SepKind {
     None,
 }
 
-/// The kind of a Separation space's colorant, a name or a string (compared
-/// in place); anything else is a spot colorant, as before.
-pub(crate) fn separation_kind(o: &Object) -> SepKind {
-    match colorant_kind(o) {
-        Some(Colorant::All) => SepKind::All,
-        Some(Colorant::None) => SepKind::None,
-        _ => SepKind::Spot,
-    }
-}
-
 /// A Separation space's tint transform as a one-input DeviceN one, for the
 /// function its images read (#1638).
 pub(crate) fn separation_spec(tint: Object, alt_ncomp: usize) -> Spec {

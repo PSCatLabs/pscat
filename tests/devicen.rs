@@ -1409,6 +1409,19 @@ fn a_patterns_calculator_operations_are_charged() {
         .expect_err("over the step limit");
     assert_eq!(err, PsError::StepsExceeded);
     assert!(it.steps_used() > 0);
+    // The names and attribute entries read checking the base are charged, a
+    // step per 64: a 3000-entry `/Colorants` dictionary is 47 steps.
+    let mut it = run(
+        "/cs 3000 dict def 0 1 2999 { 20 string cvs cvn cs exch /DeviceRGB put } for \
+         /s [/Pattern [/DeviceN [/A] /DeviceRGB {pop 0 0 0} << /Colorants cs >>]] def",
+    );
+    it.set_limits(Limits::none().with_max_steps(30))
+        .expect("no memory limit");
+    let err = it
+        .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
     // A sampling run stops at the cap too.
     let mut it = Interp::with_page(100, 100).expect("page");
     it.run_str("/cnt 0 def").expect("define");

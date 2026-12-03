@@ -304,3 +304,32 @@ dn2 setcolorspace 0.2 0.8 setcolor [/Pattern dn2] setcolorspace currentcolor
 [/Pattern dn2s] setcolorspace [/Pattern dn2s] setcolorspace cnt
 dn2s setcolorspace [/Pattern dn2s] setcolorspace cnt
 [/Pattern dn2s] setcolorspace dn2s setcolorspace cnt
+## A Separation space checked in gs order (#1639)
+[/Separation /Foo /Bogus {}] setcolorspace
+[/Separation /Foo /Bogus 6] setcolorspace
+[/Separation /Foo [] {}] setcolorspace
+[/Separation /Foo [] 6] setcolorspace
+[/Separation /Foo [/Separation /B /DeviceRGB {}] {}] setcolorspace
+[/Separation /Foo [/Separation /B /DeviceRGB {}] 6] setcolorspace
+[/Separation /Foo [/Indexed /DeviceRGB 1 <000000ffffff>] {}] setcolorspace
+[/Separation /Foo [/Indexed /DeviceRGB 1 <000000ffffff>] 6] setcolorspace
+[/Separation /Foo /Pattern {}] setcolorspace
+[/Separation /Foo /DeviceRGB 6] setcolorspace
+[/Separation 5 /Bogus {}] setcolorspace
+[/Separation 5 /DeviceRGB {}] setcolorspace
+[/Separation /Foo /DeviceRGB] setcolorspace
+[/Separation /Foo] setcolorspace
+[/Indexed [] 1 <00>] setcolorspace
+[/Indexed [/Pattern] 1 <00>] setcolorspace
+[/Indexed [/Indexed /DeviceRGB 1 <000000ffffff>] 1 <00>] setcolorspace
+[/Indexed 5 1 <00>] setcolorspace
+[/Indexed (DeviceRGB) 1 <0000>] setcolorspace
+[/Indexed [/DeviceRGB] 1 <00 00 00 ff ff ff>] setcolorspace
+[/Indexed [/Bogus] 1 <00>] setcolorspace
+## setpattern in a DeviceN space (#1639)
+/pat << /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /PaintProc { pop 0 0 8 8 rectfill } >> matrix makepattern def dn2 setcolorspace 0.8 pat setpattern
+/pat << /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /PaintProc { pop 0 0 8 8 rectfill } >> matrix makepattern def dn2 setcolorspace (a) 0.8 pat setpattern
+/pat << /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /PaintProc { pop 0 0 8 8 rectfill } >> matrix makepattern def dn2 setcolorspace (a) 0.8 pat { setpattern } stopped pop currentcolorspace 0 get
+/pat << /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /PaintProc { pop 0 0 8 8 rectfill } >> matrix makepattern def /DeviceRGB setcolorspace pat { setpattern } stopped pop currentcolorspace 0 get
+/pat << /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /PaintProc { pop 0 0 8 8 rectfill } >> matrix makepattern def /DeviceRGB setcolorspace 0.5 pat { setpattern } stopped pop currentcolorspace 0 get
+/pat << /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /PaintProc { pop 0 0 8 8 rectfill } >> matrix makepattern def dn2s setcolorspace 0.2 0.8 pat setpattern currentcolorspace length

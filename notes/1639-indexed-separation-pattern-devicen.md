@@ -48,8 +48,12 @@ the pixels; PNG, SVG and PDF in `pdf_and_svg_paint_indexed_and_pattern_bases_as_
   (the function, not the procedure), charges its operations, and only then pops and sets it, so a stopped call leaves the
   operands and the colour alone. It no longer holds four components or picks the space by the count (three colorants over
   gray would have painted as RGB); the readback (`currentcolor`) keeps the components in `Gfx::devn`.
-- `base_ncomp` (the alternate of a Separation and the base of an Indexed space) now gives gs's errors: an unknown name is
-  `undefined`, an empty array `rangecheck`, other spaces `typecheck`.
+- A plain `[/Separation ...] setcolorspace` is checked by the same `parse_separation`, so all three agree with gs: the length
+  (`rangecheck`), the colorant (a name or a string; any other object was accepted before and is now a `typecheck`), the tint
+  transform (`typecheck`), then the alternate. `base_ncomp` (the base of an Indexed space) gives gs's errors too: an unknown
+  name is `undefined`, an empty array `rangecheck`, other spaces `typecheck`.
+- An Indexed lookup is copied only as far as the table reads it (`(hival + 1) * n` bytes, at most 4096 entries of 64), after
+  `charge_copy`; it was the whole string, uncharged (one site off `scripts/alloc_sites_baseline.txt`).
 
 ### Deviations from gs
 
@@ -59,6 +63,7 @@ the pixels; PNG, SVG and PDF in `pdf_and_svg_paint_indexed_and_pattern_bases_as_
 | `currentrgbcolor`, `currentgray`, `currentcmykcolor` in an Indexed space over a Separation or DeviceN base | `undefined` | the colour painted |
 | a mark in a Pattern over a Separation `/None` base | `unregistered` | the pattern paints, in black |
 | a sampling error's operand stack | gs's own operands under the call's | the call's only (as for DeviceN) |
+| `dn setcolorspace c1 ... cn pat setpattern` in a sampled DeviceN space | samples the space again (1296 more calls) | reuses the space's function |
 | `setpattern` in a Separation or Indexed space | takes the space as the pattern's base | a pattern with no base (unchanged) |
 | `[/Pattern [/Indexed ...]]`, `[/Pattern [/CalRGB ...]]` | accepted | `undefined` (unchanged) |
 | a real index in an Indexed space's `setcolor` (`1.5 setcolor`) | rounds it | `typecheck` (any Indexed space, unchanged) |
@@ -74,12 +79,15 @@ the pixels; PNG, SVG and PDF in `pdf_and_svg_paint_indexed_and_pattern_bases_as_
 3. **Loops poll.** The entry conversion polls every 64 entries (`convert_entries`); the sampling run is the machine's.
 4. **A final look before every return.** `set_pattern_color` charges before it pops or sets anything.
 5. **A refused call changes nothing.** Operands are read before any is popped; a stopped `setcolor` leaves the stack and the colour
-   (`a_patterns_calculator_operations_are_charged`); a failed `setcolorspace` leaves the operand and the old space.
+   (`a_patterns_calculator_operations_are_charged`); a failed `setcolorspace` leaves the operand and the old space. `setpattern`
+   outside a pattern space switches to the Pattern space before its `setcolor` runs, as it did for a device space, and as gs does (it
+   leaves `Pattern` as the space after a `stackunderflow` or `typecheck`, measured).
 6. **Each limit test asserts `steps_used() > 0`**: `indexed_over_a_separation_is_charged_against_the_step_limit` (sampled run,
    calculator conversion, `/All` and `/None`), `a_patterns_calculator_operations_are_charged` (calculator operations, refusal, the
    long-procedure walk, the sampling run).
-7. **Mutation checks.** Deleting the `poll_limits` in `set_pattern_color` fails `a_patterns_calculator_operations_are_charged`; deleting the `/All`
-   and `/None` conversion's `poll_limits` fails `indexed_over_a_separation_is_charged_against_the_step_limit`.
+7. **Mutation checks.** Deleting the `poll_limits` in `set_pattern_color` fails `a_patterns_calculator_operations_are_charged`; deleting the
+   walk charge in `set_pattern_over` fails it too (the 3000-entry `/Colorants` case); deleting the `/All` and `/None` conversion's `poll_limits`
+   fails `indexed_over_a_separation_is_charged_against_the_step_limit`.
 8. **Heap-peak tests** use no new names (none added).
 9. **Review repros** go into tests when a review finds one.
 

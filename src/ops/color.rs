@@ -274,10 +274,14 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                         Some((spec, _)) => spec.n as u32,
                         None => base_ncomp(&base_obj)?,
                     };
-                    if lookup.len() < ((hival + 1) * base) as usize {
+                    let need = ((hival + 1) * base) as usize;
+                    if lookup.len() < need {
                         return Err(PsError::Rangecheck);
                     }
-                    let lookup = lookup.to_vec();
+                    // The entries the table reads, no more (at most 4096
+                    // entries of 64 bytes), asked of the memory cap first.
+                    it.charge_copy(need)?;
+                    let lookup = lookup.borrow_bytes()[..need].to_vec();
                     match devn {
                         Some((spec, crate::tint::SepKind::Spot)) => {
                             return set_indexed_devicen(it, spec, hival, lookup, obj);
@@ -347,18 +351,13 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     Ok(())
                 }
                 "Separation" => {
-                    if a.len() != 4 {
-                        return Err(PsError::Rangecheck);
-                    }
-                    // a[1] is the colorant name (name or string): `/All`
-                    // and `/None` paint without the tint transform (#1638);
-                    // otherwise it is kept only inside `src`.
-                    let kind = crate::tint::separation_kind(&a.get(1).expect("len checked"));
-                    let alt = base_ncomp(&a.get(2).expect("len checked"))?;
-                    let proc = a.get(3).expect("len checked");
-                    if !proc.executable || !matches!(proc.value, Value::Array(_)) {
-                        return Err(PsError::Typecheck);
-                    }
+                    // Checked as gs checks it (#1639): the length, the colorant
+                    // (a name or a string), the tint transform, then the
+                    // alternate. `/All` and `/None` paint without the tint
+                    // transform (#1638); otherwise the colorant is kept only
+                    // inside `src`.
+                    let (spec, kind) = crate::tint::parse_separation(&obj)?;
+                    let (alt, proc) = (spec.alt_ncomp as u32, spec.tint);
                     it.gfx.set_colorspace(ColorSpace::Separation {
                         alt_ncomp: alt,
                         tint_proc: proc.clone(),
@@ -854,13 +853,9 @@ fn set_pattern_color(it: &mut Interp, base: Option<&ColorSpace>) -> Result<(), P
     };
     it.ostack.truncate(len - 1 - n);
     if let Some(painted) = painted {
-        it.gfx.set_devn(
-            comps[..n]
-                .iter()
-                .map(|&v| v as f32)
-                .collect::<Vec<_>>()
-                .into(),
-        );
+        // alloc-checked: n is at most MAX_COLORANTS (64).
+        let held: Vec<f32> = comps[..n].iter().map(|&v| v as f32).collect();
+        it.gfx.set_devn(held.into());
         crate::tint::set_painted(&mut it.gfx, painted);
     } else if n > 0 && matches!(base, Some(ColorSpace::Separation { .. })) {
         // A `/None` base: no ink to take a colour from.
