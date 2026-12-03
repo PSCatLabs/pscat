@@ -288,6 +288,7 @@ fn writestring(it: &mut Interp) -> Result<(), PsError> {
         let mut at = 0;
         while at < s.len() {
             let end = s.len().min(at + crate::encode::FILTER_BUFFER);
+            // alloc-checked: a fixed piece of at most FILTER_BUFFER (2048) bytes
             let chunk = s.borrow_bytes()[at..end].to_vec();
             write_bytes(it, &f, &chunk)?;
             at = end;
