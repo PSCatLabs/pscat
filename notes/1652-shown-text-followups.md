@@ -55,6 +55,21 @@ recording on/off byte identity and the limits checks of #1563 hold for each part
   buffer), `ps_clear_shown_text()`; `Pscat` and `Renderer` get `setTextRecording`, `shownText`
   and `clearShownText`, with typings, README and browser guide.
 
+### Calls made after review (advisor round)
+
+- **`shown_text_reserve` secures a table slot and the new entry's small strings whichever way the
+  glyph goes.** A Type 3 `BuildGlyph` can emit a page (`copypage`) between the look and the push, which
+  seals the log: the push then starts an entry the look had counted as a continuation, and a full
+  table would double unasked. The cost is that a glyph that continues a string asks for the table's
+  doubling when the table is exactly full (at the cap, one glyph earlier than before). Pinned by
+  `a_glyph_that_seals_the_log_does_not_double_the_table_unasked`.
+- **A clear leaves the log sealed when an emitted page owns its last string** (`erasepage` after a
+  `copypage` inside one `kshow`), or the next glyph would join the finished page's string.
+- **Text wholly off the page is no longer listed**, though the issue only asked about the clip: the
+  page edge is the outermost clip of a PostScript page, and a host that scrolls a long list under it
+  would otherwise keep every row.
+- **A non-rectangular clip is judged by its bounding box** (a test pins it, so it reads as deliberate).
+
 ### Limits (first-pass checklist)
 
 1. `check_alloc` before allocating: the entry grew two fields (the table doubles at the same
@@ -63,7 +78,8 @@ recording on/off byte identity and the limits checks of #1563 hold for each part
    past the cap; the JSON asks for the document first. The page ledger's push is 16 bytes in
    `showpage`, which cannot fail (and clones a whole pixmap unchecked already).
 2. Charged by size: the clip scan adds the mask's bytes (W x H) to the show's `work`, once per
-   distinct clip; the ink pass over a glyph's segments is not charged again, since the rasteriser
+   distinct clip (about 470 steps on a Letter page at 72 dpi, 612 x 792; a host with a per-frame
+   step cap pays it for each new clip that shows text, and nothing for the glyphs after it); the ink pass over a glyph's segments is not charged again, since the rasteriser
    has just walked and charged the same path (by pixels as well as segments). A charge for it
    moved `text_is_charged_as_work_and_the_charge_is_proportional` by 44 steps with no change in
    what is kept.
@@ -72,7 +88,19 @@ recording on/off byte identity and the limits checks of #1563 hold for each part
 4. Final looks: unchanged (the show's own look after each glyph).
 5. A refused glyph leaves the page as it was: the clip is measured in `prepare_shown`, before
    the paint, and nothing is recorded until after it.
-7. Mutation checks: see the PR.
+6. `the_clip_scan_is_charged_once_per_clip` sets `max_steps` and reads `steps_used()`: 40 shows under
+   40 fresh clips cost at least 40 scans more with recording on, 40 under one clip cost about one.
+7. Mutation-checked (each makes a named test fail): the visibility test, the seal, the keep in a
+   clear, the angle's sign, the visible-OR of a continuation, the scan charge, the `Weak` cache, the
+   dead-string pop (`strings_off_the_page_do_not_fill_the_table`), the table slot of the reserve, the
+   seal kept by a clear, and the curve extremes (a unit test in `gfx.rs`: the outline of an "O" has its
+   control points on its extremes, so no text test can tell them apart).
+
+### Known costs
+
+- The log's entry grew by an ink box and a flag; the table doubles at the same lengths.
+- Per-page text is kept for as long as recording is on and pages are emitted, as the page pixmaps
+  are; a host that emits pages and wants none of their text turns recording off.
 
 ### Perceptual check
 

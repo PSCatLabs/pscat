@@ -252,13 +252,13 @@ picture (boxes shortened here):
 
 ```json
 {"width":260,"height":176,"strings":[
-  {"text":"70","font":"Helvetica-Bold","size":30.0,"angle":0.0,"box":[99.98,126.84,133.35,160.36],"ink":[101.1,130.2,131.6,153.0]},
-  {"text":"%","font":"Helvetica-Bold","size":30.0,"angle":0.0,"box":[133.35,126.84,160.02,160.36],"ink":[134.2,130.2,159.4,153.4]},
-  {"text":"LOAD","font":"Helvetica","size":12.0,"angle":0.0,"box":[113.66,159.14,146.34,172.54],"ink":[114.7,160.4,145.6,169.2]}
+  {"text":"70","font":"Helvetica-Bold","size":30.0,"angle":0.0,"box":[99.98,126.84,133.35,160.36],"ink":[101.27,133.05,132.12,154.29]},
+  {"text":"%","font":"Helvetica-Bold","size":30.0,"angle":0.0,"box":[133.35,126.84,160.02,160.36],"ink":[134.09,133.13,159.23,154.23]},
+  {"text":"LOAD","font":"Helvetica","size":12.0,"angle":0.0,"box":[113.66,159.14,146.34,172.54],"ink":[114.65,161.62,145.76,170.12]}
 ],"pages":[{"width":260,"height":176,"strings":[ ...the same list... ]}]}
 ```
 
-(The file is one line; it is wrapped here, and the numbers are shortened.)
+(The file is one line; it is wrapped here, and the numbers are rounded to two decimals.)
 
 Each entry is one `show` (or `ashow`, `kshow`, `xshow`, `glyphshow` ...) in
 one font at one size, in drawing order; a `kshow` whose proc changes the font
