@@ -823,9 +823,17 @@ curve leaves the SVG and PDF page black as it does the PNG. A shading pattern
 takes the curve in force when `makepattern` made it, not the one it is painted
 under, as a tiling pattern does. A gradient is shaded in a straight line
 between its mapped stops (a leg that is linear in the source colour is not cut
-up), and the native PDF forms of a function-based or mesh shading carry the
-mapped colours; for a curved table those blend linearly between samples or
-vertices, where the PNG maps every pixel.
+up). A mesh is mapped where Ghostscript maps it: a triangle or lattice
+(types 4 and 5) and a patch whose colour is a plane have their vertex
+colours mapped and the colour blended linearly between them, a mesh's
+`/Function` has its stops mapped and is read straight between them, and a
+function-based shading or a patch with a cross term in its colour is mapped at
+each pixel. A curved table such as `{dup mul}` therefore leaves the middle of
+a triangle at the blend of its mapped corners, not at the mapped blend. The
+native PDF forms carry the mapped colours too: the same for a triangle mesh
+and a ramp, and a function-based shading on a finely sampled grid; a patch's
+corners are blended linearly by the reader, so a patch with a cross term
+differs a little from the PNG under a curved table.
 
 ## Screens and halftone dictionaries
 

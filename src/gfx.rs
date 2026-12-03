@@ -4527,16 +4527,18 @@ impl Gfx {
         probe.check_alloc(bw.saturating_mul(bh).saturating_mul(8))?;
         let local: Option<Vec<(f64, f64)>> =
             bbox.map(|q| q.iter().map(|&(x, y)| (x - bx0, y - by0)).collect());
-        let mut layer = crate::mesh::mesh_layer(
+        let layer = crate::mesh::mesh_layer(
             shading,
             &mesh,
             &t,
             (bx0, by0, bw, bh),
             local.as_deref(),
             before,
+            self.state.transfer.as_deref(),
             probe,
         )?;
-        let work = before.saturating_add(self.transfer_layer(&mut layer, before, probe)?);
+        // The layer is already mapped, where gs maps it (`mesh_layer`).
+        let work = before;
         let shader = tiny_skia::Pattern::new(
             layer.as_ref(),
             SpreadMode::Pad,
@@ -10131,19 +10133,17 @@ pub(crate) fn shading_layer(
             let before = shfill_work(wu, hu, 2).saturating_add(base);
             crate::mesh::check(probe, before)?;
             probe.check_alloc(wu.saturating_mul(hu).saturating_mul(8))?;
-            let mut top = crate::mesh::mesh_layer(
+            // Mapped inside `mesh_layer`, where gs maps a mesh (#1649).
+            let top = crate::mesh::mesh_layer(
                 m,
                 &mesh,
                 &t,
                 (0.0, 0.0, wu, hu),
                 bbox.as_ref().map(|q| &q[..]),
                 before,
+                transfer,
                 probe,
             )?;
-            let mapped = match transfer {
-                Some(t) => map_layer(t, &mut top, before, probe)?,
-                None => 0,
-            };
             layer.draw_pixmap(
                 0,
                 0,
@@ -10152,7 +10152,7 @@ pub(crate) fn shading_layer(
                 Transform::identity(),
                 None,
             );
-            before.saturating_add(mapped)
+            before
         }
     };
     Ok((layer, work))

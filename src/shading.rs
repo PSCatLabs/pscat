@@ -559,6 +559,12 @@ pub(crate) enum CsKind {
 }
 
 impl CsKind {
+    /// The colour is RGB's own components, so a straight blend of them is a
+    /// straight blend of the RGB (Gray and RGB; not CMYK or DeviceN).
+    pub(crate) fn is_rgb_linear(&self) -> bool {
+        matches!(self, CsKind::Gray | CsKind::Rgb)
+    }
+
     pub(crate) fn ncomp(&self) -> usize {
         match self {
             CsKind::Gray => 1,

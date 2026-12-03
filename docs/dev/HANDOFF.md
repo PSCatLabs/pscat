@@ -2452,8 +2452,9 @@ exempt from the time limit).
   (`None` is `{}` and does no arithmetic). The colour set stays in `state.rgb`: **anything that
   paints or records a colour reads `Gfx::paint_rgb()`**, an image's samples go through
   `ImageCtx::rgb_at`, an axial or radial shading's stops through `Transfer::apply_stops` (each stop
-  mapped, linear between them, as gs), a function-based or mesh layer through `Gfx::transfer_layer`
-  (a pattern's through `map_layer`), and the erase after `showpage` fills `transferred_white` (the SVG
+  mapped, linear between them, as gs), a function-based layer through `Gfx::transfer_layer` (a
+  pattern's through `map_layer`), a mesh's inside `mesh::mesh_layer` (vertices, ramp stops or
+  pixels as gs does, #1649: `notes/1649-transfer-mesh-vertices.md`), and the erase after `showpage` fills `transferred_white` (the SVG
   and PDF recorders get the same colour from `Gfx::erase_recorders`). A new place that makes a device
   colour must use one of these. A shading pattern takes the transfer in force at `makepattern`
   (`ShadingPattern::transfer`, #1595); the native PDF Type 1 and mesh shadings map their samples and
