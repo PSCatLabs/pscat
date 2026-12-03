@@ -76,9 +76,13 @@ does. Nothing here knows time, scenes or events.
 
 ### Limits (the first-pass checklist, `docs/dev/DISPATCH.md`)
 
-1. `check_alloc` before the allocation: `shown_text_reserve` asks, before the glyph paints, for
-   the next record: a new entry's strings, the table's new buffer only when it is full, the last
-   string's only when it is full (a glyph with room asks for a few hundred bytes). `shown_text()` asks for its copy before cloning.
+1. `check_alloc` before the allocation: `prepare_shown` finds the glyph's character, font and
+   orientation before it paints, and `shown_text_reserve` asks for exactly what its record needs: a
+   glyph that continues the last entry asks for the string's new buffer only if the character
+   (its UTF-8 length) does not fit in the room the string has; one that starts an entry asks for
+   its strings, and for the table's new buffer only when the table is full. (Codex round 1 found
+   the first version asked for table growth on every glyph and ignored multibyte reallocations;
+   both are tests now.) `record_shown`, after the paint, cannot fail. `shown_text()` asks for its copy before cloning.
 2. Charged by size: the bytes a record adds go to the show's `work` (a step per KiB), through
    a carry in the log (`ShownTextLog::uncharged`), because a show takes whole KiB only and a page of
    one-glyph shows would round each entry to nothing.

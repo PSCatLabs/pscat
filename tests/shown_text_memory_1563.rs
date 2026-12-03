@@ -134,3 +134,52 @@ fn the_table_asks_for_room_only_on_a_doubling_boundary() {
     );
     assert_eq!(it.shown_text_count(), 32_768);
 }
+
+/// Codex review, PR #1645, round 1: a full table needs no growth when the
+/// glyph continues the last entry. 32 767 entries and then one show of four
+/// glyphs: the first takes the last free slot, the other three extend that
+/// entry, which a 2 MiB cap does not stop.
+#[test]
+fn a_glyph_that_continues_an_entry_asks_for_no_table_growth() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut it = Interp::with_page(50, 50).expect("valid page size");
+    it.set_text_recording(true);
+    it.run_str("/Helvetica 8 selectfont 0 1 32766 { pop 2 20 moveto (x) show } for")
+        .expect("setup");
+    it.set_limits(Limits::none().with_max_memory(2 << 20))
+        .expect("limits");
+    it.run_str("2 30 moveto (wxyz) show")
+        .expect("the entry's own string has room");
+    // The copy for reading is bigger than that cap: lift it to read.
+    it.set_limits(Limits::none().with_max_memory(256 << 20))
+        .expect("limits");
+    let text = it.shown_text().expect("read");
+    assert_eq!(text.len(), 32_768);
+    assert_eq!(text.last().map(|t| t.text.as_str()), Some("wxyz"));
+}
+
+/// Codex review, PR #1645, round 1: a multibyte character can outgrow the
+/// string's buffer while its length is below its capacity. A string of 65 535
+/// bytes has room for 65 536; a three-byte character after it doubles the
+/// buffer (128 KiB; the show also holds a copy of the string), which the cap
+/// must refuse before the glyph paints, not after the allocation.
+#[test]
+fn a_multibyte_character_that_outgrows_the_string_is_asked_for_first() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut it = Interp::with_page(50, 50).expect("valid page size");
+    it.set_text_recording(true);
+    // 65 535 ASCII bytes and U+20AC (three bytes, `\342\202\254`), built
+    // before the cap counts, shown in a Unicode-mode face.
+    it.run_str(
+        "/s 65538 string def s 0 1 65534 { s exch 97 put } for
+         s 65535 226 put s 65536 130 put s 65537 172 put
+         /NotoSansKR-Regular findfont 4 scalefont setfont 2 20 moveto",
+    )
+    .expect("setup");
+    it.set_limits(Limits::none().with_max_memory(190 << 10))
+        .expect("limits");
+    take_largest();
+    assert_eq!(it.run_str("s show").unwrap_err(), PsError::MemoryExceeded);
+    let largest = take_largest();
+    assert!(largest < 128 << 10, "a {largest}-byte request");
+}

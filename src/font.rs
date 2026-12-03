@@ -1276,6 +1276,12 @@ fn symbolic_char(fid: i64, name: &str) -> Option<char> {
     }
 }
 
+/// Glyph space → device offset from the pen, under `fm` (glyph → user) and
+/// the CTM (#1563).
+fn glyph_to_device(gfx: &Gfx, fm: [f64; 6]) -> impl Fn((f64, f64)) -> (f64, f64) + '_ {
+    move |(gx, gy)| ctm_lin(gfx, (fm[0] * gx + fm[2] * gy, fm[1] * gx + fm[3] * gy))
+}
+
 /// The character a glyph name stands for in face `fid` (#1563).
 fn glyph_char(fid: i64, name: &str) -> Option<char> {
     symbolic_char(fid, name).or_else(|| encodings::name_to_char(name))
@@ -2573,6 +2579,19 @@ pub(crate) struct ShowCtx {
     /// This show's serial in the page's recorded text (#1563), taken at its
     /// first recorded glyph; 0 until then.
     text_show: u64,
+    /// What `prepare_shown` found out about the glyph about to paint, for
+    /// `record_shown` when it is done (#1563).
+    shown_pre: Option<ShownPre>,
+}
+
+/// A glyph's identity for the page's shown text, known before it paints.
+struct ShownPre {
+    font: (i64, usize),
+    frame: [f64; 4],
+    ch: char,
+    size: f64,
+    lo: f64,
+    hi: f64,
 }
 
 impl ShowCtx {
@@ -2602,6 +2621,7 @@ impl ShowCtx {
             missing: Vec::new(),
             no_extra: false,
             text_show: 0,
+            shown_pre: None,
         }
     }
 
@@ -2755,17 +2775,15 @@ impl ShowCtx {
             });
         };
         self.pos += len;
-        // Recorded text asks the memory limit for this glyph's entry before
-        // the glyph paints, so a refusal leaves the page as it was (#1563).
-        // Only when there is a glyph: the step that ends a string records
-        // nothing, so a full table is no reason to refuse it.
-        if self.paints() && gfx.shown_text_wanted() {
-            gfx.shown_text_reserve(&self.probe)?;
-        }
         // glyphshow's name stands in for the Encoding lookup; its
         // placeholder code is 0 (only ashow/widthshow extras read codes).
         let glyph = self.glyph.clone();
         let code = if glyph.is_some() { 0 } else { code };
+        // Recorded text asks the memory limit for this glyph's record before
+        // the glyph paints, so a refusal leaves the page as it was (#1563).
+        // Only when there is a glyph: the step that ends a string records
+        // nothing, so a full table is no reason to refuse it.
+        self.prepare_shown(gfx, &fs, code)?;
         if fs.fid != FID_NONE {
             let adv = match &glyph {
                 Some(name) => outline_glyph(
@@ -2857,7 +2875,7 @@ impl ShowCtx {
         code: u32,
         adv: (f64, f64),
     ) -> Result<ShowStep, PsError> {
-        self.record_shown(gfx, code, adv);
+        self.record_shown(gfx, adv);
         let adv = self.advance(gfx, code, adv)?;
         if let Some(c) = &mut self.cshow {
             c.in_proc = true;
@@ -2873,43 +2891,80 @@ impl ShowCtx {
         Ok(self.maybe_kshow(gfx, code)?.unwrap_or(ShowStep::Again))
     }
 
-    /// Record the glyph just painted in the page's shown text (#1563), when a
-    /// host asked for it. Every glyph of every font kind (outline, Type 1,
-    /// Type 3) comes through here once, with the pen before its advance, so
-    /// the recording needs no case per font. A glyph the font lacks is still
-    /// part of the string (the character was shown); an emoji ligature's
-    /// absorbed scalars and ignorable ones are too, with no width.
+    /// The first half of recording a glyph in the page's shown text (#1563),
+    /// before it paints: what it is (character, font, size, orientation) and
+    /// the memory its record needs, asked of the limit. A refusal leaves the
+    /// page as it was. The second half, [`record_shown`](Self::record_shown),
+    /// runs when the glyph is done and cannot fail.
+    fn prepare_shown(&mut self, gfx: &mut Gfx, fs: &FontState, code: u32) -> Result<(), PsError> {
+        self.shown_pre = None;
+        if !self.paints() || !gfx.shown_text_wanted() {
+            return Ok(());
+        }
+        let ch = self.shown_char(fs, code);
+        gfx.shown_text_show(&mut self.text_show);
+        let (lo, hi, unit) = line_extent(gfx, fs);
+        let fm = fs.matrix;
+        // Glyph space → user space → device offset from the pen.
+        let to_dev = glyph_to_device(gfx, fm);
+        let em_x = to_dev((unit, 0.0));
+        let em_y = to_dev((0.0, unit));
+        let font = (
+            fs.fid,
+            if fs.fid == FID_NONE {
+                Rc::as_ptr(&fs.dict) as *const () as usize
+            } else {
+                0
+            },
+        );
+        let frame = [em_x.0, em_x.1, em_y.0, em_y.1];
+        gfx.shown_text_reserve(self.text_show, font, frame, ch, &self.probe)?;
+        self.shown_pre = Some(ShownPre {
+            font,
+            frame,
+            ch,
+            size: (em_x.0 * em_y.1 - em_x.1 * em_y.0).abs().sqrt(),
+            lo,
+            hi,
+        });
+        Ok(())
+    }
+
+    /// The second half of recording a glyph in the page's shown text (#1563),
+    /// when the glyph is done. Every glyph of every font kind (outline, Type 1,
+    /// Type 3) comes through [`finish_glyph`](Self::finish_glyph) once, with the
+    /// pen before its advance, so the recording needs no case per font. A glyph
+    /// the font lacks is still part of the string (the character was shown);
+    /// an emoji ligature's absorbed scalars and ignorable ones are too, with no
+    /// width.
     ///
     /// The box is the glyph's line box: its advance, by the face's ascent and
     /// descent (a Type 1 or 3 font's `FontBBox`), through the font matrix and
     /// the CTM, in device pixels with y down. The painted ink can leave it
     /// (a tall accent, a slanted overhang).
-    fn record_shown(&mut self, gfx: &mut Gfx, code: u32, adv: (f64, f64)) {
+    fn record_shown(&mut self, gfx: &mut Gfx, adv: (f64, f64)) {
+        let Some(pre) = self.shown_pre.take() else {
+            return;
+        };
         // A blank glyph with a `showpage` erase pending has painted nothing,
         // so the erase has not run: drop it, as SVG and PDF text do.
-        if !self.paints() || !gfx.shown_text_wanted() || gfx.erase_pending() {
+        if !gfx.shown_text_wanted() || gfx.erase_pending() {
             return;
         }
         let Some(fs) = gfx.state().font.clone() else {
             return;
         };
-        let ch = self.shown_char(&fs, code);
-        gfx.shown_text_show(&mut self.text_show);
-        let (lo, hi, unit) = line_extent(gfx, &fs);
         let fm = fs.matrix;
-        // Glyph space → user space → device offset from the pen.
-        let to_dev =
-            |(gx, gy): (f64, f64)| ctm_lin(gfx, (fm[0] * gx + fm[2] * gy, fm[1] * gx + fm[3] * gy));
-        let em_x = to_dev((unit, 0.0));
-        let em_y = to_dev((0.0, unit));
-        let size = (em_x.0 * em_y.1 - em_x.1 * em_y.0).abs().sqrt();
         let origin = ctm_lin(gfx, (fm[4], fm[5]));
         let (px, py) = (
             f64::from(self.pen.x) + origin.0,
             f64::from(self.pen.y) + origin.1,
         );
         let across = ctm_lin(gfx, adv);
-        let (below, above) = (to_dev((0.0, lo)), to_dev((0.0, hi)));
+        let (below, above) = {
+            let to_dev = glyph_to_device(gfx, fm);
+            (to_dev((0.0, pre.lo)), to_dev((0.0, pre.hi)))
+        };
         let mut bbox = [
             f64::INFINITY,
             f64::INFINITY,
@@ -2932,17 +2987,10 @@ impl ShowCtx {
         }
         let glyph = crate::gfx::ShownGlyph {
             show: self.text_show,
-            font: (
-                fs.fid,
-                if fs.fid == FID_NONE {
-                    Rc::as_ptr(&fs.dict) as *const () as usize
-                } else {
-                    0
-                },
-            ),
-            frame: [em_x.0, em_x.1, em_y.0, em_y.1],
-            ch,
-            size,
+            font: pre.font,
+            frame: pre.frame,
+            ch: pre.ch,
+            size: pre.size,
             bbox,
         };
         self.work += gfx.shown_text_push(&glyph, || font_name_up_to(&fs, UTF8_FONT_NAME_MAX));
