@@ -878,9 +878,10 @@ pub unsafe extern "C" fn pscat_set_text_recording(h: *mut PscatInterp, on: i32) 
 }
 
 /// The strings the page holds, as JSON with the keys of `pscat
-/// --text-json`: `{"width", "height", "strings": [{"text", "font", "size",
-/// "box": [x0, y0, x1, y1]}]}`, boxes in device pixels with `y` down from
-/// the top. `*json` (NUL-terminated) is valid until the next
+/// --text-json` ([`pscat::Interp::shown_text_json`]): `{"width", "height",
+/// "strings": [{"text", "font", "size", "angle", "box": [x0, y0, x1, y1],
+/// "ink": [x0, y0, x1, y1] or null}], "pages": [{"width", "height",
+/// "strings"}]}`, boxes in device pixels with `y` down from the top. `*json` (NUL-terminated) is valid until the next
 /// `pscat_shown_text` or [`pscat_close`]. A copy too large for the memory
 /// limit is an error and leaves `*json` alone.
 ///
@@ -893,24 +894,11 @@ pub unsafe extern "C" fn pscat_shown_text(h: *mut PscatInterp, json: *mut *const
         if json.is_null() {
             return Err(Failure::argument("json is NULL"));
         }
-        let strings = handle
+        let doc = handle
             .interp
-            .shown_text()
+            .shown_text_json()
             .map_err(|e| Failure::refused(e.name(), &e.to_string(), None))?;
-        let (width, height) = handle.interp.canvas_size();
-        let strings: Vec<_> = strings
-            .iter()
-            .map(|t| {
-                serde_json::json!({
-                    "text": t.text,
-                    "font": t.font,
-                    "size": t.size,
-                    "box": t.bbox,
-                })
-            })
-            .collect();
-        let doc = serde_json::json!({ "width": width, "height": height, "strings": strings });
-        handle.shown_text = c_string(&doc.to_string());
+        handle.shown_text = c_string(&doc);
         // SAFETY: the caller's contract.
         unsafe { *json = handle.shown_text.as_ptr() };
         Ok(())
