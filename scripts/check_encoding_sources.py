@@ -211,6 +211,8 @@ def main():
     e5 = section(plrm, r"^\s*E\.5 Standard Latin Character Set\s*$", r"^E\.6 ")
     (e_std, e_iso, e_ce), e_names = parse_latin(e5, 3)
     e5_repaired = repair_short_rows(e5, (e_std, e_iso, e_ce), e_names)
+    if len(e5_repaired) != 1:
+        raise SystemExit(f"PLRM E.5: expected the one known short row, got {e5_repaired}")
     # --- Adobe TN 5176 Appendix B -----------------------------------------
     i_std = next(i for i, l in enumerate(cff) if "Standard Encoding (code / SID / name)" in l)
     i_exp = next(i for i, l in enumerate(cff) if "ExpertEncoding (code / SID / name" in l)
@@ -275,6 +277,8 @@ def main():
             delta[int(m.group(2), 8)] = m.group(1)
     mac_tt = dict(mac_foot)
     mac_tt.update(delta)  # code 333: Euro replaces currency
+    if len(delta) != 16:
+        raise SystemExit(f"Table 5.12: expected 16 rows, parsed {len(delta)}")
     print(f"\n(Table 5.12 parsed {len(delta)} entries; the PDF Reference says 15 additions and Euro for currency, 16 rows)")
     rep.compare(
         "MacRomanEncodingForTrueType = MacRoman + Table 5.12",

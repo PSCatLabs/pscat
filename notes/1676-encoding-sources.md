@@ -63,7 +63,7 @@ sources are the running heads at the top of each page.
 
 Not disagreements, for the record: the PDF Reference's own text says MacRomanEncoding keeps `currency` at 333
 (D.1 note 1); the PLRM's E.5 table lists one code per name, so a second code (`space` at 240, `hyphen` at 255)
-only shows in its footnote or the E.8 vector. One PLRM E.5 row (`ohungarumlaut`) loses a column in the PDF's
+only shows in its footnote or the E.8 vector. E.8 is a glyph grid that draws a plain `-` at both 055 and 255, so the `CE` 45 disagreement rests on the E.5 CE column alone; the two duplicates are typed into the script from footnote 5 and the grid, not parsed. One PLRM E.5 row (`ohungarumlaut`) loses a column in the PDF's
 text layer; the script repairs it as (ISO none, CE 365) and says so.
 
 Also not changed here, and worth knowing: `ISOLatin1Encoding` code 055 is `hyphen` in pscat and `minus` in

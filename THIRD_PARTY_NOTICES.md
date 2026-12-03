@@ -151,8 +151,8 @@ table keeps Ghostscript's value (no table data changed in #1676).
   Reference, sixth edition (version 1.7, Adobe, 2006), Appendix D.1 "Latin
   Character Set and Encodings" (pp. 997-1000: its WIN, MAC and PDF columns),
   code for code. For WinAnsi and MacRoman that takes the table's footnotes 3, 5
-  and 6: the unused WinAnsi codes are `bullet`, `hyphen` is also at 255 and
-  `space` also at 240 (and, in MacRoman, at 312).
+  and 6: the unused WinAnsi codes are `bullet`, `hyphen` is also at 173 (octal
+  255) and `space` also at 160 (octal 240) and, in MacRoman, at 202 (octal 312).
 - **MacExpertEncoding** matches the PDF Reference 1.7, Appendix D.3 "Expert Set
   and MacExpertEncoding" (pp. 1010-1012), code for code (165 codes).
 - **ExpertEncoding** matches the PostScript Language Reference, third edition,
@@ -163,19 +163,20 @@ table keeps Ghostscript's value (no table data changed in #1676).
   glyph is in the Expert Subset charset of Technical Note 5176, Appendix C (86
   glyphs), which agrees with the table at 84 of its 86 codes. The two
   that differ are misspellings in Ghostscript's resource file, kept as is:
-  `Colonmonetary` (for `colonmonetary`) at code 123 and `thresuperior` (for
-  `threesuperior`) at code 203.
+  `Colonmonetary` (for `colonmonetary`) at code 123 (octal 173) and
+  `thresuperior` (for `threesuperior`) at code 203 (octal 313).
 - **CEEncoding** agrees with the PLRM's Appendix E.5 "Standard Latin Character
-  Set" (its CE column, with footnote 5: `space` also at 240; and the E.8 vector's
-  second `hyphen` at 255) at 251 of 256 codes. Ghostscript differs at five
-  codes: it has `minus` at 55 where the PLRM has `hyphen`, and
-  `grave acute circumflex tilde` at 145-148 where the PLRM has `quoteleft
-  quoteright quotedblleft quotedblright`.
+  Set" (its CE column, with footnote 5: `space` also at 160 (octal 240); and the
+  E.8 vector's second `hyphen` at 173 (octal 255)) at 251 of 256 codes.
+  Ghostscript differs at five codes: it has `minus` at 45 (octal 055) where the
+  PLRM has `hyphen`, and `grave acute circumflex tilde` at 145-148 (octal
+  221-224) where the PLRM has `quoteleft quoteright quotedblleft
+  quotedblright`.
 - **MacRomanEncodingForTrueType** is Ghostscript's name; Adobe defines no such
   encoding. Its contents are MacRomanEncoding plus the 15 additions the PDF
   Reference 1.7 lists in Table 5.12 (section 5.5.5, pp. 431-432) for "the
   standard Roman encoding used on Mac OS". That table also replaces `currency`
-  at code 219 with `Euro`; Ghostscript keeps `currency`, the only
+  at code 219 (octal 333) with `Euro`; Ghostscript keeps `currency`, the only
   disagreement.
 - **Wingdings, NotDefEncoding and `.GS_extended_SymbolEncoding`** have no
   documented Adobe source and are Ghostscript's own values. NotDefEncoding is
