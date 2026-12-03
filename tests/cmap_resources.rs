@@ -214,6 +214,23 @@ const PROBES: &[(&str, &[&str])] = &[
         "/X1655d << /CMapName /Other /CIDSystemInfo 5 >> /CMap defineresource dup /CMapName get exch /CIDSystemInfo get",
         &["/Other", "5"],
     ),
+    // A code map is an opaque value.
+    (
+        "/Identity-H /CMap findresource /CodeMap get dup cvx exec eq",
+        &["true"],
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get cvx xcheck",
+        &["true"],
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get dup << exch 1 >> exch get",
+        &["1"],
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get stopped",
+        &["-gs_cmap_adobe1_t-", "false"],
+    ),
     // The block operators: `count begin...` leaves a mark.
     (
         "/CIDInit /ProcSet findresource begin 3 begincidrange counttomark end",
@@ -392,6 +409,58 @@ const ERRORS: &[(&str, &str)] = &[
         "rangecheck",
     ),
     ("/E1655S 5 /CMap defineresource", "typecheck"),
+    // Two one-byte chars of one code merge into a record `.buildcmap` refuses.
+    (
+        "/E1655U {CS 1 begincidchar <41> 9 <41> 10 endcidchar} mk",
+        "rangecheck",
+    ),
+    (
+        "/E1655V {CS 1 beginnotdefchar <41> 9 <41> 10 endnotdefchar} mk",
+        "rangecheck",
+    ),
+    // A built CMap dictionary is read-only in gs.
+    (
+        "/CIDInit /ProcSet findresource begin /Identity-H /CMap findresource begin begincmap",
+        "invalidaccess",
+    ),
+    (
+        "/W1655 {CS} mk /CIDInit /ProcSet findresource begin /W1655 /CMap findresource begin \
+         /Identity-H usecmap",
+        "invalidaccess",
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin systemdict begin begincmap",
+        "invalidaccess",
+    ),
+    // A code map has no access attributes.
+    (
+        "/Identity-H /CMap findresource /CodeMap get rcheck",
+        "typecheck",
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get wcheck",
+        "typecheck",
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get readonly",
+        "typecheck",
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get executeonly",
+        "typecheck",
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get noaccess",
+        "typecheck",
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get length",
+        "typecheck",
+    ),
+    (
+        "/Identity-H /CMap findresource /CodeMap get bind",
+        "typecheck",
+    ),
     ("/E1655T [1] /CMap defineresource", "typecheck"),
 ];
 
@@ -636,6 +705,24 @@ fn a_refused_block_leaves_the_stack_and_the_map() {
         .expect("probe");
     assert_eq!(it.pop().map(|o| o.repr()), Ok("true".into()));
     assert_eq!(it.pop().map(|o| o.repr()), Ok("7".into()));
+}
+
+/// A refused `usecmap` (systemdict on top) leaves the open map as it was.
+#[test]
+fn a_refused_usecmap_leaves_the_map() {
+    let mut it = Interp::new();
+    it.run_str(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         /M currentdict /CodeMap get def /D currentdict def",
+    )
+    .expect("setup");
+    assert_eq!(
+        it.run_str("systemdict begin /Identity-H usecmap"),
+        Err(PsError::InvalidAccess)
+    );
+    it.run_str("end count D /CodeMap get M eq").expect("probe");
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("true".into()));
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("1".into()));
 }
 
 /// A block's records go in as one, after every check: `restore` takes the

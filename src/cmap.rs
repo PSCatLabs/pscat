@@ -310,7 +310,12 @@ pub fn records(
             continue;
         };
         match out.last_mut() {
-            Some(last) if last.same_shape(&rec) => last.entries.extend(rec.entries),
+            Some(last) if last.same_shape(&rec) => {
+                // Two one-byte chars of one code merge into a record with no
+                // key bytes and two values, which `.buildcmap` refuses.
+                defect |= rec.key_size == 0;
+                last.entries.extend(rec.entries);
+            }
             _ => out.push(rec),
         }
     }

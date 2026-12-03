@@ -1109,8 +1109,8 @@ exempt from the time limit).
 - **Resource categories** (#1602, #1218, `src/ops/level2.rs`,
   `notes/1602-category-resource-category.md`). `Category` is a category whose
   instances are the categories' implementation dictionaries (`/Category`,
-  `/InstanceType`, and the five PLRM procedures as thin operators), 20 of gs's
-  36 (the list and why is `BUILTIN_CATEGORIES`). A program defines more with
+  `/InstanceType`, and the five PLRM procedures as thin operators), 21 of gs's
+  36 (the list and why is `BUILTIN_CATEGORIES`; `CMap` since #1655). A program defines more with
   the Adobe idiom (`/Generic /Category findresource dup length dict copy
   /X exch /Category defineresource`). `defineresource` enforces the category's
   `InstanceType` (`typecheck`). The built-in instances (the listed categories,

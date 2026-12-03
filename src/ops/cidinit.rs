@@ -168,31 +168,53 @@ fn edit_code_map(it: &mut Interp, d: &Rc<RefCell<Dict>>, f: impl FnOnce(&mut CMa
     }
 }
 
-/// `def` into the current dictionary, refused in systemdict as `def` is.
-/// The journal's copy of the dictionary is charged first.
-fn define(it: &mut Interp, entries: Vec<(&str, Object)>) -> Result<(), PsError> {
+/// The current dictionary, once a `def` into it is known to succeed: refused
+/// in systemdict as `def` is, and (as gs's read-only built CMap dictionary
+/// refuses it) in a dictionary whose `CodeMap` `defineresource` has built,
+/// `Identity-H`'s included; the journal's copy charged. Nothing is changed.
+fn definable(it: &mut Interp) -> Result<Rc<RefCell<Dict>>, PsError> {
     if it.def_targets_systemdict() {
         return Err(PsError::InvalidAccess);
     }
     let top = it.current_dict();
+    refuse_built(&top)?;
     it.charge_slots(it.dict_snapshot_slots(&top))?;
     it.poll_limits(0)?;
-    for (key, value) in entries {
-        it.define_key(&Object::name(key), value)?;
+    Ok(top)
+}
+
+/// `invalidaccess` for a dictionary holding a built code map: gs makes a
+/// CMap dictionary read-only when `defineresource` builds it (deviation:
+/// pscat refuses only the CIDInit operators there, not `def` or `put`).
+fn refuse_built(d: &Rc<RefCell<Dict>>) -> Result<(), PsError> {
+    match d.borrow().get("CodeMap").map(|o| o.value) {
+        Some(Value::CMap(m)) if m.is_built() => Err(PsError::InvalidAccess),
+        _ => Ok(()),
     }
-    Ok(())
+}
+
+/// Write `entries` into `top` (from [`definable`]), journaled. Cannot fail.
+fn put_entries(it: &mut Interp, top: &Rc<RefCell<Dict>>, entries: Vec<(&str, Object)>) {
+    it.journal_dict(top);
+    let mut b = top.borrow_mut();
+    for (key, value) in entries {
+        b.put(key.into(), value);
+    }
 }
 
 /// `- begincmap -`: an empty code map, open for blocks, and no font
 /// matrices.
 fn begincmap(it: &mut Interp) -> Result<(), PsError> {
-    define(
+    let top = definable(it)?;
+    put_entries(
         it,
+        &top,
         vec![
             ("CodeMap", Object::lit(Value::CMap(Rc::new(CMap::begin())))),
             ("FontMatrices", Object::array(Vec::new())),
         ],
-    )
+    );
+    Ok(())
 }
 
 /// `- endcmap -`: the open blocks join the code map.
@@ -238,25 +260,31 @@ fn usecmap(it: &mut Interp) -> Result<(), PsError> {
         }
         _ => matrices,
     };
+    // Every refusal and charge first, then the changes.
+    let top = definable(it)?;
     match code_map_dict(it)? {
         Some((d, _)) => {
+            refuse_built(&d)?;
             charge_edit(it, &d, map.slots())?;
             edit_code_map(it, &d, |m| m.use_cmap(&map));
-            define(it, vec![("FontMatrices", matrices)])
+            put_entries(it, &top, vec![("FontMatrices", matrices)]);
         }
         None => {
             it.charge_slots(map.slots())?;
+            it.poll_limits(0)?;
             let mut own = CMap::default();
             own.use_cmap(&map);
-            define(
+            put_entries(
                 it,
+                &top,
                 vec![
                     ("CodeMap", Object::lit(Value::CMap(Rc::new(own)))),
                     ("FontMatrices", matrices),
                 ],
-            )
+            );
         }
     }
+    Ok(())
 }
 
 /// count begin...range -: the count is ignored, as in gs; a mark opens the
@@ -284,17 +312,20 @@ impl Owned {
     }
 }
 
-/// The operands above the topmost mark, copied, with the copy charged
-/// first; the stack is not changed. `unmatchedmark` without a mark.
-fn block_items(it: &mut Interp) -> Result<(usize, Vec<Owned>), PsError> {
-    let stack = it.operand_stack();
-    let Some(depth) = stack
+/// The number of operands above the topmost mark; `unmatchedmark` without
+/// one (gs's `counttomark`, its first step). Charged by [`block_items`].
+fn mark_depth(it: &Interp) -> Result<usize, PsError> {
+    it.operand_stack()
         .iter()
         .rev()
         .position(|o| matches!(o.value, Value::Mark))
-    else {
-        return Err(PsError::UnmatchedMark);
-    };
+        .ok_or(PsError::UnmatchedMark)
+}
+
+/// The `depth` operands above the mark, copied, with the walk and the copy
+/// charged first; the stack is not changed.
+fn block_items(it: &mut Interp, depth: usize) -> Result<Vec<Owned>, PsError> {
+    let stack = it.operand_stack();
     let items = &stack[stack.len() - depth..];
     let bytes: usize = items
         .iter()
@@ -323,7 +354,7 @@ fn block_items(it: &mut Interp) -> Result<(usize, Vec<Owned>), PsError> {
         })
         .collect();
     it.look_before_publish(depth)?;
-    Ok((depth, items))
+    Ok(items)
 }
 
 /// Drop the block and its mark from the stack: the call has succeeded.
@@ -334,8 +365,9 @@ fn drop_block(it: &mut Interp, depth: usize) {
 
 /// mark code_lo code_hi ... endcodespacerange -
 fn endcodespacerange(it: &mut Interp) -> Result<(), PsError> {
-    let (depth, owned) = block_items(it)?;
+    let depth = mark_depth(it)?;
     let d = open_code_map(it)?;
+    let owned = block_items(it, depth)?;
     let items: Vec<Item<'_>> = owned.iter().map(Owned::item).collect();
     let (ranges, defect) = cmap::codespace(&items);
     charge_edit(it, &d, 0)?;
@@ -346,8 +378,9 @@ fn endcodespacerange(it: &mut Interp) -> Result<(), PsError> {
 
 /// The body of the four mapping `end...` calls.
 fn end_mapping(it: &mut Interp, target: Target, ranges: bool) -> Result<(), PsError> {
-    let (depth, owned) = block_items(it)?;
+    let depth = mark_depth(it)?;
     let d = open_code_map(it)?;
+    let owned = block_items(it, depth)?;
     let items: Vec<Item<'_>> = owned.iter().map(Owned::item).collect();
     // The groups were charged with the walk to the mark: the loop reads the
     // clock every 1024.
@@ -527,8 +560,10 @@ pub(crate) fn prepare_cmap(
     let name = name.unwrap_or_else(|| key.clone());
     let info = info.unwrap_or_else(|| Object::array(vec![Object::lit(Value::Null)]));
     if let Some(maps_ok) = build {
-        let b = d.borrow().clone();
+        // Read in place: the checks charge the interpreter, never touch `d`.
+        let b = d.borrow();
         check_build(it, &b, &name, &info)?;
+        drop(b);
         if !maps_ok {
             return Err(PsError::Rangecheck);
         }
