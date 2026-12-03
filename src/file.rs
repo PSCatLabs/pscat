@@ -736,6 +736,8 @@ pub enum Decoder {
     /// PLRM `SubFileDecode`: the source up to a byte count or an
     /// end-of-data string; see [`SubFileState`].
     SubFile(Box<SubFileState>),
+    /// `CCITTFaxDecode` (T.4 / T.6), one row a pull (#1277).
+    CcittFax(Box<crate::ccitt::FaxState>),
 }
 
 /// The most source bytes one `SubFileDecode` pull looks at before it gives
@@ -1090,6 +1092,12 @@ impl Decoder {
         Decoder::Dct { done: false }
     }
 
+    /// `CCITTFaxDecode` with the given parameters. The caller has put
+    /// `params.heap_bytes()` to the memory cap.
+    pub fn ccitt_fax(params: crate::ccitt::FaxParams) -> Self {
+        Decoder::CcittFax(Box::new(crate::ccitt::FaxState::new(params)))
+    }
+
     /// `SubFileDecode` with the given EODString and EODCount.
     pub fn subfile(eod: Vec<u8>, count: u64) -> Self {
         Decoder::SubFile(Box::new(SubFileState::new(eod, count)))
@@ -1247,6 +1255,7 @@ impl Decoder {
             }
             Decoder::Flate(st) => st.pull(source, out, eod),
             Decoder::SubFile(st) => st.pull(source, out, eod, budget),
+            Decoder::CcittFax(st) => st.pull(source, out, eod),
             Decoder::Lzw(st) => loop {
                 // Refill the bit reservoir to one code's worth.
                 while st.nbits < st.code_width {
