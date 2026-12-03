@@ -633,14 +633,23 @@ fn separation_all_and_none_do_not_call_the_procedure_in_setcolor() {
 fn separation_none_marks_nothing_and_all_paints_gray() {
     // gs png16m: a /None colour leaves the page as it was under every
     // marking operator; /All paints 1 - tint gray.
-    let it = run("1 0 0 setrgbcolor 0 0 100 100 rectfill \
+    // The glyphs are shown in red first, so the /None show finds them cached.
+    let it = run(
+        "/T3 << /FontType 3 /FontMatrix [0.01 0 0 0.01 0 0] /FontBBox [0 0 100 100] \
+         /Encoding [ /a 255 { /.notdef } repeat ] /BuildChar { pop 100 0 0 0 100 100 \
+         setcachedevice 0 0 100 100 rectfill } >> definefont pop \
+         1 0 0 setrgbcolor 0 0 100 100 rectfill \
+         /Helvetica 30 selectfont 40 0 moveto (W) show /T3 20 selectfont 80 80 moveto <00> show \
          [/Separation /None /DeviceRGB {pop 0 0 1}] setcolorspace 0.5 setcolor \
          0 0 10 10 rectfill 20 0 10 10 rectstroke 0 0 moveto 100 100 lineto 4 setlinewidth stroke \
-         /Helvetica 30 selectfont 40 0 moveto (W) show \
+         /Helvetica 30 selectfont 40 0 moveto (W) show /T3 20 selectfont 80 80 moveto <00> show \
+         0 60 moveto 30 0 rlineto 0 10 rlineto closepath eofill \
+         { 50 70 60 80 setbbox 50 70 moveto 60 70 lineto 60 80 lineto closepath } dup ufill ustroke \
          gsave 70 0 translate 20 20 scale 2 1 false [2 0 0 1 0 0] {<00>} imagemask grestore \
          gsave 0 20 translate 20 20 scale << /ImageType 1 /Width 2 /Height 1 /BitsPerComponent 8 \
          /Decode [0 1] /ImageMatrix [2 0 0 1 0 0] /DataSource <00ff> >> image grestore \
-         [/Separation /All /DeviceRGB {pop 0 0 1}] setcolorspace 0.25 setcolor 0 50 10 10 rectfill");
+         [/Separation /All /DeviceRGB {pop 0 0 1}] setcolorspace 0.25 setcolor 0 50 10 10 rectfill",
+    );
     let page = &it.gfx().pixmap;
     for y in 0..100 {
         for x in 0..100 {
@@ -698,6 +707,27 @@ fn a_separation_image_samples_its_procedure_and_runs_again() {
     ));
     assert_eq!(e, PsError::Typecheck);
     assert_eq!(stack.first().map(String::as_str), Some("-dict-"));
+}
+
+#[test]
+fn a_separation_images_calculator_operations_are_charged() {
+    // 4096 cells through a calculator function of about 400 operations each
+    // (a repeat loop): some 1.6 million steps, past a 200 000-step cap.
+    let data: String = (0..4096).map(|i| format!("{:02x}", i % 256)).collect();
+    let mut it = run(&format!(
+        "[/Separation /S /DeviceRGB {{200 {{dup pop}} repeat dup dup}}] setcolorspace \
+         /d <{data}> def"
+    ));
+    it.set_limits(Limits::none().with_max_steps(200_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str(
+            "64 64 scale << /ImageType 1 /Width 64 /Height 64 /BitsPerComponent 8 \
+             /Decode [0 1] /ImageMatrix [64 0 0 64 0 0] /DataSource d >> image 1 pop",
+        )
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
 }
 
 #[test]
@@ -1160,8 +1190,9 @@ fn pdf_and_svg_paint_what_the_page_paints() {
 
 #[test]
 fn pdf_and_svg_paint_separations_as_the_page_does() {
-    // A calculator and a sampled Separation image, then /None marks over a
-    // red band, top to bottom in 20-point bands.
+    // A /None mark over a red band, a sampled and a calculator Separation
+    // image, and Illustrator's registration colour set after a CMYK colour,
+    // bottom to top in 20-point bands.
     let ramp: String = (0..64).map(|i| format!("{:02x}", i * 4)).collect();
     let src = format!(
         "gsave 0 40 translate {SEP_CALC} setcolorspace {} grestore \
@@ -1169,24 +1200,36 @@ fn pdf_and_svg_paint_separations_as_the_page_does() {
          setcolorspace {} grestore \
          1 0 0 setrgbcolor 0 0 64 20 rectfill \
          [/Separation /None /DeviceRGB {{pop 0 0 1}}] setcolorspace 0.5 setcolor 0 0 32 20 rectfill \
-         /Helvetica 20 selectfont 32 2 moveto (W) show {} showpage",
+         /Helvetica 20 selectfont 32 2 moveto (W) show {} \
+         0.1 0.2 0.3 0.4 setcmykcolor [/Separation /All /DeviceCMYK {{dup dup dup}}] setcolorspace \
+         0.3 setcolor 0 60 64 20 rectfill showpage",
         sep_image(&ramp),
         sep_image(&ramp),
         sep_image(&ramp),
     );
-    let (png, svg, pdf) = three_outputs(&src, 64, 60);
+    let (png, svg, pdf) = three_outputs(&src, 64, 80);
+    let p = png.pixel(10, 10).expect("pixel");
+    assert_eq!(
+        (p.red(), p.green(), p.blue()),
+        (179, 179, 179),
+        "/All after CMYK"
+    );
     let theirs = hayro_pixels(&pdf);
     for (what, y0) in [
-        ("calculator image", 0),
-        ("sampled image", 20),
-        ("none marks", 40),
+        ("all after CMYK", 0),
+        ("calculator image", 20),
+        ("sampled image", 40),
+        ("none marks", 60),
     ] {
         let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
         assert!(worst <= 1, "PDF {what}: off by {worst}");
     }
-    // resvg draws no raster images: the /None band, and two images only.
-    let theirs = resvg_pixels(&svg, 64, 60);
-    let worst = worst_in_rows(&png, &theirs, 42, 58);
-    assert_eq!(worst, 0, "SVG none marks: off by {worst}");
+    // resvg draws no raster images: the /All and /None bands, and two images
+    // only.
+    let theirs = resvg_pixels(&svg, 64, 80);
+    for (what, y0) in [("all after CMYK", 0), ("none marks", 60)] {
+        let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
+        assert_eq!(worst, 0, "SVG {what}: off by {worst}");
+    }
     assert_eq!(svg.matches("<image").count(), 2, "{svg}");
 }

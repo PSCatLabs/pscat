@@ -7288,6 +7288,11 @@ impl Gfx {
         probe: &crate::limits::LimitProbe,
         work: &mut u64,
     ) -> Result<(), PsError> {
+        // A colour glyph shown in a Separation `/None` colour marks nothing,
+        // as every other mark there (#1638).
+        if self.marks_nothing() {
+            return Ok(());
+        }
         let rgb0 = std::mem::replace(&mut self.state.rgb, rgb);
         let cs0 = std::mem::replace(&mut self.state.colorspace, ColorSpace::Rgb);
         let pattern0 = self.state.pattern.take();
