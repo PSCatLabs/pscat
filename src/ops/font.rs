@@ -633,7 +633,7 @@ fn positioned_show(it: &mut Interp, axes: Axes) -> Result<(), PsError> {
 /// How many codes `text` decodes to through `cmap`: the glyphs a Type 0
 /// font's `xshow` places (#1657; gs counts codes, not bytes). The lookups'
 /// work is charged a step a record visited, with a look at the limits every
-/// 1024 codes.
+/// 1024 codes or 1024 steps of lookups, whichever comes first.
 fn composite_codes(
     it: &mut Interp,
     cmap: &crate::cmap::CMap,
@@ -645,7 +645,9 @@ fn composite_codes(
         pos += d.consumed;
         n += 1;
         work = work.saturating_add(d.work as u64);
-        if n % 1024 == 0 {
+        // A large map makes one code a lot of work: look once that work, or
+        // 1024 codes, has built up.
+        if work >= 1024 || n.is_multiple_of(1024) {
             it.poll_limits(std::mem::take(&mut work))?;
         }
     }

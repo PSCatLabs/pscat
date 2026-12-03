@@ -31,8 +31,12 @@ the PLRM operator list has no `missing` line left.
 - **Output.** The glyphs paint as a catalog face's do: PDF output embeds them in the face's
   subset with a `ToUnicode` map and SVG draws their outlines. The character a glyph draws is
   the face's `cmap` read backwards (`composite::char_of_glyph`), made once per face the first
-  time a CID glyph is shown with PDF text or recorded text wanted; it is what the page's recorded
-  text (#1563) and PDF text carry.
+  time a CID glyph is shown with PDF text or recorded text wanted, by asking the `cmap` for each
+  code point of Unicode planes 0 to 2 (about 20 ms; `Subtable::codepoints` cannot be stopped
+  and a hostile range can name four billion); it is what the page's recorded text (#1563) and
+  PDF text carry. Where code points share a glyph the lowest wins, except that a CJK radical or
+  compatibility ideograph gives way to the unified ideograph (Noto draws U+2F00 and U+4E00 with
+  one glyph).
 
 The acceptance check (#1272's own) is `a_cjk_line_through_composefont_matches_ghostscript`: the
 line 한국어 テキスト 漢字, as glyph indices of Noto Sans KR shown through `Identity-H`, against
@@ -52,13 +56,14 @@ and rendered with `gs -sDEVICE=png16m -dGraphicsAlphaBits=4 -dTextAlphaBits=4 -g
 Limits: each glyph's CMap lookup is charged a step per record and entry it visited
 (`Decoded::work`, as building the map charged its entries; `Identity-H` is 256 records, so a code
 of its last costs 256 steps); `xshow`'s count of the codes is charged the same way, with a look
-at the limits every 1024 codes. `composefont` charges its walk of the array (a step per 64 slots,
+at the limits every 1024 codes or 1024 steps of lookups (Codex round 2). `composefont` charges its walk of the array (a step per 64 slots,
 the memory cap asked first), and a string key, CMap key or descendant key is made a name by
 `key_as_name` (charged). The backwards `cmap` asks the memory cap for 16 bytes a glyph before it
-is made, counts the code points it reads as work and looks at the limits every 65536 of them; a
-refused one keeps nothing. A `cshow` procedure's scaled descendant asks the memory cap for its
-copy. Each step charge was mutation-checked against its test (`the_lookup_work_is_charged_per_glyph`,
-`a_long_descendant_array_is_charged`, `tests/composefont_memory.rs`). The backwards map's
+is made, counts the code points it asks for as work and looks at the limits every 16384 of them;
+a refused one keeps nothing. A `cshow` procedure's scaled descendant asks the memory cap for its
+copy and is charged a step per 64 entries (Codex round 1). Each step charge was mutation-checked against its test (`the_lookup_work_is_charged_per_glyph`,
+`a_long_descendant_array_is_charged`, `a_cshow_copy_of_a_large_descendant_is_charged`,
+`xshow_counting_stops_soon_after_the_step_limit`, `tests/composefont_memory.rs`). The backwards map's
 up-front memory ask is not observable by a test: without it, the look after the map is made
 refuses the same call (nothing is cached), with the map's memory briefly taken.
 

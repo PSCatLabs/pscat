@@ -724,3 +724,26 @@ fn a_cshow_copy_of_a_large_descendant_is_charged() {
     let used = it.steps_used();
     assert!(used >= 20 * 100_000 / 64, "{used} steps");
 }
+
+/// `xshow`'s count of the codes looks at the limits as the lookups' work
+/// builds up, not only every 1024 codes (Codex review, round 2): under a
+/// step limit it stops soon after the limit, not after the whole string.
+#[test]
+fn xshow_counting_stops_soon_after_the_step_limit() {
+    let deep = deep_cmap(50);
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.run_str(&deep).expect("prelude");
+    it.set_limits(Limits::none().with_max_steps(20_000))
+        .unwrap();
+    let numbers = vec!["1"; 1000].join(" ");
+    let e = it
+        .run_str(&format!(
+            "0 0 moveto <{}> [{numbers}] xshow",
+            "0001".repeat(1000)
+        ))
+        .expect_err("over the limit");
+    assert_eq!(e, PsError::StepsExceeded);
+    let used = it.steps_used();
+    // 1000 codes of about 150 records and entries each would be 150,000.
+    assert!(used > 0 && used < 40_000, "{used} steps");
+}

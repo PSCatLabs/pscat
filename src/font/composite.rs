@@ -218,17 +218,23 @@ static REVERSE: Mutex<Vec<(i64, Reverse)>> = Mutex::new(Vec::new());
 
 /// Code points read between two looks at the limits while a reverse map is
 /// made.
-const REVERSE_POLL: u64 = 64 << 10;
+const REVERSE_POLL: u64 = 16 << 10;
+
+/// The code points a reverse map asks the face for: Unicode planes 0 to 2,
+/// where every CJK character is (the BMP, and the ideograph extensions of
+/// the SIP). A glyph only a code point past them reaches has no character.
+const REVERSE_RANGE: std::ops::Range<u32> = 0..0x3_0000;
 
 /// The character glyph `gid` of the registry face `fid` draws, by the
 /// face's Unicode `cmap` read backwards: what a CID-keyed show records and
 /// writes as PDF text, since an `Identity` CID says nothing of it. `None`
 /// for a glyph no code point maps to (and for glyph 0, `.notdef`).
 ///
-/// The first call for a face reads its whole `cmap`: the memory cap is asked
-/// for the map first, the code points read are counted as work (`work`, a
-/// step per KiB as the show charges it) and the limits are looked at every
-/// [`REVERSE_POLL`] of them; a refused build keeps nothing.
+/// The first call for a face asks its `cmap` for every code point of
+/// [`REVERSE_RANGE`]: the memory cap is asked for the map first, the code
+/// points asked are counted as work (`work`, a step per KiB as the show
+/// charges it) and the limits are looked at every [`REVERSE_POLL`] of them;
+/// a refused build keeps nothing.
 pub(crate) fn char_of_glyph(
     fid: i64,
     gid: u16,
@@ -274,49 +280,45 @@ fn build_reverse(
     // A key, a char and the table's own word per glyph, at most.
     probe.check_alloc(glyphs.saturating_mul(16))?;
     let mut map: HashMap<u16, char> = HashMap::with_capacity(glyphs);
+    let Some(cmap) = crate::guard::catch(|| face.tables().cmap).flatten() else {
+        return Ok(map);
+    };
+    let subtables: Vec<_> = cmap
+        .subtables
+        .into_iter()
+        .filter(|s| s.is_unicode())
+        .collect();
+    // The code points are asked for one by one, not enumerated by the
+    // subtable (`Subtable::codepoints` cannot be stopped, and a hostile
+    // range can name four billion), so the walk is bounded and a limit stops
+    // it. A missing entry is a character the text says nothing of.
     let mut read: u64 = 0;
-    let mut refused: Option<PsError> = None;
-    let walked = crate::guard::catch(|| {
-        let Some(cmap) = face.tables().cmap else {
-            return;
-        };
-        for sub in cmap.subtables {
-            if !sub.is_unicode() || refused.is_some() {
-                continue;
-            }
-            sub.codepoints(|cp| {
-                if refused.is_some() {
-                    return;
-                }
-                read += 1;
-                if read.is_multiple_of(REVERSE_POLL)
-                    && let Err(e) = probe.check((*work + read) / 1024)
-                {
-                    refused = Some(e);
-                    return;
-                }
-                let (Some(c), Some(g)) = (char::from_u32(cp), sub.glyph_index(cp)) else {
-                    return;
-                };
-                map.entry(g.0)
-                    .and_modify(|have| {
-                        if rank(c) < rank(*have) {
-                            *have = c;
-                        }
-                    })
-                    .or_insert(c);
-            });
+    for cp in REVERSE_RANGE {
+        read += 1;
+        if read.is_multiple_of(REVERSE_POLL)
+            && let Err(e) = probe.check(work.saturating_add(read) / 1024)
+        {
+            *work = work.saturating_add(read);
+            return Err(e);
         }
-    });
+        let Some(c) = char::from_u32(cp) else {
+            continue;
+        };
+        for sub in &subtables {
+            let Some(g) = crate::guard::catch(|| sub.glyph_index(cp)).flatten() else {
+                continue;
+            };
+            map.entry(g.0)
+                .and_modify(|have| {
+                    if rank(c) < rank(*have) {
+                        *have = c;
+                    }
+                })
+                .or_insert(c);
+        }
+    }
     *work = work.saturating_add(read);
-    if let Some(e) = refused {
-        return Err(e);
-    }
     probe.check(*work / 1024)?;
-    // A parser panic is a face with no characters to give, not an error.
-    if walked.is_none() {
-        map.clear();
-    }
     Ok(map)
 }
 
