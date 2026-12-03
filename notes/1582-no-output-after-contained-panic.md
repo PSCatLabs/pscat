@@ -7,7 +7,9 @@ the run, a partial page that looks like a valid render.
 **What changed (`src/main.rs`, `src/bands.rs`).**
 
 - `panicked()` is `pscat::contained_panics() > 0`, the exact condition `main`
-  exits 101 for, so "exit 101" and "no output file" go together.
+  exits 101 for, so a single run (plain, `-e`, `--bands`, a subcommand) that
+  exits 101 for a panic writes no output file. A sweep or a sheet is several
+  runs: see below.
 - `finish_headless` returns before writing any PNG, SVG or PDF, and
   `run_headless` skips `--text-json`. The error line and exit code 101 are as
   before; a line says no output file was written.
@@ -15,7 +17,14 @@ the run, a partial page that looks like a valid render.
   leaves a hole in the page; the band's interpreter is not the main one, so
   `Interp::poisoned()` alone would not have caught it).
 - A sweep skips the PNG of a frame whose interpreter panicked, writes the
-  other frames, and writes no contact sheet.
+  other frames, and writes no contact sheet (a hole in it would look whole).
+  Exit is still 101.
+- `pscat sheet` writes no sheet when any cell panicked (`src/subcmd/sheet.rs`).
+- `handwrite`, `typewrite`, `photo-etch` and `pscat file/run` end in
+  `finish_headless`, so they are covered; `pscat chalk` already returns an
+  error on any run error and writes nothing. The MCP server (`pscat mcp`)
+  reaches none of these writers, so the process-wide `panicked()` latch
+  cannot silence a long-lived server's later renders.
 
 **How other errors behave, and why this differs.** A PostScript error still
 writes the partial canvas, on purpose (a picture of where the program died),
@@ -31,13 +40,20 @@ the surprise.
 tests, so a CLI test cannot reach it. Instead `Options::new_interp` registers
 a host operator `__testpanic` that panics, only in a build with debug
 assertions and only when `PSCAT_TEST_PANIC_OPERATOR` is set. A release build
-has neither, and without the variable no build has the operator, so no render
-changes. `tests/cli_panic_no_output_1582.rs` (compiled only with debug
+has neither (checked: `PSCAT_TEST_PANIC_OPERATOR=1 target/release/pscat
+--headless -e '__testpanic'` is `undefined`), and without the variable no
+build has the operator, so no render changes. `tests/cli_panic_no_output_1582.rs` (compiled only with debug
 assertions: `--profile ci` and dev) covers single, multi-page, `-e`, `--bands`,
-sweep and contact sheet, plus controls: the same run without a panic writes
+`--text-json`, sweep, contact sheet and `pscat sheet`, plus controls: the same run without a panic writes
 its files, the operator is absent without the variable, and `1 0 div` still
-leaves its canvas. Mutation check: with `panicked()` and the sweep flag
-forced false, four of the seven tests fail.
+leaves its canvas. Mutation check: each of the six guards (`finish_headless`, `--text-json`,
+`--bands`, the sweep frame, the contact sheet, `pscat sheet`) was disabled
+alone and a test failed every time.
+
+**Identity.** `scripts/identity_check.sh` with ci-profile binaries on both
+sides (a release binary has no hook to drive a control), `PSCAT_TEST_PANIC_OPERATOR=1`
+exported, and a control that branches on `/__testpanic where`: 127 of 127
+pages identical over `--loader lib/artkit.ps`, control differs.
 
 **Not done.** `--profile-json` and the files a program writes itself under
 `--allow-write` are left as they are (the latter flush on failure on purpose).
