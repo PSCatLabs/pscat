@@ -18,8 +18,8 @@
 //! which all need the `Frame::PostOp` continuation pattern
 //! (`ops/color.rs`) because they *do* execute program-supplied code.
 //! Staying inside 2/3 keeps this fully synchronous. Documented gaps:
-//! `FunctionType` 4 and Indexed/Separation as a shading's `ColorSpace`.
-//! A DeviceN `ColorSpace` (#1275) is taken: the operator makes its tint
+//! `FunctionType` 4 and Indexed as a shading's `ColorSpace`.
+//! A DeviceN or Separation `ColorSpace` (#1275, #1654) is taken: the operator makes its tint
 //! transform a function before parsing (`crate::tint`; a procedure that
 //! must be sampled is run by the machine first, and the operator again
 //! after), so parsing and painting stay synchronous.
@@ -984,7 +984,7 @@ fn parse_colorspace(
     obj: &crate::object::Object,
     devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
 ) -> Result<CsKind, PsError> {
-    if crate::tint::is_devicen(obj) {
+    if crate::tint::is_devicen(obj) || crate::tint::is_separation(obj) {
         return devn
             .cloned()
             .map(CsKind::DeviceN)

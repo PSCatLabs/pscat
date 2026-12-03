@@ -76,6 +76,10 @@ pub(crate) enum Special {
     NoCall,
     /// Exactly `[/All]`: paints as `1 - tint` gray.
     All,
+    /// A Separation `/None` colorant (#1654): no ink, so a shading over it is
+    /// black whatever the alternate, as gs fills it. Only a shading's
+    /// one-input space takes it.
+    NoInk,
 }
 
 /// A checked DeviceN array, before its tint transform has a function.
@@ -129,6 +133,9 @@ impl DeviceN {
         if self.special == Special::All {
             let g = 1.0 - x.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
             return ((g, g, g), 0);
+        }
+        if self.special == Special::NoInk {
+            return ((0.0, 0.0, 0.0), 0);
         }
         let (mut c, ops) = match &self.func {
             TintFn::Calc(calc) => match calc.eval(x, self.alt_ncomp) {
@@ -249,8 +256,10 @@ pub(crate) fn parse_separation(obj: &Object) -> Result<(Spec, SepKind), PsError>
     let alt_ncomp = alternate_ncomp(&get(2)?)?;
     let mut spec = separation_spec(tint, alt_ncomp);
     spec.walked = 4;
-    if kind == SepKind::All {
-        spec.special = Special::All;
+    match kind {
+        SepKind::All => spec.special = Special::All,
+        SepKind::None => spec.special = Special::NoInk,
+        SepKind::Spot => {}
     }
     Ok((spec, kind))
 }
@@ -1425,6 +1434,9 @@ pub(crate) fn color_of(dn: &DeviceN, x: &[f64]) -> (Painted, usize) {
     if dn.special == Special::All {
         let g = 1.0 - x.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
         return (Painted::Rgb(g, g, g), 0);
+    }
+    if dn.special == Special::NoInk {
+        return (Painted::Rgb(0.0, 0.0, 0.0), 0);
     }
     let (mut c, ops) = match &dn.func {
         TintFn::Calc(calc) => match calc.eval(x, dn.alt_ncomp) {
