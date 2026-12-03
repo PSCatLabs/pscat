@@ -27,12 +27,15 @@ CMap (#1657).
 - **The seam for #1657.** `font::cidfont::glyph_for_cid(dict, cid)` gives the registry face and
   glyph index a CID draws with, or `None` (draw CID 0): a CIDFontType 2 dict whose face is a
   registry face, `cid < CIDCount`, glyph index `cid + CIDMap` (an integer) inside the face.
-  `tests/cidfont_resources.rs` pins it against the face's own `cmap` (U+AC00).
+  `tests/cidfont_resources.rs` pins it against the face's own `cmap` (U+AC00). These dicts have
+  gs's identity `FontMatrix`, a 1-em glyph space, while the outline pipeline works in 1000 units
+  an em (`FontState::matrix`): #1657 scales by the face's `unitsPerEm` when it draws through one.
 - **The show family refuses a CIDFont**, as gs does: `setfont`, `scalefont`, `makefont`,
   `currentfont` and `rootfont` take one, while `show`, `ashow`, `widthshow`, `awidthshow`,
   `kshow`, `xshow`/`yshow`/`xyshow`, `cshow`, `stringwidth`, `charpath` and a name `glyphshow` are
   `typecheck`, an empty string included, after the current-point check (`nocurrentpoint` first)
-  and, for `xshow`, after the number count (`rangecheck` first). `FontState::cid` records it at
+  and, for `xshow`, after the number count (`rangecheck` first), which counts bytes on a CIDFont
+  (`<e38182> [1] xshow` is `rangecheck`). `FontState::cid` records it at
   `setfont`, as gs records the built font's type.
 
 Limits: the first `findresource` of a CIDFont whose face is not loaded asks the memory cap for the

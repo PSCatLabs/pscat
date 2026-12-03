@@ -2542,7 +2542,10 @@ fn current_unicode_mode(gfx: &Gfx) -> Result<bool, PsError> {
 /// check their number count against it (#1180); `invalidfont` with no
 /// font set.
 pub(crate) fn glyph_count(gfx: &Gfx, text: &[u8]) -> Result<usize, PsError> {
-    if !current_unicode_mode(gfx)? {
+    // A CIDFont counts bytes, as Ghostscript does before it refuses the
+    // show (`<e38182> [1] xshow` is `rangecheck`, #1656).
+    let cid = gfx.state().font.as_ref().is_some_and(|fs| fs.cid);
+    if cid || !current_unicode_mode(gfx)? {
         return Ok(text.len());
     }
     let (mut pos, mut n) = (0, 0);

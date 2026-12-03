@@ -93,7 +93,11 @@ pub(crate) fn build(name: &str, stem: &str, fid: i64) -> Option<Dict> {
             f64::from(bbox.y_max) / em,
         ]),
     );
-    d.put("FontInfo".into(), font_info(face, em));
+    // The name and metric reads walk tables nothing else has read for these
+    // stems (`prepare_face` takes their name from the file stem): a panic in
+    // the parser is a font without `FontInfo`, not a dead interpreter.
+    let info = crate::guard::catch(|| font_info(face, em)).unwrap_or_else(|| dict(Dict::new()));
+    d.put("FontInfo".into(), info);
     d.put("PaintType".into(), Object::int(0));
     d.put("Encoding".into(), Object::array(Vec::new()));
     let mut charstrings = Dict::new();

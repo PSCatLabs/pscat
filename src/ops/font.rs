@@ -449,7 +449,8 @@ fn kshow(it: &mut Interp) -> Result<(), PsError> {
 /// The checks run in Ghostscript's order (`tests/xshow.rs` compares
 /// them): both operand types, then an encoded string's header and count,
 /// then too few numbers for the glyphs (`rangecheck`; extra numbers are
-/// ignored), then the current point, then the values: every array element
+/// ignored), then the current point, then a CIDFont (`typecheck`, #1656),
+/// then the values: every array element
 /// a number (`typecheck`, the unused ones included) and every encoded real
 /// finite (`undefinedresult`). Nothing paints before they all pass.
 fn positioned_show(it: &mut Interp, axes: Axes) -> Result<(), PsError> {

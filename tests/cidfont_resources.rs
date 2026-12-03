@@ -185,6 +185,14 @@ const PROBES: &[(&str, &str)] = &[
         "/rangecheck",
     ),
     (
+        "/CIDFallBack /CIDFont findresource 12 scalefont setfont 0 0 moveto <e38182> [1 2] xshow",
+        "/rangecheck",
+    ),
+    (
+        "/CIDFallBack /CIDFont findresource 12 scalefont setfont 0 0 moveto <e38182> [1 2 3] xshow",
+        "/typecheck",
+    ),
+    (
         "/CIDFallBack /CIDFont findresource 12 scalefont setfont newpath /a glyphshow",
         "/typecheck",
     ),
