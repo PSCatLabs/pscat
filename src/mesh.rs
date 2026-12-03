@@ -848,8 +848,18 @@ fn device_patch(patch: &Patch, t: &[f64; 6]) -> DevicePatch {
     }
 }
 
-/// The patch surface at `(u, v)`, and its bilinear colour there.
-fn surface(p: &[[(f64, f64); 4]; 4], c: &[[f32; 4]; 4], u: f64, v: f64) -> ((f64, f64), [f32; 4]) {
+/// The patch surface at `(u, v)`, and its colour there: bilinear in the
+/// four corners, or, with `planar`, over the two triangles gs fills a patch
+/// whose corner colours were mapped at the corners with (#1649): `c0 c1 c3`
+/// where `u + v <= 1` and `c1 c2 c3` past it. The two agree when the
+/// corners are a plane, which mapped corners are not under a curved table.
+fn surface(
+    p: &[[(f64, f64); 4]; 4],
+    c: &[[f32; 4]; 4],
+    planar: bool,
+    u: f64,
+    v: f64,
+) -> ((f64, f64), [f32; 4]) {
     let (bu, bv) = (bernstein(u), bernstein(v));
     let mut s = (0.0, 0.0);
     for i in 0..4 {
@@ -860,7 +870,13 @@ fn surface(p: &[[(f64, f64); 4]; 4], c: &[[f32; 4]; 4], u: f64, v: f64) -> ((f64
         }
     }
     let (u, v) = (u as f32, v as f32);
-    let w = [(1.0 - u) * (1.0 - v), (1.0 - u) * v, u * v, u * (1.0 - v)];
+    let w = if !planar {
+        [(1.0 - u) * (1.0 - v), (1.0 - u) * v, u * v, u * (1.0 - v)]
+    } else if u + v <= 1.0 {
+        [1.0 - u - v, v, 0.0, u]
+    } else {
+        [0.0, 1.0 - u, u + v - 1.0, 1.0 - v]
+    };
     let mut col = [0.0f32; 4];
     for (k, o) in col.iter_mut().enumerate() {
         *o = (0..4).map(|q| w[q] * c[q][k]).sum();
@@ -924,6 +940,7 @@ impl Mesh {
                         surface(
                             &dp.p,
                             &corners,
+                            device,
                             i as f64 / dp.nu as f64,
                             j as f64 / dp.nv as f64,
                         )

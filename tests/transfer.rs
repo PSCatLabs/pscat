@@ -770,6 +770,20 @@ fn a_patch_is_mapped_at_its_corners_when_its_colour_is_a_plane_and_per_pixel_oth
         &pattern_page("{dup mul}", "{}", PATCH_PLANE),
         &plane,
     );
+    // A plane that varies along both axes (corners 0 0.5 1 0.5): gs fills
+    // the patch as two triangles, c0 c1 c3 and c1 c2 c3, over the mapped
+    // corners (0, .25, 1, .25), so the middle is .25 (64) and not the .5625
+    // a bilinear blend of the mapped corners gives (Codex round 1).
+    assert_near(
+        "a plane over both axes",
+        &square(&PATCH_PLANE.replace("0 0 1 1]", "0 0.5 1 0.5]")),
+        &[
+            ((50, 50), (64, 64, 64)),
+            ((75, 25), (159, 159, 159)),
+            ((25, 75), (32, 32, 32)),
+            ((50, 25), (111, 111, 111)),
+        ],
+    );
     // Gray corners 0 0 1 0.999 are still a plane to gs (128 at the middle),
     // and 0 0 1 0.9 is not (56: mapped at each pixel).
     let nearly = |last: &str| PATCH_PLANE.replace("0 0 1 1]", &format!("0 0 1 {last}]"));

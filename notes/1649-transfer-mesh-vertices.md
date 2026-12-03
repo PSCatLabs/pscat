@@ -31,7 +31,10 @@ halving table):
 - **A Gray or RGB triangle or lattice, and a patch whose four corner colours are a plane** (`c0 + c2 == c1 + c3`
   within 0.002: `Patch::affine`) have their vertex or corner colours mapped to RGB, and the layer blends those
   linearly. For a patch the mapping is at the *corners*, before the patch is cut into triangles, not at the
-  tessellation's own vertices (which would be per pixel again).
+  tessellation's own vertices (which would be per pixel again), and the mapped corner colours are blended over the
+  two triangles `c0 c1 c3` and `c1 c2 c3` of the patch's (u, v) square, as gs fills it, not bilinearly: a plane
+  whose colour varies along both axes (corners `0 0.5 1 0.5`) has mapped corners `0 .25 1 .25`, whose bilinear blend
+  has a cross term gs does not paint (Codex round 1: 96 at the middle where gs paints 64).
 - **Everything else** (a patch with a cross term, a CMYK or DeviceN mesh) is mapped at each pixel, as before,
   inside the triangle loop whose pixels `mesh_layer` already charges (`PIXEL_WORK`); no separate pass.
 - **Type 1** is unchanged: per pixel, `map_layer`.
@@ -41,7 +44,10 @@ For a straight table (an inversion, a halving) every case is as it was.
 A patch is a plane to gs within a tolerance of its own, not exactly: gray corners `0 0 1 0.999` are still shaded
 as a plane (128 at the middle), `0 0 1 0.995` is cut in places (a pixel at 90 where the plane gives 128 and the
 cut one 64), and `0 0 1 0.97` or less is cut throughout. pscat's cut-off is a corner sum 0.002 off, between the
-first two; a patch gs cuts in only some places is not modelled (it is painted per pixel).
+first two; a patch gs cuts in only some places is not modelled (it is painted per pixel). The triangle fill is exact
+for corners `0 0.5 1 0.5` (within 2 levels of gs) but not for `0 0.25 1 0.75`, where gs paints between it and the
+per-pixel value (64 at the middle where the triangles give 82); gs's rule for how far it cuts a patch is not
+modelled.
 
 ### Limits
 
