@@ -802,6 +802,7 @@ impl PdfRecorder {
     /// axial). `matrix` maps the shading's space to the default space of
     /// the stream that paints with it. `mesh` is a mesh shading's decoded
     /// data (#1378). `None` when nothing is painted.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn shading_pattern(
         &mut self,
         shading: &crate::shading::ParsedShading,
@@ -1598,6 +1599,7 @@ Q",
     /// Gray and RGB (CMYK's conversion is not linear, nor in general is a
     /// DeviceN tint transform: there the PDF blends the vertex colours in
     /// RGB). `ctm` and `region` are as for `shfill`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn shfill_mesh(
         &mut self,
         shading: &crate::mesh::MeshShading,
