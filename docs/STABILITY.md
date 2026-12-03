@@ -92,6 +92,10 @@ Tags are `v<version>`. Font packs ship separately on a calendar-versioned train
   No public Rust item is stable until the crate is published with a defined
   public API
   ([#565](https://github.com/PSCatLabs/pscat/issues/565)).
+- **The C ABI** (the `capi` feature, `include/pscat.h`,
+  [#1562](https://github.com/PSCatLabs/pscat/issues/1562)): functions, the
+  options struct and the error JSON may change in any release until it has
+  users outside this repository.
 - **Rendered pixels.** The look of an art library's output (a brush, a paper, a
   font's rasterisation) can change in any release when it is improved. What is
   kept: the same program and seed give the same page *within one build*.

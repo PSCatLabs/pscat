@@ -4,7 +4,7 @@
  * Written by hand; tests/capi.rs fails if it and the exports in
  * src/capi.rs name different functions. Built with the `capi` cargo
  * feature: scripts/capi_smoke.sh builds the static library, prints the
- * link flags and runs tests/capi/smoke.c. Guide: docs/guides/c-api.md.
+ * link flags and runs tests/c/capi_smoke.c. Guide: docs/guides/c-api.md.
  *
  * A handle is one interpreter. A process can hold many; each keeps its own
  * dictionaries, page and limits. The usual widget loop is: pscat_open,

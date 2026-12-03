@@ -812,6 +812,7 @@ assert_eq!(interp.lookup("n").and_then(|v| v.as_i64()), Some(1));
 | CLI, headless | `cargo install pscat --no-default-features` | everything except the window modes, which print an error |
 | Library | `pscat = { version = "0.6", default-features = false }` | no `winit`/`softbuffer` in your dependency graph |
 | Browser | `scripts/build_wasm.sh` | the wasm32 module ([pscat in the browser](browser.md)) |
+| C library | `scripts/capi_smoke.sh` (the `capi` feature) | `libpscat.a` and `include/pscat.h`, interpreters by handle ([pscat from C](c-api.md)) |
 
 CI builds and tests the first three on Linux, macOS and Windows against the
 packaged crate (`scripts/check_package.sh`). The minimum supported Rust
