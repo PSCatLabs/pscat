@@ -3005,10 +3005,15 @@ impl ShowCtx {
         let descendant = self.cshow_font.take();
         if let Some(c) = &mut self.cshow {
             // A Type 0 font's procedure runs with the descendant that drew
-            // the character as its current font, as in gs (#1657).
-            if let Some(desc) = descendant {
-                gfx.set_font(desc);
-            }
+            // the character as its current font, and gets the code's last
+            // byte, as in gs (#1657; `widthshow` compares the whole code).
+            let code = match descendant {
+                Some(desc) => {
+                    gfx.set_font(desc);
+                    code & 0xff
+                }
+                None => code,
+            };
             c.in_proc = true;
             return Ok(ShowStep::Exec {
                 operands: vec![
@@ -3025,8 +3030,9 @@ impl ShowCtx {
     /// One glyph of a Type 0 font (#1657): the next code of the string,
     /// decoded through the font's CMap and drawn by the descendant it names.
     /// The lookup's work (records and entries visited) is charged a step
-    /// each. The code (its bytes, big-endian) is what `cshow` hands its
-    /// procedure and `widthshow` compares, as in gs.
+    /// each, as building the map charged its entries. The code (its bytes,
+    /// big-endian) is what `widthshow` compares; `cshow` hands its procedure
+    /// the last byte, as gs does.
     fn step_composite(
         &mut self,
         gfx: &mut Gfx,
@@ -3091,9 +3097,7 @@ impl ShowCtx {
             }
             _ => None,
         };
-        self.prepare_shown(gfx, desc, |_| {
-            ch.unwrap_or(char::REPLACEMENT_CHARACTER)
-        })?;
+        self.prepare_shown(gfx, desc, |_| ch.unwrap_or(char::REPLACEMENT_CHARACTER))?;
         composite::paint_cid(
             gfx,
             desc,

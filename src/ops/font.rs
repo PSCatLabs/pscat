@@ -309,11 +309,11 @@ fn rootfont(it: &mut Interp) -> Result<(), PsError> {
 /// resource name, or a CMap dictionary `defineresource` has built) into the
 /// CIDFonts of `array` (dictionaries, or `CIDFont` resource names), defined
 /// as a font under `key`, as gs's `composefont` (`gs_cmap.ps`) defines it.
-/// Errors as gs raises them: `typecheck` for a `cmap` or `array` of the
-/// wrong type, `undefinedresource` for a CMap or CIDFont that does not
-/// exist, `invalidfont` for a CMap dictionary that is not built.
-/// Deviation: a base font (a `Font` resource) as a descendant, which gs
-/// takes, is `invalidfont`.
+/// Errors as gs raises them: `typecheck` for an `array` that is not one,
+/// `undefinedresource` for a CMap that does not exist, `invalidfont` for a
+/// CMap dictionary that is not built. Deviation: a base font (a `Font`
+/// dict, or a key no CIDFont has, which gs looks up as a `Font`) as a
+/// descendant, which gs takes, is `invalidfont`.
 fn composefont(it: &mut Interp) -> Result<(), PsError> {
     let array = it.pop()?;
     let cmap = it.pop()?;
@@ -321,9 +321,10 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
     let Value::Array(fonts) = &array.value else {
         return Err(PsError::Typecheck);
     };
+    // Any other operand is a resource key, as gs's `findresource` takes it.
     let cmap_dict = match &cmap.value {
         Value::Dict(d) => d.clone(),
-        Value::Name(_) | Value::String(_) => {
+        _ => {
             let category: Rc<str> = Rc::from("CMap");
             match super::level2::lookup_instance(it, &category, &cmap)? {
                 Some(Object {
@@ -334,7 +335,6 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
                 None => return Err(PsError::UndefinedResource),
             }
         }
-        _ => return Err(PsError::Typecheck),
     };
     if font::composite::built_cmap(&cmap_dict.borrow()).is_none() {
         return Err(PsError::InvalidFont);
@@ -349,18 +349,17 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
             it.poll_limits(1)?;
         }
         let item = fonts.get(i).ok_or(PsError::Rangecheck)?;
+        // A key no CIDFont has is a `Font` to gs, which pscat refuses as it
+        // refuses a base font dict.
         let dict = match &item.value {
             Value::Dict(d) => d.clone(),
-            Value::Name(_) | Value::String(_) => {
-                match super::level2::lookup_instance(it, &category, &item)? {
-                    Some(Object {
-                        value: Value::Dict(d),
-                        ..
-                    }) => d,
-                    _ => return Err(PsError::UndefinedResource),
-                }
-            }
-            _ => return Err(PsError::Typecheck),
+            _ => match super::level2::lookup_instance(it, &category, &item)? {
+                Some(Object {
+                    value: Value::Dict(d),
+                    ..
+                }) => d,
+                _ => return Err(PsError::InvalidFont),
+            },
         };
         if !font::cidfont::is_cid_font(&dict.borrow()) {
             return Err(PsError::InvalidFont);
@@ -369,7 +368,11 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
     }
     let font = font::composite::compose_dict(&key, cmap_dict, fdep);
     // Filed under `key` and given an `FID`, as `definefont` does.
-    let font = define_font(it, &key, Object::lit(Value::Dict(Rc::new(RefCell::new(font)))))?;
+    let font = define_font(
+        it,
+        &key,
+        Object::lit(Value::Dict(Rc::new(RefCell::new(font)))),
+    )?;
     it.push(font);
     Ok(())
 }
