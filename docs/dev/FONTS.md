@@ -257,7 +257,11 @@ paints as paths is not attempted; documented deviation).
   machinery (CMap and CIDFont resources, Type 0 decoding in `show`).
   `findencoding`, `rootfont` and `undefinefont` exist (#1272): with no
   composite fonts, `rootfont` is always the current font
-  (`notes/1272-composite-font-operators.md`).
+  (`notes/1272-composite-font-operators.md`). CMap resources and the
+  CIDInit procedure set exist (#1655, `src/cmap.rs`,
+  `src/ops/cidinit.rs`): a CMap's `CodeMap` decodes a string to CIDs as
+  gs does, for `show` to use once CIDFonts (#1656) and `composefont`
+  (#1657) land (`notes/1655-cmap-resources.md`).
 
 ## Stage 18 addendum — the runtime catalog
 

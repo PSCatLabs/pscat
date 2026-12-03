@@ -110,10 +110,20 @@ fn reraise(it: &mut Interp, name: &'static str) -> Result<(), PsError> {
     Err(PsError::from_name(name, text).unwrap_or(PsError::Undefined(name.to_string())))
 }
 
+/// A CMap's code map has no access attributes: gs raises `typecheck` for
+/// it in `readonly`, `executeonly`, `noaccess`, `rcheck` and `wcheck` (#1655).
+fn refuse_code_map(obj: &Object) -> Result<(), PsError> {
+    match obj.value {
+        Value::CMap(_) => Err(PsError::Typecheck),
+        _ => Ok(()),
+    }
+}
+
 /// `readonly`, `executeonly`: the reference loses write
 /// access if it is an array and is unchanged otherwise.
 fn access_restrict(it: &mut Interp) -> Result<(), PsError> {
     let obj = it.pop()?;
+    refuse_code_map(&obj)?;
     // Access can only be given up further, and `noaccess` is the end of
     // it: gs refuses to restrict a string or file again (#1321).
     if obj.noaccess {
@@ -127,6 +137,7 @@ fn access_restrict(it: &mut Interp) -> Result<(), PsError> {
 /// (`invalidaccess`, #1321). Reading it is still allowed.
 fn access_noaccess(it: &mut Interp) -> Result<(), PsError> {
     let obj = it.pop()?;
+    refuse_code_map(&obj)?;
     it.push(obj.into_noaccess());
     Ok(())
 }
@@ -136,6 +147,7 @@ fn access_noaccess(it: &mut Interp) -> Result<(), PsError> {
 /// operator, pscat answers true.
 fn access_check(it: &mut Interp) -> Result<(), PsError> {
     let obj = it.pop()?;
+    refuse_code_map(&obj)?;
     it.push(Object::bool(!obj.noaccess));
     Ok(())
 }
@@ -145,6 +157,7 @@ fn access_check(it: &mut Interp) -> Result<(), PsError> {
 /// name or an operator, pscat answers true.
 fn wcheck(it: &mut Interp) -> Result<(), PsError> {
     let obj = it.pop()?;
+    refuse_code_map(&obj)?;
     // systemdict is the one dictionary with a write attribute (#1337).
     let writable = match &obj.value {
         Value::Dict(d) => !it.is_systemdict(d),

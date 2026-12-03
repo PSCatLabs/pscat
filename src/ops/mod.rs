@@ -3,6 +3,7 @@
 
 pub mod arith;
 pub mod binobj;
+pub mod cidinit;
 pub mod color;
 pub mod control;
 pub mod convert;
