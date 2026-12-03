@@ -134,6 +134,9 @@ jobs:
           # PSCAT_GS_LOG records which of them ran, counted just below.
           PSCAT_REQUIRE_GS: "1"
           PSCAT_GS_LOG: ${{ github.workspace }}/gs-parity.log
+          # A runner whose pipes hold less than a normal pipe fails the
+          # pipe-capacity tests instead of skipping them (#1646).
+          PSCAT_REQUIRE_PIPE_TESTS: "1"
         run: cargo test --profile ci 2>&1 | tee test-output.log
 
       - name: Ghostscript parity tests that ran
@@ -375,6 +378,7 @@ jobs:
           PSCAT_REQUIRE_GS: ${{ runner.os == 'Linux' && '1' || '' }}
           PSCAT_REQUIRE_POPPLER: ${{ runner.os == 'Linux' && '1' || '' }}
           PSCAT_GS_LOG: ${{ github.workspace }}/gs-parity.log
+          PSCAT_REQUIRE_PIPE_TESTS: "1" # see the `test` job (#1646)
         run: cargo test --profile ci --no-fail-fast
       - name: Ghostscript parity tests that ran
         if: "!cancelled()"
@@ -494,6 +498,8 @@ jobs:
       - name: Clippy without default features
         run: cargo clippy --all-targets --no-default-features -- -D warnings
       - name: Tests without default features
+        env:
+          PSCAT_REQUIRE_PIPE_TESTS: "1" # see the `test` job (#1646)
         run: cargo test --profile ci --no-default-features --no-fail-fast
       - name: Package, publish dry run, downstream build, install
         run: ./scripts/check_package.sh

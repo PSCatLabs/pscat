@@ -47,6 +47,15 @@ the original vision and staged milestones are history, kept in
   line on stderr, and `PSCAT_REQUIRE_POPPLER=1` (set on the Linux
   `cross-platform` job, which installs `poppler-utils`) makes a missing tool
   panic. The macOS, Windows and `crate` jobs skip them.
+- The pipe-capacity tests (`src/timed_write.rs` unit tests,
+  `tests/stdout_deadline.rs`) fill a pipe and expect it to hold a normal 64 KiB.
+  A Mac short of pipe memory hands out 512-byte pipes (#1646), so each starts
+  with `common::pipes_hold(common::NORMAL_PIPE)` (or `pipe_holds` with a
+  capacity it measured): a too-small pipe skips with a `SKIPPED (a pipe holds
+  ...)` line, and with `PSCAT_REQUIRE_PIPE_TESTS=1` (set on the CI test jobs)
+  it fails instead. Any new unit test that can block on a pipe runs under
+  `guarded` in `timed_write.rs` (a 30 s watchdog); integration tests wait on a
+  child with `common::wait_with_deadline`.
 - `cargo clippy` should be clean (or warnings explicitly justified in a
   comment) before considering a stage complete.
 - `cargo fmt` before committing.

@@ -7,6 +7,11 @@
 //! instead of hanging the suite. Unix only: the timed write is built on
 //! `poll(2)`/`fstat(2)`, and on Windows a write still blocks as before.
 //!
+//! The tests that fill a pipe expect it to hold what a pipe normally does
+//! (64 KiB). A Mac short of pipe memory hands out pipes of 512 bytes (#1646):
+//! each such test measures a pipe first and skips with a `SKIPPED` line, or
+//! fails when `PSCAT_REQUIRE_PIPE_TESTS` is set (CI), see `common::pipe_holds`.
+//!
 //! Under a limit that is not reached, nothing may change: the bytes, their
 //! order against stderr, where a write error surfaces. The differential
 //! tests run each program with and without `--max-time` and compare.
@@ -64,29 +69,6 @@ fn set_nonblocking(fd: &impl AsRawFd, on: bool) {
     }
 }
 
-/// Fill `writer`'s pipe until it takes no more (big pieces, then single
-/// bytes, so a macOS pipe also grows to its largest), and return how many
-/// bytes it holds. The descriptor is blocking again afterwards, as a child
-/// expects it.
-fn fill(writer: &mut std::io::PipeWriter) -> usize {
-    set_nonblocking(writer, true);
-    let mut n = 0;
-    for piece in [4096usize, 1] {
-        let chunk = vec![b'#'; piece];
-        while let Ok(k) = writer.write(&chunk) {
-            n += k;
-        }
-    }
-    set_nonblocking(writer, false);
-    n
-}
-
-/// How much a fresh pipe holds on this machine.
-fn pipe_capacity() -> usize {
-    let (_reader, mut writer) = std::io::pipe().expect("a pipe");
-    fill(&mut writer)
-}
-
 /// Run `program` with a short `--max-time` and stdout a pipe the test never
 /// reads while the child runs, until a run's stop comes with the pipe full
 /// (each of [`STOP_AFTER`] in turn). Returns the child's stderr, its exit code
@@ -137,7 +119,10 @@ fn assert_stopped_by_time(what: &str, stderr: &str, code: Option<i32>) {
 /// the output: what was written stays written.
 #[test]
 fn every_stdout_writer_stops_at_max_time_on_an_undrained_pipe() {
-    let capacity = pipe_capacity();
+    let capacity = common::pipe_capacity();
+    if !common::pipe_holds(capacity, common::NORMAL_PIPE) {
+        return;
+    }
     let big = BIG.to_string();
     let cases: Vec<(&str, String, &[u8])> = vec![
         ("=", format!("{big} string ="), b"\0"),
@@ -606,7 +591,11 @@ fn a_caught_flush_failure_still_fails_the_final_flush() {
 /// path must let it grow, not stop at the first 16 KiB.)
 #[test]
 fn output_that_fits_the_pipe_is_written_in_full_under_a_time_limit() {
-    let len = pipe_capacity() * 3 / 4;
+    let capacity = common::pipe_capacity();
+    if !common::pipe_holds(capacity, common::NORMAL_PIPE) {
+        return;
+    }
+    let len = capacity * 3 / 4;
     let lines = len / 6;
     for (program, expect) in [
         (format!("{len} string print"), len),
@@ -635,7 +624,10 @@ fn output_that_fits_the_pipe_is_written_in_full_under_a_time_limit() {
 #[test]
 fn a_stopped_write_restores_its_operands() {
     let (mut reader, mut writer) = std::io::pipe().expect("a pipe for the child's stdout");
-    let prefilled = fill(&mut writer);
+    let prefilled = common::fill_pipe(&mut writer);
+    if !common::pipe_holds(prefilled, common::NORMAL_PIPE) {
+        return;
+    }
     let program = format!("{FILES}f 1023 string writestring f 65 write 1 2 f 66 write");
     let child = spawn(
         &["--max-time", "0.3", "--pstack-on-error", "-e", &program],
@@ -664,7 +656,10 @@ fn a_stopped_write_restores_its_operands() {
 /// and part of a 16th fill its slots, while its last page takes the byte.)
 #[test]
 fn a_nearly_full_pipe_at_the_end_of_a_run_still_takes_the_line() {
-    let capacity = pipe_capacity();
+    let capacity = common::pipe_capacity();
+    if !common::pipe_holds(capacity, common::NORMAL_PIPE) {
+        return;
+    }
     let prefill = capacity - 2000;
     for flags in [&[][..], &["--max-time", "0.3"][..]] {
         let (mut reader, mut writer) = std::io::pipe().expect("a pipe for the child's stdout");
@@ -703,7 +698,9 @@ fn a_full_pipe_at_the_end_of_a_run_does_not_outlast_the_limit() {
         "f (A) writestring { 1 pop } loop",
     ] {
         let (_reader, mut writer) = std::io::pipe().expect("a pipe for the child's stdout");
-        fill(&mut writer);
+        if !common::pipe_holds(common::fill_pipe(&mut writer), common::NORMAL_PIPE) {
+            return;
+        }
         let child = spawn(
             &["--max-time", "0.3", "-e", &format!("{FILES}{program}")],
             writer.into(),
@@ -881,7 +878,7 @@ fn what_the_cli_prints_after_a_run_keeps_its_place_under_a_time_limit() {
 /// gives back everything read.
 fn pipe_drained_after(drain_after: Duration) -> (Stdio, usize, std::thread::JoinHandle<Vec<u8>>) {
     let (mut reader, mut writer) = std::io::pipe().expect("a pipe for the child's stdout");
-    let prefilled = fill(&mut writer);
+    let prefilled = common::fill_pipe(&mut writer);
     let drained = std::thread::spawn(move || {
         std::thread::sleep(drain_after);
         let mut all = Vec::new();
@@ -900,6 +897,9 @@ fn pipe_drained_after(drain_after: Duration) -> (Stdio, usize, std::thread::Join
 /// second, follows.
 #[test]
 fn a_sweep_frames_stdout_is_held_to_the_limit_and_a_drop_is_reported() {
+    if !common::pipes_hold(common::NORMAL_PIPE) {
+        return;
+    }
     let dir = common::scratch_dir("stdout-deadline-sweep");
     let src = dir.join("frame.ps");
     std::fs::write(&src, "(%stdout) (w) file (A) writestring").expect("write the program");
@@ -908,6 +908,9 @@ fn a_sweep_frames_stdout_is_held_to_the_limit_and_a_drop_is_reported() {
     let sheet = sheet.to_str().expect("a UTF-8 path");
     for (limit, dropped) in [("0.2", true), ("5", false)] {
         let (stdout, prefilled, drained) = pipe_drained_after(Duration::from_secs(1));
+        if !common::pipe_holds(prefilled, common::NORMAL_PIPE) {
+            return;
+        }
         let child = spawn(
             &[
                 "--sweep-seed",

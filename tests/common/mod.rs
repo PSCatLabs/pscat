@@ -1,5 +1,5 @@
 //! Helpers shared by the integration tests: PDF inspection, scratch
-//! paths, CPU-time budgets.
+//! paths, CPU-time budgets, skip rules (gs, poppler, pipe capacity).
 #![allow(dead_code)] // each test crate that mounts this module uses a subset
 
 /// The document as text with every page content stream inflated in
@@ -199,6 +199,115 @@ pub fn poppler_available(tool: &str) -> bool {
         }
         Err(why) => panic!("{test}: {why} (tool: {tool})"),
     }
+}
+
+// ---------------------------------------------------------------------
+// Pipe capacity (issue #1646)
+//
+// The stdout-deadline tests fill a pipe and expect a writer to stop at the
+// limit with the pipe full. They assume the pipe holds what it normally does
+// (64 KiB: a Linux pipe, a macOS pipe grown from 16 KiB). A Mac short of pipe
+// memory (`kern.ipc.maxpipekva`) hands out pipes of 512 bytes that cannot grow,
+// while `fstat` still says 16 KiB; no test written for a normal pipe can pass
+// there, and one that waits on a write the kernel will not finish never ends.
+// So a test measures what a fresh pipe holds first, with a non-blocking fill:
+//   - capacity at least what the test needs: true, and the test runs.
+//   - less, `PSCAT_REQUIRE_PIPE_TESTS` unset: false, after a `SKIPPED` line
+//     written straight to stderr (as the gs rule above) naming the capacity.
+//   - less, `PSCAT_REQUIRE_PIPE_TESTS` set (CI sets it): panic, so a runner
+//     whose pipes are too small fails instead of skipping every pipe test.
+// ---------------------------------------------------------------------
+
+/// What a test does about a pipe's capacity, as a pure decision (as
+/// `gs_decision`): `Ok(true)` run, `Ok(false)` skip, `Err` the requirement is on
+/// and the pipe holds less than the test needs.
+pub fn pipe_decision(capacity: usize, needed: usize, require: bool) -> Result<bool, String> {
+    if capacity >= needed {
+        Ok(true)
+    } else if require {
+        Err(format!(
+            "PSCAT_REQUIRE_PIPE_TESTS is set but a fresh pipe holds {capacity} bytes and \
+             this test needs {needed}; it would have been skipped. Run it on a machine \
+             whose pipes have their usual size, or unset PSCAT_REQUIRE_PIPE_TESTS."
+        ))
+    } else {
+        Ok(false)
+    }
+}
+
+/// What a normal pipe holds: 64 KiB (16 pages on Linux, the size a macOS pipe
+/// grows to). Most pipe tests need it whole: they fill a pipe and expect a
+/// stopped write to find it full at its largest.
+pub const NORMAL_PIPE: usize = 64 << 10;
+
+/// How many bytes `writer`'s pipe takes before it refuses one, filled
+/// non-blocking (pieces of a page, then single bytes, so a macOS pipe also
+/// grows to its largest). The descriptor is blocking again afterwards, as a
+/// child expects it.
+#[cfg(unix)]
+pub fn fill_pipe(writer: &mut std::io::PipeWriter) -> usize {
+    use std::io::Write as _;
+    use std::os::fd::AsRawFd as _;
+    let fd = writer.as_raw_fd();
+    let set = |on: bool| {
+        // SAFETY: plain fcntl flag changes on a descriptor the caller owns.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            assert!(flags >= 0);
+            let flags = if on {
+                flags | libc::O_NONBLOCK
+            } else {
+                flags & !libc::O_NONBLOCK
+            };
+            assert!(libc::fcntl(fd, libc::F_SETFL, flags) == 0);
+        }
+    };
+    set(true);
+    let mut n = 0;
+    for piece in [4096usize, 1] {
+        let chunk = vec![b'#'; piece];
+        while let Ok(k) = writer.write(&chunk) {
+            n += k;
+        }
+    }
+    set(false);
+    n
+}
+
+/// How much a fresh pipe holds on this machine right now.
+#[cfg(unix)]
+pub fn pipe_capacity() -> usize {
+    let (_reader, mut writer) = std::io::pipe().expect("a pipe");
+    fill_pipe(&mut writer)
+}
+
+/// True when `capacity` (what a pipe the test measured holds) is at least
+/// `needed`; the one skip rule for pipe-capacity tests (see the section comment
+/// above).
+#[cfg(unix)]
+pub fn pipe_holds(capacity: usize, needed: usize) -> bool {
+    use std::io::Write as _;
+    let require =
+        std::env::var_os("PSCAT_REQUIRE_PIPE_TESTS").is_some_and(|v| !v.is_empty() && v != "0");
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("(unnamed test)");
+    match pipe_decision(capacity, needed, require) {
+        Ok(true) => true,
+        Ok(false) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "SKIPPED (a pipe holds {capacity} bytes here, the test needs {needed}): {test}"
+            );
+            false
+        }
+        Err(why) => panic!("{test}: {why}"),
+    }
+}
+
+/// [`pipe_holds`] for a fresh pipe measured now: the test's first line.
+#[cfg(unix)]
+pub fn pipes_hold(needed: usize) -> bool {
+    pipe_holds(pipe_capacity(), needed)
 }
 
 // ---------------------------------------------------------------------

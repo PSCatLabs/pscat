@@ -763,22 +763,155 @@ mod tests {
     use super::*;
     use std::io::Read;
     use std::os::fd::AsRawFd;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    // The pipe tests below fill a pipe and expect it to hold what a pipe
+    // normally does (#1646). A Mac short of pipe memory hands out pipes of 512
+    // bytes that cannot grow (while `fstat` still says 16 KiB), where these
+    // tests fail or never end. So each one measures a fresh pipe first and
+    // skips (or fails, with `PSCAT_REQUIRE_PIPE_TESTS` set, as CI does), and
+    // any test that can block runs under `guarded`. Mirrors
+    // `tests/common/mod.rs`, which a unit test cannot reach.
+
+    /// What a normal pipe holds: 64 KiB (16 pages on Linux, what a macOS pipe
+    /// grows to).
+    const NORMAL_PIPE: usize = 64 << 10;
+
+    /// How long a test that can block may take: far longer than any of them
+    /// needs, short enough that a hung gate fails in under a minute.
+    const WATCHDOG: Duration = Duration::from_secs(30);
+
+    /// What a fresh pipe takes before it refuses a byte, filled non-blocking
+    /// in pages and then single bytes (so a macOS pipe grows to its largest).
+    fn pipe_capacity() -> usize {
+        let (_reader, writer) = std::io::pipe().expect("pipe");
+        let fd = writer.as_raw_fd();
+        set_nonblocking(fd);
+        let mut n = 0;
+        for piece in [4096usize, 1] {
+            let chunk = vec![b'#'; piece];
+            // SAFETY: a write of a live buffer.
+            while let r @ 1.. = unsafe { libc::write(fd, chunk.as_ptr().cast(), piece) } {
+                n += r as usize;
+            }
+        }
+        n
+    }
+
+    /// What a test does about a pipe's capacity, as a pure decision:
+    /// `Ok(true)` run, `Ok(false)` skip, `Err` required but too small.
+    fn pipe_decision(capacity: usize, needed: usize, require: bool) -> Result<bool, String> {
+        if capacity >= needed {
+            Ok(true)
+        } else if require {
+            Err(format!(
+                "PSCAT_REQUIRE_PIPE_TESTS is set but a fresh pipe holds {capacity} bytes \
+                 and this test needs {needed}; it would have been skipped"
+            ))
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// True when a fresh pipe holds at least `needed` bytes. Otherwise skips
+    /// with a line on stderr (straight to it: libtest hides `eprintln!` of a
+    /// passing test), or panics when `PSCAT_REQUIRE_PIPE_TESTS` is set.
+    fn pipes_hold(needed: usize) -> bool {
+        use std::io::Write as _;
+        let require =
+            std::env::var_os("PSCAT_REQUIRE_PIPE_TESTS").is_some_and(|v| !v.is_empty() && v != "0");
+        let capacity = pipe_capacity();
+        let thread = std::thread::current();
+        let test = thread.name().unwrap_or("(unnamed test)");
+        match pipe_decision(capacity, needed, require) {
+            Ok(true) => true,
+            Ok(false) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "SKIPPED (a pipe holds {capacity} bytes here, the test needs {needed}): {test}"
+                );
+                false
+            }
+            Err(why) => panic!("{test}: {why}"),
+        }
+    }
+
+    /// Run `work` on a thread of its own and wait [`WATCHDOG`] for it, so a
+    /// write the kernel never finishes fails the test and cannot hang the
+    /// gate. On a timeout `unblock` runs (the tests close the pipe's read end,
+    /// which wakes a blocked writer with `EPIPE`) and the test fails. A panic
+    /// in `work` is the test's panic.
+    fn guarded<T: Send + 'static>(
+        what: &str,
+        unblock: impl FnOnce(),
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        guarded_for(WATCHDOG, what, unblock, work)
+    }
+
+    fn guarded_for<T: Send + 'static>(
+        limit: Duration,
+        what: &str,
+        unblock: impl FnOnce(),
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let (done, wait) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = done.send(work());
+        });
+        match wait.recv_timeout(limit) {
+            Ok(v) => {
+                worker.join().expect("the worker thread");
+                v
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => match worker.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => unreachable!("the worker ended without a result"),
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                unblock();
+                let freed = wait.recv_timeout(Duration::from_secs(5)).is_ok();
+                panic!(
+                    "{what}: still blocked after {limit:?} ({}); a pipe short of kernel \
+                     memory cannot take the write (#1646)",
+                    if freed {
+                        "ended once its pipe was closed"
+                    } else {
+                        "its thread is left behind"
+                    }
+                );
+            }
+        }
+    }
 
     /// A full pipe stops the write at the first look that says so, with the
     /// pipe's worth written and nothing past it.
     #[test]
     fn a_full_pipe_stops_at_the_look() {
-        let (mut reader, writer) = std::io::pipe().expect("pipe");
-        let data = vec![7u8; 4 << 20];
-        let mut looks = 0;
-        let r = write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || {
-            looks += 1;
-            if looks >= 3 {
-                Err(PsError::TimeExceeded)
-            } else {
-                Ok(())
-            }
-        });
+        if !pipes_hold(NORMAL_PIPE) {
+            return;
+        }
+        const SIZE: usize = 4 << 20;
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let mut reader = Some(reader);
+        let r = guarded(
+            "a full pipe",
+            || drop(reader.take()),
+            move || {
+                let data = vec![7u8; SIZE];
+                let mut looks = 0;
+                // The writer drops with the closure, before the reader reads.
+                write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || {
+                    looks += 1;
+                    if looks >= 3 {
+                        Err(PsError::TimeExceeded)
+                    } else {
+                        Ok(())
+                    }
+                })
+            },
+        );
         let Err(Stopped {
             written,
             why: WriteStop::Limit(PsError::TimeExceeded),
@@ -786,11 +919,13 @@ mod tests {
         else {
             panic!("{r:?}");
         };
-        drop(writer);
         let mut held = Vec::new();
-        reader.read_to_end(&mut held).expect("read");
+        reader
+            .expect("the reader")
+            .read_to_end(&mut held)
+            .expect("read");
         assert_eq!(held.len(), written);
-        assert!(!held.is_empty() && held.len() < data.len());
+        assert!(!held.is_empty() && held.len() < SIZE);
         assert!(held.iter().all(|&b| b == 7));
     }
 
@@ -813,15 +948,20 @@ mod tests {
     fn a_drained_pipe_gets_everything() {
         let (mut reader, writer) = std::io::pipe().expect("pipe");
         let data: Vec<u8> = (0..(1u32 << 20)).map(|i| (i % 251) as u8).collect();
+        let expect = data.clone();
         let t = std::thread::spawn(move || {
             let mut all = Vec::new();
             reader.read_to_end(&mut all).expect("read");
             all
         });
-        let r = write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || Ok(()));
+        // Closing the pipe is not an option here: the reader thread has it.
+        let r = guarded(
+            "a drained pipe",
+            || {},
+            move || write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || Ok(())),
+        );
         assert!(r.is_ok());
-        drop(writer);
-        assert_eq!(t.join().expect("reader"), data);
+        assert_eq!(t.join().expect("reader"), expect);
     }
 
     /// A closed reader is `EPIPE`, as for a plain write.
@@ -880,10 +1020,17 @@ mod tests {
     /// look (the end of a run on macOS hung here, #1465 confirmation round).
     #[test]
     fn a_full_socket_stops_at_the_look() {
-        let (_ours, theirs) = std::os::unix::net::UnixStream::pair().expect("socket pair");
-        let fd = theirs.as_raw_fd();
-        fill_blocking(fd);
-        let r = write_all(fd, FdKind::Socket, b"A", &mut first_look_only());
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().expect("socket pair");
+        let r = guarded(
+            "a full socket",
+            // Closing our end wakes a writer blocked on the socket.
+            || drop(ours),
+            move || {
+                let fd = theirs.as_raw_fd();
+                fill_blocking(fd);
+                write_all(fd, FdKind::Socket, b"A", &mut first_look_only())
+            },
+        );
         assert!(
             matches!(
                 r,
@@ -901,18 +1048,81 @@ mod tests {
     /// this state full: 15 full pages and part of a 16th.)
     #[test]
     fn a_nearly_full_pipe_takes_a_small_write_at_once() {
-        let (_reader, writer) = std::io::pipe().expect("pipe");
-        let fd = writer.as_raw_fd();
-        set_nonblocking(fd);
-        let page = vec![b'#'; 4096];
-        for _ in 0..15 {
-            // SAFETY: a write of a live buffer.
-            assert_eq!(unsafe { libc::write(fd, page.as_ptr().cast(), 4096) }, 4096);
+        // 15 pages and 3000 bytes of the 16th: needs a pipe of 16 pages.
+        if !pipes_hold(NORMAL_PIPE) {
+            return;
         }
-        // SAFETY: as above.
-        assert_eq!(unsafe { libc::write(fd, page.as_ptr().cast(), 3000) }, 3000);
-        let r = write_all(fd, FdKind::Fifo, &page[..1024], &mut first_look_only());
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let mut reader = Some(reader);
+        let r = guarded(
+            "a nearly full pipe",
+            || drop(reader.take()),
+            move || {
+                let fd = writer.as_raw_fd();
+                set_nonblocking(fd);
+                let page = vec![b'#'; 4096];
+                for _ in 0..15 {
+                    // SAFETY: a write of a live buffer.
+                    let n = unsafe { libc::write(fd, page.as_ptr().cast(), 4096) };
+                    assert_eq!(n, 4096, "the pipe took less than a page: it shrank");
+                }
+                // SAFETY: as above.
+                let n = unsafe { libc::write(fd, page.as_ptr().cast(), 3000) };
+                assert_eq!(n, 3000, "the pipe took less than 3000 bytes: it shrank");
+                let r = write_all(fd, FdKind::Fifo, &page[..1024], &mut first_look_only());
+                drop(writer);
+                r
+            },
+        );
         assert!(r.is_ok(), "{r:?}");
+    }
+
+    /// The watchdog fails a test whose work never ends, and says so: a write
+    /// to a full pipe nobody reads, ended by closing the pipe's read end.
+    #[test]
+    fn the_watchdog_fails_a_write_that_never_ends() {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let mut reader = Some(reader);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            guarded_for(
+                Duration::from_millis(300),
+                "a blocked write",
+                || drop(reader.take()),
+                move || {
+                    let fd = writer.as_raw_fd();
+                    fill_blocking(fd);
+                    // A plain blocking write: nothing stops it but the close.
+                    let one = *b"x";
+                    // SAFETY: a write of a live buffer.
+                    unsafe { libc::write(fd, one.as_ptr().cast(), 1) }
+                },
+            )
+        }));
+        let panic = failed.expect_err("the watchdog must fail the test");
+        let said = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(
+            said.contains("a blocked write: still blocked") && said.contains("ended once"),
+            "{said}"
+        );
+    }
+
+    /// A panic in the guarded work is the test's panic, not a timeout.
+    #[test]
+    #[should_panic(expected = "boom")]
+    fn the_watchdog_passes_a_panic_through() {
+        guarded("a panicking test", || {}, || -> u8 { panic!("boom") });
+    }
+
+    #[test]
+    fn the_pipe_rule_skips_runs_or_fails() {
+        assert_eq!(pipe_decision(65536, NORMAL_PIPE, true), Ok(true));
+        assert_eq!(pipe_decision(65536, NORMAL_PIPE, false), Ok(true));
+        assert_eq!(pipe_decision(512, NORMAL_PIPE, false), Ok(false));
+        let why = pipe_decision(512, NORMAL_PIPE, true).expect_err("required");
+        assert!(
+            why.contains("PSCAT_REQUIRE_PIPE_TESTS") && why.contains("512"),
+            "{why}"
+        );
     }
 
     #[test]
