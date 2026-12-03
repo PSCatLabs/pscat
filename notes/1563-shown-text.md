@@ -82,7 +82,12 @@ does. Nothing here knows time, scenes or events.
    (its UTF-8 length) does not fit in the room the string has; one that starts an entry asks for
    its strings, and for the table's new buffer only when the table is full. (Codex round 1 found
    the first version asked for table growth on every glyph and ignored multibyte reallocations;
-   both are tests now.) `record_shown`, after the paint, cannot fail. `shown_text()` asks for its copy before cloning.
+   both are tests now.) The look is followed by the reservation itself (`Vec::reserve`,
+   `String::reserve`), so a Type 3 glyph procedure that runs in between cannot spend the room the
+   look found (Codex round 2); the push after the paint never allocates the table or the string.
+   The font of an entry is told by the registry face and a hash of the dict's `FontName` (a copy under
+   another name is another font; re-selecting the same name is not), for a font with no face the
+   dict's address. `record_shown`, after the paint, cannot fail. `shown_text()` asks for its copy before cloning.
 2. Charged by size: the bytes a record adds go to the show's `work` (a step per KiB), through
    a carry in the log (`ShownTextLog::uncharged`), because a show takes whole KiB only and a page of
    one-glyph shows would round each entry to nothing.

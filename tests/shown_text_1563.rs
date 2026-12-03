@@ -481,3 +481,49 @@ fn a_form_that_shows_text_is_recorded_each_time_it_runs() {
     .expect("draw");
     assert_eq!(texts(&it), ["form", "form"]);
 }
+
+/// Codex review, PR #1645, round 2: two copies of one face under different
+/// `FontName`s are two fonts to a reader, so a `kshow` that switches between
+/// them splits the string, while re-selecting the same name does not.
+#[test]
+fn a_copy_of_a_face_under_another_font_name_is_another_font() {
+    let mut it = recording(200, 60);
+    it.run_str(
+        "/Helvetica findfont dup length dict copy dup /FontName /Twin put /Twin exch definefont pop
+         /Helvetica 12 selectfont 10 30 moveto
+         { pop pop /Twin 12 selectfont } (abcd) kshow
+         /Helvetica 12 selectfont 10 10 moveto
+         { pop pop /Helvetica 12 selectfont } (wxyz) kshow",
+    )
+    .expect("draw");
+    let shown = it.shown_text().expect("read");
+    let got: Vec<(&str, &str)> = shown
+        .iter()
+        .map(|t| (t.text.as_str(), t.font.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [("a", "Helvetica"), ("bcd", "Twin"), ("wxyz", "Helvetica")]
+    );
+}
+
+/// A Type 3 glyph procedure runs between the look at the memory and the push:
+/// the room is reserved at the look, so the show records its glyphs the same.
+#[test]
+fn a_type_3_glyph_is_recorded_after_its_procedure_ran() {
+    let mut it = recording(100, 40);
+    it.run_str(
+        "/Mem 8 dict def Mem begin
+           /FontName /Mem def /FontType 3 def /FontMatrix [0.001 0 0 0.001 0 0] def
+           /FontBBox [0 0 1000 1000] def /Encoding 256 array def
+           0 1 255 { Encoding exch /.notdef put } for Encoding 65 /A put
+           /BuildGlyph { pop pop 1000 0 0 0 1000 1000 setcachedevice
+                         /scratch 100000 array def 0 0 500 500 rectfill } def
+         end /Mem Mem definefont pop
+         /Mem 10 selectfont 5 10 moveto (AAAA) show",
+    )
+    .expect("draw");
+    let shown = it.shown_text().expect("read");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].text, "AAAA");
+}

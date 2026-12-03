@@ -6345,42 +6345,55 @@ impl Gfx {
     /// if the character does not fit in the room it has; when it starts one,
     /// the entry's strings and the table's new buffer if the table is full.
     /// A glyph with room asks for little or nothing. A refusal changes nothing.
+    ///
+    /// What was asked for is then made: the table's and the string's room
+    /// are reserved here, so the push after the paint never allocates them,
+    /// even when a Type 3 glyph procedure runs in between and spends the
+    /// room the look found.
     pub(crate) fn shown_text_reserve(
-        &self,
+        &mut self,
         show: u64,
         font: (i64, usize),
         frame: [f64; 4],
         ch: char,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(), PsError> {
-        let Some(log) = &self.shown_text else {
+        let Some(log) = &mut self.shown_text else {
             return Ok(());
         };
-        let table = &log.entries;
-        let last = table.last();
-        let bytes = match last {
-            Some(e) if e.show == show && e.font_key == font && e.frame == frame => {
-                let need = e.text.len() + ch.len_utf8();
-                if need > e.text.capacity() {
-                    e.text.capacity().saturating_mul(2).max(need).max(8)
-                } else {
-                    0
-                }
+        let table = &mut log.entries;
+        let extends = table
+            .last()
+            .is_some_and(|e| e.show == show && e.font_key == font && e.frame == frame);
+        let bytes = if extends {
+            let e = table.last().expect("extends names the last entry");
+            let need = e.text.len() + ch.len_utf8();
+            if need > e.text.capacity() {
+                e.text.capacity().saturating_mul(2).max(need).max(8)
+            } else {
+                0
             }
-            _ => {
-                let grow = if table.len() == table.capacity() {
-                    table
-                        .capacity()
-                        .saturating_mul(2)
-                        .max(4)
-                        .saturating_mul(std::mem::size_of::<ShownTextEntry>())
-                } else {
-                    0
-                };
-                grow.saturating_add(SHOWN_TEXT_FONT_BYTES + 16)
-            }
+        } else {
+            let grow = if table.len() == table.capacity() {
+                table
+                    .capacity()
+                    .saturating_mul(2)
+                    .max(4)
+                    .saturating_mul(std::mem::size_of::<ShownTextEntry>())
+            } else {
+                0
+            };
+            grow.saturating_add(SHOWN_TEXT_FONT_BYTES + 16)
         };
-        probe.check_alloc(bytes)
+        probe.check_alloc(bytes)?;
+        if extends {
+            if let Some(e) = table.last_mut() {
+                e.text.reserve(ch.len_utf8());
+            }
+        } else {
+            table.reserve(1);
+        }
+        Ok(())
     }
 
     /// Record a glyph that was painted: extend the last entry when it is the

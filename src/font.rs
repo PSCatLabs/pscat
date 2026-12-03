@@ -1276,6 +1276,19 @@ fn symbolic_char(fid: i64, name: &str) -> Option<char> {
     }
 }
 
+/// A hash of the font dict's `FontName`, without copying it (#1563): what
+/// tells two copies of one face apart in the page's shown text.
+fn font_name_hash(fs: &FontState) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match fs.dict.borrow().get("FontName").map(|o| o.value.clone()) {
+        Some(Value::Name(n)) => n.as_bytes().hash(&mut h),
+        Some(Value::String(s)) => s.borrow_bytes().hash(&mut h),
+        _ => 0u8.hash(&mut h),
+    }
+    h.finish() as usize
+}
+
 /// Glyph space → device offset from the pen, under `fm` (glyph → user) and
 /// the CTM (#1563).
 fn glyph_to_device(gfx: &Gfx, fm: [f64; 6]) -> impl Fn((f64, f64)) -> (f64, f64) + '_ {
@@ -2906,15 +2919,19 @@ impl ShowCtx {
         let (lo, hi, unit) = line_extent(gfx, fs);
         let fm = fs.matrix;
         // Glyph space → user space → device offset from the pen.
-        let to_dev = glyph_to_device(gfx, fm);
-        let em_x = to_dev((unit, 0.0));
-        let em_y = to_dev((0.0, unit));
+        let (em_x, em_y) = {
+            let to_dev = glyph_to_device(gfx, fm);
+            (to_dev((unit, 0.0)), to_dev((0.0, unit)))
+        };
+        // Which font: the registry face and the name the dict gives it (a copy
+        // under another `FontName` is another font to a reader), for a font
+        // with no face the dict itself.
         let font = (
             fs.fid,
             if fs.fid == FID_NONE {
                 Rc::as_ptr(&fs.dict) as *const () as usize
             } else {
-                0
+                font_name_hash(fs)
             },
         );
         let frame = [em_x.0, em_x.1, em_y.0, em_y.1];
