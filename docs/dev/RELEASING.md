@@ -300,11 +300,23 @@ the owner's alone (`merge_policy.owner_only` in [`SDLC.md`](../../SDLC.md)).
          "dismiss_stale_reviews_on_push": false, "require_code_owner_review": false,
          "require_last_push_approval": false, "required_review_thread_resolution": false}},
        {"type": "required_status_checks", "parameters": {"strict_required_status_checks_policy": false,
-         "required_status_checks": [{"context": "ci-ok"}]}}
+         "required_status_checks": [{"context": "test"}, {"context": "msrv"}, {"context": "packaging"},
+           {"context": "licences"}, {"context": "release-policy"},
+           {"context": "clean-install (macos-latest)"}, {"context": "clean-install (ubuntu-latest)"},
+           {"context": "clean-install (windows-latest)"}]}}
      ]
    }
    EOF
    ```
+
+   The ruleset still requires the eight contexts in use before #1691, not
+   `ci-ok`. `release-0.8` was cut from a `main` with no `ci-ok` job, so
+   requiring it there would block every cherry-pick and release PR on that
+   branch. Move the ruleset to `ci-ok` only once no live `release-*` branch
+   predates #1691 (when `release-0.9` is cut, and `release-0.8` is retired):
+   fetch the ruleset, replace its `required_status_checks` list with
+   `[{"context": "ci-ok"}]` and PUT it back (a PUT replaces the whole rules
+   array).
 
    `actor_id` 5 is the repository admin role. Check it took with
    `gh api repos/PSCatLabs/pscat/rulesets`. CI (`ci.yml`) must also run on

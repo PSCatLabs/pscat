@@ -88,8 +88,10 @@ call.
 A matrix job skipped as a whole is expected to report one unexpanded check
 name, not one per OS (to confirm on #1691's first runs), and a leg dropped from
 the matrix never reports at all, which is why the per-OS names cannot stay
-required. Protection lists
-`ci-ok` alone (RELEASING.md, step 3).
+required. Protection on `main` lists `ci-ok` alone (RELEASING.md, step 3).
+The `release-*` ruleset keeps the eight old contexts until no live release
+branch predates #1691: `release-0.8` runs the old `ci.yml`, which has no
+`ci-ok`.
 
 ## Caches
 
