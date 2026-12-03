@@ -28,6 +28,11 @@ pub(crate) const PDIFF_MAX_COLORS: i64 = 60;
 /// gs's `s_PNG_max_Colors`.
 pub(crate) const PNG_MAX_COLORS: i64 = 256;
 
+/// About the most a decompressor hands out at once (FlateDecode's 32 KiB
+/// chunk on top of a part-filled 2 KiB buffer): what a pull copies in, and
+/// makes, at most.
+const PULL_RUN: usize = 34 * 1024;
+
 /// A decoding predictor and the input it has not used yet.
 pub struct PredictState {
     kind: Kind,
@@ -69,11 +74,13 @@ impl PredictState {
         }
     }
 
-    /// The heap a new filter takes before it reads anything: its state.
-    /// The PNG predictor's previous row grows later, asked of the memory
-    /// cap as it does.
+    /// The heap a filter takes besides the PNG predictor's previous row
+    /// (which grows later, asked of the memory cap as it does): its state,
+    /// and the input it holds and the output it makes in one pull, each at
+    /// most the run a decompressor hands out at once.
     pub(crate) fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+            + 2 * PULL_RUN
             + match &self.kind {
                 Kind::Diff(_) => std::mem::size_of::<PixelDiffDecode>(),
                 Kind::Png(p) => std::mem::size_of::<PngDecode>() + p.bpp,
@@ -108,16 +115,22 @@ impl PredictState {
                     Ok(())
                 }
                 Kind::Png(p) => {
-                    let r = p.process(&self.pending, &mut made, budget);
-                    // PNG decoding uses every byte it is given, up to an error.
-                    self.pending.clear();
+                    let (used, r) = p.process(&self.pending, &mut made, budget);
+                    // A refused row keeps the input it did not decode.
+                    self.pending.drain(..used);
                     r
                 }
             };
             out.extend(&made);
             match result {
-                Err(PsError::Io) if !made.is_empty() => {
+                // Bad data stays bad (gs's stream keeps its error): this
+                // read hands out what came before it, every later one is
+                // the `ioerror`.
+                Err(PsError::Io) => {
                     self.failed = true;
+                    if made.is_empty() {
+                        return Err(PsError::Io);
+                    }
                     return Ok(());
                 }
                 Err(e) => return Err(e),
@@ -632,37 +645,49 @@ impl PngDecode {
         Ok(())
     }
 
-    /// `s_PNGPD_process`, with room for all the output: decode all of
-    /// `input` into `out`. A bad tag byte is an `ioerror` with what came
-    /// before it in `out`.
+    /// `s_PNGPD_process`, with room for all the output: decode `input`
+    /// into `out`, and say how much of it was used. A bad tag byte is an
+    /// `ioerror` with what came before it in `out`; a row the memory cap
+    /// refuses leaves the input from that row's bytes on unused.
     fn process(
         &mut self,
         input: &[u8],
         out: &mut Vec<u8>,
         budget: Option<&DecodeBudget>,
+    ) -> (usize, Result<(), PsError>) {
+        let mut ip = 0usize;
+        let r = self.process_from(input, &mut ip, out, budget);
+        (ip, r)
+    }
+
+    fn process_from(
+        &mut self,
+        input: &[u8],
+        ip: &mut usize,
+        out: &mut Vec<u8>,
+        budget: Option<&DecodeBudget>,
     ) -> Result<(), PsError> {
         let bpp = self.bpp;
-        let mut ip = 0usize;
-        while ip < input.len() {
+        while *ip < input.len() {
             if self.row_left == 0 {
                 // The start of a row: its tag byte.
-                let tag = input[ip];
+                let tag = input[*ip];
                 if tag >= 5 {
                     return Err(PsError::Io);
                 }
-                ip += 1;
+                *ip += 1;
                 self.tag = tag;
                 self.row_left = self.row_count;
                 continue;
             }
             // This row's bytes in this input, and where they start.
-            let n = ((input.len() - ip) as u64).min(self.row_left) as usize;
+            let n = ((input.len() - *ip) as u64).min(self.row_left) as usize;
             let col0 = (self.row_count - self.row_left) as usize;
             if self.row.len() < col0 + n {
                 self.grow(col0 + n - 1, budget)?;
                 self.row.resize(col0 + n, 0);
             }
-            for (k, &x) in input[ip..ip + n].iter().enumerate() {
+            for (k, &x) in input[*ip..*ip + n].iter().enumerate() {
                 let i = col0 + k;
                 let up = self.row[i];
                 let (left, upleft) = if i >= bpp {
@@ -682,7 +707,7 @@ impl PngDecode {
                 self.row[i] = q;
                 out.push(q);
             }
-            ip += n;
+            *ip += n;
             self.row_left -= n as u64;
         }
         Ok(())
@@ -737,7 +762,9 @@ mod tests {
                 let mut p = PngDecode::new(bpp as u32, 8, 37).unwrap();
                 let mut out = Vec::new();
                 for c in enc.chunks(chunk) {
-                    p.process(c, &mut out, None).unwrap();
+                    let (used, r) = p.process(c, &mut out, None);
+                    r.unwrap();
+                    assert_eq!(used, c.len());
                 }
                 assert_eq!(out, want, "bpp {bpp} chunk {chunk}");
             }
@@ -771,6 +798,50 @@ mod tests {
                     pending.drain(..used);
                 }
                 assert_eq!(out, data, "colors {colors} chunk {chunk}");
+            }
+        }
+    }
+
+    /// Rows that are not whole pixel groups (see the module comment): the
+    /// output is the same however the input is cut, all of it comes out,
+    /// and less than a pixel is ever held back.
+    #[test]
+    fn rows_of_partial_pixel_groups_decode_whatever_the_chunks() {
+        let mut x = 11u32;
+        let data: Vec<u8> = (0..5000)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (x >> 16) as u8
+            })
+            .collect();
+        for (bpc, colors) in [(4u32, 5u32), (2, 9), (1, 17), (4, 7), (2, 13)] {
+            let nb = (colors * bpc / 8) as usize;
+            let whole = {
+                let mut d = PixelDiffDecode::new(colors, bpc, 3).unwrap();
+                let mut out = Vec::new();
+                assert_eq!(d.process(&data, &mut out, true), data.len());
+                out
+            };
+            assert_eq!(whole.len(), data.len(), "b{bpc} c{colors}");
+            for chunk in [1usize, 2, 3, 7, 2048] {
+                let mut d = PixelDiffDecode::new(colors, bpc, 3).unwrap();
+                let mut out = Vec::new();
+                let mut pending = Vec::new();
+                let mut chunks = data.chunks(chunk).peekable();
+                while let Some(c) = chunks.next() {
+                    pending.extend_from_slice(c);
+                    let last = chunks.peek().is_none();
+                    let used = d.process(&pending, &mut out, last);
+                    pending.drain(..used);
+                    if !last {
+                        assert!(
+                            pending.len() < nb,
+                            "b{bpc} c{colors} held {}",
+                            pending.len()
+                        );
+                    }
+                }
+                assert_eq!(out, whole, "b{bpc} c{colors} chunk {chunk}");
             }
         }
     }

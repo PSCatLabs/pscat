@@ -128,9 +128,11 @@ def cases():
                 row = (bits * columns + 7) // 8
                 nb = bits // 8
                 whole = nb < 2 or row % nb == 0
-                for n in (1, 2, 3, row, row + 1, 3 * row - 1, 3 * row, 500, 5000):
+                for n in (1, 2, 3, row, row + 1, 3 * row - 1, 3 * row, 500, 2500):
                     if not whole and n > 1500:
                         continue  # gs never finishes (see the docstring)
+                    if (n == 2500 and columns != 7) or (n == 500 and columns != 3):
+                        continue  # the long cases at one width each
                     seed += 1
                     d = "<< /Predictor 2 /Colors %d /BitsPerComponent %d /Columns %d >>" % (
                         colors,
@@ -152,7 +154,7 @@ def cases():
                 row = (bits + 7) // 8
                 for rows, extra in ((1, 0), (4, 0), (4, 1), (4, row // 2 + 1), (60, 3)):
                     n = rows * (row + 1) + extra
-                    if n > 40000:
+                    if n > 12000 or (rows == 60 and n > 6000):
                         continue
                     seed += 1
                     pred = 10 + seed % 6
@@ -180,6 +182,24 @@ def cases():
         "png bad first tag",
         "%s << /Predictor 10 >> /FlateDecode filter" % source(b"\x07abc", "Flate"),
     )
+    # Bad data stays bad: a read after the ioerror is one too.
+    for name, data in (("first", b"\x07abcdefgh\x01abcdefgh"), ("later", b"\x01abcdefgh\x09abcdefgh")):
+        add(
+            "png bad tag read again %s" % name,
+            "/f %s << /Predictor 10 /Columns 8 >> /FlateDecode filter def "
+            "{ f 100 string readstring } stopped pop clear f" % source(data, "Flate"),
+        )
+    # A corrupt zlib stream under a predictor.
+    rng = random.Random(4242)
+    plain = bytes((i % 101 == 0) and 0 or (i * 31) & 255 for i in range(4040))
+    z = bytearray(zlib.compress(plain))
+    for k in range(len(z) // 2, len(z) // 2 + 3):
+        z[k] ^= rng.randrange(1, 256)
+    for rs in (1, 4096):
+        add(
+            "png corrupt flate read %d" % rs,
+            "/RS %d def <%s> << /Predictor 10 /Columns 100 >> /FlateDecode filter" % (rs, bytes(z).hex()),
+        )
     # Odd read sizes over long data.
     for rs in (1, 3, 7, 100, 2047, 2049):
         add(

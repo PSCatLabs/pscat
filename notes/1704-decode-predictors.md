@@ -6,7 +6,7 @@ as the predicted bytes, each row with its tag byte, and the image was garbage wi
 horizontal differencing, gs's `PixelDifferenceDecode`) and 10 to 15 (PNG, gs's `PNGPredictorDecode`) are undone
 after the decompressor, as in gs: a second filter reads the first (`src/decode_predict.rs`, `Decoder::Predict` in
 `src/file.rs`, `lzw_flate_decode` in `src/ops/file.rs`). Every case was run through Ghostscript 10.07.1 and is pinned
-in `tests/data/predictor_decode_cases.txt` (2285 cases, `scripts/gen_predictor_decode_cases.py`, run by
+in `tests/data/predictor_decode_cases.txt` (2024 cases, `scripts/gen_predictor_decode_cases.py`, run by
 `tests/predictor_decode.rs`). gs's sources (`base/spdiff.c`, `base/spngp.c`, `psi/zfdecode.c`, tag
 `ghostpdl-10.07.1`) were read for the structure; the pinned outputs are what decides.
 
@@ -21,8 +21,8 @@ for PNG, where a real is a `typecheck`). A predictor-2 row over 2^31 - 1 bits is
 
 **PNG.** Each row starts with its tag byte, and the tag decides (0 None, 1 Sub, 2 Up, 3 Average, 4 Paeth): the
 dictionary's 10 to 15 only says "PNG", so rows can change predictor row by row. A tag of 5 or more is an `ioerror`,
-after the bytes of the rows before it. A partial last row comes out as far as it goes. The row above is kept for
-Up, Average and Paeth; it grows as the first row is written, each step asked of the memory cap
+after the bytes of the rows before it, and every read after it is one too (gs's stream keeps its error). A partial
+last row comes out as far as it goes. The row above is kept for Up, Average and Paeth; it grows as the first row is written, each step asked of the memory cap
 (`tests/predictor_decode_limits.rs`), so a huge `Columns` costs only what the data fills. gs allocates the whole row
 when the filter is made and says `ok` to `/Columns 3000000000`; so does pscat.
 
