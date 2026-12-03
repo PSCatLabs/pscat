@@ -1696,6 +1696,17 @@ impl Interp {
         self.steps_used
     }
 
+    /// This interpreter's own heap growth in bytes, as
+    /// [`Limits::max_interp_memory`] counts it (#1567): what its runs
+    /// allocated and did not free since [`set_limits`](Self::set_limits).
+    /// `None` when that cap is not set. Exact on the interpreter's thread,
+    /// between runs and inside one (a host operator).
+    pub fn interp_memory_used(&self) -> Option<usize> {
+        self.limits
+            .max_interp_memory
+            .map(|_| self.imeter.growth().max(0) as usize)
+    }
+
     /// Queue a program for execution without running it; drive it with
     /// [`step_n`](Self::step_n). This is the live-rendering entry point:
     /// run a slice, look at the page, run the next.

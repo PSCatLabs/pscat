@@ -933,11 +933,22 @@ where
     if threads <= 1 {
         work(&ctl);
     } else {
+        // What the workers allocated and did not free (the retired-pixel
+        // lists they merged) is freed on this thread: count it as this
+        // thread's, or those frees would take it off the interpreter's own
+        // memory count (`Limits::max_interp_memory`, #1567).
+        let carried = std::sync::atomic::AtomicIsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..threads {
-                s.spawn(|| work(&ctl));
+                s.spawn(|| {
+                    let start = crate::memtrack::thread_net_bytes();
+                    work(&ctl);
+                    let net = crate::memtrack::thread_net_bytes() - start;
+                    carried.fetch_add(net, std::sync::atomic::Ordering::Relaxed);
+                });
             }
         });
+        crate::memtrack::adopt(carried.into_inner());
     }
     let steps = ctl.steps.load(std::sync::atomic::Ordering::Relaxed);
     if std::env::var_os("PSCAT_KERNEL_TIMING").is_some() {

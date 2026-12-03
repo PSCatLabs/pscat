@@ -1704,7 +1704,7 @@ pub(crate) fn read_path_limited(
                 // the copy in `data` out of the interpreter's memory count
                 // (`Limits::max_interp_memory`, #1567).
                 let n = chunk.len();
-                crate::memtrack::adopt(chunk.capacity());
+                crate::memtrack::adopt(chunk.capacity() as isize);
                 drop(chunk);
                 poll(kib(n), 0)?;
             }

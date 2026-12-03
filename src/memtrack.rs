@@ -163,13 +163,14 @@ pub fn thread_net_bytes() -> isize {
     folded + pending
 }
 
-/// Count `bytes` this thread is about to free, but that another thread
-/// allocated, as this thread's own: called just before dropping a buffer a
-/// helper thread made and handed over (the chunks of a FIFO read), so the
-/// free does not cancel out the copy this thread kept and hide it from
-/// [`thread_net_bytes`]. The process count ([`live_bytes`]) is not touched.
-pub(crate) fn adopt(bytes: usize) {
-    let _ = FOLDED.try_with(|f| f.set(f.get() + bytes as isize));
+/// Count `bytes` that another thread allocated, and this thread will free,
+/// as this thread's own (#1567): a buffer a helper thread made and handed
+/// over (the chunks of a FIFO read), or what worker threads made and left
+/// behind (the shading kernel's). Otherwise the free here would take them
+/// off [`thread_net_bytes`], and an interpreter's own count would drift
+/// below what it holds. The process count ([`live_bytes`]) is not touched.
+pub(crate) fn adopt(bytes: isize) {
+    let _ = FOLDED.try_with(|f| f.set(f.get() + bytes));
 }
 
 /// Fold the calling thread's count once more when the thread exits, after

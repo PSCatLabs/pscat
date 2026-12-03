@@ -118,10 +118,11 @@ pub struct Limits {
     ///   made, when the host drops it, are not counted either.
     /// - A nested interpreter that a host operator runs counts towards the
     ///   outer one too, since the outer one is running.
-    /// - Memory other threads allocate on the interpreter's behalf is not
-    ///   counted, except a FIFO read's chunks, which are: the shading
-    ///   kernel's worker threads hold a bounded working set for one call.
-    ///   [`max_memory`](Self::max_memory) still sees all of it.
+    /// - Memory other threads allocate on the interpreter's behalf counts
+    ///   once it is handed over (a FIFO read's chunks, what the shading
+    ///   kernel's worker threads leave behind); what they hold only while
+    ///   they work (a bounded working set for one call) does not.
+    ///   [`max_memory`](Self::max_memory) sees all of it.
     ///
     /// Interpreters on different threads count exactly and separately; one
     /// thread's count never lags. Both limits may be set: either stops the
@@ -184,9 +185,9 @@ impl Limits {
     /// let mut widget = Interp::new();
     /// widget.set_limits(Limits::none().with_max_interp_memory(4 << 20))?;
     /// let mut other = Interp::new();
-    /// other.run_str("/big 64000000 string def")?; // not the widget's
+    /// other.run_str("/big 12000000 string def")?; // 12 MB, not the widget's
     /// widget.run_str("1 2 add pop")?;
-    /// assert_eq!(widget.run_str("40000000 string").unwrap_err(), PsError::MemoryExceeded);
+    /// assert_eq!(widget.run_str("10000000 string").unwrap_err(), PsError::MemoryExceeded);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub const fn with_max_interp_memory(mut self, bytes: usize) -> Self {

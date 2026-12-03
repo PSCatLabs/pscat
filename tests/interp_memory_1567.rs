@@ -335,3 +335,54 @@ fn a_refused_allocation_is_never_made() {
     assert!(it.steps_used() > 0);
     assert_eq!(stack(&it), ["(y)", "10000000"]);
 }
+
+/// The count is exact: what a run keeps shows up in `interp_memory_used`,
+/// and what it frees comes off again.
+#[test]
+fn the_count_follows_what_a_run_keeps() {
+    let _serial = serial();
+    let mut it = own(64);
+    assert_eq!(Interp::new().interp_memory_used(), None);
+    let start = it.interp_memory_used().expect("the cap is set");
+    it.run_str(&keep("countKeep1567", 8))
+        .expect("under the cap");
+    let kept = it.interp_memory_used().expect("the cap is set") - start;
+    assert!((8 * MIB..10 * MIB).contains(&kept), "kept {kept}");
+    // Another interpreter's run changes nothing here.
+    let mut other = own(64);
+    other
+        .run_str(&keep("countOther1567", 8))
+        .expect("under its cap");
+    assert_eq!(it.interp_memory_used(), Some(start + kept));
+    it.run_str("currentdict /countKeep1567 undef")
+        .expect("freed");
+    let after = it.interp_memory_used().expect("the cap is set");
+    assert!(after < start + MIB, "{after} left of {}", start + kept);
+}
+
+/// The shading kernel's worker threads merge lists that this thread frees:
+/// they are carried over to it, so the interpreter's count does not drift
+/// below what it holds, run after run. Mutation-checked: without the carry,
+/// the count falls by the retired-pixel lists each run.
+#[test]
+fn kernel_workers_do_not_drift_the_count() {
+    let _serial = serial();
+    let mut it = own(256);
+    it.quiet_stderr();
+    // Nearly every pixel overflows a 64-bit integer, which retires it to
+    // the interpreter: the workers list each one (about 4 MB a run).
+    let prog = "/auto .kernelmode gsave 512 512 scale \
+                512 512 [512 0 0 512 0 0] { /j exch def /i exch def \
+                /x i 1000000000 mul def x x mul 0 mul 0.5 add } 1 kernelimage grestore";
+    // The first run fills the caches the later ones reuse.
+    it.run_str(prog).expect("the kernel runs");
+    let before = it.interp_memory_used().expect("the cap is set");
+    for _ in 0..4 {
+        it.run_str(prog).expect("the kernel runs");
+    }
+    let after = it.interp_memory_used().expect("the cap is set");
+    assert!(
+        after + MIB >= before,
+        "the count fell from {before} to {after}"
+    );
+}
