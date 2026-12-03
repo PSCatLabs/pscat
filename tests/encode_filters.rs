@@ -271,6 +271,63 @@ fn ccitt_encoded_decodes_back() {
     }
 }
 
+/// The pinned run-table rows and 2-D row-end patterns (where gs's
+/// sentinel bits decide the codes at a row's end) decode back too: the
+/// bytes gs wrote for them, through pscat's `CCITTFaxDecode`.
+#[test]
+fn pinned_ccitt_patterns_decode_back() {
+    let path = format!("{}/tests/data/encode_cases.txt", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut n = 0;
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if !(f[0].starts_with("ccitt runs") || f[0].starts_with("ccitt 2d")) {
+            continue;
+        }
+        let prog = f[1];
+        let dict = &prog[prog.find("<< ").unwrap() + 3..prog.find(" >>").unwrap()];
+        let at = prog.find("F <").unwrap() + 3;
+        let hexdata = &prog[at..at + prog[at..].find('>').unwrap()];
+        let data: Vec<u8> = (0..hexdata.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hexdata[i..i + 2], 16).unwrap())
+            .collect();
+        let columns: usize = dict
+            .split_whitespace()
+            .skip_while(|w| *w != "/Columns")
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let encoded = run(prog, "unused");
+        assert_eq!(record(&encoded), f[2], "{}", f[0]);
+        let decoded = run(
+            &format!(
+                "{} << {dict} >> /CCITTFaxDecode filter \
+                 {{ dup 4096 string readstring exch print not {{ exit }} if }} loop pop",
+                hex(&encoded)
+            ),
+            "unused",
+        );
+        let raster = columns.div_ceil(8);
+        let pad = (8 - columns % 8) % 8;
+        let mask = |d: &[u8]| -> Vec<u8> {
+            d.chunks(raster)
+                .flat_map(|r| {
+                    let mut r = r.to_vec();
+                    if let Some(last) = r.last_mut() {
+                        *last &= 0xffu8 << pad;
+                    }
+                    r
+                })
+                .collect()
+        };
+        assert_eq!(mask(&decoded), mask(&data), "{}", f[0]);
+        n += 1;
+    }
+    assert!(n > 100, "{n}");
+}
+
 /// Undo `Predictor` 2 (TIFF): each sample less the one a pixel before, per
 /// row, modulo its size.
 fn undo_tiff(data: &[u8], colors: usize, bpc: usize, columns: usize) -> Vec<u8> {
@@ -446,6 +503,22 @@ fn where_ghostscript_hangs_or_overruns_pscat_stops() {
              /LZWEncode filter 3000 string writestring"
         ),
         Some(PsError::Io)
+    );
+    // The same row under another filter: the filter above finds its target
+    // full and untaken, where gs loops forever.
+    assert_eq!(
+        err(
+            "/F (%stdout) (w) file << /Predictor 2 /Colors 5 /BitsPerComponent 4 /Columns 33 >> \
+             /LZWEncode filter def /H F /NullEncode filter def H 6000 string writestring"
+        ),
+        Some(PsError::Io)
+    );
+    assert_eq!(
+        err(
+            "/F (%stdout) (w) file << /Predictor 2 /Colors 5 /BitsPerComponent 4 /Columns 33 >> \
+             /LZWEncode filter def /H F /NullEncode filter def H 2000 string writestring H closefile"
+        ),
+        None
     );
     // A row padded by DecodedByteAlign to many times Columns: gs writes its
     // codes past its buffer; pscat keeps them and writes what fits.

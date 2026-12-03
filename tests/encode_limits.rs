@@ -150,7 +150,14 @@ fn a_wide_ccitt_row_is_charged_as_it_is_scanned() {
     let setup = "/S 4000000 string def /F S << /Columns 8000000 /K -1 >> /CCITTFaxEncode filter def \
                  /d 999999 string def 0 2 999998 { d exch 16#0f put } for /e (x) def F d writestring";
     let held = steps_of(setup);
-    let row = steps_of(&format!("{setup} F e writestring F flushfile"));
+    // A bounded run: were the reference row rescanned from a0 for every
+    // code (gs's quadratic walk), this would stop at the cap, not hang.
+    let mut it = limited(Limits::none().with_max_steps(held + 20_000));
+    assert_eq!(
+        it.run_str(&format!("{setup} F e writestring F flushfile")),
+        Ok(())
+    );
+    let row = it.steps_used();
     assert!(row - held > 900, "the row's scan cost {} steps", row - held);
     let mut it = limited(Limits::none().with_max_steps(held + 400));
     assert_eq!(
@@ -191,4 +198,8 @@ fn a_png_predictors_previous_row_grows_under_the_memory_cap() {
     );
     assert_eq!(r, Err(PsError::MemoryExceeded));
     assert!(it.steps_used() > 0);
+    // Refused before it was made: the row's next doubling would have
+    // passed the cap, and the filter (still defined) holds less.
+    let live = pscat::memtrack::live_bytes();
+    assert!(live < 64 << 20, "{live} bytes live after the refusal");
 }

@@ -566,7 +566,9 @@ fn write_encoded(it: &mut Interp, f: &FileHandle, bytes: &[u8]) -> Result<(), Ps
         }
         if room == 0 {
             run_encoder(it, f, false)?;
-            // Every encoder takes a full buffer but a partial group.
+            // An encoder takes a full buffer but a partial group, except
+            // `PixelDifferenceEncode` at a row that ends in less than a
+            // pixel, which waits for the end of the data (gs loops forever).
             let mut file = f.borrow_mut();
             if file.encode_parts()?.0.room() == 0 {
                 return Err(PsError::Io);
@@ -612,6 +614,13 @@ fn run_encoder(it: &mut Interp, f: &FileHandle, last: bool) -> Result<(), PsErro
         match encoder_step(it, &cur, last)? {
             Next::Done => {
                 stack.pop();
+                // A target filter ran because the filter above had no room
+                // in it, and took nothing: the filter above would run against
+                // it forever. gs loops; this is an `ioerror` (a predictor
+                // whose row ends in less than a pixel, under another filter).
+                if !stack.is_empty() && cur.borrow_mut().encode_parts()?.0.stuck() {
+                    return Err(PsError::Io);
+                }
             }
             Next::Again => {}
             Next::Target(g) => stack.push((g, false, true)),

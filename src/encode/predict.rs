@@ -533,8 +533,17 @@ impl PngPredictState {
         let at = usize::try_from(at).map_err(|_| PsError::Limitcheck)?;
         let end = at + bytes.len();
         if row.len() < end {
-            if let Some(b) = budget {
-                b.check_alloc(end - row.len())?;
+            // Doubling, up to the whole row, each step asked of the memory
+            // cap for exactly what it allocates (`reserve_exact`).
+            if row.capacity() < end {
+                let whole = usize::try_from(self.bpp as u64 + self.row_count).unwrap_or(usize::MAX);
+                let want = end
+                    .max(row.capacity().saturating_mul(2))
+                    .min(whole.max(end));
+                if let Some(b) = budget {
+                    b.check_alloc(want)?;
+                }
+                row.reserve_exact(want - row.len());
             }
             row.resize(end, 0);
         }

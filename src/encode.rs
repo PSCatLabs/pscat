@@ -927,6 +927,12 @@ impl EncodeFilter {
         self.buf.extend_from_slice(bytes);
     }
 
+    /// The buffer is full and its encoder took none of it: nothing above
+    /// can be written until the data ends.
+    pub(crate) fn stuck(&self) -> bool {
+        self.room() == 0 && self.start == 0 && !self.ended
+    }
+
     /// Move the untaken bytes to the front of the buffer.
     pub(crate) fn compact(&mut self) {
         self.buf.drain(..self.start);
