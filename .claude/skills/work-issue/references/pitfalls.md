@@ -684,6 +684,10 @@ earlier run's files; resume decisions are made from GitHub state
   before/after tree from step 5 is cleaned in step 9 (finish.md) from the list of paths you
   wrote down, never by matching `git worktree list`. Name them so the path does not end
   `-issue-<N>` (step 3 resumes on that suffix) and keep them outside the repo.
+- **A partial fix leaves its issue open (#1622).** The PR body says `Refs #<N>`; step 9 closes the issue
+  only when the body has `Closes|Fixes|Resolves #<N>` (it reads the body, not `closingIssuesReferences`,
+  which is empty for a PR into a non-default branch). A partial PR gets a comment linking it and saying
+  what remains, and loses `in-progress`/`in-review`, so the next run can pick the rest up.
 - **A "won't change" outcome needs its own path (#287/PR #304).** When measurement shows the issue's
   change should not be made and the PR ships only comments and notes: the PR body says `Refs #<N>`
   (never `Closes`, which closes the issue as COMPLETED on merge); the plan gate counts it small; step 9

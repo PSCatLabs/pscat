@@ -129,11 +129,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.x"
-      - run: pip install -e .[dev]
+      - run: pip install -e .[dev]   # the install step depends on the files present: SKILL.md Phase 0
       - run: ruff check .
       - run: ruff format --check .
-      - run: pytest
+      - run: pytest                  # only if the repo has tests
 ```
+
+The install line above is for a `pyproject.toml`/`setup.py` project. With
+only a `requirements.txt` use `pip install -r requirements.txt ruff pytest`;
+a bare-script repo uses `pip install ruff pytest`; drop the `pytest` step if
+there are no tests (Phase 0's table has the rule).
 
 ## Go (`go.mod`)
 

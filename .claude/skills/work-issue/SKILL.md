@@ -211,7 +211,7 @@ cd "$WORKTREE_DIR" && git push -u origin "$BRANCH" && gh pr create --base <DEV> 
 ```
 The body must contain `Closes #<N>` on its own line even when you write it without this template.
 **Won't-change outcome or a partial fix**: write `Refs #<N>` instead, because merging `Closes #<N>` closes the issue as completed
-(won't-change: step 9 closes it as not planned). A close keyword in a negated or partial sentence ("does not fix #12") still
+(won't-change: step 9 closes it as not planned; a partial fix: step 9 leaves it open). A close keyword in a negated or partial sentence ("does not fix #12") still
 closes the issue (the lint hook, where a repo has one, catches it). A PR that needs a real owner decision (8.10 tier c: a design choice that is the owner's, or tier b failed twice) opens with the Decision block (perceptual-review.md); touching a CODEOWNERS path is not one. Then:
 ```sh
 gh issue edit <N> --remove-label in-progress --add-label in-review
@@ -308,7 +308,8 @@ gh issue comment <N> --body "Opened <PR URL>."
 
 **Read `.claude/skills/work-issue/references/finish.md` now** and run its "Step 9" block as one Bash call. It runs from the
 main checkout (not the worktree) and starts by re-declaring `WORKTREE_DIR` and `BRANCH`. It aborts unless the PR is `MERGED`;
-if the issue is still `OPEN` it closes it with a comment linking the PR (won't-change: finish.md's variant), and removes any
+if the PR body claimed the issue (`Closes|Fixes|Resolves #<N>`) and it is still `OPEN` it closes it with a comment linking the PR
+(a `Refs #<N>` partial fix leaves it open with a comment saying what remains; won't-change: finish.md's variant), and removes any
 extra worktrees you recorded. Then confirm `<DEV>` CI for your merge commit (pitfalls.md "Main CI after merge"). Red: stop,
 report it first, start no other work.
 
