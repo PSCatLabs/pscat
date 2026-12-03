@@ -398,6 +398,16 @@ impl LimitProbe {
         memory: MemBudget::NONE,
     };
 
+    /// No limit at all: the same as `== LimitProbe::NONE`, without
+    /// comparing every field's value.
+    #[inline]
+    pub(crate) fn is_none(&self) -> bool {
+        self.steps_left.is_none()
+            && self.deadline_ns.is_none()
+            && self.memory.process.is_none()
+            && self.memory.interp.is_none()
+    }
+
     /// Only the memory caps, as `Gfx` holds them (or a process cap alone,
     /// `(heap base, max growth)`). For the PDF writer, which runs after the
     /// program (#1107).
@@ -479,7 +489,7 @@ impl Default for DecodeBudget {
 impl DecodeBudget {
     /// Point the filters at `probe` ([`LimitProbe::NONE`]: no limits).
     pub(crate) fn set_probe(&self, probe: LimitProbe) {
-        self.active.set(probe != LimitProbe::NONE);
+        self.active.set(!probe.is_none());
         self.probe.set(probe);
     }
 

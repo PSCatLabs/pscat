@@ -557,7 +557,7 @@ impl crate::Interp {
             }
             probe.check(0)
         };
-        let watching = flag.is_some() || probe != crate::limits::LimitProbe::NONE;
+        let watching = flag.is_some() || !probe.is_none();
         let poll: Option<&mut dyn FnMut() -> Result<(), crate::PsError>> =
             if watching { Some(&mut look) } else { None };
         self.gfx_mut()

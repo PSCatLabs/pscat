@@ -4224,7 +4224,7 @@ impl Gfx {
             // `fill` does: output is still written after a limit error (the
             // CLI writes the canvas, and the exports, of a stopped run), so a
             // half-painted raster beside records of nothing would show.
-            let mut scratch = if *probe == crate::limits::LimitProbe::NONE {
+            let mut scratch = if probe.is_none() {
                 self.prepare_paint();
                 None
             } else {
@@ -4242,7 +4242,7 @@ impl Gfx {
                 // as the one fill (which, with nothing to look at, it is). A
                 // `/BBox` is a parallelogram, whose edges a strip would cut:
                 // it is the other branch, below.
-                let rows = if *probe == crate::limits::LimitProbe::NONE {
+                let rows = if probe.is_none() {
                     ph
                 } else {
                     shfill_strip_rows(pw, nstops)
@@ -4269,7 +4269,7 @@ impl Gfx {
                 );
                 let (bw, bh) = ((bx1 - bx0).max(0.0) as usize, (by1 - by0).max(0.0) as usize);
                 let box_work = shfill_work(bw, bh, nstops);
-                if *probe == crate::limits::LimitProbe::NONE || box_work < POLLED_BBOX_SHFILL_WORK {
+                if probe.is_none() || box_work < POLLED_BBOX_SHFILL_WORK {
                     target.fill_path(
                         &skia_path,
                         &paint,
@@ -9835,7 +9835,7 @@ fn two_root_layer(
 ) -> Result<Pixmap, PsError> {
     probe.check_alloc(w.saturating_mul(h).saturating_mul(4))?;
     let mut layer = Pixmap::new(w as u32, h as u32).ok_or(PsError::Limitcheck)?;
-    let rows = if *probe == crate::limits::LimitProbe::NONE {
+    let rows = if probe.is_none() {
         h
     } else {
         shfill_strip_rows(w, nstops)
@@ -10065,7 +10065,7 @@ pub(crate) fn shading_layer(
                         force_hq_pipeline: true,
                         ..Default::default()
                     };
-                    let rows = if *probe == crate::limits::LimitProbe::NONE {
+                    let rows = if probe.is_none() {
                         hu
                     } else {
                         shfill_strip_rows(wu, nstops)
