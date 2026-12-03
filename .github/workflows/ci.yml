@@ -25,6 +25,22 @@
 # a red ❌ here is a strong signal, not an enforced merge block; see
 # docs/archive/NOTES.md for why and the follow-up issue tracking promoting it.
 #
+# Lanes (issue #1691, docs/dev/CI.md). The first job, `changes`, runs
+# scripts/ci_changes.py over the pull request's changed paths and picks a
+# lane; later jobs are skipped with `if:` (a skipped job counts as passing)
+# and the matrix jobs read their OS lists from its outputs:
+#   full        CI/tooling or an unrecognised path: every PR job
+#   rust        Rust tests on Linux (`test`), Windows (`cross-platform`), the
+#               crate/capi/msrv/docs/deny checks; macOS only through the one
+#               `macos-platform` job, and only for a macOS path
+#   postscript  lib/, gallery/, examples/, ...: `postscript-tests` builds and
+#               runs the PostScript-class tests (tests/test_classes.txt) on
+#               Linux; no Rust unit tests, no macOS
+#   docs        docs/ and notes/ only: the Python lints
+# A push to main or release-* runs everything, on every platform. `ci-ok`, at
+# the end, fails unless every job it needs passed or was skipped by its lane;
+# it is the one check branch protection requires.
+#
 # Both jobs post via scripts/gh_comment_upsert.sh (a marker-based
 # find-or-create/update), not `gh pr comment --edit-last`: `--edit-last`
 # scopes to the authenticated user's *most recent* comment with no
@@ -61,8 +77,41 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which lane this change needs (scripts/ci_changes.py; issue #1691). Every
+  # other job reads its outputs. It fails closed: a diff it cannot compute,
+  # a path no rule names, or any event but pull_request runs everything.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      lane: ${{ steps.classify.outputs.lane }}
+      rust: ${{ steps.classify.outputs.rust }}
+      postscript_only: ${{ steps.classify.outputs.postscript_only }}
+      macos: ${{ steps.classify.outputs.macos }}
+      macos_clean_install: ${{ steps.classify.outputs.macos_clean_install }}
+      clean_install_os: ${{ steps.classify.outputs.clean_install_os }}
+      cross_platform_os: ${{ steps.classify.outputs.cross_platform_os }}
+      crate_os: ${{ steps.classify.outputs.crate_os }}
+      capi_os: ${{ steps.classify.outputs.capi_os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Classify the changed paths
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 scripts/ci_changes.py --event "$EVENT" --base "$BASE_SHA" \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_OUTPUT"
+
   test:
-    runs-on: macos-latest
+    # Linux since issue #1691 (it was macOS): Rust changes run the
+    # interpreter tests on Linux; macOS-specific code has its own job below.
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
     defaults:
       run:
         # Explicit `bash` (vs. the implicit default shell) runs with
@@ -79,28 +128,35 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Shared with `postscript-tests`, which has no push run of its own
+          # to fill a cache from (issue #1691).
+          shared-key: linux-ci
+
+      # Every tests/*.rs file is classed interpreter or PostScript (#1691).
+      - name: Test classes
+        run: python3 scripts/check_test_classes.py
 
       # Ghostscript for the parity tests (issue #985). About 44 test files
       # compare pscat with a real gs and used to skip silently without it.
       # First log whether the runner image already ships gs, then install it
       # and log the version, so a log answers "did the parity checks run, and
       # against which gs". PSCAT_REQUIRE_GS=1 on the test step below turns a
-      # missing gs into a failure instead of a skip.
-      - name: Ghostscript
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          HOMEBREW_NO_ENV_HINTS: "1"
+      # missing gs into a failure instead of a skip. poppler for the PDF text
+      # checks (issue #1206), required the same way by PSCAT_REQUIRE_POPPLER.
+      - name: Ghostscript and poppler
         run: |
           echo "before install: $(command -v gs || echo 'gs not on the runner image')"
-          brew install ghostscript
-          command -v gs
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ghostscript poppler-utils
+          command -v gs pdftotext pdftoppm
           gs --version
           {
-            echo "### Ghostscript"
+            echo "### Ghostscript and poppler"
             echo
             echo "- runner image: $ImageOS $ImageVersion"
             echo "- gs: $(gs --version) at $(command -v gs)"
+            echo "- pdftotext: $(pdftotext -v 2>&1 | head -1)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - run: cargo fmt --all -- --check
@@ -133,6 +189,7 @@ jobs:
           # A missing gs fails the gs tests instead of skipping them (#985);
           # PSCAT_GS_LOG records which of them ran, counted just below.
           PSCAT_REQUIRE_GS: "1"
+          PSCAT_REQUIRE_POPPLER: "1"
           PSCAT_GS_LOG: ${{ github.workspace }}/gs-parity.log
           # A runner whose pipes hold less than a normal pipe fails the
           # pipe-capacity tests instead of skipping them (#1646).
@@ -141,7 +198,7 @@ jobs:
 
       - name: Ghostscript parity tests that ran
         if: "!cancelled()"
-        run: ./scripts/gs_parity_summary.sh gs-parity.log "macOS test job" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: ./scripts/gs_parity_summary.sh gs-parity.log "Linux test job" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Summarize test results
         if: "!cancelled()"
@@ -181,11 +238,91 @@ jobs:
         if: steps.test.outcome == 'failure'
         run: exit 1
 
+  # The PostScript lane (issue #1691): a pull request that changes only
+  # PostScript the repo ships (lib/, gallery/, examples/, selftest/, the
+  # skills, docs/guides/, ...). No Rust changed, so no fmt, clippy or Rust
+  # tests beyond those: build pscat (lib/ is embedded, so it rebuilds), run
+  # the self-checks, then the PostScript-class tests of tests/test_classes.txt
+  # (golden and identity tests included) and the handful of src/ unit tests
+  # and doctests it lists as reading lib/. On Linux, and only on PRs: a push runs
+  # `test`, which covers this.
+  postscript-tests:
+    needs: changes
+    if: needs.changes.outputs.postscript_only == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; toolchain below
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: linux-ci # the `test` job's cache, saved by its push runs
+      - name: Ghostscript and poppler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ghostscript poppler-utils
+          echo "- gs: $(gs --version) at $(command -v gs)" >> "$GITHUB_STEP_SUMMARY"
+      - name: PS-native self-checks
+        env:
+          PSCAT_PROFILE: ci
+        run: ./scripts/selftest.sh
+      - name: Run the PostScript-class tests
+        id: test
+        continue-on-error: true
+        env:
+          PSCAT_REQUIRE_GS: "1"
+          PSCAT_REQUIRE_POPPLER: "1"
+          PSCAT_GS_LOG: ${{ github.workspace }}/gs-parity.log
+          PSCAT_REQUIRE_PIPE_TESTS: "1"
+        # Plus the few src/ unit tests and doctests that read lib/ (the
+        # manifest's `unit` and `doc` lines): a lib/ change can break them.
+        run: |
+          read -ra args <<< "$(python3 scripts/check_test_classes.py --cargo-args postscript | tr '\n' ' ')"
+          read -ra units <<< "$(python3 scripts/check_test_classes.py --filters unit | tr '\n' ' ')"
+          read -ra docs <<< "$(python3 scripts/check_test_classes.py --filters doc | tr '\n' ' ')"
+          failed=0
+          cargo test --profile ci --no-fail-fast "${args[@]}" 2>&1 | tee test-output.log || failed=1
+          cargo test --profile ci --no-fail-fast --lib -- "${units[@]}" 2>&1 | tee -a test-output.log || failed=1
+          cargo test --profile ci --no-fail-fast --doc -- "${docs[@]}" 2>&1 | tee -a test-output.log || failed=1
+          exit "$failed"
+      - name: Ghostscript parity tests that ran
+        if: "!cancelled()"
+        run: ./scripts/gs_parity_summary.sh gs-parity.log "PostScript lane" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Summarize test results
+        if: "!cancelled()"
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "_PostScript lane: the PostScript-class tests only (tests/test_classes.txt)._"
+            echo
+            ./scripts/ci_test_summary.sh test-output.log "${{ steps.test.outcome }}" "$RUN_URL"
+          } | tee test-summary.md >> "$GITHUB_STEP_SUMMARY"
+      # The same marker as the `test` job: one PR carries one of the two.
+      - name: Comment on PR
+        if: "!cancelled()"
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./scripts/gh_comment_upsert.sh '<!-- ci-test-summary -->' \
+            "${{ github.event.pull_request.number }}" test-summary.md
+      - name: Fail job if tests failed
+        if: steps.test.outcome == 'failure'
+        run: exit 1
+
   perf-regression:
     # Only meaningful on a PR — the comparison is HEAD vs. the PR's
-    # merge base, and a bare push to main has no "base" to diff.
-    if: github.event_name == 'pull_request'
-    runs-on: macos-latest
+    # merge base, and a bare push to main has no "base" to diff. Linux and
+    # Rust changes only since issue #1691: the A/B is within one job, so
+    # the runner's speed cancels out.
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
     defaults:
       run:
         shell: bash
@@ -274,13 +411,17 @@ jobs:
   # Issue #598: pscat installed with `cargo install`, run with a clean
   # HOME/CARGO_HOME from a directory outside the checkout, must render
   # its mathkit/drychalk/typewriter examples from the lib/ embedded in
-  # the binary (the script asserts on the resolver trace). Its own job,
-  # not in required_status_checks yet; #601 extends the OS matrix.
+  # the binary (the script asserts on the resolver trace). #601 extends the
+  # OS matrix. The OS list comes from `changes` (#1691): every OS on a push or
+  # a CI change, Linux and Windows for Rust, Linux for PostScript, none for
+  # docs; a Rust PR's macOS clean install runs inside `macos-platform`.
   clean-install:
+    needs: changes
+    if: needs.changes.outputs.clean_install_os != '[]'
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.clean_install_os) }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -296,6 +437,45 @@ jobs:
       - name: Clean install and render outside the checkout
         run: ./scripts/clean_install_test.sh
 
+  # The one macOS job a pull request runs (issue #1691), and only when it
+  # touches code that behaves differently on macOS (MACOS_PATHS in
+  # scripts/ci_changes.py) or CI itself. Pushes run the full macOS legs of
+  # cross-platform, clean-install, capi and crate instead.
+  macos-platform:
+    name: macos (platform code)
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; toolchain below
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: macos-ci # filled by cross-platform (macos-latest) on push
+      # The macOS-only cfg code, and the `gpu` (wgpu -> Metal) and default
+      # `window` (winit/softbuffer) features, linted on the OS they target.
+      - name: Clippy with the gpu feature
+        run: cargo clippy --all-targets --features gpu -- -D warnings
+      - name: Platform tests (FIFOs, pipes, data directory, lib package)
+        env:
+          PSCAT_REQUIRE_PIPE_TESTS: "1" # see the `test` job (#1646)
+        # --features gpu: tests/gpu_preview.rs compiles to nothing without it,
+        # and one feature set keeps this to one build.
+        run: |
+          cargo test --profile ci --features gpu --lib -- timed_write:: paths::
+          cargo test --profile ci --features gpu --no-fail-fast \
+            --test stdout_deadline --test stdout_owner --test gs_helper \
+            --test lib_pkg --test gpu_preview
+      - name: Clean install and render outside the checkout
+        if: needs.changes.outputs.macos_clean_install == 'true'
+        run: ./scripts/clean_install_test.sh
+
   # ---------------------------------------------------------------------------
   # Cross-platform, MSRV, packaging and licence checks (issue #601, release
   # epic #562). Everything below is additive and independent of the `test` job
@@ -305,17 +485,20 @@ jobs:
   # own checks; the owner decides which become required (see the PR for names).
   # ---------------------------------------------------------------------------
 
-  # The same build/test pass on Linux and Windows. No PR comments here (the
+  # The same build/test pass on the other platforms. No PR comments here (the
   # `test` job owns that), just the pass/fail. Performance is not the point:
   # tests/common's CPU-time budgets are generous, and a miss on a slow runner
-  # is read as noise, not a finding.
+  # is read as noise, not a finding. Linux left the matrix in #1691 (`test`
+  # runs there now); macOS runs on pushes, Windows on Rust PRs and pushes.
   cross-platform:
     name: cross-platform (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.cross_platform_os != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.cross_platform_os) }}
     defaults:
       run:
         shell: bash
@@ -329,24 +512,34 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; toolchain below
         with:
           toolchain: stable
+          components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # macOS: also restored by the `macos-platform` PR job (#1691).
+          shared-key: ${{ runner.os == 'macOS' && 'macos-ci' || '' }}
       - name: PS-native self-checks
         env:
           PSCAT_PROFILE: ci
         run: ./scripts/selftest.sh
-      # --no-fail-fast: one failing test binary must not hide the rest on a
-      # platform where nothing has run before.
-      # Ghostscript for the parity tests (issue #985). Linux installs it from
-      # apt and requires it; Windows skips the gs tests visibly (its binary is
-      # gswin64c, which the tests do not look for, and a Chocolatey install is
-      # slow), so PSCAT_REQUIRE_GS stays unset there.
-      - name: Ghostscript (Linux)
-        if: runner.os == 'Linux'
+      # macOS (pushes only, #1691): the lint and feature checks the macOS
+      # `test` job and `macos-platform` run, on every push.
+      - name: Clippy with the gpu feature (macOS)
+        if: runner.os == 'macOS'
+        run: cargo clippy --all-targets --features gpu -- -D warnings
+      # Ghostscript for the parity tests (issue #985). macOS installs it from
+      # Homebrew and requires it (the gs parity checks ran on macOS in the
+      # `test` job before #1691); Windows skips the gs tests visibly (its
+      # binary is gswin64c, which the tests do not look for, and a Chocolatey
+      # install is slow), so PSCAT_REQUIRE_GS stays unset there. Linux runs
+      # them, with poppler, in the `test` job.
+      - name: Ghostscript (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
         run: |
-          echo "before install: $(command -v gs || echo 'gs not on the runner image')"
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ghostscript
-          command -v gs
+          brew install ghostscript
           gs --version
           {
             echo "### Ghostscript"
@@ -354,29 +547,11 @@ jobs:
             echo "- runner image: $ImageOS $ImageVersion"
             echo "- gs: $(gs --version) at $(command -v gs)"
           } >> "$GITHUB_STEP_SUMMARY"
-      # poppler for the PDF text checks (issue #1206): tests/pdf_text.rs reads
-      # pscat's text PDFs back with pdftotext and rasterizes them with pdftoppm.
-      # Linux installs poppler-utils and requires it (PSCAT_REQUIRE_POPPLER
-      # below turns a missing tool into a failure); the version probes fail
-      # the step on a broken install. Windows has no poppler on the runner, so
-      # those two tests skip there. The macOS `test` job does not install it.
-      - name: Poppler (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -y -qq --no-install-recommends poppler-utils
-          command -v pdftotext pdftoppm
-          pdftotext -v
-          pdftoppm -v
-          {
-            echo "### poppler"
-            echo
-            echo "- pdftotext: $(pdftotext -v 2>&1 | head -1) at $(command -v pdftotext)"
-            echo "- pdftoppm: $(pdftoppm -v 2>&1 | head -1) at $(command -v pdftoppm)"
-          } >> "$GITHUB_STEP_SUMMARY"
+      # --no-fail-fast: one failing test binary must not hide the rest on a
+      # platform where nothing has run before.
       - name: Run tests
         env:
-          PSCAT_REQUIRE_GS: ${{ runner.os == 'Linux' && '1' || '' }}
-          PSCAT_REQUIRE_POPPLER: ${{ runner.os == 'Linux' && '1' || '' }}
+          PSCAT_REQUIRE_GS: ${{ runner.os == 'macOS' && '1' || '' }}
           PSCAT_GS_LOG: ${{ github.workspace }}/gs-parity.log
           PSCAT_REQUIRE_PIPE_TESTS: "1" # see the `test` job (#1646)
         run: cargo test --profile ci --no-fail-fast
@@ -388,6 +563,8 @@ jobs:
   # issue #563) really builds the crate, tests included. Read from Cargo.toml
   # so bumping it there is the only edit.
   msrv:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -406,14 +583,16 @@ jobs:
   # The C library (issue #1562): the `capi` feature is off in every other job,
   # so this one lints and tests it, then builds the static library and runs a
   # C program against include/pscat.h (scripts/capi_smoke.sh). Not a required
-  # check.
+  # check. Linux on Rust PRs; macOS too on pushes (#1691).
   capi:
     name: capi (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.capi_os != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.capi_os) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master; toolchain below
@@ -473,16 +652,19 @@ jobs:
   # 10 MB, `cargo publish --dry-run` from the unpacked .crate, a downstream
   # `default-features = false` project with no winit/softbuffer in its graph
   # that renders PS to PNG through the documented API, and `cargo install` of
-  # the packaged tree with the default features. Not path-filtered: a change
-  # anywhere in src/ can break the headless build. Not required yet; the owner
-  # decides (SDLC.md).
+  # the packaged tree with the default features. Runs on every Rust PR: a
+  # change anywhere in src/ can break the headless build. Linux and Windows on
+  # PRs, macOS too on pushes (#1691). Not required yet; the owner decides
+  # (SDLC.md).
   crate:
     name: crate (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.crate_os != '[]'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.changes.outputs.crate_os) }}
     defaults:
       run:
         shell: bash
@@ -509,6 +691,8 @@ jobs:
   # intra-doc link fails here and not on docs.rs after a publish. The
   # doctests themselves run in the `test` job.
   docs:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -538,7 +722,8 @@ jobs:
   # Once 0.6.0 is published, the release workflow can run it blocking against
   # the crates.io baseline with the version being released.
   semver:
-    if: github.event_name == 'pull_request'
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -616,6 +801,10 @@ jobs:
           python3 scripts/test_check_alloc_sites.py
           python3 scripts/test_check_test_vacuity.py
           python3 scripts/test_check_notes_numbers.py
+          python3 scripts/test_check_test_classes.py
+          python3 scripts/test_ci_changes.py
+      - name: Test classes (tests/test_classes.txt)
+        run: python3 scripts/check_test_classes.py
       - name: Allocation sites
         run: python3 scripts/check_alloc_sites.py
       - name: Test vacuity
@@ -655,9 +844,41 @@ jobs:
 
   # Dependency licences and security advisories (deny.toml).
   deny:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2
         with:
           command: check licenses advisories bans sources
+
+  # The one required status check (issue #1691). A job skipped by its lane
+  # counts as passing; a job that failed or was cancelled, or a `changes` job
+  # that did not succeed (every other job is then skipped), fails this one.
+  # `if: always()` so it reports even when a job it needs failed: a skipped
+  # ci-ok would read as passing. It needs the jobs branch protection required
+  # before #1691 plus the new lane jobs; perf-regression and semver stay
+  # informational, and widening the list is the owner's call (docs/dev/CI.md).
+  ci-ok:
+    if: always()
+    needs:
+      - changes
+      - test
+      - postscript-tests
+      - macos-platform
+      - clean-install
+      - msrv
+      - packaging
+      - licences
+      - release-policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every needed job passed or was skipped by its lane
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e '
+            .changes.result == "success"
+            and all(.[]; .result == "success" or .result == "skipped")' >/dev/null

@@ -258,25 +258,24 @@ the owner's alone (`merge_policy.owner_only` in [`SDLC.md`](../../SDLC.md)).
    immutability**. A published release's assets can then never change, which
    is what the pipeline assumes anyway.
 
-3. **Required status checks.** These are the checks the #602 dispatcher note
-   lists, plus `release-policy` from this change. They are the job names CI
-   reports:
+3. **Required status checks.** One check, `ci-ok` (issue #1691): the
+   aggregator at the end of `ci.yml`, which fails unless every job the
+   change's lane runs passed or was skipped by the lane
+   ([`CI.md`](CI.md)). Before #1691 the list was `test`, `msrv`,
+   `packaging`, `licences`, `release-policy` and the three
+   `clean-install (...)` legs; `ci-ok` needs all of those jobs, and a job
+   skipped by its lane cannot block a merge the way a skipped matrix's
+   unexpanded name did:
 
    ```sh
    gh api -X PATCH repos/PSCatLabs/pscat/branches/main/protection/required_status_checks --input - <<'EOF'
-   {
-     "strict": false,
-     "contexts": [
-       "test", "msrv", "packaging", "licences", "release-policy",
-       "clean-install (macos-latest)", "clean-install (ubuntu-latest)", "clean-install (windows-latest)"
-     ]
-   }
+   {"strict": false, "contexts": ["ci-ok"]}
    EOF
    ```
 
-   Then set `required_status_checks` in `SDLC.md`'s frontmatter to the same
-   list (re-running `sdlcify` reconciles the two). `deny`,
-   `cross-platform (windows-latest)`, `crate (...)`, `docs` and `semver` stay
+   `SDLC.md`'s frontmatter `required_status_checks` says the same
+   (re-running `sdlcify` reconciles the two). `deny`, `cross-platform (...)`,
+   `crate (...)`, `capi (...)`, `docs`, `semver` and `perf-regression` stay
    informational.
 
    **Release branches get the same protection** (#1547). Do this once, before
@@ -309,6 +308,15 @@ the owner's alone (`merge_policy.owner_only` in [`SDLC.md`](../../SDLC.md)).
    }
    EOF
    ```
+
+   The ruleset still requires the eight contexts in use before #1691, not
+   `ci-ok`. `release-0.8` was cut from a `main` with no `ci-ok` job, so
+   requiring it there would block every cherry-pick and release PR on that
+   branch. Move the ruleset to `ci-ok` only once no live `release-*` branch
+   predates #1691 (when `release-0.9` is cut, and `release-0.8` is retired):
+   fetch the ruleset, replace its `required_status_checks` list with
+   `[{"context": "ci-ok"}]` and PUT it back (a PUT replaces the whole rules
+   array).
 
    `actor_id` 5 is the repository admin role. Check it took with
    `gh api repos/PSCatLabs/pscat/rulesets`. CI (`ci.yml`) must also run on

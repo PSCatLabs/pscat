@@ -222,7 +222,7 @@ pub(crate) fn run(
             let view = slice
                 .get_mapped_range()
                 .map_err(|e| format!("GPU map: {e:?}"))?;
-            for (p, word) in view.chunks_exact(4).enumerate() {
+            for (p, word) in view.as_chunks::<4>().0.iter().enumerate() {
                 let dst = (j * w + p) * ncomp;
                 bytes[dst..dst + ncomp].copy_from_slice(&word[..ncomp]);
             }
