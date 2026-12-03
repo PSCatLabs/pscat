@@ -830,11 +830,10 @@ fn matching_keys(
         names.extend(entries.into_iter().map(|e| e.name.into_bytes()));
     } else if &**category == "CIDFont" {
         // The catalog CIDFonts not made yet: named, their faces not read.
-        names.extend(
-            crate::font::cidfont::available_names()
-                .into_iter()
-                .map(|n| n.as_bytes().to_vec()),
-        );
+        for n in crate::font::cidfont::available_names() {
+            // alloc-checked: at most three fixed names, not sized by the program.
+            names.push(n.as_bytes().to_vec());
+        }
     }
     names.sort_unstable();
     names.dedup();

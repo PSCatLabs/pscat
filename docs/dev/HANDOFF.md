@@ -625,8 +625,11 @@ renders eight examples in both and compares block-downsampled output).
   `notes/1658-encoding-resources.md`).
   CMap resources and the CIDInit procedure set exist (#1655): `Identity-H`/`-V`
   built in, a CMap's `CodeMap` an opaque `Value::CMap` that decodes as gs does
-  (`src/cmap.rs`, `notes/1655-cmap-resources.md`); CIDFonts (#1656) and
-  `composefont` with `show` through a CMap (#1657) are still to come.
+  (`src/cmap.rs`, `notes/1655-cmap-resources.md`). CIDFont resources over the
+  catalog's Noto KR/JP faces exist (#1656, first slice: `CIDFallBack` and one
+  per face, Identity ordering, `src/font/cidfont.rs`,
+  `notes/1656-cidfont-resources.md`); program-defined CIDFonts, `StartData`
+  and `composefont` with `show` through a CMap (#1657) are still to come.
 - Access control is modelled for arrays and strings, and only the write half (#1189, #1499):
   `readonly`, `executeonly`, `noaccess`, `packedarray` and `bind` (on the
   procedures nested in the one it is given) set a flag on the array or string
@@ -1111,8 +1114,8 @@ exempt from the time limit).
 - **Resource categories** (#1602, #1218, `src/ops/level2.rs`,
   `notes/1602-category-resource-category.md`). `Category` is a category whose
   instances are the categories' implementation dictionaries (`/Category`,
-  `/InstanceType`, and the five PLRM procedures as thin operators), 21 of gs's
-  36 (the list and why is `BUILTIN_CATEGORIES`; `CMap` since #1655). A program defines more with
+  `/InstanceType`, and the five PLRM procedures as thin operators), 22 of gs's
+  36 (the list and why is `BUILTIN_CATEGORIES`; `CMap` since #1655, `CIDFont` since #1656). A program defines more with
   the Adobe idiom (`/Generic /Category findresource dup length dict copy
   /X exch /Category defineresource`). `defineresource` enforces the category's
   `InstanceType` (`typecheck`). The built-in instances (the listed categories,
