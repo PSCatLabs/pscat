@@ -12,6 +12,7 @@
 
 use crate::error::PsError;
 use crate::file::FileHandle;
+use crate::limits::DecodeBudget;
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 
@@ -60,12 +61,24 @@ impl FaxParams {
 }
 
 /// A decode state: the bit reader, the reference line and the row count.
+///
+/// The bit reader takes one bit at a time and fetches a byte from the source
+/// only when it has used the last one, so the source is left just after the
+/// byte that holds the last bit of the data: an end-of-block marker is taken
+/// whole and nothing after it is read (as gs does, measured with a file
+/// source and the bytes after the data read back).
 pub struct FaxState {
     p: FaxParams,
-    acc: u64,
-    nbits: u32,
-    /// The source has no more bytes.
+    /// The byte being used and how many of its bits are left.
+    byte: u8,
+    left: u32,
+    /// Bits read ahead while telling an EOL from the start of a code, kept
+    /// for the code (most significant first, at most 11).
+    pre: u32,
+    pre_len: u32,
     src_end: bool,
+    /// Source bytes read and not yet charged to the limits.
+    fetched: u32,
     /// Changing elements of the reference line, then of the line being
     /// decoded: element `j` ends run `j`, and run 0 is white.
     reference: Vec<u32>,
@@ -74,6 +87,14 @@ pub struct FaxState {
     done: bool,
     /// Mixed mode: 2D rows still to come before the next 1D one.
     k_left: i32,
+    /// The first pull has put the line buffers to the memory cap.
+    sized: bool,
+}
+
+/// What a pull reads: the source and the limits.
+struct Cx<'a> {
+    source: &'a FileHandle,
+    budget: Option<&'a DecodeBudget>,
 }
 
 /// One entry of a Huffman decoding table indexed by the next 13 bits.
@@ -347,100 +368,200 @@ enum Mode {
     Extension,
 }
 
+/// Source bytes between two looks at the limits.
+const CHARGE_EVERY: u32 = 4096;
+
+enum RowStart {
+    End,
+    Bad,
+    OneD,
+    TwoD,
+}
+
+/// What reading the zeros at the start of a row found.
+enum Scan {
+    /// An EOL (11 zeros or more and a one), taken.
+    Eol,
+    /// The start of a code, in `pre`.
+    Code,
+    /// The data ends.
+    End,
+    /// Zero fill that runs to the end of the data.
+    Bad,
+}
+
+/// Why a row could not be decoded.
+enum RowErr {
+    /// The data ended inside it.
+    Eof,
+    /// The bits are not a valid row.
+    Bad,
+    Ps(PsError),
+}
+
+impl From<PsError> for RowErr {
+    fn from(e: PsError) -> Self {
+        RowErr::Ps(e)
+    }
+}
+
 impl FaxState {
     /// A decoder for `p`. The caller has put [`FaxParams::heap_bytes`] to
     /// the memory cap.
     pub fn new(p: FaxParams) -> Self {
         FaxState {
             p,
-            acc: 0,
-            nbits: 0,
+            byte: 0,
+            left: 0,
+            pre: 0,
+            pre_len: 0,
             src_end: false,
+            fetched: 0,
             reference: Vec::new(),
             cur: Vec::new(),
             row: 0,
             done: false,
             k_left: 0,
+            sized: false,
         }
     }
 
-    /// Make `want` bits available if the source has them; `false` when the
-    /// source ends first (the bits that remain are still in `acc`).
-    fn fill(&mut self, source: &FileHandle, want: u32) -> Result<bool, PsError> {
-        while self.nbits < want {
-            if self.src_end {
-                return Ok(false);
-            }
-            match source.borrow_mut().read_byte()? {
-                Some(b) => {
-                    self.acc = (self.acc << 8) | u64::from(b);
-                    self.nbits += 8;
+    /// The next bit, or `None` at the end of the data.
+    #[inline]
+    fn bit(&mut self, c: &Cx) -> Result<Option<u32>, PsError> {
+        if self.pre_len > 0 {
+            self.pre_len -= 1;
+            return Ok(Some((self.pre >> self.pre_len) & 1));
+        }
+        if self.left == 0 && !self.fetch(c)? {
+            return Ok(None);
+        }
+        self.left -= 1;
+        Ok(Some(u32::from(self.byte >> self.left) & 1))
+    }
+
+    /// Take the next byte of the source into the bit reader.
+    fn fetch(&mut self, c: &Cx) -> Result<bool, PsError> {
+        if self.src_end {
+            return Ok(false);
+        }
+        match c.source.borrow_mut().read_byte()? {
+            Some(b) => {
+                self.byte = b;
+                self.left = 8;
+                // The source below charges what it decodes, but a raw
+                // string or file that is all fill costs nothing there.
+                self.fetched += 1;
+                if self.fetched >= CHARGE_EVERY {
+                    self.fetched = 0;
+                    if let Some(b) = c.budget {
+                        b.charge(CHARGE_EVERY as usize)?;
+                    }
                 }
+                Ok(true)
+            }
+            None => {
+                self.src_end = true;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Whether at least `n` more bits are left in the data, for a raw
+    /// source (a string or a file); `true` when the source is a filter,
+    /// whose end cannot be seen without decoding it.
+    fn bits_left_at_least(&self, c: &Cx, n: u32) -> bool {
+        let have = self.pre_len + self.left;
+        if have >= n {
+            return true;
+        }
+        match c.source.borrow().raw_bytes_left() {
+            Some(bytes) => (have as usize) + bytes * 8 >= n as usize,
+            None => true,
+        }
+    }
+
+    /// Read zeros up to a one, at the start of a row.
+    fn scan_eol(&mut self, c: &Cx) -> Result<Scan, PsError> {
+        let mut zeros = 0u32;
+        loop {
+            match self.bit(c)? {
                 None => {
-                    self.src_end = true;
-                    return Ok(false);
+                    // The zeros of the last byte are its padding; twelve or
+                    // more are a fill that never ends in the one of an EOL.
+                    return Ok(if zeros >= 12 { Scan::Bad } else { Scan::End });
+                }
+                Some(0) => zeros = zeros.saturating_add(1),
+                Some(_) if zeros >= 11 => return Ok(Scan::Eol),
+                Some(_) => {
+                    self.pre = 1;
+                    self.pre_len = zeros + 1;
+                    return Ok(Scan::Code);
                 }
             }
         }
-        Ok(true)
     }
 
-    /// The next `n` (at most 24) bits without taking them, zero-padded past
-    /// the end of the data.
-    fn peek(&mut self, source: &FileHandle, n: u32) -> Result<u32, PsError> {
-        self.fill(source, n)?;
-        let have = self.nbits.min(n);
-        let v = if have == 0 {
-            0
-        } else {
-            ((self.acc >> (self.nbits - have)) & ((1u64 << have) - 1)) as u32
-        };
-        Ok(v << (n - have))
-    }
-
-    fn skip(&mut self, n: u32) {
-        debug_assert!(n <= self.nbits);
-        self.nbits -= n;
-        self.acc &= (1u64 << self.nbits) - 1;
-    }
-
-    /// Bits the source can still supply, `want` at most.
-    fn available(&mut self, source: &FileHandle, want: u32) -> Result<u32, PsError> {
-        self.fill(source, want)?;
-        Ok(self.nbits.min(want))
+    /// A code position inside a row meets zeros no code starts with (`zeros`
+    /// of them read). When the data ends within twelve bits of where they
+    /// began the row so far is dropped with the data; anything else, an EOL
+    /// or an EOFB inside a row included, is bad data.
+    fn zeros_in_row(&mut self, c: &Cx, zeros: u32) -> Result<RowErr, PsError> {
+        let mut seen = zeros;
+        loop {
+            match self.bit(c)? {
+                None => return Ok(if seen >= 12 { RowErr::Bad } else { RowErr::Eof }),
+                Some(0) => seen = seen.saturating_add(1),
+                Some(_) => {
+                    seen += 1;
+                    while seen < 12 {
+                        if self.bit(c)?.is_none() {
+                            return Ok(RowErr::Eof);
+                        }
+                        seen += 1;
+                    }
+                    return Ok(RowErr::Bad);
+                }
+            }
+        }
     }
 
     /// One run-length code of `white` or black, make-up codes summed with
     /// their terminating code.
-    fn run(&mut self, source: &FileHandle, white: bool) -> Result<usize, RowErr> {
+    fn run(&mut self, c: &Cx, white: bool) -> Result<usize, RowErr> {
         let t = tables();
         let table = if white { &t.white } else { &t.black };
         let mut total = 0usize;
         loop {
-            let bits = self.peek(source, PEEK)? as usize;
-            let e = table[bits];
-            let avail = self.available(source, PEEK)?;
-            if e.run == NO_CODE {
-                if bits >> (PEEK - 8) == 0 {
-                    return Err(self.zeros_in_row(source)?);
+            let mut v = 0u32;
+            let mut len = 0u32;
+            let e = loop {
+                let Some(b) = self.bit(c)? else {
+                    return Err(RowErr::Eof);
+                };
+                v = (v << 1) | b;
+                len += 1;
+                if len == 8 && v == 0 {
+                    return Err(self.zeros_in_row(c, 8)?);
                 }
-                return Err(if avail < PEEK {
-                    RowErr::Eof
-                } else {
-                    RowErr::Bad
-                });
-            }
-            if u32::from(e.len) > avail {
-                return Err(RowErr::Eof);
-            }
+                let e = table[(v << (PEEK - len)) as usize];
+                if u32::from(e.len) == len && e.run != NO_CODE {
+                    break e;
+                }
+                if len == PEEK {
+                    return Err(RowErr::Bad);
+                }
+            };
             // gs looks a black code over 7 bits up in a table of 12 bits
-            // (13 when it starts with six zeros) and takes fewer left in
-            // the data for the end of it: a row whose last black code is
-            // within a few bits of the end of the data is lost with it.
-            if !white && e.len > 7 && avail < if bits >> (PEEK - 6) == 0 { 13 } else { 12 } {
-                return Err(RowErr::Eof);
+            // (13 when it starts with six zeros) and takes fewer left in the
+            // data than that for the end of it: a row whose last black code
+            // is within a few bits of the end of the data is lost with it.
+            if !white && len > 7 {
+                let need = if v >> (len - 6) == 0 { 13 } else { 12 };
+                if !self.bits_left_at_least(c, need - len) {
+                    return Err(RowErr::Eof);
+                }
             }
-            self.skip(u32::from(e.len));
             total += usize::from(e.run);
             if e.run < 64 {
                 return Ok(total);
@@ -451,69 +572,48 @@ impl FaxState {
         }
     }
 
-    fn mode(&mut self, source: &FileHandle) -> Result<Mode, RowErr> {
-        let bits = self.peek(source, 7)?;
-        let avail = self.available(source, 7)?;
-        let (len, m) = if bits >> 6 == 1 {
-            (1, Mode::Vertical(0))
-        } else if bits >> 4 == 0b011 {
-            (3, Mode::Vertical(1))
-        } else if bits >> 4 == 0b010 {
-            (3, Mode::Vertical(-1))
-        } else if bits >> 4 == 0b001 {
-            (3, Mode::Horizontal)
-        } else if bits >> 3 == 0b0001 {
-            (4, Mode::Pass)
-        } else if bits >> 1 == 0b000011 {
-            (6, Mode::Vertical(2))
-        } else if bits >> 1 == 0b000010 {
-            (6, Mode::Vertical(-2))
-        } else if bits == 0b0000011 {
-            (7, Mode::Vertical(3))
-        } else if bits == 0b0000010 {
-            (7, Mode::Vertical(-3))
-        } else if bits == 0b0000001 {
-            (7, Mode::Extension)
-        } else if bits == 0 {
-            return Err(self.zeros_in_row(source)?);
-        } else {
-            return Err(if avail < 7 { RowErr::Eof } else { RowErr::Bad });
-        };
-        if len > avail {
-            return Err(RowErr::Eof);
+    fn mode(&mut self, c: &Cx) -> Result<Mode, RowErr> {
+        let mut v = 0u32;
+        let mut len = 0u32;
+        loop {
+            let Some(b) = self.bit(c)? else {
+                return Err(RowErr::Eof);
+            };
+            v = (v << 1) | b;
+            len += 1;
+            match (len, v) {
+                (1, 1) => return Ok(Mode::Vertical(0)),
+                (3, 0b011) => return Ok(Mode::Vertical(1)),
+                (3, 0b010) => return Ok(Mode::Vertical(-1)),
+                (3, 0b001) => return Ok(Mode::Horizontal),
+                (4, 0b0001) => return Ok(Mode::Pass),
+                (6, 0b000011) => return Ok(Mode::Vertical(2)),
+                (6, 0b000010) => return Ok(Mode::Vertical(-2)),
+                (7, 0b0000011) => return Ok(Mode::Vertical(3)),
+                (7, 0b0000010) => return Ok(Mode::Vertical(-3)),
+                (7, 0b0000001) => return Ok(Mode::Extension),
+                (7, 0) => return Err(self.zeros_in_row(c, 7)?),
+                _ => {}
+            }
         }
-        self.skip(len);
-        Ok(m)
-    }
-
-    /// A code position inside a row meets a run of zeros no code starts
-    /// with. When the data ends in them (or in a few bits that could still
-    /// be the start of an EOL) it ends there and the row so far is dropped;
-    /// anything else is bad data, EOL and EOFB inside a row included.
-    fn zeros_in_row(&mut self, source: &FileHandle) -> Result<RowErr, PsError> {
-        Ok(match self.eol_ahead(source)? {
-            Eol::End => RowErr::Eof,
-            Eol::No if self.available(source, 12)? < 12 => RowErr::Eof,
-            Eol::Yes | Eol::No | Eol::Bad => RowErr::Bad,
-        })
     }
 
     /// Decode one row into `cur`. `Ok(true)` for a row, `Ok(false)` when the
     /// data ends (an end-of-block marker, or no more bits) before one starts.
-    fn decode_row(&mut self, source: &FileHandle) -> Result<bool, PsError> {
+    fn decode_row(&mut self, c: &Cx) -> Result<bool, PsError> {
         if self.p.rows > 0 && !self.p.end_of_block && self.row >= self.p.rows {
             return Ok(false);
         }
-        let two_d = match self.row_start(source)? {
+        let two_d = match self.row_start(c)? {
             RowStart::End => return Ok(false),
             RowStart::Bad => return self.damaged(),
             RowStart::OneD => false,
             RowStart::TwoD => true,
         };
         let r = if two_d {
-            self.decode_2d(source)
+            self.decode_2d(c)
         } else {
-            self.decode_1d(source)
+            self.decode_1d(c)
         };
         match r {
             Ok(()) => Ok(true),
@@ -535,78 +635,41 @@ impl FaxState {
         }
     }
 
-    /// Whether the next bits are an EOL (11 zeros and a one; more zeros
-    /// before them are fill), and how many bits it takes. Zero fill that
-    /// runs to the end of the data is `End`.
-    fn eol_ahead(&mut self, source: &FileHandle) -> Result<Eol, PsError> {
-        let mut skipped = false;
-        loop {
-            let avail = self.available(source, 12)?;
-            let v = self.peek(source, 12)?;
-            if v == 1 && avail == 12 {
-                return Ok(Eol::Yes);
-            }
-            if v != 0 {
-                return Ok(Eol::No);
-            }
-            if avail < 12 {
-                // Only zeros are left: fewer than 12 are the padding of the
-                // last byte or two, 12 or more a fill that never ends in the
-                // 1 of an EOL.
-                return Ok(if skipped { Eol::Bad } else { Eol::End });
-            }
-            // 12 zeros at least: fill. Drop one bit and look again.
-            self.skip(1);
-            skipped = true;
-        }
-    }
-
-    fn row_start(&mut self, source: &FileHandle) -> Result<RowStart, PsError> {
+    fn row_start(&mut self, c: &Cx) -> Result<RowStart, PsError> {
         // With rows on byte boundaries, the padding is skipped before
         // anything is looked for, unless EOLs are required: then it is
         // fill, which an EOL takes whatever length it is.
         if self.p.encoded_byte_align && !self.p.end_of_line {
-            let drop = self.nbits % 8;
-            self.skip(drop);
+            self.left = 0;
         }
         let mut eols = 0usize;
         let mut tag = false;
         loop {
-            match self.eol_ahead(source)? {
-                Eol::Yes => {
-                    self.skip(12);
+            match self.scan_eol(c)? {
+                Scan::Eol => {
                     eols += 1;
                     if self.p.k > 0 {
-                        if self.available(source, 1)? == 0 {
-                            return Ok(RowStart::End);
+                        match self.bit(c)? {
+                            Some(b) => tag = b == 1,
+                            None => return Ok(RowStart::End),
                         }
-                        tag = self.peek(source, 1)? == 1;
-                        self.skip(1);
+                    }
+                    // The end-of-block marker (EOFB, RTC) is complete: read
+                    // nothing after it.
+                    if eols >= if self.p.k < 0 { 2 } else { 6 } {
+                        return Ok(RowStart::End);
                     }
                 }
-                Eol::No => break,
-                Eol::End => return Ok(RowStart::End),
-                Eol::Bad => return Ok(RowStart::Bad),
+                Scan::Code => break,
+                Scan::End => return Ok(RowStart::End),
+                Scan::Bad => return Ok(RowStart::Bad),
             }
         }
-        if self.p.k < 0 {
-            // EOFB is two EOLs.
-            if eols >= 2 {
-                return Ok(RowStart::End);
-            }
-        } else if eols >= 6 {
-            // RTC.
-            return Ok(RowStart::End);
-        } else if eols > 1 {
+        if self.p.k >= 0 && eols > 1 {
             return Ok(RowStart::Bad);
         }
-        if eols == 0 {
-            if self.available(source, 1)? == 0 {
-                return Ok(RowStart::End);
-            }
-            if self.p.end_of_line {
-                return Ok(RowStart::Bad);
-            }
+        if eols == 0 && self.p.end_of_line {
+            return Ok(RowStart::Bad);
         }
         if self.p.k < 0 {
             return Ok(RowStart::TwoD);
@@ -638,14 +701,14 @@ impl FaxState {
         }
     }
 
-    fn decode_1d(&mut self, source: &FileHandle) -> Result<(), RowErr> {
+    fn decode_1d(&mut self, c: &Cx) -> Result<(), RowErr> {
         self.cur.clear();
         let cols = self.p.columns;
         let mut a0 = 0usize;
         let mut codes = 0usize;
         let mut white = true;
         while a0 < cols {
-            let run = self.run(source, white)?;
+            let run = self.run(c, white)?;
             white = !white;
             a0 += run;
             if a0 > cols {
@@ -660,7 +723,7 @@ impl FaxState {
         Ok(())
     }
 
-    fn decode_2d(&mut self, source: &FileHandle) -> Result<(), RowErr> {
+    fn decode_2d(&mut self, c: &Cx) -> Result<(), RowErr> {
         self.cur.clear();
         let cols = self.p.columns as i64;
         let mut a0: i64 = -1;
@@ -674,11 +737,11 @@ impl FaxState {
             let bi = if (pi % 2 == 0) == white { pi } else { pi + 1 };
             let b1 = self.reference.get(bi).map_or(cols, |&v| i64::from(v));
             let b2 = self.reference.get(bi + 1).map_or(cols, |&v| i64::from(v));
-            match self.mode(source)? {
+            match self.mode(c)? {
                 Mode::Pass => a0 = b2,
                 Mode::Horizontal => {
-                    let r1 = self.run(source, white)? as i64;
-                    let r2 = self.run(source, !white)? as i64;
+                    let r1 = self.run(c, white)? as i64;
+                    let r2 = self.run(c, !white)? as i64;
                     let p1 = a0.max(0) + r1;
                     let p2 = p1 + r2;
                     if p2 > cols {
@@ -707,20 +770,32 @@ impl FaxState {
     }
 
     /// Decode one row and append it to `out`, or set `eod`.
-    pub fn pull(
+    pub(crate) fn pull(
         &mut self,
         source: &FileHandle,
         out: &mut VecDeque<u8>,
         eod: &mut bool,
+        budget: Option<&DecodeBudget>,
     ) -> Result<(), PsError> {
         if self.done {
             *eod = true;
             return Ok(());
         }
-        if !self.decode_row(source)? {
+        let c = Cx { source, budget };
+        if !self.sized {
+            // The two lines of changes grow to `Columns` entries at most.
+            if let Some(b) = budget {
+                b.check_alloc(self.p.heap_bytes())?;
+            }
+            self.sized = true;
+        }
+        if !self.decode_row(&c)? {
             self.done = true;
             *eod = true;
             return Ok(());
+        }
+        if let Some(b) = budget {
+            b.check_alloc(self.p.columns.div_ceil(8))?;
         }
         self.render(out);
         self.row += 1;
@@ -739,13 +814,7 @@ impl FaxState {
             (0xffu8, 0x00u8)
         };
         out.resize(start + bytes, white);
-        let mut pos = 0usize;
-        let mut is_white = true;
         let paint = |from: usize, to: usize, out: &mut VecDeque<u8>| {
-            // Black runs only: the row starts all white.
-            if from >= to {
-                return;
-            }
             let mut x = from;
             while x < to {
                 let byte = x / 8;
@@ -757,10 +826,12 @@ impl FaxState {
                 x += n;
             }
         };
+        let mut pos = 0usize;
+        let mut is_white = true;
         for &p in &self.cur {
-            let p = p as usize;
+            let p = (p as usize).min(cols);
             if !is_white {
-                paint(pos, p.min(cols), out);
+                paint(pos, p, out);
             }
             pos = p;
             is_white = !is_white;
@@ -768,35 +839,5 @@ impl FaxState {
         if !is_white {
             paint(pos, cols, out);
         }
-    }
-}
-
-enum RowStart {
-    End,
-    Bad,
-    OneD,
-    TwoD,
-}
-
-enum Eol {
-    Yes,
-    No,
-    End,
-    /// Zero fill that runs to the end of the data.
-    Bad,
-}
-
-/// Why a row could not be decoded.
-enum RowErr {
-    /// The data ended inside it.
-    Eof,
-    /// The bits are not a valid row.
-    Bad,
-    Ps(PsError),
-}
-
-impl From<PsError> for RowErr {
-    fn from(e: PsError) -> Self {
-        RowErr::Ps(e)
     }
 }

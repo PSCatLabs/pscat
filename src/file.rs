@@ -503,7 +503,11 @@ impl PsFile {
         // at the last byte asked for would leave the rest of the line to
         // the next filter, or to the scanner.
         let charged = budget.filter(|b| b.active());
-        let want = if dec.reads_ahead() { READ_AHEAD } else { 1 };
+        let want = if dec.reads_ahead() {
+            dec.fill_to()
+        } else {
+            1
+        };
         while out.len() < want && !*eod {
             let before = out.len();
             if let Err(e) = dec.pull(source, out, eod, budget) {
@@ -642,6 +646,18 @@ impl PsFile {
     pub(crate) fn bytes_from(&self, at: usize) -> Option<&[u8]> {
         match &self.kind {
             Kind::Bytes { data, .. } => data.get(at..),
+            Kind::Filter { .. } | Kind::Output(_) => None,
+        }
+    }
+
+    /// The bytes left in a raw file or string; `None` for a filter, whose
+    /// end cannot be seen without decoding it.
+    pub(crate) fn raw_bytes_left(&self) -> Option<usize> {
+        if self.closed {
+            return Some(0);
+        }
+        match &self.kind {
+            Kind::Bytes { data, pos } => Some(data.len() - pos),
             Kind::Filter { .. } | Kind::Output(_) => None,
         }
     }
@@ -1111,6 +1127,18 @@ impl Decoder {
         !matches!(self, Decoder::Eexec { .. })
     }
 
+    /// How many decoded bytes a filter reads ahead when its output runs
+    /// dry. CCITTFaxDecode decodes rows while it has no more than the
+    /// buffer's 2048 bytes, so a row that fills the buffer exactly is
+    /// followed by one more (measured with gs 10.07.1 on files of 1 to 2500
+    /// bytes a row: `floor(2048 / row) + 1` rows).
+    fn fill_to(&self) -> usize {
+        match self {
+            Decoder::CcittFax(_) => READ_AHEAD + 1,
+            _ => READ_AHEAD,
+        }
+    }
+
     /// A buffer filled to the brim ends where its data may end: when the
     /// next thing in the source is this decoder's end marker (the `>` of
     /// ASCIIHex, the `~>` of ASCII85 after a whole group, the 128 of
@@ -1255,7 +1283,7 @@ impl Decoder {
             }
             Decoder::Flate(st) => st.pull(source, out, eod),
             Decoder::SubFile(st) => st.pull(source, out, eod, budget),
-            Decoder::CcittFax(st) => st.pull(source, out, eod),
+            Decoder::CcittFax(st) => st.pull(source, out, eod, budget),
             Decoder::Lzw(st) => loop {
                 // Refill the bit reservoir to one code's worth.
                 while st.nbits < st.code_width {
