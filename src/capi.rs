@@ -70,6 +70,9 @@ pub const PSCAT_PREMULTIPLIED: u32 = 4;
 /// something else.
 pub const PSCAT_TRANSPARENT: u32 = 8;
 
+/// The longest `timeout_ms` taken as given: a year.
+const MAX_TIMEOUT_MS: u64 = 365 * 24 * 60 * 60 * 1000;
+
 const KNOWN_FLAGS: u32 =
     PSCAT_CONFINE_READS | PSCAT_CAPTURE_OUTPUT | PSCAT_PREMULTIPLIED | PSCAT_TRANSPARENT;
 
@@ -88,6 +91,7 @@ pub struct PscatOptions {
     /// Steps each run or call may take; 0 for no cap.
     pub max_steps: u64,
     /// Wall-clock milliseconds each run or call may take; 0 for no cap.
+    /// More than a year counts as a year.
     pub timeout_ms: u64,
     /// `PSCAT_*` flag bits.
     pub flags: u32,
@@ -474,7 +478,10 @@ unsafe fn open(opts: Option<&PscatOptions>) -> Result<PscatInterp, String> {
         limits = limits.with_max_steps(o.max_steps);
     }
     if o.timeout_ms != 0 {
-        limits.max_time = Some(Duration::from_millis(o.timeout_ms));
+        // A deadline near the top of the clock's range wraps inside the
+        // interpreter and fires at once, so a budget past a year (a C
+        // host's UINT64_MAX for "forever") is held to a year.
+        limits.max_time = Some(Duration::from_millis(o.timeout_ms.min(MAX_TIMEOUT_MS)));
     }
     interp
         .set_limits(limits)
@@ -875,7 +882,7 @@ pub unsafe extern "C" fn pscat_set_text_recording(h: *mut PscatInterp, on: i32) 
 /// "box": [x0, y0, x1, y1]}]}`, boxes in device pixels with `y` down from
 /// the top. `*json` (NUL-terminated) is valid until the next
 /// `pscat_shown_text` or [`pscat_close`]. A copy too large for the memory
-/// limit is an error (kind `VMerror`) and leaves `*json` alone.
+/// limit is an error and leaves `*json` alone.
 ///
 /// # Safety
 /// `h` is null or a pointer `pscat_open` returned; `json` is null or
@@ -942,14 +949,6 @@ pub unsafe extern "C" fn pscat_poisoned(h: *mut PscatInterp) -> i32 {
 mod tests {
     use super::*;
 
-    fn quiet_panics<T>(f: impl FnOnce() -> T) -> T {
-        let hook = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let out = f();
-        std::panic::set_hook(hook);
-        out
-    }
-
     fn run(h: *mut PscatInterp, src: &str) -> i32 {
         unsafe { pscat_run(h, src.as_ptr().cast(), src.len()) }
     }
@@ -965,7 +964,8 @@ mod tests {
         let bystander = unsafe { pscat_open(std::ptr::null()) };
         assert_eq!(run(bystander, "/x 1 def"), PSCAT_OK);
         crate::failpoint::arm(Some("dict-put"));
-        let status = quiet_panics(|| run(victim, "/a 1 def"));
+        // The panic hook prints the message; the call still comes back.
+        let status = run(victim, "/a 1 def");
         crate::failpoint::arm(None);
         assert_eq!(status, PSCAT_ERROR);
         assert_eq!(error_json(victim)["kind"], "panic");
@@ -985,7 +985,7 @@ mod tests {
     fn a_panic_outside_a_run_is_caught_and_poisons_the_handle() {
         let h = unsafe { pscat_open(std::ptr::null()) };
         crate::failpoint::arm(Some("capi-copy"));
-        let size = quiet_panics(|| unsafe { pscat_copy_pixels(h, std::ptr::null_mut(), 0) });
+        let size = unsafe { pscat_copy_pixels(h, std::ptr::null_mut(), 0) };
         crate::failpoint::arm(None);
         assert_eq!(size, 0);
         assert_eq!(unsafe { pscat_poisoned(h) }, 1);

@@ -95,6 +95,17 @@ int main(void) {
     CHECK(copy != NULL && pscat_copy_pixels(bar, copy, size) == size);
     free(copy);
 
+    /* Text the picture shows, from a string input. */
+    CHECK(pscat_set_text_recording(bar, 1) == PSCAT_OK);
+    CHECK(pscat_define_string(bar, "word", "hi", 2) == PSCAT_OK);
+    CHECK(run(bar, "/Helvetica findfont 10 scalefont setfont "
+                   "/redraw { 2 5 moveto word show } def") == PSCAT_OK);
+    CHECK(pscat_call(bar, "redraw") == PSCAT_OK);
+    const char *text = NULL;
+    CHECK(pscat_shown_text(bar, &text) == PSCAT_OK);
+    CHECK(text != NULL && strstr(text, "\"text\":\"hi\"") != NULL);
+    if (text != NULL) printf("shown text: %s\n", text);
+
     /* Errors: a code, then the details. */
     CHECK(pscat_call(bar, "nosuch") == PSCAT_ERROR);
     printf("error text: %s\n", pscat_error_text(bar));

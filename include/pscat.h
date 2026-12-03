@@ -27,7 +27,8 @@
  * longer be closed and its memory stays allocated.
  *
  * Closed handles. A closed handle is -1, until its address is reused by a
- * later pscat_open on the same thread, after which it names that handle.
+ * later pscat_open: then it names that handle (or is -2, if another thread
+ * opened it).
  * Set the pointer to NULL when you close it.
  *
  * Panics. None crosses this boundary. A panic (a bug in pscat) is an error
@@ -99,7 +100,8 @@ typedef struct pscat_options {
     uint32_t height;    /*   US Letter, which the program's setpagedevice may change */
     double scale;       /* device pixels per point (dpi / 72); 0 for 1 */
     uint64_t max_steps; /* steps per run or call; 0 for no cap */
-    uint64_t timeout_ms; /* wall-clock budget per run or call; 0 for none */
+    uint64_t timeout_ms; /* wall-clock budget per run or call; 0 for none;
+                            more than a year counts as a year */
     uint32_t flags;     /* PSCAT_* bits above */
     const char *const *read_roots; /* with PSCAT_CONFINE_READS: directories */
     size_t read_root_count;

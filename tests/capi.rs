@@ -399,6 +399,19 @@ fn limits_stop_a_run_or_a_call_and_the_handle_goes_on() {
 }
 
 #[test]
+fn the_largest_limits_are_accepted_and_do_not_overflow() {
+    let h = open(Some(&PscatOptions {
+        max_steps: u64::MAX,
+        timeout_ms: u64::MAX,
+        ..options()
+    }));
+    assert_eq!(run(h, "1 pop (x) print"), PSCAT_OK, "{}", error_text(h));
+    assert_eq!(run(h, "/redraw { 0 0 10 10 rectfill } def"), PSCAT_OK);
+    assert_eq!(call(h, "redraw"), PSCAT_OK, "{}", error_text(h));
+    close(h);
+}
+
+#[test]
 fn reads_can_be_confined_and_bad_options_refuse_to_open() {
     let root = common::scratch_dir("capi-roots");
     std::fs::write(root.join("inside.ps"), "/inside true def").unwrap();

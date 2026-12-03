@@ -42,8 +42,8 @@ LIB="$TARGET_DIR/$PROFILE/libpscat.a"
 [[ -f "$LIB" ]] || { echo "capi_smoke: no $LIB" >&2; exit 1; }
 ls -lh "$LIB"
 
-# shellcheck disable=SC2086 # NATIVE is a list of flags
 set -x
+# shellcheck disable=SC2086 # NATIVE is a list of flags
 "$CC" -std=c99 -Wall -Wextra -Werror -I"$ROOT/include" \
   "$ROOT/tests/c/capi_smoke.c" "$LIB" $NATIVE -o "$OUT/capi_smoke"
 "$OUT/capi_smoke"
