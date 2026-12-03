@@ -786,7 +786,7 @@ pub struct Interp {
     /// (gs's `.Instances` against `.LocalInstances`, #1602).
     pub(crate) global_resources: crate::ops::level2::CategoryMap,
     /// The built-in instances of a resource category (the listed categories,
-    /// the two encodings): made on first use, never undefined (#1602).
+    /// the fifteen encodings): made on first use, never undefined (#1602).
     pub(crate) builtin_resources: crate::ops::level2::CategoryMap,
     /// The default colour rendering dictionary (#1269), built when first
     /// asked for: what `currentcolorrendering` gives with none set and the

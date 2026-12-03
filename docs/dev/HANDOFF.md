@@ -621,6 +621,8 @@ renders eight examples in both and compares block-downsampled output).
   a `null` key, there and in `undefineresource`, is no error, as in gs) and
   `rootfont` (always the current font, since no font descends from a Type 0
   one) are defined; deviations in `notes/1272-composite-font-operators.md`.
+  The `Encoding` category has gs's fifteen resources (#1658, `src/encodings/gs.rs`,
+  `notes/1658-encoding-resources.md`).
 - Access control is modelled for arrays and strings, and only the write half (#1189, #1499):
   `readonly`, `executeonly`, `noaccess`, `packedarray` and `bind` (on the
   procedures nested in the one it is given) set a flag on the array or string

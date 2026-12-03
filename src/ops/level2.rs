@@ -21,7 +21,7 @@
 //! The `Category` category (#1602) lists the categories, each instance
 //! being the category's implementation dictionary (`/Category`,
 //! `/InstanceType` and the five procedures the PLRM names). Those and the
-//! two built-in `Encoding` instances live in a second layer
+//! fifteen built-in `Encoding` instances (gs's, #1658) live in a second layer
 //! (`builtin_instances`) consulted after the program's own definitions (a
 //! local table `restore` rolls back, and a global one it keeps), so
 //! `undefineresource` cannot remove them. `resourceforall` (#1218) lists
@@ -242,8 +242,8 @@ fn category_instance(name: &str, instance_type: Option<&str>) -> Object {
 
 /// The built-in layer of `category`'s instances (#1602, #1218), made on first
 /// use: the implementation dictionary of each listed category for `Category`,
-/// `StandardEncoding` and `ISOLatin1Encoding` (the very arrays of
-/// systemdict) for `Encoding`, and `DefaultColorRendering` for `ColorRendering`. `None` for every other category.
+/// the fifteen of gs for `Encoding` (`StandardEncoding` and `ISOLatin1Encoding` are the very arrays of
+/// systemdict), and `DefaultColorRendering` for `ColorRendering`. `None` for every other category.
 pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<RefCell<Dict>>> {
     if !matches!(category, "Category" | "Encoding" | "ColorRendering") {
         return None;
@@ -264,15 +264,47 @@ pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<Re
             crate::colorrendering::default_crd(it),
         );
     } else {
-        for name in ["StandardEncoding", "ISOLatin1Encoding"] {
-            if let Some(o) = it.systemdict().borrow().get(name) {
+        for &name in crate::encodings::RESOURCE_ENCODINGS {
+            // The two systemdict vectors are the very arrays a program reads
+            // by name; every other instance is made here (#1658).
+            let shared = matches!(name, "StandardEncoding" | "ISOLatin1Encoding");
+            if shared && let Some(o) = it.systemdict().borrow().get(name) {
                 d.put(name.into(), o);
+            } else if let Some(names) = crate::encodings::resource_encoding(name) {
+                // alloc-checked: `encoding_layer_slots` was asked of the cap by `builtin_layer`
+                // before this layer was made; the table is fixed, not sized by the program.
+                let items = names.into_iter().map(Object::name).collect();
+                d.put(name.into(), Object::array(items).into_readonly());
             }
         }
     }
     let d = Rc::new(RefCell::new(d));
     it.builtin_resources.insert(category.into(), d.clone());
     Some(d)
+}
+
+/// The slots of the arrays [`builtin_instances`] makes for the `Encoding`
+/// layer the first time it is used: every instance but the two systemdict ones.
+fn encoding_layer_slots() -> usize {
+    256 * (crate::encodings::RESOURCE_ENCODINGS.len() - 2)
+}
+
+/// [`builtin_instances`] for a lookup or a listing, which can be refused: the
+/// `Encoding` layer is thirteen 256-slot arrays made on first use, so the
+/// memory cap is asked for them (and the work counted) before they are made
+/// and a refused call leaves the layer unmade (#1658). The other layers are a
+/// few small dictionaries and cost nothing to ask for.
+fn builtin_layer(it: &mut Interp, category: &str) -> Result<Option<Rc<RefCell<Dict>>>, PsError> {
+    if category == "Encoding" && !it.builtin_resources.contains_key(category) {
+        it.charge_slots(encoding_layer_slots())?;
+        let layer = builtin_instances(it, category);
+        // The closing look: the clock or the heap can pass a limit while the
+        // arrays are made. The layer is kept (it is the same every time), and
+        // the refused call still leaves its operands where they were.
+        it.look_before_publish(encoding_layer_slots())?;
+        return Ok(layer);
+    }
+    Ok(builtin_instances(it, category))
 }
 
 /// The dictionary a definition or removal in the current VM mode goes to, and
@@ -336,7 +368,7 @@ fn lookup_in_tables(
             return Ok(found);
         }
     }
-    match builtin_instances(it, category) {
+    match builtin_layer(it, category)? {
         Some(b) => b.borrow().get_obj(key),
         None => Ok(None),
     }
@@ -500,7 +532,7 @@ fn resourcestatus(it: &mut Interp) -> Result<(), PsError> {
 
 /// key category undefineresource — removes the program's own definition made
 /// in the current VM mode (as the PLRM and gs do: a local undefine leaves a
-/// global instance); the built-in layer (the listed categories, the two
+/// global instance); the built-in layer (the listed categories, the fifteen
 /// encodings) stays.
 /// Removing a category from `Category` leaves its instances stored and
 /// unreachable until the category is defined again.
@@ -559,7 +591,7 @@ fn key_as_name(it: &mut Interp, key: Object) -> Result<Object, PsError> {
 
 /// key findencoding → array (PLRM 8.2, LanguageLevel 3): the `Encoding`
 /// resource `key`, as `key /Encoding findresource` finds it, built-in
-/// `StandardEncoding` and `ISOLatin1Encoding` included; `undefinedresource`
+/// gs's fifteen included; `undefinedresource`
 /// when there is none, as in Ghostscript 10.07.1 (#1272). Ghostscript defines
 /// it as a procedure; here it is an operator.
 fn findencoding(it: &mut Interp) -> Result<(), PsError> {
@@ -628,7 +660,7 @@ fn matching_keys(
             sources.extend(it.existing_resource_category(category, false));
         }
         sources.extend(it.existing_resource_category(category, true));
-        sources.extend(builtin_instances(it, category));
+        sources.extend(builtin_layer(it, category)?);
     }
     // Collected, then sorted once: a set insert per key costs a cache miss each.
     let mut names: Vec<Vec<u8>> = Vec::new();
