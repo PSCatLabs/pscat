@@ -8,9 +8,9 @@ Four loose ends of #1582 (`notes/1582-no-output-after-contained-panic.md`).
 - **The "no output file was written" line** now also covers `--text-json` and
   `--profile-json PATH`, so `--headless --text-json F` on its own says why
   nothing was written. Exit 101 and the error line are as before.
-- **The seed sweep's "never called srand" warning** is skipped when any frame
-  panicked: that frame never reached its `srand`, so the warning would be a
-  guess (and was wrong when every frame panicked).
+- **The seed sweep's "never called srand" warning** is skipped when every
+  frame panicked: no frame ran to its end, so the claim was a guess. A sweep
+  where some frame finished and none used the seed still warns.
 - **The handwriting glyph-discovery interpreter** (`src/handwriting.rs`)
   no longer counts its contained panic toward the process-wide
   `contained_panics()` latch (`Interp::uncount_panics`, field
@@ -22,6 +22,15 @@ Four loose ends of #1582 (`notes/1582-no-output-after-contained-panic.md`).
   still stop the output); only an interpreter pscat runs for itself, whose
   failure the caller absorbs, opts out.
 
+**Why the latch has a unit test, not a CLI one.** The glyph discovery runs only
+for `handwriting::has_glyph` / `drawable` on a font that differs from the
+compiled-in one, which are library calls (pscat-mcp's); no CLI path reaches
+them, and the CLI's `__testpanic` hook is registered on the CLI's interpreters,
+not on the discovery one.
+
+**API note.** `contained_panics()` (`#[doc(hidden)]`, read by the CLI and by
+hosts such as pscat-mcp) no longer counts the discovery interpreter's panics.
+
 **Tests.** `tests/cli_panic_no_output_1582.rs` gains the profile, message and
 srand cases (each with a no-panic control). The latch has a unit test in
 `src/handwriting.rs` (`failpoint` `dict-put` armed on the discovery
@@ -31,4 +40,8 @@ interpreter's panic counts. Mutation check: each of the four guards removed
 alone failed its test.
 
 **Identity.** `scripts/identity_check.sh` with ci-profile binaries on both
-sides and `PSCAT_TEST_PANIC_OPERATOR=1` exported, as #1582 did.
+sides and `PSCAT_TEST_PANIC_OPERATOR=1` exported, as #1582 did. No CLI render
+differs between the trees, so the control is an uncommitted marker in the base
+tree: it registers a second hook operator, `__basemarker`, beside
+`__testpanic`, and the control draws red where it exists and blue where it
+does not (base red, head blue).

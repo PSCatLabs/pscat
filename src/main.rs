@@ -2198,6 +2198,7 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
 
     let mut any_failed = false;
     let mut any_panicked = false;
+    let mut panicked_frames = 0usize;
     let mut seed_ever_fired = false;
 
     for i in 0..n {
@@ -2303,6 +2304,7 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
         // would have a hole where it was, is not written either (#1582).
         if frame_panicked {
             any_panicked = true;
+            panicked_frames += 1;
             println!(
                 "pscat: sweep: {}/{n} {label} (panicked, not written)",
                 i + 1
@@ -2357,9 +2359,10 @@ fn run_sweep(options: &Options, source: &[u8]) -> ExitCode {
         }
     }
 
-    // A frame that panicked never got to its `srand`, so with one the
-    // warning would be a guess (#1668).
-    if matches!(axis, SweepAxis::Seed(_)) && !seed_ever_fired && !any_panicked {
+    // With every frame panicked, no frame ran to its end, so what the source
+    // does about `srand` is unknown (#1668); a frame that did finish still
+    // shows whether the seed had an effect.
+    if matches!(axis, SweepAxis::Seed(_)) && !seed_ever_fired && panicked_frames < n {
         eprintln!(
             "pscat: sweep: warning: source never called srand or sampled noise -- --sweep-seed had no effect, \
              every frame is identical"
