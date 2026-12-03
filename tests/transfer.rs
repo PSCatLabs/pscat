@@ -532,16 +532,13 @@ const MESH: &str = "<< /ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 
      /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 0 100 0 1 0 1 0 1] \
      /DataSource <00 00 00 ff 00 00  00 ff 00 00 ff 00  00 80 ff 00 00 ff> >>";
 
-/// Meshes for the gs-pinned tests below (#1649): the same three vertices as
-/// `MESH`, a lattice, and two patches, on the 100 x 100 page (a flat Coons
-/// square, its corner colours gray 0, 0, 1, 1, so a plane; and with 0, 1, 0,
-/// 1... a cross term).
+/// Meshes for the gs-pinned tests below (#1649), on the 100 x 100 page: a
+/// triangle and a lattice, then flat square patches whose colour is a plane
+/// (gray 0, 0, 1, 1 at the corners) or has a cross term.
 const MESH_RGB: &str = "<< /ShadingType 4 /ColorSpace /DeviceRGB /DataSource \
      [0 0 0 1 0 0  0 100 0 0 1 0  0 50 100 0 0 1] >>";
 const LATTICE: &str = "<< /ShadingType 5 /ColorSpace /DeviceRGB /VerticesPerRow 2 \
      /DataSource [0 0 1 0 0  100 0 0 1 0  0 100 0 0 1  100 100 1 1 1] >>";
-const SQUARE: &str =
-    "0 0  0 33  0 66  0 100  33 100  66 100  100 100  100 66  100 33  100 0  66 0  33 0";
 /// A Coons patch whose gray colour is a plane (corners 0 0 1 1).
 const PATCH_PLANE: &str = "<< /ShadingType 6 /ColorSpace /DeviceGray /DataSource [0 \
      0 0  0 33  0 66  0 100  33 100  66 100  100 100  100 66  100 33  100 0  66 0  33 0 \
@@ -667,24 +664,26 @@ fn a_ramp_between_two_stops_stays_linear_between_the_mapped_stops() {
     assert!(px(&it, 50, 50).0.abs_diff(128) <= 2);
 }
 
-/// Ghostscript 10.07.1 maps a mesh's colours as follows under a curved
-/// transfer (`{dup mul}`), measured on `png16m` at 72 dpi (#1649); each
-/// expected value below is a gs pixel, and pscat is held to within 3 levels
-/// of it. The unmapped colour at the same pixel is far away, so a program
-/// that maps each pixel (the old behaviour) or maps twice fails.
-///
-/// - Type 4 and 5 (and a patch whose colour is a plane): the vertex colours
-///   are mapped and the colour is blended linearly between them.
-/// - A `/Function`: its stops are mapped, the colour straight between.
-/// - A function-based shading, and a patch with a cross term in its colour:
-///   mapped at each pixel (gs cuts them fine).
-fn square(shading_and_transfer: &str) -> Interp {
-    run(&format!(
-        "{{dup mul}} settransfer {shading_and_transfer} shfill"
-    ))
+// Ghostscript 10.07.1 maps a mesh's colours as follows under a curved
+// transfer (`{dup mul}`), measured on `png16m` at 72 dpi (#1649); each
+// expected value below is a gs pixel, and pscat is held to within 3 levels
+// of it. The unmapped colour at the same pixel is far away, so a program
+// that maps each pixel (the old behaviour) or maps twice fails.
+//
+// - Type 4 and 5 (and a patch whose colour is a plane): the vertex colours
+//   are mapped and the colour is blended linearly between them.
+// - A `/Function`: its stops are mapped, the colour straight between.
+// - A function-based shading, and a patch with a cross term in its colour:
+//   mapped at each pixel (gs cuts them fine).
+/// `((x, y), (r, g, b))`: a pixel and what gs painted there.
+type Spot = ((u32, u32), (u8, u8, u8));
+
+/// `shading` painted by `shfill` under `{dup mul}`.
+fn square(shading: &str) -> Interp {
+    run(&format!("{{dup mul}} settransfer {shading} shfill"))
 }
 
-fn assert_near(what: &str, it: &Interp, spots: &[((u32, u32), (u8, u8, u8))]) {
+fn assert_near(what: &str, it: &Interp, spots: &[Spot]) {
     for &((x, y), want) in spots {
         let got = px(it, x, y);
         assert!(

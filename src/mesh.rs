@@ -876,7 +876,7 @@ impl Mesh {
     fn for_each_triangle(
         &self,
         t: &[f64; 6],
-        vertex: Option<&dyn Fn(&[f32; 4]) -> [f32; 4]>,
+        vertex: Option<VertexMap>,
         mut f: impl FnMut([(f64, f64); 3], [[f32; 4]; 3], bool) -> Result<(), PsError>,
     ) -> Result<(), PsError> {
         let device = vertex.is_some();
@@ -1072,7 +1072,7 @@ pub(crate) fn mesh_layer(
         let (r, g, b) = vertex_transfer.map_or((0.0, 0.0, 0.0), |t| t.apply(shading.rgb(v)));
         [r, g, b, 0.0]
     };
-    let vertex_map: Option<&dyn Fn(&[f32; 4]) -> [f32; 4]> = vertex_transfer.map(|_| &vertex as _);
+    let vertex_map: Option<VertexMap> = vertex_transfer.map(|_| &vertex as _);
     mesh.for_each_triangle(&t, vertex_map, |p, c, device| {
         let pixels = TriBox::of(&p, w, h).map_or(0, |b| b.area());
         let work = TRIANGLE_WORK.saturating_add(pixels.saturating_mul(PIXEL_WORK));
@@ -1122,6 +1122,10 @@ pub(crate) fn mesh_layer(
     }
     Ok(layer)
 }
+
+/// What maps a vertex's colour values to device RGB (in the first three
+/// components) for `Mesh::for_each_triangle`.
+type VertexMap<'a> = &'a dyn Fn(&[f32; 4]) -> [f32; 4];
 
 /// Bytes a ramp stop costs, for the allocation check.
 const STOP_BYTES: usize = std::mem::size_of::<(f32, f32, f32, f32)>();
