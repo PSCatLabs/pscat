@@ -118,6 +118,77 @@ fn a_time_limit_stops_a_loop() {
     assert_eq!(it.run_str("{ 1 pop } loop"), Err(PsError::TimeExceeded));
 }
 
+/// Every time limit too long for the clock to reach: the extremes of
+/// `Duration` and of the millisecond counts a host passes (#1661).
+fn huge_time_limits() -> Vec<(&'static str, Duration)> {
+    vec![
+        ("Duration::MAX", Duration::MAX),
+        ("u64::MAX ms", Duration::from_millis(u64::MAX)),
+        ("u64::MAX s", Duration::from_secs(u64::MAX)),
+        ("i64::MAX ms", Duration::from_millis(i64::MAX as u64)),
+        (
+            "i64::MAX + 1 ms",
+            Duration::from_millis(i64::MAX as u64 + 1),
+        ),
+        ("a century", Duration::from_secs(100 * 365 * 24 * 3600)),
+    ]
+}
+
+/// A huge `max_time` is a limit that never fires, not a deadline that
+/// wrapped to now (#1661): the first call and every later one succeed,
+/// including the operators that look at the clock inside one call (the
+/// stroke and fill loops), and the limit still counts steps.
+#[test]
+fn a_huge_max_time_never_fires_and_every_call_succeeds() {
+    let draw = "newpath 10 10 moveto 200 30 lineto 90 150 lineto closepath \
+                 0 0 1 setrgbcolor 4 setlinewidth gsave fill grestore stroke \
+                 /Helvetica findfont 18 scalefont setfont 20 20 moveto (hi) show \
+                 0 0 300 300 rectfill";
+    for (what, time) in huge_time_limits() {
+        let mut it = limited(Limits::none().with_max_time(time));
+        assert_eq!(it.limits().max_time, Some(time), "{what}: taken as given");
+        for round in 0..3 {
+            it.run_str(draw)
+                .unwrap_or_else(|e| panic!("{what}, call {round}: {e:?}"));
+        }
+        assert!(it.steps_used() > 0, "{what}: the limits are in force");
+        // The time limit sits beside a step cap: the cap still stops it.
+        let mut it = limited(Limits::none().with_max_time(time).with_max_steps(10_000));
+        assert_eq!(
+            it.run_str("{ 1 pop } loop"),
+            Err(PsError::StepsExceeded),
+            "{what}"
+        );
+        assert!(it.steps_used() > 0, "{what}");
+        // And the interpreter is usable after the stop: a fresh budget.
+        it.set_limits(Limits::none().with_max_time(time).with_max_steps(10_000))
+            .unwrap();
+        it.run_str("1 pop")
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    }
+}
+
+/// A run that ends under a huge limit with program stdout still in the
+/// line buffer records its deadline as `Instant + Duration`, which panics on
+/// overflow (#1661): the run, and the drop of the interpreter, must not.
+#[cfg(unix)]
+#[test]
+fn a_huge_max_time_does_not_panic_at_the_end_of_a_run_that_printed() {
+    for (what, time) in huge_time_limits() {
+        let mut it = limited(Limits::none().with_max_time(time));
+        // A partial line stays in the timed line buffer, which this
+        // interpreter owns, when the run ends.
+        it.run_str("/f (%stdout) (w) file def f (a partial line) writestring")
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        it.run_str("f (\\n) writestring")
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        it.run_str("f (and another) writestring")
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+        // The drop records the deadline again, for the partial line left.
+        drop(it);
+    }
+}
+
 #[test]
 fn a_memory_limit_without_the_tracking_allocator_is_refused_loudly() {
     // This test binary does not install `TrackingAllocator`.

@@ -1373,6 +1373,54 @@ fn a_program_inside_its_limits_prints_what_it_did_without_them() {
     assert_eq!(free, limited);
 }
 
+/// `--max-time` takes at most a year (#1661): that runs, and anything past
+/// it, including seconds that stand for `u64::MAX` ms or `Duration::MAX`,
+/// is refused at the flag, before a program starts, not wrapped into a
+/// deadline that has passed.
+#[test]
+fn a_huge_max_time_is_a_year_or_refused_never_an_instant_deadline() {
+    for secs in ["31536000", "31536000.0", "1e7"] {
+        let (ok, out, stderr) = run(
+            &[
+                "--headless",
+                "--max-time",
+                secs,
+                "-e",
+                "(PROGRAM-RAN-1661) print",
+            ],
+            "",
+        );
+        assert!(ok, "--max-time {secs}: {stderr}");
+        assert!(out.contains("PROGRAM-RAN-1661"), "--max-time {secs}: {out}");
+        assert!(!stderr.contains("limitexceeded"), "{stderr}");
+    }
+    for secs in [
+        "31536000.001",
+        "18446744073709551.615",
+        "18446744073709551615",
+        "1.7976931348623157e308",
+        "1e30",
+        "inf",
+    ] {
+        let (ok, out, stderr) = run(
+            &[
+                "--headless",
+                "--max-time",
+                secs,
+                "-e",
+                "(PROGRAM-RAN-1661) print",
+            ],
+            "",
+        );
+        assert!(!ok, "--max-time {secs} should be refused");
+        assert!(
+            stderr.contains("invalid --max-time value"),
+            "{secs}: {stderr}"
+        );
+        assert!(!out.contains("PROGRAM-RAN-1661"), "no program ran: {out}");
+    }
+}
+
 #[test]
 fn bad_limit_values_are_refused() {
     for args in [
