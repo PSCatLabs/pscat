@@ -386,6 +386,12 @@ fn endcodespacerange(it: &mut Interp) -> Result<(), PsError> {
 fn end_mapping(it: &mut Interp, target: Target, ranges: bool) -> Result<(), PsError> {
     let depth = mark_depth(it)?;
     let d = open_code_map(it)?;
+    // gs reads a code's bytes here (a code space range only at
+    // `defineresource`): a `noaccess` one is `invalidaccess`.
+    let stack = it.operand_stack();
+    if stack[stack.len() - depth..].iter().any(|o| o.noaccess) {
+        return Err(PsError::InvalidAccess);
+    }
     let owned = block_items(it, depth)?;
     let items: Vec<Item<'_>> = owned.iter().map(Owned::item).collect();
     // The groups were charged with the walk to the mark: the loop reads the
@@ -550,7 +556,7 @@ pub(crate) fn prepare_cmap(
     it: &mut Interp,
     key: &Object,
     instance: &Object,
-) -> Result<(), PsError> {
+) -> Result<Object, PsError> {
     let Value::Dict(d) = &instance.value else {
         return Err(PsError::Typecheck);
     };
@@ -580,7 +586,22 @@ pub(crate) fn prepare_cmap(
         }
     }
     if !fill_name && !fill_info && build.is_none() {
-        return Ok(());
+        return Ok(instance.clone());
+    }
+    if it.is_systemdict(d) {
+        // gs fills in (and defines) a copy of a dictionary it cannot write.
+        // systemdict holds no `CodeMap`, so there is nothing to build.
+        let len = d.borrow().len();
+        it.charge_slots(len.saturating_mul(2))?;
+        it.poll_limits(0)?;
+        let mut copy = d.borrow().clone();
+        if fill_name {
+            copy.put("CMapName".into(), name);
+        }
+        if fill_info {
+            copy.put("CIDSystemInfo".into(), info);
+        }
+        return Ok(Object::lit(Value::Dict(Rc::new(RefCell::new(copy)))));
     }
     charge_edit(it, d, 0)?;
     it.journal_dict(d);
@@ -596,5 +617,5 @@ pub(crate) fn prepare_cmap(
     if build.is_some() {
         edit_code_map(it, d, CMap::set_built);
     }
-    Ok(())
+    Ok(instance.clone())
 }

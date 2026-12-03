@@ -210,6 +210,18 @@ const PROBES: &[(&str, &[&str])] = &[
         &["(X1655b)"],
     ),
     ("/X1655c 5 dict /CMap defineresource length", &["2"]),
+    // A dictionary gs cannot write is copied, then filled in (Codex round 2).
+    (
+        "/X1655e systemdict /CMap defineresource dup systemdict eq exch /CMapName get \
+         systemdict /CMapName known",
+        &["false", "/X1655e", "false"],
+    ),
+    // A code space range is not read until `defineresource`.
+    (
+        "/CIDInit /ProcSet findresource begin 5 dict begin begincmap \
+         mark <41> noaccess <42> endcodespacerange count",
+        &["0"],
+    ),
     (
         "/X1655d << /CMapName /Other /CIDSystemInfo 5 >> /CMap defineresource dup /CMapName get exch /CIDSystemInfo get",
         &["/Other", "5"],
@@ -409,6 +421,12 @@ const ERRORS: &[(&str, &str)] = &[
         "rangecheck",
     ),
     ("/E1655S 5 /CMap defineresource", "typecheck"),
+    // A code's bytes are read at the `end...` call (Codex round 2).
+    (
+        "/CIDInit /ProcSet findresource begin 5 dict begin begincmap \
+         1 begincidchar <41> noaccess 5 endcidchar",
+        "invalidaccess",
+    ),
     // Two one-byte chars of one code merge into a record `.buildcmap` refuses.
     (
         "/E1655U {CS 1 begincidchar <41> 9 <41> 10 endcidchar} mk",

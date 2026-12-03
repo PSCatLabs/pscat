@@ -399,9 +399,11 @@ fn defineresource(it: &mut Interp) -> Result<(), PsError> {
     }
     let instance = it.pop()?;
     let key = it.pop()?;
-    if &*category == "CMap" {
-        super::cidinit::prepare_cmap(it, &key, &instance)?;
-    }
+    let instance = if &*category == "CMap" {
+        super::cidinit::prepare_cmap(it, &key, &instance)?
+    } else {
+        instance
+    };
     check_instance_type(it, &category, &instance)?;
     // Defined in global VM, an instance replaces a local one of the same key
     // (gs keeps the two tables apart, and a local entry would hide the new
