@@ -202,6 +202,7 @@ pub mod cmap;
 pub mod contact_sheet;
 pub(crate) mod coverage;
 pub(crate) mod deep;
+pub(crate) mod encode;
 #[doc(hidden)]
 pub mod encodings;
 pub(crate) mod failpoint;

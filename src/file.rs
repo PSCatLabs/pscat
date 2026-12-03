@@ -21,6 +21,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use crate::encode::EncodeFilter;
 use crate::error::PsError;
 use crate::limits::DecodeBudget;
 
@@ -61,6 +62,27 @@ enum Kind {
     /// A file opened for writing (issue #740). Reading one is an
     /// `ioerror`. `None` once closed (a disk file's handle is dropped).
     Output(Option<Sink>),
+    /// An encode filter (#1685): a write file whose bytes are encoded and
+    /// passed to its target. Reading one is an `ioerror`, as for an output
+    /// file. The driver that moves the bytes is in `src/ops/file.rs`.
+    Encode {
+        filter: Box<EncodeFilter>,
+        target: EncodeTarget,
+        /// The interpreter's limits, which every run of the encoder charges.
+        budget: Option<Rc<DecodeBudget>>,
+    },
+}
+
+/// Where an encode filter's output goes.
+pub(crate) enum EncodeTarget {
+    /// An output file or another encode filter.
+    File(FileHandle),
+    /// A string, filled from its start; `pos` is the next byte to write.
+    /// Output past its end is an `ioerror`, as in gs.
+    String {
+        s: crate::object::PsString,
+        pos: usize,
+    },
 }
 
 /// Where an output file's bytes go. The write operators dispatch on it:
@@ -96,6 +118,9 @@ pub struct DiskSink {
     /// The opening interpreter's note: set when this sink is dropped with
     /// bytes it could not write, for `Interp::flush_outputs` to report.
     lost: Rc<Cell<bool>>,
+    /// How full gs's buffer for this file would be (#1685), for the room an
+    /// encode filter writing here is given: see [`Self::gs_room`].
+    gs_fill: usize,
 }
 
 impl DiskSink {
@@ -105,7 +130,20 @@ impl DiskSink {
             buf: Vec::new(),
             failed: false,
             lost,
+            gs_fill: 0,
         }
+    }
+
+    /// The room left in gs's 2048-byte buffer for this file, as an encode
+    /// filter writing here sees it (a model; this sink buffers on its own).
+    pub(crate) fn gs_room(&self) -> usize {
+        crate::encode::GS_FILE_BUFFER - self.gs_fill
+    }
+
+    /// gs's buffer for this file was emptied (`flushfile`, a seek, a reset,
+    /// or an encoder that found it full).
+    pub(crate) fn gs_flushed(&mut self) {
+        self.gs_fill = 0;
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), PsError> {
@@ -113,6 +151,8 @@ impl DiskSink {
         if self.failed {
             return Err(PsError::Io);
         }
+        self.gs_fill =
+            crate::encode::gs_buffer_fill(self.gs_fill, bytes.len(), crate::encode::GS_FILE_BUFFER);
         if self.buf.len() + bytes.len() <= DISK_BUFFER {
             self.buf.extend_from_slice(bytes);
             return Ok(());
@@ -150,6 +190,7 @@ impl DiskSink {
     pub fn reset(&mut self) {
         self.buf.clear();
         self.failed = false;
+        self.gs_fill = 0;
     }
 
     /// The position the next write lands at (after a flush).
@@ -165,6 +206,7 @@ impl DiskSink {
     fn seek(&mut self, pos: u64) -> Result<(), PsError> {
         use std::io::{Seek, SeekFrom};
         self.flush()?;
+        self.gs_fill = 0;
         let len = self.file.metadata().map_err(|_| PsError::Io)?.len();
         if pos > len {
             return Err(PsError::Rangecheck);
@@ -182,6 +224,45 @@ impl Drop for DiskSink {
         // opened the file reports it at its final `flush_outputs`.
         if self.flush().is_err() {
             self.lost.set(true);
+        }
+    }
+}
+
+impl PsFile {
+    /// Take the file this one is layered on (a filter's source, an encode
+    /// filter's target), leaving a closed placeholder, for [`Drop`].
+    fn take_layer(&mut self) -> Option<FileHandle> {
+        match &mut self.kind {
+            Kind::Filter { source, .. } => Some(std::mem::replace(source, PsFile::closed_file())),
+            Kind::Encode {
+                target: target @ EncodeTarget::File(_),
+                ..
+            } => match std::mem::replace(
+                target,
+                EncodeTarget::String {
+                    s: crate::object::PsString::from_bytes(Vec::new()),
+                    pos: 0,
+                },
+            ) {
+                EncodeTarget::File(g) => Some(g),
+                EncodeTarget::String { .. } => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// A chain of filters is dropped a layer at a time, not by recursion, so a
+/// chain hundreds of thousands deep does not overflow the stack (#1685).
+impl Drop for PsFile {
+    fn drop(&mut self) {
+        let mut next = self.take_layer();
+        while let Some(rc) = next {
+            next = match Rc::try_unwrap(rc) {
+                Ok(cell) => cell.into_inner().take_layer(),
+                // Still held elsewhere: whoever drops it last does the rest.
+                Err(_) => None,
+            };
         }
     }
 }
@@ -216,9 +297,50 @@ impl PsFile {
         }
     }
 
-    /// Whether this is an output file (open or closed).
+    /// Whether this is a file for writing (open or closed): an output file
+    /// or an encode filter.
     pub fn is_output(&self) -> bool {
-        matches!(self.kind, Kind::Output(_))
+        matches!(self.kind, Kind::Output(_) | Kind::Encode { .. })
+    }
+
+    /// An encode filter over `target` (#1685), charging what it encodes to
+    /// `budget`.
+    pub(crate) fn encoder(
+        filter: EncodeFilter,
+        target: EncodeTarget,
+        budget: Option<Rc<DecodeBudget>>,
+    ) -> FileHandle {
+        Rc::new(RefCell::new(PsFile {
+            kind: Kind::Encode {
+                filter: Box::new(filter),
+                target,
+                budget,
+            },
+            closed: false,
+            consumed: 0,
+            line: 1,
+            last_was_cr: false,
+        }))
+    }
+
+    /// Whether this is an encode filter (open or closed).
+    pub(crate) fn is_encoder(&self) -> bool {
+        matches!(self.kind, Kind::Encode { .. })
+    }
+
+    /// An open encode filter's parts: its state, its target and its limits.
+    /// `ioerror` for a closed one, or anything else.
+    pub(crate) fn encode_parts(
+        &mut self,
+    ) -> Result<(&mut EncodeFilter, &mut EncodeTarget, Option<&DecodeBudget>), PsError> {
+        match &mut self.kind {
+            Kind::Encode {
+                filter,
+                target,
+                budget,
+            } if !self.closed => Ok((filter, target, budget.as_deref())),
+            _ => Err(PsError::Io),
+        }
     }
 
     /// The PLRM's "invalid file object" — what `currentfile` returns
@@ -287,7 +409,7 @@ impl PsFile {
                 Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref())?;
                 out.pop_front()
             }
-            Kind::Output(_) => return Err(PsError::Io),
+            Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
         };
         if let Some(byte) = b {
             self.consumed += 1;
@@ -392,7 +514,7 @@ impl PsFile {
                     result = Self::refill_when_empty(source, dec, out, eod, deferred, budget);
                 }
             }
-            Kind::Output(_) => return Err(PsError::Io),
+            Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
         }
         self.count_read(&buf[start..]);
         result.map(|()| buf.len() - start)
@@ -455,7 +577,7 @@ impl PsFile {
                 }
                 Ok(out.len().min(want))
             }
-            Kind::Output(_) => Ok(0),
+            Kind::Output(_) | Kind::Encode { .. } => Ok(0),
         }
     }
 
@@ -527,7 +649,7 @@ impl PsFile {
                 out.drain(..n);
                 (n, r, lines, last_cr)
             }
-            Kind::Output(_) => return Err(PsError::Io),
+            Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
         };
         self.consumed += n;
         self.line += lines;
@@ -552,7 +674,7 @@ impl PsFile {
                 Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref())?;
                 out.front().copied()
             }
-            Kind::Output(_) => return Err(PsError::Io),
+            Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
         })
     }
 
@@ -622,8 +744,11 @@ impl PsFile {
         self.closed = true;
         // Drop a disk file's handle now; `%stdout`/`%stderr` only mark
         // this file object closed, never the process's streams.
-        if let Kind::Output(sink) = &mut self.kind {
-            *sink = None;
+        match &mut self.kind {
+            Kind::Output(sink) => *sink = None,
+            // What it held and never encoded is dropped, as in gs.
+            Kind::Encode { filter, .. } => filter.clear(),
+            _ => {}
         }
     }
 
@@ -641,7 +766,7 @@ impl PsFile {
         match &mut self.kind {
             Kind::Bytes { pos, .. } => Ok(*pos as u64),
             Kind::Output(Some(Sink::Disk(d))) => d.position(),
-            Kind::Filter { .. } | Kind::Output(_) => Err(PsError::Io),
+            Kind::Filter { .. } | Kind::Output(_) | Kind::Encode { .. } => Err(PsError::Io),
         }
     }
 
@@ -678,20 +803,23 @@ impl PsFile {
             Kind::Output(Some(Sink::Disk(d))) => {
                 d.seek(u64::try_from(to).map_err(|_| PsError::Rangecheck)?)
             }
-            Kind::Filter { .. } | Kind::Output(_) => Err(PsError::Io),
+            Kind::Filter { .. } | Kind::Output(_) | Kind::Encode { .. } => Err(PsError::Io),
         }
     }
 
     /// `resetfile`: an output file throws away what it has buffered and
-    /// forgets a write error; an input file holds no buffer of its own
-    /// (its bytes are in memory), so nothing changes. A closed file is not
-    /// an error, as in Ghostscript.
+    /// forgets a write error, and an encode filter the bytes it has not
+    /// encoded (its encoder keeps its state, as gs's does); an input file
+    /// holds no buffer of its own (its bytes are in memory), so nothing
+    /// changes. A closed file is not an error, as in Ghostscript.
     pub fn reset(&mut self) {
         if self.closed {
             return;
         }
-        if let Kind::Output(Some(Sink::Disk(d))) = &mut self.kind {
-            d.reset();
+        match &mut self.kind {
+            Kind::Output(Some(Sink::Disk(d))) => d.reset(),
+            Kind::Encode { filter, .. } => filter.clear(),
+            _ => {}
         }
     }
 
@@ -710,7 +838,7 @@ impl PsFile {
         }
         match &self.kind {
             Kind::Bytes { data, pos } => Some(data.len() - pos),
-            Kind::Filter { .. } | Kind::Output(_) => None,
+            Kind::Filter { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
         }
     }
 
@@ -724,7 +852,7 @@ impl PsFile {
     pub(crate) fn bytes_from(&self, at: usize) -> Option<&[u8]> {
         match &self.kind {
             Kind::Bytes { data, .. } => data.get(at..),
-            Kind::Filter { .. } | Kind::Output(_) => None,
+            Kind::Filter { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
         }
     }
 
@@ -747,7 +875,7 @@ impl PsFile {
     pub fn filter_source(&self) -> Option<FileHandle> {
         match &self.kind {
             Kind::Filter { source, .. } => Some(source.clone()),
-            Kind::Bytes { .. } | Kind::Output(_) => None,
+            Kind::Bytes { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
         }
     }
 

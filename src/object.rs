@@ -204,6 +204,13 @@ impl PsString {
         })
     }
 
+    /// [`Self::borrow_bytes_mut`], or `None` while the bytes are borrowed
+    /// (an operator reading this string is writing to it through a filter).
+    pub(crate) fn borrow_bytes_mut_checked(&self) -> Option<RefMut<'_, [u8]>> {
+        let data = self.data.try_borrow_mut().ok()?;
+        Some(RefMut::map(data, |v| &mut v[self.off..self.off + self.len]))
+    }
+
     /// Identity of this view, as [`PsArray::identity`].
     pub(crate) fn identity(&self) -> (usize, usize, usize) {
         (

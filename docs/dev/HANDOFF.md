@@ -658,7 +658,11 @@ renders eight examples in both and compares block-downsampled output).
   is kept for the `[shadowed-operator]` lint. See
   `notes/1337-systemdict-read-only.md`.
 - Filter parameter dicts accepted and ignored, except `SubFileDecode`'s and `CCITTFaxDecode`'s
-  (#1277, `notes/1277-ccittfaxdecode.md`); no encode filters yet (the rest of #1277).
+  (#1277, `notes/1277-ccittfaxdecode.md`) and the encode filters'. Encode filters (#1685,
+  `notes/1685-encode-filters.md`): `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
+  `RunLengthEncode`, `LZWEncode` (`src/encode.rs`, byte for byte gs 10.07.1, gs's buffers
+  modelled); `CCITTFaxEncode`, `FlateEncode`, `DCTEncode`, procedure targets and LZW predictors not
+  yet.
 - Images: nearest-neighbor unless the dict has `/Interpolate true` (#730:
   bilinear on a magnified axis, sample centres at i+0.5, edges clamped,
   colour images only; PDF key and SVG `image-rendering="auto"` follow;
@@ -1281,7 +1285,7 @@ exempt from the time limit).
    representation changes), consulting a user-installed errordict
    handler, error-time operand
    restoration, DSC-comment tolerance and more corpus files,
-   the encode filters. (`rectfill`/`rectstroke`/`rectclip` landed 2026-07-18,
+   the rest of the encode filters (#1685: CCITTFax, Flate, DCT). (`rectfill`/`rectstroke`/`rectclip` landed 2026-07-18,
    found missing by `--interactive`'s first session.)
 3. Worth knowing before touching export: SVG (`src/svg.rs`) and PDF
    (`src/pdf.rs`) both mirror the paint pipeline at the same seams

@@ -2,7 +2,7 @@
 //! scanner (see `src/file.rs`) — that's what `currentfile` is for.
 
 use crate::error::PsError;
-use crate::file::{Decoder, DiskSink, FileHandle, PsFile, Sink, SubFileState};
+use crate::file::{Decoder, DiskSink, EncodeTarget, FileHandle, PsFile, Sink, SubFileState};
 use crate::interp::Interp;
 use crate::object::{Dict, Object, PsString, Value};
 #[cfg(not(target_arch = "wasm32"))]
@@ -200,13 +200,22 @@ fn writable_name(bytes: &[u8]) -> Result<&str, PsError> {
     std::str::from_utf8(bytes).map_err(|_| PsError::InvalidFileAccess)
 }
 
-/// Send bytes to an output file. Writing to an input file or a closed
-/// one is an `ioerror`.
+/// Send bytes to an output file or an encode filter. Writing to an input
+/// file or a closed one is an `ioerror`.
 pub(super) fn write_bytes(it: &mut Interp, f: &FileHandle, bytes: &[u8]) -> Result<(), PsError> {
+    if f.borrow().is_encoder() {
+        return write_encoded(it, f, bytes);
+    }
     let disk = match f.borrow_mut().sink_mut() {
         None => return Err(PsError::Io),
         Some(Sink::Disk(_)) => true,
         Some(Sink::Stderr) => {
+            let fill = &it.gs_stdio_fill[1];
+            fill.set(crate::encode::gs_buffer_fill(
+                fill.get(),
+                bytes.len(),
+                crate::encode::GS_STDIO_BUFFER,
+            ));
             return it.write_stderr(bytes, false);
         }
         Some(Sink::Stdout) => false,
@@ -223,18 +232,37 @@ pub(super) fn write_bytes(it: &mut Interp, f: &FileHandle, bytes: &[u8]) -> Resu
     }
 }
 
-/// Flush an output file (`flushfile` on one, and `closefile`).
+/// Flush an output file (`flushfile` on one, and `closefile`). An encode
+/// filter encodes what it holds (with no end marker) and its target is
+/// flushed, down the chain, as gs's `s_filter_write_flush` does.
 fn flush_output(it: &mut Interp, f: &FileHandle) -> Result<(), PsError> {
+    let mut f = f.clone();
+    while f.borrow().is_encoder() {
+        if !f.borrow().is_open() {
+            return Ok(());
+        }
+        run_encoder(it, &f, false)?;
+        let next = match encode_target(&f)? {
+            EncodeTarget::File(g) => g,
+            EncodeTarget::String { .. } => return Ok(()),
+        };
+        f = next;
+    }
     let mut file = f.borrow_mut();
     match file.sink_mut() {
         None => Ok(()),
-        Some(Sink::Disk(d)) => d.flush(),
+        Some(Sink::Disk(d)) => {
+            d.gs_flushed();
+            d.flush()
+        }
         Some(Sink::Stderr) => {
             drop(file);
+            it.gs_stdio_fill[1].set(0);
             it.write_stderr(&[], true)
         }
         Some(Sink::Stdout) => {
             drop(file);
+            it.gs_stdio_fill[0].set(0);
             it.write_stdout(&[], true)
         }
     }
@@ -251,6 +279,22 @@ fn write(it: &mut Interp) -> Result<(), PsError> {
 fn writestring(it: &mut Interp) -> Result<(), PsError> {
     let s = pop_ps_string(it)?;
     let f = pop_file(it)?;
+    if f.borrow().is_encoder() {
+        // A buffer's worth at a time, with the string not borrowed while
+        // the filter writes: its target may be this string.
+        if s.is_empty() {
+            return write_bytes(it, &f, &[]);
+        }
+        let mut at = 0;
+        while at < s.len() {
+            let end = s.len().min(at + crate::encode::FILTER_BUFFER);
+            // alloc-checked: a fixed piece of at most FILTER_BUFFER (2048) bytes
+            let chunk = s.borrow_bytes()[at..end].to_vec();
+            write_bytes(it, &f, &chunk)?;
+            at = end;
+        }
+        return Ok(());
+    }
     // Straight from the string's storage: no copy that the memory limit
     // wouldn't see.
     let bytes = s.borrow_bytes();
@@ -274,13 +318,22 @@ fn writehexstring(it: &mut Interp) -> Result<(), PsError> {
     if matches!(f.borrow_mut().sink_mut(), Some(Sink::Disk(_))) {
         it.check_write_bytes(2 * s.len() as u64)?;
     }
+    // The string is not borrowed while a piece is written: an encode
+    // filter's target may be this string.
     let mut buf = [0u8; 8192];
-    for chunk in s.borrow_bytes().chunks(buf.len() / 2) {
-        for (i, &b) in chunk.iter().enumerate() {
-            buf[2 * i] = HEX[usize::from(b >> 4)];
-            buf[2 * i + 1] = HEX[usize::from(b & 15)];
-        }
-        write_bytes(it, &f, &buf[..2 * chunk.len()])?;
+    let mut at = 0;
+    while at < s.len() {
+        let end = s.len().min(at + buf.len() / 2);
+        let n = {
+            let bytes = s.borrow_bytes();
+            for (i, &b) in bytes[at..end].iter().enumerate() {
+                buf[2 * i] = HEX[usize::from(b >> 4)];
+                buf[2 * i + 1] = HEX[usize::from(b & 15)];
+            }
+            end - at
+        };
+        write_bytes(it, &f, &buf[..2 * n])?;
+        at = end;
     }
     Ok(())
 }
@@ -288,6 +341,7 @@ fn writehexstring(it: &mut Interp) -> Result<(), PsError> {
 /// flush — push `print` and `%stdout` output out now, and the buffered
 /// bytes of every disk file the program has open.
 fn flush(it: &mut Interp) -> Result<(), PsError> {
+    it.gs_stdio_fill[0].set(0);
     it.write_stdout(&[], true)?;
     // A file whose write failed reports that from its own `closefile`, not
     // from every `flush` in the program.
@@ -485,9 +539,223 @@ fn readline(it: &mut Interp) -> Result<(), PsError> {
 
 fn closefile(it: &mut Interp) -> Result<(), PsError> {
     let f = pop_file(it)?;
+    if f.borrow().is_encoder() {
+        return close_encoder(it, &f);
+    }
     let flushed = flush_output(it, &f);
     f.borrow_mut().close();
     flushed
+}
+
+// ------------------------------------------------------------ encode filters
+
+/// Write `bytes` to an encode filter: they wait in its buffer, and the
+/// encoder runs when the buffer is full and another byte comes (gs's
+/// `spputc`), so a program sees the filter's output reach its target when
+/// gs's would.
+fn write_encoded(it: &mut Interp, f: &FileHandle, bytes: &[u8]) -> Result<(), PsError> {
+    let mut rest = bytes;
+    loop {
+        let room = {
+            let mut file = f.borrow_mut();
+            let (filter, _, _) = file.encode_parts()?;
+            filter.room()
+        };
+        if rest.is_empty() {
+            return Ok(());
+        }
+        if room == 0 {
+            run_encoder(it, f, false)?;
+            // Every encoder takes a full buffer but a partial group.
+            let mut file = f.borrow_mut();
+            if file.encode_parts()?.0.room() == 0 {
+                return Err(PsError::Io);
+            }
+            continue;
+        }
+        let n = room.min(rest.len());
+        let mut file = f.borrow_mut();
+        file.encode_parts()?.0.push(&rest[..n]);
+        rest = &rest[n..];
+    }
+}
+
+/// A clone of an open encode filter's target.
+fn encode_target(f: &FileHandle) -> Result<EncodeTarget, PsError> {
+    let mut file = f.borrow_mut();
+    Ok(match file.encode_parts()?.1 {
+        EncodeTarget::File(g) => EncodeTarget::File(g.clone()),
+        EncodeTarget::String { s, pos } => EncodeTarget::String {
+            s: s.clone(),
+            pos: *pos,
+        },
+    })
+}
+
+/// Run `f`'s encoder over what it holds (`last`: and end its data), as gs's
+/// `s_process_write_buf` does: the encoder writes into its target's buffer,
+/// and when that is full the target's own encoder runs first to make room,
+/// down the chain (`swritebuf`). A target is compacted before it runs, `f`
+/// after. Iterative, so a long chain takes no stack. Each run charges the
+/// bytes it took and made to the limits.
+fn run_encoder(it: &mut Interp, f: &FileHandle, last: bool) -> Result<(), PsError> {
+    // Each entry: the filter, its `last`, and whether it was just moved to
+    // (gs compacts a target as it moves to it, and at no other point).
+    let mut stack: Vec<(FileHandle, bool, bool)> = vec![(f.clone(), last, false)];
+    while let Some((cur, last, fresh)) = stack.last().cloned() {
+        if fresh {
+            cur.borrow_mut().encode_parts()?.0.compact();
+            if let Some(top) = stack.last_mut() {
+                top.2 = false;
+            }
+        }
+        match encoder_step(it, &cur, last)? {
+            Next::Done => {
+                stack.pop();
+            }
+            Next::Again => {}
+            Next::Target(g) => stack.push((g, false, true)),
+        }
+    }
+    f.borrow_mut().encode_parts()?.0.compact();
+    Ok(())
+}
+
+/// What one run of an encoder costs on top of the bytes it moves, in the
+/// decode budget's bytes (a KiB is a step).
+const RUN_FLOOR: usize = 256;
+
+/// What [`run_encoder`] does after one [`encoder_step`].
+enum Next {
+    /// The encoder took what it could and needs nothing.
+    Done,
+    /// Its file target's buffer was full and was written out: run it again.
+    Again,
+    /// Its target, this encode filter, is full: run that one first.
+    Target(FileHandle),
+}
+
+/// One run of `f`'s encoder.
+fn encoder_step(it: &mut Interp, f: &FileHandle, last: bool) -> Result<Next, PsError> {
+    use crate::encode::GS_STDIO_BUFFER;
+    let target = encode_target(f)?;
+    // The room gs's encoder is given: what is left at the end of the target
+    // filter's buffer, of gs's buffer for the file (128 bytes for `%stdout`
+    // and `%stderr`, 2048 for a disk file), or of the string.
+    let room = match &target {
+        EncodeTarget::File(g) if g.borrow().is_encoder() => {
+            let mut g = g.borrow_mut();
+            let (filter, _, _) = g.encode_parts()?;
+            if filter.ended {
+                return Err(PsError::Io);
+            }
+            filter.room()
+        }
+        EncodeTarget::File(g) => match g.borrow_mut().sink_mut() {
+            Some(Sink::Stdout) => GS_STDIO_BUFFER - it.gs_stdio_fill[0].get(),
+            Some(Sink::Stderr) => GS_STDIO_BUFFER - it.gs_stdio_fill[1].get(),
+            Some(Sink::Disk(d)) => d.gs_room(),
+            // Closed: the write below says so.
+            None => usize::MAX,
+        },
+        EncodeTarget::String { s, pos } => s.len() - pos,
+    };
+    let mut out = Vec::new();
+    let (full, took) = {
+        let mut file = f.borrow_mut();
+        let (filter, _, budget) = file.encode_parts()?;
+        if filter.ended {
+            return Ok(Next::Done);
+        }
+        let (full, took) = filter.run(&mut out, room, last);
+        // A run that moves nothing (a layer `flushfile` walks past) still
+        // costs a floor, so a loop over a deep chain is metered.
+        if let Some(b) = budget {
+            b.charge(took + out.len() + RUN_FLOOR)?;
+        }
+        (full, took)
+    };
+    match target {
+        EncodeTarget::File(g) if g.borrow().is_encoder() => {
+            g.borrow_mut().encode_parts()?.0.push(&out);
+            Ok(if full { Next::Target(g) } else { Next::Done })
+        }
+        EncodeTarget::File(g) => {
+            write_bytes(it, &g, &out)?;
+            // gs's buffer for the file was full: it is written out, and the
+            // encoder goes on with the room that makes.
+            if full {
+                // An empty buffer that still has no room for the encoder
+                // would loop: no encoder here needs more than it has.
+                if took == 0 && out.is_empty() && room >= GS_STDIO_BUFFER {
+                    return Err(PsError::Io);
+                }
+                match g.borrow_mut().sink_mut() {
+                    Some(Sink::Stdout) => it.gs_stdio_fill[0].set(0),
+                    Some(Sink::Stderr) => it.gs_stdio_fill[1].set(0),
+                    Some(Sink::Disk(d)) => d.gs_flushed(),
+                    None => {}
+                }
+                return Ok(Next::Again);
+            }
+            Ok(Next::Done)
+        }
+        EncodeTarget::String { s, pos } => {
+            // A string read by the operator writing here (`s ... s
+            // writestring`) is not written under the reader.
+            let wrote = match s.borrow_bytes_mut_checked() {
+                Some(mut bytes) => {
+                    bytes[pos..pos + out.len()].copy_from_slice(&out);
+                    true
+                }
+                None => false,
+            };
+            if !wrote {
+                return Err(PsError::Io);
+            }
+            if let EncodeTarget::String { pos: p, .. } = f.borrow_mut().encode_parts()?.1 {
+                *p += out.len();
+            }
+            // The string is full and the encoder has more: gs's string
+            // stream refuses to be emptied (`ioerror`).
+            if full {
+                return Err(PsError::Io);
+            }
+            Ok(Next::Done)
+        }
+    }
+}
+
+/// `closefile` on an encode filter: the encoder ends its data (the end
+/// marker) into the target, which is not flushed (gs's `s_filter_close`),
+/// and the filter is closed. With `CloseTarget` the target is closed too,
+/// as `closefile` closes it. A failure leaves the filter open, as in gs.
+/// Closing a closed filter does nothing.
+fn close_encoder(it: &mut Interp, f: &FileHandle) -> Result<(), PsError> {
+    let mut f = f.clone();
+    loop {
+        if !f.borrow().is_open() {
+            return Ok(());
+        }
+        run_encoder(it, &f, true)?;
+        let target = encode_target(&f)?;
+        let close_target = f.borrow_mut().encode_parts()?.0.close_target;
+        f.borrow_mut().close();
+        let EncodeTarget::File(g) = target else {
+            return Ok(());
+        };
+        // A buffer gs put between is closed with the filter above it.
+        let temp = g.borrow_mut().encode_parts().is_ok_and(|(t, _, _)| t.temp);
+        if !close_target && !temp {
+            return Ok(());
+        }
+        if !g.borrow().is_encoder() {
+            let flushed = flush_output(it, &g);
+            g.borrow_mut().close();
+            return flushed;
+        }
+        f = g;
+    }
 }
 
 fn bytesavailable(it: &mut Interp) -> Result<(), PsError> {
@@ -774,10 +1042,11 @@ fn ccitt_params(dict: Option<&Dict>) -> Result<crate::ccitt::FaxParams, PsError>
     Ok(p)
 }
 
-/// source [dict] name filter → file. Decode filters only; a parameter
-/// dict operand is accepted and ignored by every filter but
-/// `SubFileDecode` and `CCITTFaxDecode` (the others take no parameters we
-/// honor yet). Sources: file or string.
+/// source [dict] name filter → file. A decode filter's parameter dict is
+/// accepted and ignored by every filter but `SubFileDecode` and
+/// `CCITTFaxDecode` (the others take no parameters we honor yet); sources:
+/// file or string. An encode filter (a name ending `Encode`) is
+/// [`encode_filter`]'s.
 ///
 /// `SubFileDecode` takes `EODCount` and `EODString` as a dictionary
 /// (`source << /EODString (x) /EODCount n >> /SubFileDecode filter`, the
@@ -788,6 +1057,9 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
         Value::Name(n) => n.clone(),
         _ => return Err(PsError::Typecheck),
     };
+    if name.ends_with("Encode") {
+        return encode_filter(it, &name);
+    }
     let is_ccitt = &*name == "CCITTFaxDecode";
     let (plain, sub) = match &*name {
         "SubFileDecode" => (None, Some(subfile_params(it)?)),
@@ -811,7 +1083,6 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
         "FlateDecode" => (Some(Decoder::flate()), None),
         "LZWDecode" => (Some(Decoder::lzw()), None),
         "DCTDecode" => (Some(Decoder::dct()), None),
-        // The encode filters are undefined.
         _ => return Err(PsError::Undefined(name.to_string())),
     };
     let mut src = it.pop()?;
@@ -846,6 +1117,178 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
     it.look_before_publish(made)?;
     let filtered = PsFile::filtered_limited(source, dec, it.decode_budget());
     it.push(Object::lit(Value::File(filtered)));
+    Ok(())
+}
+
+/// An integer parameter as gs's `dict_int_param` reads it: an integer, or a
+/// real with no fraction, from `lo` to `hi` (`rangecheck` outside), anything
+/// else `typecheck`; `None` when the key is absent.
+fn dict_int(d: &Dict, key: &str, lo: i64, hi: i64) -> Result<Option<i64>, PsError> {
+    match d.get(key).map(|o| o.value) {
+        None => Ok(None),
+        Some(Value::Integer(n)) if (lo..=hi).contains(&n) => Ok(Some(n)),
+        Some(Value::Integer(_)) => Err(PsError::Rangecheck),
+        Some(Value::Real(r)) if r.fract() == 0.0 && (lo as f64..=hi as f64).contains(&r) => {
+            Ok(Some(r as i64))
+        }
+        Some(Value::Real(_)) => Err(PsError::Rangecheck),
+        Some(_) => Err(PsError::Typecheck),
+    }
+}
+
+/// A boolean parameter (`typecheck` if not one); `None` when absent.
+fn dict_bool(d: &Dict, key: &str) -> Result<Option<bool>, PsError> {
+    match d.get(key).map(|o| o.value) {
+        None => Ok(None),
+        Some(Value::Boolean(b)) => Ok(Some(b)),
+        Some(_) => Err(PsError::Typecheck),
+    }
+}
+
+/// The dictionary on top of the operand stack, if there is one.
+fn top_dict(it: &Interp) -> Option<std::rc::Rc<std::cell::RefCell<Dict>>> {
+    match it.ostack.last().map(|o| &o.value) {
+        Some(Value::Dict(d)) => Some(d.clone()),
+        _ => None,
+    }
+}
+
+/// `target [dict] name filter` for an encode filter (#1685), as gs 10.07.1
+/// takes its operands (`notes/1685-encode-filters.md`):
+///
+/// - `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`: `target [dict]`.
+/// - `RunLengthEncode`: `target [dict] recordsize`, the record size an
+///   integer from 0 (no records) to 2^32-1. The dictionary's `EndOfData`
+///   must be a boolean and is not used: the end marker is always written.
+/// - `LZWEncode`: `target [dict]`, with `EarlyChange` (0 or 1, default 1).
+///   `InitialCodeLength`, `FirstBitLowOrder` and `BlockData` are checked as gs
+///   checks them and not used (gs's encoder does not). A `Predictor` other
+///   than 0 or 1 is not done yet: 2 and 10 to 15 are `undefined`, the rest
+///   `rangecheck`.
+///
+/// The dictionary's `CloseTarget` makes `closefile` close the target too.
+/// The target is a string (filled from its start; `invalidaccess` if
+/// read-only) or a file open for writing, an encode filter included
+/// (`invalidaccess` otherwise). A procedure target is not done yet
+/// (`typecheck`). `CCITTFaxEncode`, `FlateEncode` and `DCTEncode` are still
+/// `undefined`.
+fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
+    use crate::encode::{
+        Ascii85State, AsciiHexState, EncodeFilter, Encoder, FILTER_BUFFER, LzwEncodeState,
+        RunLengthState,
+    };
+    // The parameters first, the encoder itself only after the target is
+    // checked and the memory cap has said yes.
+    enum Spec {
+        Null,
+        Hex,
+        A85,
+        Rle(u64),
+        Lzw(bool),
+    }
+    let spec = match name {
+        "NullEncode" => Spec::Null,
+        "ASCIIHexEncode" => Spec::Hex,
+        "ASCII85Encode" => Spec::A85,
+        "RunLengthEncode" => {
+            let len = it.ostack.len();
+            if len < 2 {
+                return Err(PsError::StackUnderflow);
+            }
+            if let Value::Dict(d) = &it.ostack[len - 2].value {
+                dict_bool(&d.borrow(), "EndOfData")?;
+            }
+            match it.pop()?.value {
+                Value::Integer(n) if (0..=i64::from(u32::MAX)).contains(&n) => Spec::Rle(n as u64),
+                Value::Integer(_) => return Err(PsError::Rangecheck),
+                _ => return Err(PsError::Typecheck),
+            }
+        }
+        "LZWEncode" => {
+            let mut early = true;
+            if let Some(d) = top_dict(it) {
+                let d = d.borrow();
+                if let Some(e) = dict_int(&d, "EarlyChange", 0, 1)? {
+                    early = e != 0;
+                }
+                dict_int(&d, "InitialCodeLength", 2, 11)?;
+                dict_bool(&d, "FirstBitLowOrder")?;
+                dict_bool(&d, "BlockData")?;
+                match dict_int(&d, "Predictor", 0, 15)? {
+                    None | Some(0 | 1) => {}
+                    Some(2 | 10..=15) => return Err(PsError::Undefined(name.to_string())),
+                    Some(_) => return Err(PsError::Rangecheck),
+                }
+            }
+            Spec::Lzw(early)
+        }
+        _ => return Err(PsError::Undefined(name.to_string())),
+    };
+    let (min_out, table) = match spec {
+        Spec::Null => (1, 0),
+        Spec::Hex => (3, 0),
+        Spec::A85 => (6, 0),
+        Spec::Rle(_) => (129, std::mem::size_of::<RunLengthState>()),
+        Spec::Lzw(_) => (4, std::mem::size_of::<LzwEncodeState>()),
+    };
+    let mut close_target = false;
+    if let Some(d) = top_dict(it) {
+        close_target = dict_bool(&d.borrow(), "CloseTarget")?.unwrap_or(false);
+        it.pop()?;
+    }
+    let tgt = it.pop()?;
+    let target = match &tgt.value {
+        Value::String(s) => {
+            tgt.check_writable()?;
+            EncodeTarget::String {
+                s: s.clone(),
+                pos: 0,
+            }
+        }
+        Value::File(g) => {
+            let writable = {
+                let g = g.borrow();
+                g.is_open() && g.is_output()
+            };
+            if !writable {
+                return Err(PsError::InvalidAccess);
+            }
+            EncodeTarget::File(g.clone())
+        }
+        _ => return Err(PsError::Typecheck),
+    };
+    // The input buffers and the encoder's table, asked of the memory cap
+    // before any is made.
+    it.check_alloc(2 * FILTER_BUFFER + table)?;
+    let enc = match spec {
+        Spec::Null => Encoder::Null,
+        Spec::Hex => Encoder::AsciiHex(AsciiHexState::default()),
+        Spec::A85 => Encoder::Ascii85(Ascii85State::default()),
+        Spec::Rle(size) => Encoder::RunLength(Box::new(RunLengthState::new(size))),
+        Spec::Lzw(early) => Encoder::Lzw(LzwEncodeState::new(early)),
+    };
+    debug_assert_eq!(enc.min_out(), min_out);
+    // gs's `filter_ensure_buf`: a file whose buffer is smaller than the
+    // encoder can need at once (`%stdout`'s 128 bytes, under
+    // `RunLengthEncode`) gets a buffer between, which decides when the
+    // encoder's output reaches the file.
+    let target = match target {
+        EncodeTarget::File(g)
+            if min_out + 2 > crate::encode::GS_STDIO_BUFFER
+                && matches!(g.borrow_mut().sink_mut(), Some(Sink::Stdout | Sink::Stderr)) =>
+        {
+            let between = EncodeFilter::between(min_out, close_target);
+            EncodeTarget::File(PsFile::encoder(
+                between,
+                EncodeTarget::File(g),
+                Some(it.decode_budget()),
+            ))
+        }
+        t => t,
+    };
+    let filter = EncodeFilter::new(enc, close_target);
+    let f = PsFile::encoder(filter, target, Some(it.decode_budget()));
+    it.push(Object::lit(Value::File(f)));
     Ok(())
 }
 
