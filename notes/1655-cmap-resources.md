@@ -36,8 +36,9 @@ font that `show` decodes through a CMap (#1657).
 
 Limits: an `end...` call charges the walk to its mark and its groups, asks the memory cap for the
 records and the copy of its codes before making them, and reads the clock every 1024 groups; every
-copy of a code map (because it is shared, or the journal's under a `save`) and `usecmap`'s copy of
-the parent's maps are charged before they are made. Nothing is popped or written until every check
+copy of a code map (because it is shared, or the journal's under a `save`), `usecmap`'s copy of
+the parent's maps, `endcmap`'s move of the open blocks into the maps, and `defineresource`'s scan of
+an `XUID` are charged before they are made. Nothing is popped or written until every check
 has passed, so a refused call leaves the stack and the map as they were. Each charge was
 mutation-checked against its test.
 

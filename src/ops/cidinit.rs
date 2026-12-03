@@ -220,7 +220,13 @@ fn begincmap(it: &mut Interp) -> Result<(), PsError> {
 /// `- endcmap -`: the open blocks join the code map.
 fn endcmap(it: &mut Interp) -> Result<(), PsError> {
     let d = open_code_map(it)?;
-    charge_edit(it, &d, 0)?;
+    // Closing walks the open blocks and moves them into the maps, which may
+    // grow (a copy of what they hold): charged by the whole map.
+    let slots = match d.borrow().get("CodeMap").map(|o| o.value) {
+        Some(Value::CMap(m)) => m.slots(),
+        _ => 0,
+    };
+    charge_edit(it, &d, slots)?;
     edit_code_map(it, &d, |m| {
         m.end();
     });
@@ -469,7 +475,7 @@ fn check_system_info(o: &Object) -> Result<(), PsError> {
 
 /// gs's `dict_uid_param`: an `XUID` is a non-empty array of integers, else
 /// a `UniqueID` is an integer from 0 to 0xffffff.
-fn check_uid(d: &Dict) -> Result<(), PsError> {
+fn check_uid(it: &mut Interp, d: &Dict) -> Result<(), PsError> {
     if let Some(xuid) = d.get("XUID") {
         let Value::Array(a) = &xuid.value else {
             return Err(PsError::Typecheck);
@@ -477,7 +483,12 @@ fn check_uid(d: &Dict) -> Result<(), PsError> {
         if a.is_empty() {
             return Err(PsError::Rangecheck);
         }
+        // The scan: a step per 64 elements, and the clock every 4096.
+        it.poll_limits(a.len() as u64 / 64)?;
         for i in 0..a.len() {
+            if i % 4096 == 4095 {
+                it.poll_limits(0)?;
+            }
             if !matches!(a.get(i).map(|o| o.value), Some(Value::Integer(_))) {
                 return Err(PsError::Typecheck);
             }
@@ -513,7 +524,7 @@ fn check_build(it: &mut Interp, d: &Dict, name: &Object, info: &Object) -> Resul
     {
         return Err(PsError::Typecheck);
     }
-    check_uid(d)?;
+    check_uid(it, d)?;
     int_param(d, "WMode", 0, 1, 0)?;
     if let Some(v) = d.get("UIDOffset")
         && !matches!(v.value, Value::Integer(_))

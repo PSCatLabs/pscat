@@ -886,6 +886,45 @@ fn the_journal_copy_under_save_is_charged() {
     assert!(it.steps_used() > 0);
 }
 
+/// `endcmap` moves the open blocks into the maps: charged by their size,
+/// even for a map nobody shares outside a `save` (Codex round 1 on #1675).
+#[test]
+fn endcmap_of_a_big_unshared_map_is_charged() {
+    let mut it = Interp::new();
+    it.run_str(BIG_MAP).expect("a big map");
+    it.set_limits(Limits::none().with_max_steps(1_000))
+        .expect("no memory limit");
+    assert_eq!(it.run_str("endcmap"), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+    it.set_limits(Limits::none()).expect("no memory limit");
+    // Still open: a refused `endcmap` closed nothing.
+    it.run_str("1 begincidchar <41> 1 endcidchar endcmap")
+        .expect("still open");
+}
+
+/// `defineresource` checks every element of an `XUID`: the scan is charged
+/// (Codex round 1 on #1675).
+#[test]
+fn a_huge_xuid_is_charged() {
+    let mut it = Interp::new();
+    it.run_str(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X1655 def \
+         1 begincodespacerange <00> <ff> endcodespacerange endcmap \
+         /XUID 1000000 array def 0 1 999999 { XUID exch 0 put } for",
+    )
+    .expect("setup");
+    it.set_limits(Limits::none().with_max_steps(1_000))
+        .expect("no memory limit");
+    assert_eq!(
+        it.run_str("CMapName currentdict /CMap defineresource"),
+        Err(PsError::StepsExceeded)
+    );
+    assert!(it.steps_used() > 0);
+    it.set_limits(Limits::none()).expect("no memory limit");
+    it.run_str("/X1655 /CMap resourcestatus").expect("probe");
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("false".into()));
+}
+
 /// `usecmap` copies the parent's maps: charged by their size.
 #[test]
 fn usecmap_of_a_big_cmap_is_charged() {
