@@ -297,6 +297,12 @@ fn encoding_layer_slots() -> usize {
 fn builtin_layer(it: &mut Interp, category: &str) -> Result<Option<Rc<RefCell<Dict>>>, PsError> {
     if category == "Encoding" && !it.builtin_resources.contains_key(category) {
         it.charge_slots(encoding_layer_slots())?;
+        let layer = builtin_instances(it, category);
+        // The closing look: the clock or the heap can pass a limit while the
+        // arrays are made. The layer is kept (it is the same every time), and
+        // the refused call still leaves its operands where they were.
+        it.look_before_publish(encoding_layer_slots())?;
+        return Ok(layer);
     }
     Ok(builtin_instances(it, category))
 }

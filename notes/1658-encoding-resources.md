@@ -33,7 +33,7 @@ access, the listing, `findencoding` against `findresource`, and the limit charge
 
 | What | gs 10.07.1 | pscat |
 |---|---|---|
-| `ISOLatin1Encoding` code 8#055 | `minus` (as the PLRM's table) | `hyphen`; the other 255 codes agree. Changing it moves every re-encoded hyphen the gallery draws, so it is left (a visible change for its own issue) |
+| `ISOLatin1Encoding` code 8#055 | `minus` (as the PLRM's table) | `hyphen`; the other 255 codes agree. Changing it would change what a program that re-encodes a font with `ISOLatin1Encoding` draws for a hyphen (the examples and the font guide use that idiom): a visible change for its own issue, so it is left |
 | `SymbolEncoding`, `DingbatsEncoding` in systemdict | there | resources only (two more 256-slot arrays on every `Interp`) |
 | `type` of the seven packed ones | `packedarraytype` | `arraytype` (pscat's `type` never says `packedarraytype`) |
 | `wcheck` of `StandardEncoding`, `ISOLatin1Encoding` | false | true: the systemdict arrays have always been writable; the thirteen new ones are read-only |

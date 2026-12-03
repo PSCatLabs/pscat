@@ -1194,7 +1194,7 @@ pub fn dingbats_encoding() -> [&'static str; 256] {
 /// `resourceforall` happens to list them (#1658). Every instance is read-only
 /// in gs (`wcheck` is false for all fifteen); seven of them are packed arrays
 /// there, which pscat's `type` cannot say.
-pub const RESOURCE_ENCODINGS: &[&str] = &[
+pub(crate) const RESOURCE_ENCODINGS: &[&str] = &[
     "WinAnsiEncoding",
     "ISOLatin1Encoding",
     "SymbolEncoding",
@@ -1214,7 +1214,7 @@ pub const RESOURCE_ENCODINGS: &[&str] = &[
 
 /// The 256 glyph names of the `Encoding` resource `name`, one of
 /// [`RESOURCE_ENCODINGS`]; `None` for any other name.
-pub fn resource_encoding(name: &str) -> Option<[&'static str; 256]> {
+pub(crate) fn resource_encoding(name: &str) -> Option<[&'static str; 256]> {
     let sparse = |table: &[(u8, &'static str)]| {
         let mut names = [".notdef"; 256];
         for &(code, glyph) in table {

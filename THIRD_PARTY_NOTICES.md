@@ -131,7 +131,10 @@ them.
 (`WinAnsiEncoding`, `MacRomanEncoding`, `MacExpertEncoding`, `PDFDocEncoding`,
 `ExpertEncoding`, `CEEncoding` and the rest of Ghostscript's `Encoding`
 resources), dumped from Ghostscript 10.07.1 as the correctness oracle. They
-are factual lists of glyph names, and no copyright is claimed in them.
+are factual lists of glyph names, and no copyright is claimed in them, but
+unlike the Symbol and Dingbats tables above they have not been checked against
+a documented source (the PDF Reference, Adobe's published encodings): they are
+Ghostscript's values, and that check is still to do.
 
 Beside them, `SYMBOL_NAMES` and `DINGBAT_NAMES` (#1026) give each Symbol and
 Dingbats glyph name its Unicode value, for the text `--pdf-text` lets a reader

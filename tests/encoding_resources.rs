@@ -297,25 +297,56 @@ fn undefineresource_leaves_every_built_in_encoding() {
     }
 }
 
+/// The ten Encoding resources gs defines in its own initialisation files. The
+/// other five are read from its `Resource/Encoding` directory, which a gs
+/// built or packaged without its resources lacks.
+const CORE: [&str; 10] = [
+    ".GS_extended_SymbolEncoding",
+    "DingbatsEncoding",
+    "ISOLatin1Encoding",
+    "MacExpertEncoding",
+    "MacRomanEncoding",
+    "MacRomanEncodingForTrueType",
+    "PDFDocEncoding",
+    "StandardEncoding",
+    "SymbolEncoding",
+    "WinAnsiEncoding",
+];
+
 /// gs's `resourceforall` and every array, read from a live gs, one process
 /// for each `findresource`. The listing is a set: gs's order is a hash order.
+/// The dump is of 10.07.1 with its stock `Resource` tree; any other gs must
+/// have the ten core names and, for each name it lists, the same array.
 #[test]
 fn ghostscript_agrees_with_the_pinned_dump() {
     if !common::gs_available() {
         return;
     }
+    let version = Command::new("gs")
+        .arg("--version")
+        .output_deadline()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
     let mut listed = lines(&gs_prints(LIST_PROGRAM));
     listed.sort();
-    assert_eq!(listed, NAMES, "gs's resourceforall listing");
-    let dump = pinned();
-    for name in NAMES {
-        let live = lines(&gs_prints(&dump_program(name)));
-        assert_eq!(live, dump_lines(name, &dump[name]), "{name}: gs's array");
+    if version == "10.07.1" {
+        assert_eq!(listed, NAMES, "gs's resourceforall listing");
     }
-    for (name, want) in ATTRS {
+    for name in CORE {
+        assert!(
+            listed.iter().any(|l| l == name),
+            "gs lists {name}: {listed:?}"
+        );
+    }
+    let dump = pinned();
+    for name in NAMES.iter().filter(|n| listed.iter().any(|l| l == *n)) {
+        let live = lines(&gs_prints(&dump_program(name)));
+        assert_eq!(live, dump_lines(name, &dump[*name]), "{name}: gs's array");
+    }
+    for (name, want) in ATTRS.iter().filter(|(n, _)| listed.iter().any(|l| l == n)) {
         assert_eq!(
             gs_prints(&attrs_program(name)).trim(),
-            want,
+            *want,
             "{name}: gs's attributes"
         );
     }
@@ -324,7 +355,8 @@ fn ghostscript_agrees_with_the_pinned_dump() {
 /// gs's own `ISOLatin1Encoding` has `minus` at 8#055 (the PLRM's table does
 /// too, Appendix E), pscat's `hyphen`. Changing it would change what every
 /// program that re-encodes a font with `ISOLatin1Encoding` draws for a
-/// hyphen (the gallery does), so it is left, and the difference is pinned.
+/// hyphen (the examples and the font guide use that idiom), so it is left, and the
+/// difference is pinned.
 #[test]
 fn deviation_isolatin1_hyphen_is_a_hyphen() {
     let dump = pinned();
