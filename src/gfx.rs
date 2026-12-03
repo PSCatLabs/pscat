@@ -2244,7 +2244,7 @@ pub struct Gfx {
     device_changed: bool,
     /// `--max-memory` as `(heap base, max bytes)`, so a canvas a restore
     /// would bring back is refused before it is made (#909).
-    mem_budget: Option<(usize, usize)>,
+    mem_budget: crate::limits::MemBudget,
     /// A canvas was refused for the budget; the interpreter's next limits
     /// check stops the run with `limitexceeded (memory)`.
     mem_refused: bool,
@@ -2683,7 +2683,7 @@ impl Gfx {
             initial_device: device.clone(),
             device,
             device_changed: false,
-            mem_budget: None,
+            mem_budget: crate::limits::MemBudget::NONE,
             mem_refused: false,
             dirty: false,
             page_shown: false,
@@ -2912,13 +2912,10 @@ impl Gfx {
         }
         let (w, h) = device.px;
         if (w, h) != (self.pixmap.width(), self.pixmap.height()) {
-            if let Some((base, max)) = self.mem_budget {
-                let bytes = w as usize * h as usize * 4;
-                let grown = crate::memtrack::live_bytes().saturating_sub(base);
-                if grown.saturating_add(bytes) > max {
-                    self.mem_refused = true;
-                    return Err(PsError::MemoryExceeded);
-                }
+            let bytes = w as usize * h as usize * 4;
+            if self.mem_budget.exceeded_by(bytes) {
+                self.mem_refused = true;
+                return Err(PsError::MemoryExceeded);
             }
             self.pixmap = Pixmap::new(w, h).ok_or(PsError::ConfigurationError)?;
             self.coverage = None;
@@ -3002,10 +2999,17 @@ impl Gfx {
         }
     }
 
-    /// `(heap base, max bytes)` of the run's `--max-memory`, or `None`.
-    pub(crate) fn set_memory_budget(&mut self, budget: Option<(usize, usize)>) {
+    /// The run's memory caps: `--max-memory` and the interpreter's own.
+    pub(crate) fn set_memory_budget(&mut self, budget: crate::limits::MemBudget) {
         self.mem_budget = budget;
         self.mem_refused = false;
+    }
+
+    /// The interpreter's memory meter, now running or parked (#1567). A
+    /// refusal stands: the caps did not change.
+    pub(crate) fn set_interp_meter(&mut self, meter: crate::limits::InterpMeter) {
+        self.mem_budget = self.mem_budget.with_meter(meter);
+        self.group_probe.memory = self.group_probe.memory.with_meter(meter);
     }
 
     /// Forget a refusal: a new program starts (`Interp::begin_source`).
@@ -3788,7 +3792,7 @@ impl Gfx {
                 return Err(e);
             }
         };
-        let max_memory = self.mem_budget.map(|(_, max)| max);
+        let max_memory = self.mem_budget.tightest_max();
         let mut work = work;
         if let Err(e) = self.lay_pattern(probe, &mut work) {
             self.coverage = Some(cov);
@@ -6606,7 +6610,8 @@ impl Gfx {
     fn pdf_write_probe(&self) -> crate::limits::LimitProbe {
         crate::limits::LimitProbe::memory_only(
             self.mem_budget
-                .map(|(base, max)| (base, max.saturating_add(crate::pdf::WRITE_MARGIN))),
+                .running_now()
+                .with_margin(crate::pdf::WRITE_MARGIN),
         )
     }
 
@@ -7739,12 +7744,9 @@ impl Gfx {
 
     /// Refuse `bytes` more than `--max-memory` leaves room for.
     fn budget_allows(&mut self, bytes: usize) -> Result<(), PsError> {
-        if let Some((base, max)) = self.mem_budget {
-            let grown = crate::memtrack::live_bytes().saturating_sub(base);
-            if grown.saturating_add(bytes) > max {
-                self.mem_refused = true;
-                return Err(PsError::MemoryExceeded);
-            }
+        if self.mem_budget.exceeded_by(bytes) {
+            self.mem_refused = true;
+            return Err(PsError::MemoryExceeded);
         }
         Ok(())
     }
@@ -8620,7 +8622,7 @@ impl Gfx {
             painted.push((y, x0, last.unwrap_or(x0) + 1));
         }
         let mut work = (rows * w as usize) as u64;
-        let max_memory = self.mem_budget.map(|(_, max)| max);
+        let max_memory = self.mem_budget.tightest_max();
         let deep = self.captures.is_empty()
             && crate::deep::Deep::allowed(w, h, max_memory)
             && probe
@@ -11937,7 +11939,7 @@ mod tests {
         let probe = crate::limits::LimitProbe {
             steps_left: Some(20),
             deadline_ns: None,
-            memory: None,
+            memory: crate::limits::MemBudget::NONE,
         };
         crate::limits::CHECKS.with(|c| c.set(0));
         let r = gfx.stroke_limited(&probe);

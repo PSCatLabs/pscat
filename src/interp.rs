@@ -863,9 +863,12 @@ pub struct Interp {
     /// Starts when the current program does; read only when `limits` has a
     /// time cap.
     run_clock: crate::clock::Clock,
-    /// Process heap bytes when `set_limits` ran: the memory cap counts
-    /// growth from here.
+    /// Process heap bytes when `set_limits` ran: the process-wide memory
+    /// cap counts growth from here.
     mem_base: usize,
+    /// This interpreter's own heap count (#1567, `Limits::max_interp_memory`):
+    /// running inside the outermost contained entry, parked between them.
+    imeter: crate::limits::InterpMeter,
     /// Loop iterations until the next `poll_slow` (see `tick`).
     poll_in: u32,
     /// The limits as the decode filters this interpreter makes see them,
@@ -1162,6 +1165,7 @@ impl Interp {
             steps_used: 0,
             run_clock: crate::clock::Clock::start(),
             mem_base: 0,
+            imeter: crate::limits::InterpMeter::Parked { used: 0 },
             poll_in: POLL_PERIOD,
             decode_budget: Rc::default(),
             write_roots: Default::default(),
@@ -1234,7 +1238,7 @@ impl Interp {
     fn run_queued_unguarded(&mut self) -> Result<(), PsError> {
         // Time and memory are looked at once per `step_n` call, so a run
         // with either limit takes smaller slices to notice sooner.
-        let slice = if self.limits.max_time.is_some() || self.limits.max_memory.is_some() {
+        let slice = if self.limits.max_time.is_some() || self.limits.limits_memory() {
             LIMITED_SLICE
         } else {
             4096
@@ -1278,8 +1282,10 @@ impl Interp {
     /// `Limits::none()` takes them off again. The step count and the clock
     /// restart with each program ([`begin_source`](Self::begin_source),
     /// [`run_str`](Self::run_str)); the memory cap counts heap growth from
-    /// this call. Fails, and changes nothing, if `max_memory` is set and
-    /// [`TrackingAllocator`](crate::TrackingAllocator) is not installed.
+    /// this call (both the process-wide `max_memory` and the interpreter's
+    /// own `max_interp_memory`). Fails, and changes nothing, if either
+    /// memory cap is set and [`TrackingAllocator`](crate::TrackingAllocator)
+    /// is not installed.
     ///
     /// ```
     /// use pscat::{Interp, Limits};
@@ -1289,13 +1295,18 @@ impl Interp {
     /// # Ok::<(), pscat::LimitsError>(())
     /// ```
     pub fn set_limits(&mut self, limits: Limits) -> Result<(), LimitsError> {
-        if limits.max_memory.is_some() && !crate::memtrack::installed() {
+        if limits.limits_memory() && !crate::memtrack::installed() {
             return Err(LimitsError::AllocatorNotInstalled);
         }
         self.limits = limits;
         self.mem_base = crate::memtrack::live_bytes();
-        self.gfx
-            .set_memory_budget(limits.max_memory.map(|max| (self.mem_base, max)));
+        // Counting starts now; inside a run (a host operator), the run goes
+        // on counting.
+        self.imeter = crate::limits::InterpMeter::Parked { used: 0 };
+        if self.contain_depth > 0 {
+            self.imeter = self.imeter.run();
+        }
+        self.gfx.set_memory_budget(self.mem_budget());
         self.steps_used = 0;
         self.poll_in = POLL_PERIOD;
         self.slice_budget = self.slice_left;
@@ -1317,16 +1328,17 @@ impl Interp {
         self.max_page_pixels = max;
     }
 
-    /// Count the memory cap's heap growth from `base` bytes (a
+    /// Count the process-wide memory cap's ([`Limits::max_memory`]) heap
+    /// growth from `base` bytes (a
     /// [`memtrack::live_bytes`](crate::memtrack::live_bytes) level) instead
     /// of the level when [`set_limits`](Self::set_limits) ran. For a host
     /// that runs several interpreters under one budget: `pscat --bands`
     /// gives every band the same base, taken before any band starts (#844).
-    /// Call it after `set_limits`, which resets the base.
+    /// Call it after `set_limits`, which resets the base. The interpreter's
+    /// own cap, [`Limits::max_interp_memory`], is not affected.
     pub fn set_memory_base(&mut self, base: usize) {
         self.mem_base = base;
-        self.gfx
-            .set_memory_budget(self.limits.max_memory.map(|max| (base, max)));
+        self.gfx.set_memory_budget(self.mem_budget());
         self.decode_budget.set_probe(self.limit_probe());
         self.refresh_frame_probes();
     }
@@ -1582,8 +1594,48 @@ impl Interp {
         crate::limits::LimitProbe {
             steps_left,
             deadline_ns,
-            memory: self.limits.max_memory.map(|max| (self.mem_base, max)),
+            memory: self.mem_budget(),
         }
+    }
+
+    /// The memory caps in force: the process-wide one and this
+    /// interpreter's own, with its meter as it stands (#1567).
+    pub(crate) fn mem_budget(&self) -> crate::limits::MemBudget {
+        crate::limits::MemBudget {
+            process: self.limits.max_memory.map(|max| (self.mem_base, max)),
+            interp: self.limits.max_interp_memory.map(|max| (self.imeter, max)),
+        }
+    }
+
+    /// The outermost contained entry begins (#1567): this interpreter's
+    /// meter starts counting the thread's allocations, and every holder of
+    /// the caps (the page, the decode filters, paused show and image frames)
+    /// gets it. Nothing to do without an interpreter cap.
+    pub(crate) fn meter_run(&mut self) {
+        if self.limits.max_interp_memory.is_some() {
+            self.imeter = self.imeter.run();
+            self.push_meter();
+        }
+    }
+
+    /// The outermost contained entry ends: the meter is frozen where it is,
+    /// so what other interpreters on the thread do until this one runs
+    /// again is not counted, whoever looks at the caps meanwhile.
+    pub(crate) fn meter_park(&mut self) {
+        if self.limits.max_interp_memory.is_some() {
+            self.imeter = self.imeter.park();
+            self.push_meter();
+        }
+    }
+
+    /// Hand the meter to what holds a copy of the caps between looks at the
+    /// limits: the page (and its groups) and the decode filters. Only the
+    /// meter changes: the step and time parts of their probes stay. Show
+    /// and image frames need nothing: each step of one takes a fresh probe.
+    fn push_meter(&mut self) {
+        let meter = self.imeter;
+        self.gfx.set_interp_meter(meter);
+        self.decode_budget.set_interp_meter(meter);
     }
 
     /// Count `n` steps done off the machine.
@@ -1877,9 +1929,7 @@ impl Interp {
         {
             return Err(PsError::TimeExceeded);
         }
-        if let Some(max) = self.limits.max_memory
-            && self.heap_growth() > max
-        {
+        if self.limits.limits_memory() && self.mem_budget().exceeded_by(0) {
             return Err(PsError::MemoryExceeded);
         }
         Ok(())
@@ -1917,17 +1967,11 @@ impl Interp {
         self.check_time_and_memory()
     }
 
-    /// Heap bytes the process has gained since `set_limits`.
-    fn heap_growth(&self) -> usize {
-        crate::memtrack::live_bytes().saturating_sub(self.mem_base)
-    }
-
-    /// The heap has grown past `--max-memory` (the kernel compiler's look,
-    /// between interpreter steps).
+    /// The heap has grown past `--max-memory`, or this interpreter's share
+    /// past its own cap (the kernel compiler's look, between interpreter
+    /// steps).
     pub(crate) fn memory_exceeded(&self) -> bool {
-        self.limits
-            .max_memory
-            .is_some_and(|max| self.heap_growth() > max)
+        self.limits.limits_memory() && self.mem_budget().exceeded_by(0)
     }
 
     /// The limits' look during a whole-file read (issue #702, `file::
@@ -2087,9 +2131,7 @@ impl Interp {
     /// one step (`array`, `string`); everything else is caught by the
     /// per-slice check in `step_n_limited`.
     pub(crate) fn check_alloc(&self, bytes: usize) -> Result<(), PsError> {
-        if let Some(max) = self.limits.max_memory
-            && self.heap_growth().saturating_add(bytes) > max
-        {
+        if self.limits.limits_memory() && self.mem_budget().exceeded_by(bytes) {
             return Err(PsError::MemoryExceeded);
         }
         Ok(())
@@ -6436,9 +6478,7 @@ impl Interp {
     /// Heap growth the memory limit still allows, or `None` with no memory
     /// limit: for work that sizes itself to the limit (#1188).
     pub(crate) fn memory_left(&self) -> Option<usize> {
-        self.limits
-            .max_memory
-            .map(|max| max.saturating_sub(self.heap_growth()))
+        self.mem_budget().left()
     }
 
     /// Hand every show and image frame on the stack the limits now in force

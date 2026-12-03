@@ -2338,8 +2338,13 @@ impl Interp {
             return f(guard.0);
         }
         self.contain_depth = 1;
+        // The interpreter's own memory count runs only inside the outermost
+        // entry (#1567), so another interpreter's run between two of ours is
+        // never charged to this one.
+        self.meter_run();
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
         self.contain_depth = 0;
+        self.meter_park();
         // A nested run's panic that a host operator caught itself poisoned
         // this interpreter without unwinding to here: the run still fails.
         if let (Ok(_), Some(message)) = (&outcome, &self.poisoned) {
