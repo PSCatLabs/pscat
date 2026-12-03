@@ -148,7 +148,7 @@ fn scheck(it: &mut Interp) -> Result<(), PsError> {
 
 fn is_global(it: &Interp, o: &Object) -> bool {
     match &o.value {
-        Value::String(_) | Value::Array(_) | Value::GState(_) => false,
+        Value::String(_) | Value::Array(_) | Value::GState(_) | Value::CMap(_) => false,
         Value::Dict(d) => {
             Rc::ptr_eq(d, &it.globaldict)
                 || Rc::ptr_eq(d, &it.systemdict())

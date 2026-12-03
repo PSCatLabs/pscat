@@ -621,6 +621,10 @@ renders eight examples in both and compares block-downsampled output).
   a `null` key, there and in `undefineresource`, is no error, as in gs) and
   `rootfont` (always the current font, since no font descends from a Type 0
   one) are defined; deviations in `notes/1272-composite-font-operators.md`.
+  CMap resources and the CIDInit procedure set exist (#1655): `Identity-H`/`-V`
+  built in, a CMap's `CodeMap` an opaque `Value::CMap` that decodes as gs does
+  (`src/cmap.rs`, `notes/1655-cmap-resources.md`); CIDFonts (#1656) and
+  `composefont` with `show` through a CMap (#1657) are still to come.
 - Access control is modelled for arrays and strings, and only the write half (#1189, #1499):
   `readonly`, `executeonly`, `noaccess`, `packedarray` and `bind` (on the
   procedures nested in the one it is given) set a flag on the array or string

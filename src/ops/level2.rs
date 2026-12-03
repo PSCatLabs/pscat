@@ -181,8 +181,8 @@ fn pop_category(it: &mut Interp) -> Result<Rc<str>, PsError> {
 /// `/InstanceType` Ghostscript 10.07.1 gives its implementation dictionary
 /// (`None`: none, instances may be anything). A category is listed when pscat
 /// has the object family it names, or is the mechanism itself (`Category`,
-/// `Generic`). Ghostscript lists 36; the 16 left out belong to machinery pscat
-/// does not have: composite fonts (`CIDFont`, `CMap`, `CIDMap`, `CIDDecoding`,
+/// `Generic`). Ghostscript lists 36; the 15 left out belong to machinery pscat
+/// does not have: composite fonts (`CIDFont`, `CIDMap`, `CIDDecoding`,
 /// `SubstCID`, `FMapType`, `Decoding`, #1272) and the device and
 /// environment categories (`OutputDevice`, `IODevice`, `Emulator`, `PDL`,
 /// `ControlLanguage`, `HWOptions`, `Localization`, `IdiomSet`, `FontSet`).
@@ -193,6 +193,7 @@ const BUILTIN_CATEGORIES: &[(&str, Option<&str>)] = &[
     ("Generic", None),
     ("Font", Some("dicttype")),
     ("Encoding", Some("arraytype")),
+    ("CMap", Some("dicttype")),
     ("ColorRendering", Some("dicttype")),
     ("ColorRenderingType", None),
     ("Form", Some("dicttype")),
@@ -243,9 +244,14 @@ fn category_instance(name: &str, instance_type: Option<&str>) -> Object {
 /// The built-in layer of `category`'s instances (#1602, #1218), made on first
 /// use: the implementation dictionary of each listed category for `Category`,
 /// `StandardEncoding` and `ISOLatin1Encoding` (the very arrays of
-/// systemdict) for `Encoding`, and `DefaultColorRendering` for `ColorRendering`. `None` for every other category.
+/// systemdict) for `Encoding`, `DefaultColorRendering` for `ColorRendering`,
+/// `Identity-H` and `Identity-V` for `CMap` and `CIDInit` for `ProcSet`
+/// (#1655). `None` for every other category.
 pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<RefCell<Dict>>> {
-    if !matches!(category, "Category" | "Encoding" | "ColorRendering") {
+    if !matches!(
+        category,
+        "Category" | "Encoding" | "ColorRendering" | "CMap" | "ProcSet"
+    ) {
         return None;
     }
     if let Some(d) = it.builtin_resources.get(category) {
@@ -256,6 +262,17 @@ pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<Re
         for &(name, instance_type) in BUILTIN_CATEGORIES {
             d.put(name.into(), category_instance(name, instance_type));
         }
+    } else if category == "CMap" {
+        // gs loads these from `Resource/CMap`; pscat builds the two of them.
+        d.put("Identity-H".into(), super::cidinit::identity_cmap(false));
+        d.put("Identity-V".into(), super::cidinit::identity_cmap(true));
+    } else if category == "ProcSet" {
+        d.put(
+            "CIDInit".into(),
+            Object::lit(Value::Dict(Rc::new(
+                RefCell::new(super::cidinit::procset()),
+            ))),
+        );
     } else if category == "ColorRendering" {
         // gs defines the default colour rendering dictionary as an instance of
         // its category (#1269).
@@ -382,6 +399,9 @@ fn defineresource(it: &mut Interp) -> Result<(), PsError> {
     }
     let instance = it.pop()?;
     let key = it.pop()?;
+    if &*category == "CMap" {
+        super::cidinit::prepare_cmap(it, &key, &instance)?;
+    }
     check_instance_type(it, &category, &instance)?;
     // Defined in global VM, an instance replaces a local one of the same key
     // (gs keeps the two tables apart, and a local entry would hide the new
@@ -485,7 +505,8 @@ fn resourcestatus(it: &mut Interp) -> Result<(), PsError> {
             name.and_then(|n| crate::font::locate(&n)).map(|_| 2)
         }
     } else {
-        lookup_instance(it, &category, &key)?.map(|_| 0)
+        let found = lookup_instance(it, &category, &key)?;
+        found.map(|o| builtin_status(it, &category, &o))
     };
     match status {
         Some(status) => {
@@ -496,6 +517,25 @@ fn resourcestatus(it: &mut Interp) -> Result<(), PsError> {
         None => it.push(Object::bool(false)),
     }
     Ok(())
+}
+
+/// `resourcestatus`'s status of an instance found outside `Font`: 0, in VM,
+/// except a built-in `CMap`, which gs has on disk until it is loaded (2).
+/// Deviation: gs answers 1 and its size once one is loaded; pscat keeps 2.
+fn builtin_status(it: &mut Interp, category: &Rc<str>, found: &Object) -> i64 {
+    if &**category != "CMap" {
+        return 0;
+    }
+    let Value::Dict(found) = &found.value else {
+        return 0;
+    };
+    let builtin = builtin_instances(it, category).is_some_and(|b| {
+        b.borrow()
+            .pairs()
+            .iter()
+            .any(|(_, v)| matches!(&v.value, Value::Dict(d) if Rc::ptr_eq(d, found)))
+    });
+    if builtin { 2 } else { 0 }
 }
 
 /// key category undefineresource — removes the program's own definition made
