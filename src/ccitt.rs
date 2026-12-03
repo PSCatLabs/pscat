@@ -386,8 +386,6 @@ enum Scan {
     Code,
     /// The data ends.
     End,
-    /// Zero fill that runs to the end of the data.
-    Bad,
 }
 
 /// Why a row could not be decoded.
@@ -486,11 +484,8 @@ impl FaxState {
         let mut zeros = 0u32;
         loop {
             match self.bit(c)? {
-                None => {
-                    // The zeros of the last byte are its padding; twelve or
-                    // more are a fill that never ends in the one of an EOL.
-                    return Ok(if zeros >= 12 { Scan::Bad } else { Scan::End });
-                }
+                // Zeros to the end of the data are padding, however many.
+                None => return Ok(Scan::End),
                 Some(0) => zeros = zeros.saturating_add(1),
                 Some(_) if zeros >= 11 => return Ok(Scan::Eol),
                 Some(_) => {
@@ -662,7 +657,6 @@ impl FaxState {
                 }
                 Scan::Code => break,
                 Scan::End => return Ok(RowStart::End),
-                Scan::Bad => return Ok(RowStart::Bad),
             }
         }
         if self.p.k >= 0 && eols > 1 {
@@ -752,6 +746,9 @@ impl FaxState {
                     a0 = p2;
                 }
                 Mode::Vertical(d) => {
+                    // A code that lands left of the last change (or of the
+                    // row) is bad data: gs decodes it to a row of no
+                    // particular meaning, pscat stops (a deviation).
                     let a1 = b1 + i64::from(d);
                     if a1 < a0 || a1 < 0 || a1 > cols {
                         return Err(RowErr::Bad);
@@ -793,9 +790,6 @@ impl FaxState {
             self.done = true;
             *eod = true;
             return Ok(());
-        }
-        if let Some(b) = budget {
-            b.check_alloc(self.p.columns.div_ceil(8))?;
         }
         self.render(out);
         self.row += 1;

@@ -503,11 +503,7 @@ impl PsFile {
         // at the last byte asked for would leave the rest of the line to
         // the next filter, or to the scanner.
         let charged = budget.filter(|b| b.active());
-        let want = if dec.reads_ahead() {
-            dec.fill_to()
-        } else {
-            1
-        };
+        let want = if dec.reads_ahead() { dec.fill_to() } else { 1 };
         while out.len() < want && !*eod {
             let before = out.len();
             if let Err(e) = dec.pull(source, out, eod, budget) {
