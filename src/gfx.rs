@@ -1836,6 +1836,9 @@ pub(crate) struct IndexedTable {
     /// transform, as the alternate's components (their count, then
     /// (hival+1) of them). The device-space methods below read these.
     pub alt: Option<(u32, Vec<f32>)>,
+    /// Over a Separation `/None` base (#1639): every colour of the space marks
+    /// nothing, as in gs.
+    pub no_ink: bool,
 }
 
 impl IndexedTable {
@@ -6576,13 +6579,14 @@ impl Gfx {
     /// with (#1638): [`ink`](Self::ink) is `None`, as for the null pattern,
     /// and images paint nothing.
     pub(crate) fn marks_nothing(&self) -> bool {
-        matches!(
-            self.state.colorspace,
+        match &self.state.colorspace {
             ColorSpace::Separation {
                 kind: crate::tint::SepKind::None,
                 ..
-            }
-        )
+            } => true,
+            ColorSpace::Indexed { table, .. } => table.no_ink,
+            _ => false,
+        }
     }
 
     /// Turn on PDF recording (`--pdf`).
@@ -9509,6 +9513,7 @@ impl Gfx {
             ColorSpace::Pattern { base, .. } => match base.as_deref() {
                 Some(ColorSpace::Cmyk) => (false, true),
                 Some(ColorSpace::Rgb) => (false, false),
+                Some(ColorSpace::DeviceN { dn, .. }) => (dn.alt_ncomp == 1, true),
                 _ => (true, false),
             },
         };

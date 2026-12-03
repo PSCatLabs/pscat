@@ -412,6 +412,8 @@ fn image_ctx(
         ImageColor::Direct
     } else {
         match it.gfx.colorspace() {
+            // Over a Separation `/None` base, as for `/None` itself (#1639).
+            ColorSpace::Indexed { table, .. } if table.no_ink => ImageColor::NoMark,
             ColorSpace::Indexed { table, .. } => ImageColor::Indexed(table.clone()),
             // Through the tint transform's function (#1638), `/All` as
             // `1 - tint` gray, and `/None` not at all, as gs paints them.
