@@ -359,18 +359,21 @@ pub(crate) fn compose_dict(name: &Object, cmap: Rc<RefCell<Dict>>, fdep: Vec<Obj
 /// A copy of the CIDFont state `desc` whose `FontMatrix` is the one it draws
 /// with (its own and then the Type 0 font's), the dict a `cshow` procedure
 /// sees as the current font, as gs gives it; `root` is the Type 0 font, for
-/// `rootfont`. The memory cap is asked for the copy first.
+/// `rootfont`. The memory cap is asked for the copy first, and the copy is
+/// charged as work (`work`, a step per 64 entries as `charge_slots` counts
+/// them) and held against the step limit before it is made.
 pub(crate) fn scaled_descendant(
     desc: &FontState,
     root: &Rc<RefCell<Dict>>,
     probe: &LimitProbe,
+    work: &mut u64,
 ) -> Result<FontState, PsError> {
     let src = desc.dict.borrow();
-    probe.check_alloc(
-        src.len()
-            .saturating_add(1)
-            .saturating_mul(2 * std::mem::size_of::<Object>()),
-    )?;
+    let slots = src.len().saturating_add(1);
+    probe.check_alloc(slots.saturating_mul(2 * std::mem::size_of::<Object>()))?;
+    // `work` counts a step per 1024 units: 16 units an entry.
+    *work = work.saturating_add((slots as u64).saturating_mul(16));
+    probe.check(*work / 1024)?;
     let full = [
         desc.matrix[0] * 1000.0,
         desc.matrix[1] * 1000.0,

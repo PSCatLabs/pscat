@@ -3065,7 +3065,12 @@ impl ShowCtx {
         let adv = self.paint_cid_glyph(gfx, &desc, cid)?;
         if self.cshow.is_some() {
             let root = Rc::clone(&fs.dict);
-            self.cshow_font = Some(composite::scaled_descendant(&desc, &root, &self.probe)?);
+            self.cshow_font = Some(composite::scaled_descendant(
+                &desc,
+                &root,
+                &self.probe,
+                &mut self.work,
+            )?);
         }
         self.finish_glyph(gfx, code, adv)
     }

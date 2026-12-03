@@ -704,3 +704,23 @@ fn deviation_a_type0_font_set_mid_kshow_is_refused() {
         Err(PsError::InvalidFont)
     );
 }
+
+/// A `cshow` procedure's current font is a copy of the descendant (Codex
+/// review, round 1): the copy of a CIDFont dict of many entries is charged
+/// for every character.
+#[test]
+fn a_cshow_copy_of_a_large_descendant_is_charged() {
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.run_str(
+        "/Big /CIDFallBack /CIDFont findresource dup length 100000 add dict copy def \
+         0 1 99999 { Big exch 1 put } for \
+         /G /Identity-H [Big] composefont 20 scalefont setfont",
+    )
+    .expect("setup");
+    it.set_limits(Limits::none().with_max_steps(50_000_000))
+        .unwrap();
+    it.run_str(&format!("{{pop pop pop}} <{}> cshow", "0024".repeat(20)))
+        .expect("cshow");
+    let used = it.steps_used();
+    assert!(used >= 20 * 100_000 / 64, "{used} steps");
+}
