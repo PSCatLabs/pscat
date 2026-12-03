@@ -287,6 +287,8 @@ scratchpad but harness prompts do. (#208 reversed this: see below.)
   queues.
 - **Main-CI wait loop** instead of listing once and guessing; rerun only for a
   zero-step infrastructure failure with no newer push.
+- **8.12 query is tested by its output** (`[ "$(query)" = true ]`): `gh --jq` exits 0 on `false`, so a `query && gh pr merge`
+  chain merged PR #1632 unchecked.
 - **8.12 query** requires `mergeable == "MERGEABLE"`; a `git merge-tree` check
   runs before the CI wait so a PR that will go DIRTY is caught first.
 

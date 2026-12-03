@@ -16,3 +16,9 @@ linking it and saying what remains, the issue stays open, and the existing label
 the backlog. The body is read directly: `closingIssuesReferences` is empty for a PR into a
 non-default branch (checked on merged PRs #1541 and #1633), which is exactly where the fallback close
 is needed. The won't-change variant is unchanged.
+
+**work-issue merge step (coordinator request, from PR #1632).** The 8.12 readiness query is a `gh ... --jq`
+expression: it prints `false` but exits 0, so a `query && gh pr merge` chain merged a PR unchecked (its
+checks happened to be green). SKILL.md 8.12/8.13, pitfalls.md and codex-review.md now say to test the
+printed value, `[ "$(<query>)" = true ]`; `scripts/pr_merge.sh` already compared the output. Also
+pitfalls.md "Main CI after merge": `gh run list --workflow` needs the file name (`ci.yml`).

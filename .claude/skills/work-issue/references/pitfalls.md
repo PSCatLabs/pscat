@@ -382,6 +382,10 @@ again after any push, which restarts CI).
   reruns; then start a fresh watch. Any job with a `failure` step is a real
   failure (a test, clippy or fmt): stop and report, never rerun it.
 - After a clean `true`, merge. `BEHIND` meanwhile is fine (see above).
+- **The query exits 0 when it prints `false`.** `gh ... --jq` reports the expression's value, not a status, so
+  `query && gh pr merge <PR#>` merges on `false` too (it did on PR #1632, whose checks happened to be green).
+  Test the printed value: `[ "$(gh pr view <PR#> --json mergeable,mergeStateStatus,statusCheckRollup --jq '<the 8.12 expression>')" = true ] && gh pr merge <PR#> --squash`
+  (`scripts/pr_merge.sh` already does this).
 - The `true` query also requires `mergeable == "MERGEABLE"` and
   `mergeStateStatus != "DIRTY"`: a conflicted PR still shows green checks
   from its last run, and right after a push GitHub reports `UNKNOWN` for both
@@ -408,7 +412,8 @@ mergeCommit --jq .mergeCommit.oid`, wait for that run. **Run it with
 `run_in_background: true`** (#709): the loop below can last up to 20 minutes, past the
 600 s cap on a foreground Bash call, which would kill it halfway (~3 min for
 the required check; a pull-request-only job never runs here). `<CI>` is the workflow that
-runs the `required_status_checks` jobs (its file name, e.g. `ci`):
+runs the `required_status_checks` jobs, by its **file name** (e.g. `ci.yml`): `gh run list --workflow`
+does not find it by the display name (`name:` in the file) or by the file name without `.yml`:
 
 ```sh
 SHA=<SHA>; for i in $(seq 1 60); do

@@ -405,7 +405,7 @@ block (`squash_merge: true` is `--squash`; with `delete_branch_on_merge: true`
 GitHub deletes the remote branch itself):
 
 ```sh
-gh pr merge <PR#> --squash
+gh pr merge <PR#> --squash   # only after `[ "$(<8.12 query>)" = true ]` passed: the query exits 0 even when it prints false
 ```
 
 No `--delete-branch` (#208): gh also tries to delete the *local* branch
