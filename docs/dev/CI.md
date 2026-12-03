@@ -41,7 +41,7 @@ their tests, `tests/common/`, `build.rs` and `Cargo.*`. The ~100 `cfg(unix)`
 sites are shared with Linux, which covers them.
 
 A change there adds one job, `macos (platform code)`: clippy with the `gpu`
-feature, the `timed_write` and `paths` unit tests, `stdout_deadline`,
+feature, then, built with that feature, the `timed_write` and `paths` unit tests, `stdout_deadline`,
 `stdout_owner`, `gs_helper`, `lib_pkg` and `gpu_preview`, and the clean
 install. When you add macOS-only code (`cfg(target_os = "macos")`, a new
 platform dependency), add its path to `MACOS_PATHS`.
@@ -85,8 +85,10 @@ plus `changes`, `postscript-tests` and `macos-platform`. `perf-regression` and
 `docs` or `source-lints` would make them merge blockers; that is the owner's
 call.
 
-A matrix job skipped as a whole reports one unexpanded check name, not one per
-OS, which is why the per-OS names cannot stay required. Protection lists
+A matrix job skipped as a whole is expected to report one unexpanded check
+name, not one per OS (to confirm on #1691's first runs), and a leg dropped from
+the matrix never reports at all, which is why the per-OS names cannot stay
+required. Protection lists
 `ci-ok` alone (RELEASING.md, step 3).
 
 ## Caches
