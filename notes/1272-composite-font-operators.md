@@ -18,9 +18,11 @@ runs the same cases through gs when it is installed). `composefont` is still mis
   dictionary is drawn with the stand-in face), and gs gives the same answer outside a composite font:
   after `setfont`, and inside a Type 3 `BuildChar`.
 
-Limits: a string key is made a name (its text copied and interned) before the lookup, so
-`findencoding` and `undefinefont` charge that copy first (`charge_copy`, so their cost rows are
-`linear S@0`, not the known gap `findresource`/`undefineresource` carry). The journal's copy of
+Limits: a string key is made a name (its text copied, up to three times its length for bytes that
+are not UTF-8, and interned) before the lookup. `findencoding` and `undefinefont` make that name
+themselves (`key_as_name`), after asking the limits for both copies (`charge_copy`) and before a
+closing look (`look_before_publish`), so nothing is changed or pushed past a limit; their cost rows
+are `linear S@0`, not the known gap `findresource`/`undefineresource` carry. The journal's copy of
 `FontDirectory` under a `save`, which `/Font undefineresource` made uncharged too, is now asked of
 the limits first (`dict_snapshot_slots`). Both charges were mutation-checked against their tests.
 

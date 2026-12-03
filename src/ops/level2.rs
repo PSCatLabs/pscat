@@ -509,15 +509,21 @@ fn undefine_font(it: &mut Interp, key: &Object) -> Result<(), PsError> {
     Ok(())
 }
 
-/// A string used as a key is made a name before the lookup: its text is
-/// copied and interned. `findencoding` and `undefinefont` ask the memory cap
-/// for that copy and count it as work before it is made (#1272); a name or
-/// any other key is looked up as it is.
-fn charge_key(it: &mut Interp, key: &Object) -> Result<(), PsError> {
-    match &key.value {
-        Value::String(s) => it.charge_copy(s.len()),
-        _ => Ok(()),
-    }
+/// A string used as a key is made a name before the lookup, as a dictionary
+/// does with it: its text is copied (each byte that is not UTF-8 becoming the
+/// three bytes of U+FFFD) and interned. `findencoding` and `undefinefont` make
+/// that name here, asking the memory cap for both copies and counting them as
+/// work before they are made, and look at the limits again once it is made,
+/// before anything is changed or pushed (#1272). Any other key is used as it is.
+fn key_as_name(it: &mut Interp, key: Object) -> Result<Object, PsError> {
+    let Value::String(s) = &key.value else {
+        return Ok(key);
+    };
+    let len = s.len();
+    it.charge_copy(len.saturating_mul(6))?;
+    let name = Object::name(&s.text());
+    it.look_before_publish(len)?;
+    Ok(name)
 }
 
 /// key findencoding → array (PLRM 8.2, LanguageLevel 3): the `Encoding`
@@ -527,7 +533,7 @@ fn charge_key(it: &mut Interp, key: &Object) -> Result<(), PsError> {
 /// it as a procedure; here it is an operator.
 fn findencoding(it: &mut Interp) -> Result<(), PsError> {
     let key = it.pop()?;
-    charge_key(it, &key)?;
+    let key = key_as_name(it, key)?;
     let category: Rc<str> = "Encoding".into();
     match lookup_instance(it, &category, &key)? {
         Some(o) => {
@@ -548,7 +554,7 @@ fn undefinefont(it: &mut Interp) -> Result<(), PsError> {
     if matches!(key.value, Value::Null) {
         return Ok(());
     }
-    charge_key(it, &key)?;
+    let key = key_as_name(it, key)?;
     undefine_font(it, &key)
 }
 
