@@ -51,10 +51,13 @@ paint against gs where gs is installed.
 |---|---|---|---|
 | fill, stroke, text, `imagemask` colour | transferred | transferred colour | transferred colour |
 | `image`, `colorimage` samples (and ImageType 3) | transferred | embedded PNG transferred | image data transferred |
-| axial and radial `shfill` | stops cut into pieces and mapped (a non-linear table is not linear between two stops): up to 32 a leg, about 1024 in all | the same stops | the same stops |
-| function-based and mesh `shfill` | layer mapped | the embedded layer is mapped | **not transferred**: the native PDF shading is written as given |
-| the erase after `showpage` and `erasepage` | fills gray 1 through the transfer, as gs does (an inverting one leaves page 2 black) | not recorded | not recorded |
-| shading patterns (`makepattern` PatternType 2) | **not transferred** | not | not |
+| axial and radial `shfill` | stops mapped (#1595: first written as stops cut into pieces, which gs does not do) | the same stops | the same stops |
+| function-based and mesh `shfill` | layer mapped | the embedded layer is mapped | the native shading's samples and vertex colours mapped (#1595) |
+| the erase after `showpage` and `erasepage` | fills gray 1 through the transfer, as gs does (an inverting one leaves page 2 black) | the same backdrop (#1595) | the same backdrop (#1595) |
+| shading patterns (`makepattern` PatternType 2) | the transfer at `makepattern` (#1595) | the same | the same |
+
+Updated by #1595: see `notes/1595-transfer-shading-backdrop.md`; the "not transferred" rows below are
+what #1267 shipped.
 
 The vector exports bake the transfer into every colour they write, so the three outputs agree
 for every mark (the page's backdrop is the exception: the erase fill is a PNG-only matter, the SVG

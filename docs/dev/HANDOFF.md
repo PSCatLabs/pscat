@@ -2415,11 +2415,14 @@ exempt from the time limit).
   on the execution stack, so the limits charge it; the three RGB tables are `GraphicsState::transfer`
   (`None` is `{}` and does no arithmetic). The colour set stays in `state.rgb`: **anything that
   paints or records a colour reads `Gfx::paint_rgb()`**, an image's samples go through
-  `ImageCtx::rgb_at`, an axial or radial shading's stops through `Transfer::apply_stops`, a
-  function-based or mesh layer through `Gfx::transfer_layer`, and the erase after `showpage` fills
-  `transferred_white`. A new place that makes a device colour must use one of these. Not
-  transferred yet: shading patterns and the native PDF function-based and mesh shadings.
-  `notes/1267-transfer-functions.md`, `tests/transfer.rs`.
+  `ImageCtx::rgb_at`, an axial or radial shading's stops through `Transfer::apply_stops` (each stop
+  mapped, linear between them, as gs), a function-based or mesh layer through `Gfx::transfer_layer`
+  (a pattern's through `map_layer`), and the erase after `showpage` fills `transferred_white` (the SVG
+  and PDF recorders get the same colour from `Gfx::erase_recorders`). A new place that makes a device
+  colour must use one of these. A shading pattern takes the transfer in force at `makepattern`
+  (`ShadingPattern::transfer`, #1595); the native PDF Type 1 and mesh shadings map their samples and
+  vertex colours. `notes/1267-transfer-functions.md`, `notes/1595-transfer-shading-backdrop.md`,
+  `tests/transfer.rs`.
 - **Screens and halftones (#1268).** `setscreen`, `setcolorscreen`, `sethalftone` and the three
   readbacks, in `src/screen.rs` (operators registered in `src/ops/color.rs`). A screen is **stored,
   validated and read back, and nothing paints through it**: gs `png16m` draws byte-identical pixels
