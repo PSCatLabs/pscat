@@ -45,8 +45,10 @@ the ramp ends.
 - Level 1 `image` and `colorimage` (operand forms) cannot carry the key;
   `colorimage` has no dictionary form, so the Level 2 dict `image` under
   DeviceRGB/CMYK is the colour path this covers.
-- Smoothing Separation images through their tint transform: they keep the
-  existing gray approximation and are blended in gray.
+- Separation images go through their tint transform's function (#1638) and,
+  like DeviceN ones, are blended in the RGB they convert to; gs blends the
+  tints first, so a nonlinear tint transform differs (about 10 levels for a
+  squared tint at 4 samples over 64 points).
 - CMYK images blend after the naive CMYK to RGB conversion the engine already
   uses; gs blends in CMYK. Indistinguishable for ordinary data, unequal near
   saturated inks.

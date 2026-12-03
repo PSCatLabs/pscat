@@ -28,6 +28,10 @@
 //! from the function too (gs does not call the procedure there), and the
 //! single-colorant `[/All]` paints as `1 - tint` gray whatever the
 //! procedure says, as gs paints it on an RGB device.
+//!
+//! A Separation space's images read the same kind of function, made from its
+//! tint transform as a one-input DeviceN one when an image needs it
+//! ([`separation_spec`], #1638).
 
 use std::rc::Rc;
 
