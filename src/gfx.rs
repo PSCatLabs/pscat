@@ -2327,6 +2327,12 @@ pub struct Gfx {
     /// (`erasepage`, the erase `showpage` arms, a new page device) clears
     /// them.
     hit_regions: Vec<HitRegion>,
+    /// The strings the page's `show`s drew (#1563), in drawing order, when a
+    /// host asked for them ([`set_text_recording`](Self::set_text_recording));
+    /// `None` is off, which is the default and costs a test per glyph. Page
+    /// state like `hit_regions`: `grestore` and `restore` leave it alone, and
+    /// the erase that starts a new page clears it.
+    shown_text: Option<ShownTextLog>,
     /// The time and memory limits for a group that ends with no operator
     /// to charge it (a page boundary, a `restore`, the end of a program):
     /// its composite looks at them as it goes. Set by the interpreter.
@@ -2352,6 +2358,60 @@ struct HitRegion {
     rule: FillRule,
     bbox: [f32; 4],
 }
+
+/// What a page's `show`s drew, for a host that reads it (#1563).
+#[derive(Default)]
+struct ShownTextLog {
+    entries: Vec<ShownTextEntry>,
+    /// The serial of the latest show that took one (`ShowCtx` asks for its
+    /// own at its first recorded glyph). Never reset, so no serial repeats
+    /// after a clear.
+    shows: u64,
+    /// Bytes recorded that are not yet charged: a show takes whole KiB of
+    /// work only, so a page of one-glyph shows would round every entry down
+    /// to nothing; the remainder waits here for the next glyph.
+    uncharged: u64,
+}
+
+impl ShownTextLog {
+    /// `bytes` more are recorded: the whole KiB now owing, in bytes.
+    fn take_work(&mut self, bytes: usize) -> u64 {
+        self.uncharged = self.uncharged.saturating_add(bytes as u64);
+        let whole = self.uncharged - self.uncharged % 1024;
+        self.uncharged -= whole;
+        whole
+    }
+}
+
+/// One run of glyphs of one show in one font at one size and orientation.
+struct ShownTextEntry {
+    text: String,
+    font: String,
+    size: f64,
+    bbox: [f64; 4],
+    show: u64,
+    /// The font (see `ShownGlyph::font`) and the glyph-unit to device
+    /// matrix: what makes the next glyph a continuation.
+    font_key: (i64, usize),
+    frame: [f64; 4],
+}
+
+/// A glyph for [`Gfx::shown_text_push`]: its place in the entry it joins.
+pub(crate) struct ShownGlyph {
+    pub(crate) show: u64,
+    /// Which font: its registry id, and for a font with none (a Type 1 or
+    /// Type 3 dict) the dict's address. A `selectfont` makes a new dict, so
+    /// the address alone would split a string at each re-selection of the
+    /// same face.
+    pub(crate) font: (i64, usize),
+    pub(crate) frame: [f64; 4],
+    pub(crate) ch: char,
+    pub(crate) size: f64,
+    pub(crate) bbox: [f64; 4],
+}
+
+/// Bytes a font name in an entry is cut to (as the lint's findings are).
+const SHOWN_TEXT_FONT_BYTES: usize = crate::font::UTF8_FONT_NAME_MAX + 3;
 
 /// An open transparency group (#1406, `begingroup`): its marks go to a
 /// transparent layer of the canvas's size, composited at `endgroup`.
@@ -2641,6 +2701,7 @@ impl Gfx {
             groups: Vec::new(),
             groups_opened: 0,
             hit_regions: Vec::new(),
+            shown_text: None,
             group_probe: crate::limits::LimitProbe::NONE,
             group_work: 0,
         })
@@ -2871,6 +2932,7 @@ impl Gfx {
         self.state.device = device.clone();
         self.device = device;
         self.hit_regions.clear();
+        self.clear_shown_text();
         self.pending_erase = false;
         self.pending_erase_fill = None;
         self.painted_since_page = false;
@@ -3625,6 +3687,7 @@ impl Gfx {
             // The regions belong to the page `showpage` emitted, as the
             // pixels this erase clears do (#1565).
             self.hit_regions.clear();
+            self.clear_shown_text();
             let fill = self.pending_erase_fill.take();
             self.pixmap.fill(fill.unwrap_or(self.background));
             self.deep.clear();
@@ -6064,6 +6127,7 @@ impl Gfx {
         // `erasepage` that does not reach the page (a null device, a
         // pattern's `PaintProc`) leaves the page's regions too.
         self.hit_regions.clear();
+        self.clear_shown_text();
         self.pixmap.fill(self.erase_fill());
         self.deep.clear();
         self.erase_recorders(self.transferred_white());
@@ -6220,6 +6284,153 @@ impl Gfx {
             }
         }
         Ok(names)
+    }
+
+    // --- shown text (#1563) -----------------------------------------------
+
+    /// Turn recording of the page's shown text on or off. Turning it on keeps
+    /// what is already recorded; turning it off drops it.
+    pub(crate) fn set_text_recording(&mut self, on: bool) {
+        match (on, self.shown_text.is_some()) {
+            (true, false) => self.shown_text = Some(ShownTextLog::default()),
+            (false, true) => self.shown_text = None,
+            _ => {}
+        }
+    }
+
+    /// Whether a `show` now should record its glyphs: recording is on and
+    /// the glyphs reach the page (not under `nulldevice`, in a metrics-only
+    /// glyph run, or in a pattern's `PaintProc`, whose device space is a
+    /// tile's). Also not while an erase `showpage` armed is still pending:
+    /// the glyph either paints (which does the erase first) or is blank and
+    /// is dropped, as SVG and PDF text drop it.
+    pub(crate) fn shown_text_wanted(&self) -> bool {
+        self.shown_text.is_some() && !self.painting_off() && self.captures.is_empty()
+    }
+
+    /// Whether the erase a `showpage` armed has not been done yet.
+    pub(crate) fn erase_pending(&self) -> bool {
+        self.pending_erase
+    }
+
+    /// The serial of the show that `id` names, a new one if `*id` is 0.
+    pub(crate) fn shown_text_show(&mut self, id: &mut u64) {
+        if *id == 0
+            && let Some(log) = &mut self.shown_text
+        {
+            log.shows = log.shows.saturating_add(1);
+            *id = log.shows;
+        }
+    }
+
+    /// Ask the memory limit for what recording one more glyph may take, in
+    /// the worst case (a new entry, the table and a string doubling), before
+    /// the glyph is painted. A refusal changes nothing.
+    pub(crate) fn shown_text_reserve(
+        &self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(), PsError> {
+        let Some(log) = &self.shown_text else {
+            return Ok(());
+        };
+        let entry = std::mem::size_of::<ShownTextEntry>();
+        let table = log
+            .entries
+            .capacity()
+            .saturating_mul(2)
+            .max(4)
+            .saturating_mul(entry);
+        let text = log
+            .entries
+            .last()
+            .map_or(0, |e| e.text.capacity().saturating_mul(2));
+        probe.check_alloc(
+            table
+                .saturating_add(text)
+                .saturating_add(SHOWN_TEXT_FONT_BYTES + 16),
+        )
+    }
+
+    /// Record a glyph that was painted: extend the last entry when it is the
+    /// same show, font and orientation, else start one named `font()`. The
+    /// room was asked for by [`shown_text_reserve`](Self::shown_text_reserve),
+    /// so this cannot fail. Returns the work to charge, in whole KiB of the
+    /// bytes it added (the rest waits for the next glyph).
+    pub(crate) fn shown_text_push(&mut self, g: &ShownGlyph, font: impl FnOnce() -> String) -> u64 {
+        let Some(log) = &mut self.shown_text else {
+            return 0;
+        };
+        if g.bbox.iter().chain([g.size].iter()).any(|v| !v.is_finite()) {
+            return 0;
+        }
+        // The em is a product of matrices: keep its rounding noise
+        // (`18.000000000000004`) out of what a host prints.
+        let size = (g.size * 1e4).round() / 1e4;
+        if let Some(last) = log.entries.last_mut()
+            && last.show == g.show
+            && last.font_key == g.font
+            && last.frame == g.frame
+        {
+            last.text.push(g.ch);
+            last.bbox = [
+                last.bbox[0].min(g.bbox[0]),
+                last.bbox[1].min(g.bbox[1]),
+                last.bbox[2].max(g.bbox[2]),
+                last.bbox[3].max(g.bbox[3]),
+            ];
+            return log.take_work(g.ch.len_utf8());
+        }
+        let mut text = String::new();
+        text.push(g.ch);
+        log.entries.push(ShownTextEntry {
+            text,
+            font: font(),
+            size,
+            bbox: g.bbox,
+            show: g.show,
+            font_key: g.font,
+            frame: g.frame,
+        });
+        log.take_work(std::mem::size_of::<ShownTextEntry>() + SHOWN_TEXT_FONT_BYTES)
+    }
+
+    /// Forget the page's recorded text (recording stays as it was).
+    pub(crate) fn clear_shown_text(&mut self) {
+        if let Some(log) = &mut self.shown_text {
+            log.entries.clear();
+        }
+    }
+
+    /// How many strings the page holds.
+    pub(crate) fn shown_text_count(&self) -> usize {
+        self.shown_text.as_ref().map_or(0, |l| l.entries.len())
+    }
+
+    /// The page's recorded strings, oldest first: a copy, asked of the memory
+    /// limit first.
+    pub(crate) fn shown_text(
+        &self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<Vec<crate::host::ShownText>, PsError> {
+        let Some(log) = &self.shown_text else {
+            return Ok(Vec::new());
+        };
+        let bytes = log.entries.iter().fold(0usize, |n, e| {
+            n.saturating_add(std::mem::size_of::<crate::host::ShownText>())
+                .saturating_add(e.text.len())
+                .saturating_add(e.font.len())
+        });
+        probe.check_alloc(bytes)?;
+        Ok(log
+            .entries
+            .iter()
+            .map(|e| crate::host::ShownText {
+                text: e.text.clone(),
+                font: e.font.clone(),
+                size: e.size,
+                bbox: e.bbox,
+            })
+            .collect())
     }
 
     /// Completed page snapshots, oldest first.

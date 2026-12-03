@@ -226,6 +226,67 @@ asked of `--max-memory` before it is made, and a step is counted for every
 64 segments. A refused tag leaves the page's regions, its picture and the
 operand stack as they were.
 
+## Shown text
+
+A screen reader, a test that looks for a label and a hit target for a string
+all need what a program wrote. The program already says it: every `show`.
+A host asks for it, because recording is off by default (and then costs a
+render nothing it could notice):
+
+```rust
+interp.set_text_recording(true);                 // before the program runs
+interp.run_source(&std::fs::read("examples/gauge.ps")?)?;
+interp.redraw(&[("value", Value::Real(0.7))])?;
+for t in interp.shown_text()? {
+    println!("{:?} in {} at {}px, box {:?}", t.text, t.font, t.size, t.bbox);
+}
+```
+
+From the command line, `pscat --call redraw --define value=0.7 --text-json
+out.json --png out.png examples/gauge.ps` writes the same list next to the
+picture (boxes shortened here):
+
+```json
+{
+  "width": 260,
+  "height": 176,
+  "strings": [
+    {"text": "70", "font": "Helvetica-Bold", "size": 30, "box": [99.98, 126.84, 133.35, 160.36]},
+    {"text": "%", "font": "Helvetica-Bold", "size": 30, "box": [133.35, 126.84, 160.02, 160.36]},
+    {"text": "LOAD", "font": "Helvetica", "size": 12, "box": [113.66, 159.14, 146.34, 172.54]}
+  ]
+}
+```
+
+Each entry is one `show` (or `ashow`, `kshow`, `xshow`, `glyphshow` ...) in
+one font at one size, in drawing order; a `kshow` whose proc changes the font
+is two entries, and two shows on one baseline are two. `text` is Unicode where
+the font maps it: a Unicode-mode font's scalars, a standard face's glyph
+names (`eacute` is `é`), a Symbol glyph by that face's table (`alpha` is
+`α`), a Type 3 font's `Encoding` names. A code that has no glyph in a
+byte-mode font's `Encoding` is U+FFFD. `font` is the font dict's `FontName`,
+`size` the em in device pixels. `box` is `[x0, y0, x1, y1]` in device pixels
+(x from the left, y down, the space `hit_regions_at` takes): the glyphs'
+advances by the face's ascent and descent (a Type 1 or Type 3 font's
+`FontBBox`), so a space has a box and a click on a word's gap lands in it.
+Ink can leave the box by a tall accent or a slanted overhang; rotated text
+gets the axis-aligned box of its rotated glyph boxes.
+
+**The text belongs to the page**, as hit regions do: `erasepage` clears it,
+each `redraw` call starts with none and ends with its picture's, a `showpage`
+keeps it until the next page starts (so `--text-json` of a program that ends
+with `showpage` still has the last page's text; a multi-page run gives the
+last page's), and `restore` and `grestore` leave it. Not recorded: text under
+`nulldevice`, in a pattern's `PaintProc`, `charpath` and `stringwidth` (they
+draw nothing), and a blank glyph that would open a page whose erase is still
+pending. The clip is not applied: text clipped away is still listed. A host
+that draws again without erasing calls `clear_shown_text()`.
+
+**Limits.** Recording is held to them. The memory a glyph's record may take
+is asked of `--max-memory` before the glyph is painted, so a refusal leaves
+the picture and the list as they were; the bytes kept are charged as steps,
+one per KiB; reading the list asks the memory limit for its copy.
+
 ## What comes next
 
 A handle-based C interface that drives an interpreter from C, Swift,

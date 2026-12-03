@@ -321,6 +321,12 @@ More on the less obvious ones:
   --headless examples/buttons.ps` prints `200,110: ok card`. The same modes as
   `--call` refuse it. See [Interactive programs](interactive-programs.md),
   "Hit regions".
+- **What text a page drew.** `--text-json FILE` writes, after the run and any
+  `--call`, the strings the page's `show`s drew as JSON: each with its font,
+  its size and its device box `[x0, y0, x1, y1]` (pixels, y down), in drawing
+  order, for a PNG as for SVG and PDF: `pscat --png out.png --text-json
+  out.json label.ps`. It is the last page's text, and the same modes as `--hit`
+  refuse it. See [Interactive programs](interactive-programs.md), "Shown text".
 - **Limits on every run.** `--max-steps N`, `--max-time SECS` and
   `--max-memory MIB` (0 = no limit, the default) apply to one program run, and
   `--spool` and the tool subcommands take them too (`pscat handwrite`,

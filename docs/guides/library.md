@@ -361,6 +361,21 @@ let names = interp.hit_regions_at(200.0, 110.0)?;            // ["ok", "card"]
 the page, and each `redraw` call starts with none
 ([Interactive programs](interactive-programs.md), "Hit regions").
 
+A host that has to say what a page shows asks for the text its program drew,
+for a raster render as for SVG and PDF; recording is off until asked:
+
+```rust
+interp.set_text_recording(true);                    // before the program runs
+interp.run_str("/Helvetica 20 selectfont 10 60 moveto (Hello) show")?;
+let text = interp.shown_text()?;                    // [ShownText { text: "Hello", font: "Helvetica", size: 20.0, bbox: [..] }]
+```
+
+Each `ShownText` has its characters, font name, size and device-pixel box
+(y down, the space `hit_regions_at` takes). `shown_text_count` and
+`clear_shown_text` go with it; the text belongs to the page, and each `redraw`
+call starts with none ([Interactive programs](interactive-programs.md), "Shown
+text").
+
 The interpreter looks at its limits (`--max-steps`, `--max-time`,
 `--max-memory`, as `Limits`) and the interrupt flag between objects, so an
 operator that does a lot of work in one call, such as a loop whose count comes
