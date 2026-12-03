@@ -344,6 +344,7 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
     // by the lookup, #1656) and polled for.
     it.charge_slots(fonts.len())?;
     let category: Rc<str> = Rc::from("CIDFont");
+    // alloc-checked: `charge_slots` above asked for these slots (free under 64).
     let mut fdep = Vec::with_capacity(fonts.len());
     for i in 0..fonts.len() {
         if i % 1024 == 1023 {
