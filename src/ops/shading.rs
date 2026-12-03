@@ -64,8 +64,9 @@ fn shfill(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// A shading dictionary's DeviceN `/ColorSpace` (#1275), made ready for
-/// parsing: `Some(None)` when the space is not DeviceN, `Some(Some(space))`
+/// A shading dictionary's DeviceN or Separation `/ColorSpace` (#1275,
+/// #1654), made ready for parsing: `Some(None)` when the space is neither,
+/// `Some(Some(space))`
 /// when it is and its tint transform has a function (a calculator function,
 /// or one sampled for this operator), and `None` when the tint transform is
 /// being sampled now: `retry` runs again when that is done (the operands are
@@ -77,14 +78,28 @@ pub(crate) fn shading_devicen(
     retry: crate::object::Operator,
 ) -> Result<Option<Option<std::rc::Rc<crate::tint::DeviceN>>>, PsError> {
     let cs = d.borrow().get("ColorSpace");
-    let Some(cs) = cs.filter(crate::tint::is_devicen) else {
+    let Some(cs) = cs.filter(|c| crate::tint::is_devicen(c) || crate::tint::is_separation(c))
+    else {
         // A function left by a run whose operator then failed before it
         // got here is not for this one.
         it.gfx.pending_tint = None;
         return Ok(Some(None));
     };
-    let spec = crate::tint::parse(&cs, 0)?;
+    // A Separation space (#1654) is a one-input DeviceN one, checked as gs
+    // checks a Separation base. `/All` shades `1 - tint` gray and `/None`
+    // black, with no function: gs samples the procedure for both, pscat
+    // never calls it.
+    let (spec, kind) = if crate::tint::is_devicen(&cs) {
+        (crate::tint::parse(&cs, 0)?, crate::tint::SepKind::Spot)
+    } else {
+        crate::tint::parse_separation(&cs)?
+    };
     it.poll_limits((spec.walked / 64 + 1) as u64)?;
+    if kind != crate::tint::SepKind::Spot {
+        it.gfx.pending_tint = None;
+        let func = crate::tint::TintFn::Calc(std::rc::Rc::new(crate::tint::Calc::empty()));
+        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+    }
     if let Some(calc) = super::color::compile_tint(it, &spec)? {
         // A shading that colours each device pixel (types 1 and 4 to 7)
         // takes the calculator function sampled on gs's grid, so the work a

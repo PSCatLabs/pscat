@@ -479,7 +479,8 @@ calculator-function and sampled forms of a tint transform in
 `src/tint.rs`, for images, shadings and Indexed bases; Separation images
 read the same function, and `/All` and `/None` paint as gs paints them,
 #1638; an Indexed space over a Separation base and a Pattern space over a
-DeviceN or Separation one use it too, #1639); **Level 2 odds and ends**
+DeviceN or Separation one use it too, #1639, as does a shading over a
+Separation space, #1654); **Level 2 odds and ends**
 (`ops/level2.rs`); and **corpus round 2** (`tests/corpus.rs`): tiger,
 golfer, escher, colorcir, doretree render block-identical to gs.
 Stage 9 delivered the output targets: real multi-page `showpage`
@@ -772,7 +773,7 @@ renders eight examples in both and compares block-downsampled output).
   since those would need the same `Frame::PostOp` reentrancy
   `Separation`'s tint transform uses, which axial/radial gradients
   don't otherwise need. `ColorSpace` restricted to `/DeviceGray`/
-  `/DeviceRGB`/`/DeviceCMYK` and DeviceN (#1275; no Indexed/Separation, no
+  `/DeviceRGB`/`/DeviceCMYK`, DeviceN and Separation (#1275, #1654; no Indexed, no
   array-of-functions form). `/Range` is honored only on the top-level
   Function a shading dict names directly, not recursively per
   stitching leg. `/Extend` is honoured per end in all three outputs

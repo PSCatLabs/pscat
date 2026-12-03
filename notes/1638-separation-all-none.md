@@ -83,7 +83,7 @@ its walk. The image's cell conversion is DeviceN's: table asked of the memory li
 
 ### Not done here (proposed follow-ups)
 
-- **Separation as a shading's `/ColorSpace`** is still a `typecheck`. gs paints an `/All` axial shading as a
+- **Separation as a shading's `/ColorSpace`** was still a `typecheck` (done in #1654, `notes/1654-shadings-over-separation.md`). gs paints an `/All` axial shading as a
   `1 - tint` ramp and fills the shading's area black for `/None` (measured), and paints a spot one through the tint
   transform.
 - **Indexed over Separation** was still a `typecheck` (gs accepts it); done in #1639 (`notes/1639-indexed-separation-pattern-devicen.md`).

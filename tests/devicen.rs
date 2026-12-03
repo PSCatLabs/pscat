@@ -1444,8 +1444,9 @@ fn a_patterns_calculator_operations_are_charged() {
 
 /// `cases` (what, program, tolerance) painted on a `w` x `h` page over `ground`
 /// by gs and by pscat, pixel for pixel.
-fn assert_paints_like_gs(cases: Vec<(&str, String, u8)>, w: u32, h: u32, ground: &str) {
+fn assert_paints_like_gs<S: AsRef<str>>(cases: Vec<(S, String, u8)>, w: u32, h: u32, ground: &str) {
     for (what, body, tolerance) in cases {
+        let what = what.as_ref();
         let gs = gs_pixels(&format!("%!PS\n{ground} {body}\nshowpage\n"), w, h);
         let mut it = Interp::with_page(w, h).expect("page");
         it.run_str(&format!("{ground} {body}\nshowpage\n"))
@@ -1535,6 +1536,207 @@ fn ghostscript_paints_indexed_and_pattern_bases_the_same() {
         ("pattern over /All", tile(all, "0.3"), 1),
     ];
     assert_paints_like_gs(cases, 100, 100, "1 0 0 setrgbcolor 0 0 100 100 rectfill");
+}
+
+// ------------------------------- shadings over a Separation space (#1654)
+
+/// An axial shading over `space`: a one-input ramp, 0 at the left and 1 at
+/// the right of the 100-point page.
+fn sep_axial(space: &str) -> String {
+    format!(
+        "<< /ShadingType 2 /ColorSpace {space} /Coords [0 0 100 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>"
+    )
+}
+
+#[test]
+fn a_shading_over_a_separation_paints_through_its_function() {
+    // The ramp's colour at tint t is (0.8t, 0.3t, 0.5t): the same shading
+    // over RGB, with a function of that shape, paints the same pixels.
+    let it = run(&format!("{} shfill", sep_axial(SEP_LINEAR)));
+    let rgb = run(
+        "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 100 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [0.8 0.3 0.5] /N 1 >> >> shfill",
+    );
+    for x in [0, 25, 50, 75, 99] {
+        let (a, b) = (rgb_at(&it, x, 50), rgb_at(&rgb, x, 50));
+        for (u, v) in [(a.0, b.0), (a.1, b.1), (a.2, b.2)] {
+            assert!(u.abs_diff(v) <= 1, "x={x}: {a:?} against {b:?}");
+        }
+    }
+    assert_eq!(rgb_at(&it, 50, 50), (103, 39, 64));
+    // `/All` shades 1 - tint gray; `/None` black over any ground, whatever
+    // the alternate (a CMYK zero would be white).
+    let it = run(&format!(
+        "/cs [/Separation /All /DeviceRGB {{pop 0 1 0}}] def {} shfill",
+        sep_axial("cs")
+    ));
+    assert_eq!(rgb_at(&it, 50, 50), (126, 126, 126));
+    assert_eq!(rgb_at(&it, 0, 50), (254, 254, 254));
+    for alt in [
+        "/DeviceRGB {pop 0 1 0}",
+        "/DeviceCMYK {pop 0 0 0 0}",
+        "/DeviceGray {pop 1}",
+    ] {
+        let it = run(&format!(
+            "1 0 0 setrgbcolor 0 0 100 100 rectfill {} shfill",
+            sep_axial(&format!("[/Separation /None {alt}]"))
+        ));
+        assert_eq!(rgb_at(&it, 50, 50), (0, 0, 0), "{alt}");
+    }
+    // All four kinds of shading take the space, and so does a pattern.
+    for body in [
+        "<< /ShadingType 3 /ColorSpace SP /Coords [50 50 0 50 50 40] /Extend [true true] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> shfill",
+        "<< /ShadingType 1 /ColorSpace SP /Matrix [100 0 0 100 0 0] \
+         /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [2 2] \
+         /BitsPerSample 8 /DataSource <00 ff ff 00> >> >> shfill",
+        "<< /ShadingType 4 /ColorSpace SP /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 \
+         /Decode [0 100 0 100 0 1] /DataSource <00000000 00ff00ff 0000ffff> >> shfill",
+        "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace SP /Coords [0 0 100 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> matrix makepattern \
+         setpattern 0 0 100 100 rectfill",
+    ] {
+        for space in [
+            SEP_LINEAR,
+            "[/Separation /All /DeviceRGB {pop 0 1 0}]",
+            "[/Separation (None) /DeviceRGB {pop 0 1 0}]",
+        ] {
+            let it = run(&body.replace("SP", space));
+            let p = rgb_at(&it, 30, 30);
+            assert!(p != (255, 255, 255), "{body}\n{space}: left the page white");
+        }
+    }
+}
+
+#[test]
+fn a_shading_over_a_separation_samples_its_procedure_like_devicen() {
+    let sh = sep_axial(SEP_LINEAR_S);
+    assert_eq!(eval(&format!("/cnt 0 def 7 {sh} shfill cnt")), ["7", "512"]);
+    assert_eq!(
+        eval(&format!(
+            "/cnt 0 def << /PatternType 2 /Shading {sh} >> matrix makepattern type cnt"
+        )),
+        ["dicttype", "512"]
+    );
+    // `/All` and `/None` call nothing (gs samples the procedure: 512 calls).
+    for colorant in ["/All", "(None)"] {
+        assert_eq!(
+            eval(&format!(
+                "/cnt 0 def {} shfill cnt",
+                sep_axial(&format!(
+                    "[/Separation {colorant} /DeviceRGB {{/cnt cnt 1 add store pop 0 1 0}}]"
+                ))
+            )),
+            ["0"],
+            "{colorant}"
+        );
+    }
+    // A bad space is checked in gs's order and leaves the operand.
+    for (space, want) in [
+        ("[/Separation /Foo /DeviceRGB]", PsError::Rangecheck),
+        (
+            "[/Separation /Foo /Bogus {}]",
+            PsError::Undefined("Bogus".into()),
+        ),
+        ("[/Separation 5 /DeviceRGB {}]", PsError::Typecheck),
+        ("[/Separation /Foo /DeviceRGB 5]", PsError::Typecheck),
+        (
+            "[/Separation /Foo [/Separation /B /DeviceRGB {}] {}]",
+            PsError::Rangecheck,
+        ),
+    ] {
+        let (e, stack) = fails(&format!("{} shfill", sep_axial(space)));
+        assert_eq!(e, want, "{space}");
+        assert_eq!(stack.len(), 1, "{space}: the dictionary stays: {stack:?}");
+    }
+}
+
+#[test]
+fn a_shading_over_a_separation_is_charged_against_the_step_limit() {
+    // The sampling run: 512 calls past a 2000-step cap.
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.run_str("/cnt 0 def").expect("define");
+    it.set_limits(Limits::none().with_max_steps(2_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str(&format!("{} shfill", sep_axial(SEP_LINEAR_S)))
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    // An axial shading's calculator operations, charged before it paints.
+    let mut it = run(&format!(
+        "/sh {} def",
+        sep_axial("[/Separation /Foo /DeviceGray {250 {dup mul} repeat}]")
+    ));
+    it.set_limits(Limits::none().with_max_steps(5_000))
+        .expect("no memory limit");
+    let err = it
+        .run_str("gsave nulldevice sh shfill grestore")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn ghostscript_paints_shadings_over_separations_the_same() {
+    if !common::gs_available() {
+        return;
+    }
+    // gs shades with its own smooth approximation, so a shading is never
+    // within a level of the exact ramp, whatever the space: the same
+    // shadings over DeviceRGB measure 2 (axial), 5 (radial), 10 (function
+    // based), 6 (mesh) and 2 (a pattern) off gs on this page.
+    let sampled =
+        "[/Separation /Foo /DeviceRGB {dup 0.8 mul exch dup 0.3 mul exch 0.5 mul /x pop}]";
+    let all = "[/Separation /All /DeviceRGB {pop 0 1 0}]";
+    let none = "[/Separation (None) /DeviceRGB {pop 0 1 0}]";
+    let ramp = "/Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>";
+    let axial = |sp: &str| {
+        format!("<< /ShadingType 2 /ColorSpace {sp} /Coords [0 0 64 0] {ramp} >> shfill")
+    };
+    let radial = |sp: &str| {
+        format!(
+            "<< /ShadingType 3 /ColorSpace {sp} /Coords [32 20 0 32 20 30] /Extend [true true] {ramp} >> shfill"
+        )
+    };
+    let function = |sp: &str| {
+        format!(
+            "<< /ShadingType 1 /ColorSpace {sp} /Matrix [64 0 0 40 0 0] /Function << /FunctionType 0 \
+             /Domain [0 1 0 1] /Range [0 1] /Size [2 2] /BitsPerSample 8 /DataSource <00 ff ff 00> >> >> shfill"
+        )
+    };
+    let mesh = |sp: &str| {
+        format!(
+            "<< /ShadingType 4 /ColorSpace {sp} /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 \
+             /Decode [0 64 0 40 0 1] /DataSource <00000000 00ff00ff 0000ffff 00ff00ff 00ffff00 0000ffff> >> shfill"
+        )
+    };
+    let pattern = |sp: &str| {
+        format!(
+            "<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace {sp} /Coords [0 0 64 0] {ramp} >> >> \
+             matrix makepattern setpattern 0 0 64 40 rectfill"
+        )
+    };
+    let mut cases: Vec<(String, String, u8)> = Vec::new();
+    for (what, sp) in [
+        ("calculator", SEP_LINEAR),
+        ("sampled", sampled),
+        ("/All", all),
+    ] {
+        cases.push((format!("axial, {what}"), axial(sp), 3));
+        cases.push((format!("radial, {what}"), radial(sp), 6));
+        cases.push((format!("function-based, {what}"), function(sp), 11));
+        cases.push((format!("mesh, {what}"), mesh(sp), 7));
+        cases.push((format!("pattern, {what}"), pattern(sp), 3));
+    }
+    // `/None`: black. gs fills the axial and mesh shadings and a pattern so;
+    // it refuses a radial one (`rangecheck`) and speckles a function-based
+    // one with a dark blue.
+    cases.push(("axial, /None".into(), axial(none), 0));
+    cases.push(("mesh, /None".into(), mesh(none), 0));
+    cases.push(("pattern, /None".into(), pattern(none), 0));
+    assert_paints_like_gs(cases, 64, 40, "1 0 0 setrgbcolor 0 0 64 40 rectfill");
 }
 
 // ------------------------------------------------------ PDF and SVG output
@@ -1752,6 +1954,53 @@ fn pdf_and_svg_paint_indexed_and_pattern_bases_as_the_page_does() {
         ("none marks", 40, 0),
         ("pattern over DeviceN and Separation", 20, 1),
         ("pattern over /All", 0, 1),
+    ] {
+        let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
+        assert!(worst <= tolerance, "SVG {what}: off by {worst}");
+    }
+}
+
+#[test]
+fn pdf_and_svg_paint_shadings_over_separations_as_the_page_does() {
+    // Bottom to top in 20-point bands on a 100-point page: an axial shading
+    // over a spot Separation, a radial one over `/All`, an axial one over
+    // `/None` on a red ground, a mesh over a spot Separation and a shading
+    // pattern over a sampled one.
+    let ramp = "/Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >>";
+    let sampled =
+        "[/Separation /Foo /DeviceRGB {dup 0.8 mul exch dup 0.3 mul exch 0.5 mul /x pop}]";
+    let src = format!(
+        "gsave 0 0 100 20 rectclip << /ShadingType 2 /ColorSpace {SEP_LINEAR} /Coords [0 0 100 0] {ramp} >> shfill grestore \
+         gsave 0 20 100 20 rectclip << /ShadingType 3 /ColorSpace [/Separation /All /DeviceRGB {{pop 0 1 0}}] \
+         /Coords [50 30 0 50 30 50] /Extend [true true] {ramp} >> shfill grestore \
+         1 0 0 setrgbcolor 0 40 100 20 rectfill \
+         gsave 0 40 100 20 rectclip << /ShadingType 2 /ColorSpace [/Separation /None /DeviceCMYK {{pop 0 0 0 0}}] \
+         /Coords [0 0 100 0] {ramp} >> shfill grestore \
+         gsave 0 60 100 20 rectclip << /ShadingType 4 /ColorSpace {SEP_LINEAR} /BitsPerCoordinate 8 \
+         /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 100 60 80 0 1] \
+         /DataSource <00000000 00ff00ff 0000ffff 00ff00ff 00ffff00 0000ffff> >> shfill grestore \
+         << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace {sampled} /Coords [0 0 100 0] {ramp} >> >> \
+         matrix makepattern setpattern 0 80 100 20 rectfill showpage"
+    );
+    let (png, svg, pdf) = three_outputs(&src, 100, 100);
+    // hayro draws no mesh shading, so the mesh band is left to gs reading the
+    // PDF back (measured: within 4 levels of the page).
+    let theirs = hayro_pixels(&pdf);
+    for (what, y0, tolerance) in [
+        ("axial", 80, 4),
+        ("radial /All", 60, 4),
+        ("/None", 40, 0),
+        ("pattern", 0, 4),
+    ] {
+        let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
+        assert!(worst <= tolerance, "PDF {what}: off by {worst}");
+    }
+    let theirs = resvg_pixels(&svg, 100, 100);
+    for (what, y0, tolerance) in [
+        ("axial", 80, 4),
+        ("radial /All", 60, 4),
+        ("/None", 40, 0),
+        ("pattern", 0, 4),
     ] {
         let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
         assert!(worst <= tolerance, "SVG {what}: off by {worst}");
