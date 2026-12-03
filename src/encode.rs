@@ -875,7 +875,7 @@ impl EncodeFilter {
     pub(crate) fn new(enc: Encoder, close_target: bool) -> Self {
         EncodeFilter {
             enc,
-            buf: Vec::with_capacity(FILTER_BUFFER),
+            buf: Vec::new(),
             start: 0,
             cap: FILTER_BUFFER,
             temp: false,

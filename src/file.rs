@@ -229,6 +229,45 @@ impl Drop for DiskSink {
 }
 
 impl PsFile {
+    /// Take the file this one is layered on (a filter's source, an encode
+    /// filter's target), leaving a closed placeholder, for [`Drop`].
+    fn take_layer(&mut self) -> Option<FileHandle> {
+        match &mut self.kind {
+            Kind::Filter { source, .. } => Some(std::mem::replace(source, PsFile::closed_file())),
+            Kind::Encode {
+                target: target @ EncodeTarget::File(_),
+                ..
+            } => match std::mem::replace(
+                target,
+                EncodeTarget::String {
+                    s: crate::object::PsString::from_bytes(Vec::new()),
+                    pos: 0,
+                },
+            ) {
+                EncodeTarget::File(g) => Some(g),
+                EncodeTarget::String { .. } => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// A chain of filters is dropped a layer at a time, not by recursion, so a
+/// chain hundreds of thousands deep does not overflow the stack (#1685).
+impl Drop for PsFile {
+    fn drop(&mut self) {
+        let mut next = self.take_layer();
+        while let Some(rc) = next {
+            next = match Rc::try_unwrap(rc) {
+                Ok(cell) => cell.into_inner().take_layer(),
+                // Still held elsewhere: whoever drops it last does the rest.
+                Err(_) => None,
+            };
+        }
+    }
+}
+
+impl PsFile {
     pub fn from_bytes(data: Vec<u8>) -> FileHandle {
         Rc::new(RefCell::new(PsFile {
             kind: Kind::Bytes { data, pos: 0 },

@@ -122,3 +122,21 @@ fn flushing_a_deep_chain_is_metered_with_nothing_to_move() {
     assert_eq!(r, Err(PsError::StepsExceeded));
     assert!(it.steps_used() > 0);
 }
+
+#[test]
+fn a_deep_chain_is_dropped_without_recursion() {
+    let _g = serial();
+    // Dropping a chain used to drop each layer inside the one above it, a
+    // stack frame a layer: 200000 layers of each kind, on a 1 MiB stack.
+    let t = std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let mut it = Interp::new();
+            it.run_str(
+                "/f 64 string /NullEncode filter def 200000 { /f f /NullEncode filter def } repeat \
+                 /f 0 def /g () def 200000 { /g g /ASCIIHexDecode filter def } repeat /g 0 def",
+            )
+        })
+        .unwrap();
+    assert_eq!(t.join().expect("no stack overflow"), Ok(()));
+}
