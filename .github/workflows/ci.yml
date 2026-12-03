@@ -419,7 +419,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo clippy --all-targets --no-default-features --features capi -- -D warnings
       - run: cargo test --profile ci --no-default-features --features capi --test capi
-      - run: cargo test --profile ci --no-default-features --features capi --lib capi::
+      - run: cargo test --profile ci --no-default-features --features capi --lib capi::tests
       - name: C program against the static library
         env:
           PROFILE: ci
