@@ -181,7 +181,9 @@ const MAX_FILTER_OUTPUT: usize = 1 << 20;
 /// The decode filters on arbitrary bytes. Byte 0 picks the chain: its low
 /// three bits the first decoder, the next three an optional second one
 /// reading the first's output. Decoders: ASCIIHex, ASCII85, RunLength,
-/// eexec, Flate, LZW and DCT (the JPEG marker scanner is pscat's own).
+/// eexec, Flate, LZW and DCT (the JPEG marker scanner is pscat's own),
+/// SubFileDecode and, when the payload's first byte has bit 5 set,
+/// CCITTFaxDecode (#1277).
 ///
 /// The chain is built twice and read two ways (#896): one `read_byte` at a
 /// time, and in bulk with `read_into`, in chunks whose size the top two
@@ -206,6 +208,22 @@ pub fn filters(data: &[u8]) {
         4 => Some(Decoder::flate()),
         5 => Some(Decoder::lzw()),
         6 => Some(Decoder::dct()),
+        _ if bottom && payload.first().is_some_and(|h| h & 0x20 != 0) => {
+            // CCITTFaxDecode (#1277): the head byte's spare bit 5 picks it
+            // over SubFileDecode; the next three bytes are its parameters
+            // (K, the flags, the columns, the rows), and the whole payload
+            // is the data, those bytes included.
+            let b = |i: usize| payload.get(i).copied().unwrap_or(0);
+            Some(Decoder::ccitt_fax(crate::ccitt::FaxParams {
+                k: [-1, 0, 1, 3][usize::from(b(1) & 3)],
+                end_of_line: b(1) & 4 != 0,
+                encoded_byte_align: b(1) & 8 != 0,
+                end_of_block: b(1) & 16 != 0,
+                black_is_1: b(1) & 32 != 0,
+                columns: 1 + usize::from(b(2)) * if b(1) & 64 != 0 { 40 } else { 1 },
+                rows: usize::from(b(3) & 15),
+            }))
+        }
         _ if bottom => {
             let head = payload.first().copied().unwrap_or(0);
             let rest = payload.get(1..).unwrap_or(&[]);

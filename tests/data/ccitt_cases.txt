@@ -863,5 +863,3 @@ F	/K 1 /Columns 2 /Rows 4 /EncodedByteAlign true /EndOfBlock false	70701d001d00	
 F	/K -1 /Columns 1 /Rows 7 /EncodedByteAlign true /BlackIs1 true	8050c0608050c0001001	NEXT
 F	/K 3 /Columns 31 /Rows 3 /EndOfLine true /BlackIs1 true	0018d0008d5c0041027800c006003001800c0060	NEXT
 F	/K 4 /Columns 200 /Rows 5 /EncodedByteAlign true	3596b91c118025aa2521900d40290cc1c322001800c006003001800c	NEXT
-F	/K 0 /Columns 17 /Rows 2 /EndOfBlock false	351439c05826ab8035de1c118005001800c006003001800c	error:undefined
-F	/K -1 /Columns 17 /Rows 2 /EndOfBlock false	351439c05826ab8035de1c118005001800c006003001800c	error:undefined

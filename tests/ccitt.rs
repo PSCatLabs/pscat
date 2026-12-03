@@ -160,3 +160,184 @@ fn the_cases_give_what_gs_gives() {
         bad.join("\n")
     );
 }
+
+/// Run `src` and say how it ended: `ok`, or the error name.
+fn ends(src: &str) -> String {
+    let mut it = Interp::with_page(10, 10).expect("test page");
+    match it.run_str(src) {
+        Ok(()) => "ok".into(),
+        Err(e) => e.name().into(),
+    }
+}
+
+#[test]
+fn the_parameter_dictionary_is_checked_as_gs_checks_it() {
+    // (the entries, what gs 10.07.1 does making the filter); each key is
+    // checked for its type and its range before the filter is made.
+    let table: &[(&str, &str)] = &[
+        ("/Columns 1", "ok"),
+        ("/Columns 54613333", "ok"),
+        ("/Columns 54613334", "rangecheck"),
+        ("/Columns -1", "rangecheck"),
+        ("/Columns 1.5", "typecheck"),
+        ("/Columns 8.0", "typecheck"),
+        ("/Columns (a)", "typecheck"),
+        ("/Columns 2000000000", "rangecheck"),
+        ("/K 1000000", "ok"),
+        ("/K -1000000", "ok"),
+        ("/K -5", "ok"),
+        ("/K 1000001", "rangecheck"),
+        ("/K -1000001", "rangecheck"),
+        ("/K 1.5", "typecheck"),
+        ("/K 2.0", "typecheck"),
+        ("/K (a)", "typecheck"),
+        ("/Rows 1000000", "ok"),
+        ("/Rows 1000001", "rangecheck"),
+        ("/Rows -1", "rangecheck"),
+        ("/Rows 1.5", "typecheck"),
+        ("/Rows (a)", "typecheck"),
+        ("/EndOfLine 1", "typecheck"),
+        ("/EndOfLine (a)", "typecheck"),
+        ("/BlackIs1 1", "typecheck"),
+        ("/EncodedByteAlign null", "typecheck"),
+        ("/EndOfBlock 0", "typecheck"),
+        ("/DamagedRowsBeforeError 3", "ok"),
+        ("/DamagedRowsBeforeError 1000000", "ok"),
+        ("/DamagedRowsBeforeError 1000001", "rangecheck"),
+        ("/DamagedRowsBeforeError -3", "rangecheck"),
+        ("/DamagedRowsBeforeError (a)", "typecheck"),
+        ("/Uncompressed true", "ok"),
+        ("/Foo 3", "ok"),
+        ("", "ok"),
+        // gs says `dictfull` here, which no operator of the language raises.
+        ("/Columns 0", "rangecheck"),
+    ];
+    for (entries, want) in table {
+        let got = ends(&format!(
+            "<8000> << {entries} >> /CCITTFaxDecode filter pop"
+        ));
+        assert_eq!(&got, want, "<< {entries} >>");
+    }
+    // The dictionary is optional (the defaults: 1728 columns, G3 1D), and
+    // the source must be a file or a string.
+    assert_eq!(ends("<8000> /CCITTFaxDecode filter pop"), "ok");
+    assert_eq!(ends("1 /CCITTFaxDecode filter pop"), "typecheck");
+    assert_eq!(ends("/CCITTFaxDecode filter"), "stackunderflow");
+}
+
+#[test]
+fn a_filter_without_a_dictionary_decodes_1728_columns_of_one_dimensional_rows() {
+    // One white row: the make-up code of the run 1728 (010011011) and the
+    // terminating code of the run 0 (00110101), 17 bits, 4D 9A 80.
+    let mut it = Interp::with_page(10, 10).unwrap();
+    it.run_str("<4D9A80> /CCITTFaxDecode filter 300 string readstring pop length")
+        .unwrap();
+    assert_eq!(it.pop().unwrap().repr(), "216");
+}
+
+/// What gs gives for a sample of the cases, when it is installed.
+#[test]
+fn the_cases_agree_with_ghostscript() {
+    let ok = std::process::Command::new("gs")
+        .arg("--version")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "10.07.1")
+        .unwrap_or(false);
+    if !ok {
+        eprintln!("skipped: gs 10.07.1 is not installed");
+        return;
+    }
+    let all = cases();
+    let mut prog = String::from(PRELUDE);
+    let sample: Vec<&Case> = all.iter().filter(|c| c.kind == 'D').step_by(9).collect();
+    for (i, c) in sample.iter().enumerate() {
+        prog.push_str(&format!(
+            "(#{i} ) print <{}> << {} >> /CCITTFaxDecode filter drain exch hexs print ( ) print =\n",
+            c.data, c.params
+        ));
+    }
+    let dir = std::env::temp_dir().join(format!("pscat-ccitt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("c.ps");
+    std::fs::write(&file, prog).unwrap();
+    let out = std::process::Command::new("gs")
+        .args(["-q", "-dNODISPLAY", "-dNOSAFER", "-dBATCH", "-dNOPAUSE"])
+        .arg(&file)
+        .output()
+        .expect("gs runs");
+    let _ = std::fs::remove_dir_all(&dir);
+    let text = String::from_utf8_lossy(&out.stdout);
+    for (i, c) in sample.iter().enumerate() {
+        let line = text
+            .lines()
+            .find(|l| l.starts_with(&format!("#{i} ")))
+            .unwrap_or_else(|| panic!("gs printed nothing for case {i}"));
+        let rest = &line[format!("#{i} ").len()..];
+        let (hex, err) = rest.rsplit_once(' ').unwrap();
+        let hex = if hex.trim().is_empty() {
+            "-"
+        } else {
+            hex.trim()
+        };
+        assert_eq!(
+            vec![hex.to_string(), err.to_string()],
+            c.want,
+            "{} {}",
+            c.params,
+            c.data
+        );
+    }
+}
+
+#[test]
+fn a_one_bit_scan_drawn_through_the_filter_has_the_pixels_gs_decodes() {
+    // The acceptance check of #1277: the filter as the data source of an
+    // `image`. Each case gs decodes cleanly is drawn 1 pixel to a sample, and
+    // every pixel of the page must be the sample gs gave (0 black, 1 white,
+    // whatever `BlackIs1` says about which colour of the scan is the bit).
+    let mut drawn = 0;
+    for c in cases() {
+        let deviates = DEVIATIONS
+            .iter()
+            .any(|(p, d, _)| *p == c.params && *d == c.data);
+        if c.kind != 'D' || c.want[1] != "none" || c.want[0] == "-" || deviates {
+            continue;
+        }
+        let params: Vec<&str> = c.params.split_whitespace().collect();
+        let cols: usize = params
+            .iter()
+            .position(|t| *t == "/Columns")
+            .map_or(1728, |i| params[i + 1].parse().unwrap());
+        if cols > 100 {
+            continue;
+        }
+        let bytes = hex_bytes(&c.want[0]);
+        let bpr = cols.div_ceil(8);
+        let rows = bytes.len() / bpr;
+        let mut it = Interp::with_page(cols as u32, rows as u32).expect("page");
+        let src = format!(
+            "/DeviceGray setcolorspace << /ImageType 1 /Width {cols} /Height {rows} \
+             /BitsPerComponent 1 /Decode [0 1] /ImageMatrix [1 0 0 -1 0 {rows}] \
+             /DataSource <{}> << {} >> /CCITTFaxDecode filter >> image",
+            c.data, c.params
+        );
+        it.run_str(&src)
+            .unwrap_or_else(|e| panic!("{}: {}", c.params, it.error_report(&e)));
+        for y in 0..rows {
+            for x in 0..cols {
+                let bit = (bytes[y * bpr + x / 8] >> (7 - x % 8)) & 1;
+                let p = it.gfx().pixmap.pixel(x as u32, y as u32).expect("in page");
+                let want = if bit == 1 { 255 } else { 0 };
+                assert_eq!(
+                    (p.red(), p.green(), p.blue()),
+                    (want, want, want),
+                    "{} {} at ({x}, {y})",
+                    c.params,
+                    c.data
+                );
+            }
+        }
+        drawn += 1;
+    }
+    assert!(drawn > 100, "scans drawn: {drawn}");
+}

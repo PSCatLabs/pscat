@@ -654,7 +654,8 @@ renders eight examples in both and compares block-downsampled output).
   `Interp::is_systemdict`. A refused write of a plain value over an operator
   is kept for the `[shadowed-operator]` lint. See
   `notes/1337-systemdict-read-only.md`.
-- Filter parameter dicts accepted and ignored; no encode filters.
+- Filter parameter dicts accepted and ignored, except `SubFileDecode`'s and `CCITTFaxDecode`'s
+  (#1277, `notes/1277-ccittfaxdecode.md`); no encode filters yet (the rest of #1277).
 - Images: nearest-neighbor unless the dict has `/Interpolate true` (#730:
   bilinear on a magnified axis, sample centres at i+0.5, edges clamped,
   colour images only; PDF key and SVG `image-rendering="auto"` follow;
@@ -664,7 +665,7 @@ renders eight examples in both and compares block-downsampled output).
   wide samples are reduced to 8 bits in PNG, SVG and PDF alike. `ImageType 3` has
   `InterleaveType 3` only (types 1 and 2 are limitcheck) and no
   `ImageType 4` (#739, `notes/739-imagetype3-nulldevice.md`). DCTDecode buffers one
-  whole JPEG (marker-aware, stops exactly at EOI); CCITTFax absent;
+  whole JPEG (marker-aware, stops exactly at EOI); CCITTFaxDecode is `src/ccitt.rs` (G3 1D and 2D, G4, mixed; a bit-serial reader, so the source is left just after the last bit used);
   Adobe inverted-CMYK JPEGs untested.
   `ImageCtx::rgb_at` is the one place a sample becomes a colour; for 8 bits
   or fewer it reads a per-component decode table built from the same
@@ -1277,7 +1278,7 @@ exempt from the time limit).
    representation changes), consulting a user-installed errordict
    handler, error-time operand
    restoration, DSC-comment tolerance and more corpus files,
-   CCITTFax. (`rectfill`/`rectstroke`/`rectclip` landed 2026-07-18,
+   the encode filters. (`rectfill`/`rectstroke`/`rectclip` landed 2026-07-18,
    found missing by `--interactive`'s first session.)
 3. Worth knowing before touching export: SVG (`src/svg.rs`) and PDF
    (`src/pdf.rs`) both mirror the paint pipeline at the same seams

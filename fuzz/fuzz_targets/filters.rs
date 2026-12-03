@@ -1,5 +1,5 @@
 #![no_main]
-//! The decode filters (ASCIIHex, ASCII85, RunLength, eexec, Flate, LZW, DCT), singly and chained.
+//! The decode filters (ASCIIHex, ASCII85, RunLength, eexec, Flate, LZW, DCT, SubFile, CCITTFax), singly and chained.
 //! Run: `cargo +nightly fuzz run filters`.
 
 use libfuzzer_sys::fuzz_target;
