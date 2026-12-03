@@ -823,6 +823,11 @@ pub struct Interp {
     /// Set once the capture buffer has dropped output and carries the
     /// truncation note; later writes are discarded.
     stdout_truncated: bool,
+    /// How full Ghostscript's 128-byte `%stdout` and `%stderr` buffers would
+    /// be after what the program wrote (#1685): an encode filter writing to
+    /// one is given the room gs's is, since `ASCIIHexEncode`'s line breaks
+    /// depend on it. A model only: output here is never held back by it.
+    pub(crate) gs_stdio_fill: [Cell<usize>; 2],
     /// What fd 1 and fd 2 are, for the timed path (#1457): looked at on
     /// the first write of a run, not before (a host may move the
     /// descriptors between runs), and forgotten when the next run starts.
@@ -1150,6 +1155,7 @@ impl Interp {
             leave_stdout: false,
             stdout_capture: None,
             stdout_truncated: false,
+            gs_stdio_fill: [Cell::new(0), Cell::new(0)],
             #[cfg(unix)]
             fd_kinds: Cell::new([None; 2]),
             quiet_stderr: false,
@@ -6102,6 +6108,12 @@ impl Interp {
     /// away noted for the CLI ([`stdout_epipe_error`](Self::stdout_epipe_error)).
     pub(crate) fn write_stdout(&mut self, bytes: &[u8], flush: bool) -> Result<(), PsError> {
         use std::io::Write;
+        let fill = &self.gs_stdio_fill[0];
+        fill.set(crate::encode::gs_buffer_fill(
+            fill.get(),
+            bytes.len(),
+            crate::encode::GS_STDIO_BUFFER,
+        ));
         let Some(buf) = self.stdout_capture.as_mut() else {
             #[cfg(unix)]
             if self.timed_output() {
