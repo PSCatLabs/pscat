@@ -524,13 +524,16 @@ fn deviation_cidmap_is_an_offset_and_fid_an_integer() {
     );
 }
 
-/// Deviations in the show family: a CID `glyphshow` is `typecheck` until
-/// #1657 draws by CID (gs draws the glyph), and a `kshow` procedure that sets
-/// a CIDFont stops the show with `typecheck` (gs carries on).
+/// Deviation in the show family: a `kshow` procedure that sets a CIDFont
+/// stops the show with `typecheck` (gs carries on). A CID `glyphshow` draws
+/// the glyph since #1657 (`tests/composefont.rs`).
 #[test]
-fn deviation_glyphshow_by_cid_and_a_cidfont_set_mid_kshow() {
+fn deviation_a_cidfont_set_mid_kshow() {
     let set = "/CIDFallBack /CIDFont findresource 12 scalefont setfont 0 0 moveto ";
-    assert!(err(&format!("{set} 1 glyphshow")).starts_with("Typecheck"));
+    assert_eq!(
+        stack(&format!("{set} 1 glyphshow currentpoint pop 0 gt")),
+        ["true"]
+    );
     assert!(
         err("/F /CIDFallBack /CIDFont findresource 12 scalefont def \
              /Helvetica 12 selectfont 0 0 moveto { pop pop F setfont } (abc) kshow")

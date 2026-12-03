@@ -705,7 +705,7 @@ fn undefine_font(it: &mut Interp, key: &Object) -> Result<(), PsError> {
 /// that name here, asking the memory cap for both copies and counting them as
 /// work before they are made, and look at the limits again once it is made,
 /// before anything is changed or pushed (#1272). Any other key is used as it is.
-fn key_as_name(it: &mut Interp, key: Object) -> Result<Object, PsError> {
+pub(crate) fn key_as_name(it: &mut Interp, key: Object) -> Result<Object, PsError> {
     let Value::String(s) = &key.value else {
         return Ok(key);
     };

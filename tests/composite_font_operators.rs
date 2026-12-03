@@ -5,10 +5,9 @@
 //! `the_probes_agree_with_ghostscript` runs both again when `gs` is
 //! installed. The `deviation_*` tests are pscat only, where it differs.
 //!
-//! `composefont` is still missing: it needs CMap and CIDFont resources and
-//! a Type 0 font that `show` decodes, which pscat does not have yet. So
-//! `rootfont` is always the current font here, as it is in gs outside a
-//! composite font.
+//! `composefont` came with #1655-#1657 (`tests/composefont.rs`, where
+//! `rootfont` inside a Type 0 font's `cshow` is tested). Here `rootfont` is
+//! the current font, as it is in gs outside a composite font.
 
 mod common;
 use common::CommandDeadline as _;
@@ -243,12 +242,12 @@ fn deviation_undefinefont_removes_a_loaded_standard_face() {
     );
 }
 
-/// `composefont` is the part of #1272 still to come.
+/// `composefont` is defined since #1657 (`tests/composefont.rs`).
 #[test]
-fn composefont_is_still_undefined() {
+fn composefont_is_defined() {
     assert_eq!(
         stack("/composefont where { pop true } { false } ifelse"),
-        s(&["false"])
+        s(&["true"])
     );
 }
 

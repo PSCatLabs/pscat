@@ -38,6 +38,7 @@ pub(crate) const SUBSTITUTE: i64 = 0;
 pub(crate) const FACE_KEY: &str = "PSCatFace";
 
 pub mod cidfont;
+pub(crate) mod composite;
 mod unicode;
 pub(crate) use unicode::missing_glyph_note;
 
@@ -1710,8 +1711,17 @@ pub struct FontState {
     pub matrix: [f64; 6],
     /// A CIDFont (`/FontType` 9, 10 or 11 when `setfont` took it, #1656):
     /// `setfont` accepts one, as Ghostscript does, but the show family
-    /// refuses it (`typecheck`); only a Type 0 font draws through it.
+    /// refuses it (`typecheck`); only a Type 0 font draws through it, and
+    /// `cid glyphshow` (#1657). Its `matrix` is then its own `FontMatrix`
+    /// (one unit an em) over 1000-unit glyph space, as the painter takes it.
     pub cid: bool,
+    /// A Type 0 font with `FMapType` 9 (#1657): the CMap `show` decodes
+    /// through and the descendants it draws with. Behind an `Rc`, since the
+    /// state is cloned on every `gsave`.
+    pub composite: Option<Rc<composite::Composite>>,
+    /// The Type 0 font whose descendant this is, while a `cshow` procedure
+    /// runs with the descendant as the current font: what `rootfont` gives.
+    pub root: Option<Rc<RefCell<Dict>>>,
 }
 
 /// Build the font dict for a built-in face. Each dict gets its own
@@ -1863,10 +1873,11 @@ impl Displacements {
 /// painted and the current point stays where it is.
 struct Cshow {
     proc: Object,
-    /// The font the show started with. pscat has no composite fonts, so
-    /// it is the base font the PLRM sets for the proc. Ghostscript sets it
-    /// back after every call, and after a `stop` out of the proc, so a
-    /// proc's `setfont` lasts only until the next character.
+    /// The font the show started with, set back after every call, and
+    /// after a `stop` out of the proc, as Ghostscript does, so a proc's
+    /// `setfont` lasts only until the next character. For a base font it is
+    /// also the font the proc runs with; a Type 0 font's proc runs with the
+    /// descendant that drew the character (#1657).
     base: FontState,
     /// The proc is on the stack above the show.
     in_proc: bool,
@@ -2664,10 +2675,18 @@ pub(crate) struct ShowCtx {
     /// What `prepare_shown` found out about the glyph about to paint, for
     /// `record_shown` when it is done (#1563).
     shown_pre: Option<ShownPre>,
+    /// `cid glyphshow` (#1657): draw this CID of the current CIDFont.
+    cid_glyph: Option<u32>,
+    /// A Type 0 font's descendant that drew the glyph being finished, for a
+    /// `cshow` procedure to have as its current font (#1657).
+    cshow_font: Option<FontState>,
 }
 
 /// A glyph's identity for the page's shown text, known before it paints.
 struct ShownPre {
+    /// The font that draws it: the current font, or a Type 0 font's
+    /// descendant (#1657).
+    fs: FontState,
     font: (i64, usize),
     frame: [f64; 4],
     ch: char,
@@ -2704,6 +2723,8 @@ impl ShowCtx {
             no_extra: false,
             text_show: 0,
             shown_pre: None,
+            cid_glyph: None,
+            cshow_font: None,
         }
     }
 
@@ -2764,6 +2785,14 @@ impl ShowCtx {
     pub(crate) fn glyph(name: crate::name::PsName, pen: DevPoint) -> Self {
         let mut ctx = ShowCtx::new(vec![0], ShowParams::default(), ShowMode::Paint, None, pen);
         ctx.glyph = Some(name);
+        ctx
+    }
+
+    /// `cid glyphshow` (#1657): one glyph of the current CIDFont, selected
+    /// by CID, painted at `pen` and advanced like `show`.
+    pub(crate) fn cid(cid: u32, pen: DevPoint) -> Self {
+        let mut ctx = ShowCtx::new(vec![0], ShowParams::default(), ShowMode::Paint, None, pen);
+        ctx.cid_glyph = Some(cid);
         ctx
     }
 
@@ -2840,11 +2869,20 @@ impl ShowCtx {
         // font is live right now rather than trusting a decision made
         // when the show began (issue #31).
         let fs = gfx.state().font.clone().ok_or(PsError::InvalidFont)?;
+        // `cid glyphshow` draws one CID of the current CIDFont (#1657).
+        if let Some(cid) = self.cid_glyph {
+            return self.step_cid_glyph(gfx, &fs, cid);
+        }
         // A kshow proc that set a CIDFont: refused here as the show's front
         // door refuses one (#1656; Ghostscript carries on). A cshow proc's
         // font is gone by now: the base font is back.
         if fs.cid {
             return Err(PsError::Typecheck);
+        }
+        // A Type 0 font decodes through its CMap (#1657). Before the `fid`
+        // test: `definefont` gives a Type 0 dict the substitute face.
+        if let Some(comp) = fs.composite.clone() {
+            return self.step_composite(gfx, &fs, &comp);
         }
         let unicode = font_unicode_mode(&fs);
         // A kshow proc that switched to a byte-mode font mid-sequence ends
@@ -2871,7 +2909,7 @@ impl ShowCtx {
         // the glyph paints, so a refusal leaves the page as it was (#1563).
         // Only when there is a glyph: the step that ends a string records
         // nothing, so a full table is no reason to refuse it.
-        self.prepare_shown(gfx, &fs, code)?;
+        self.prepare_shown(gfx, &fs, |ctx| ctx.shown_char(&fs, code))?;
         if fs.fid != FID_NONE {
             let adv = match &glyph {
                 Some(name) => outline_glyph(
@@ -2965,7 +3003,18 @@ impl ShowCtx {
     ) -> Result<ShowStep, PsError> {
         self.record_shown(gfx, adv);
         let adv = self.advance(gfx, code, adv)?;
+        let descendant = self.cshow_font.take();
         if let Some(c) = &mut self.cshow {
+            // A Type 0 font's procedure runs with the descendant that drew
+            // the character as its current font, and gets the code's last
+            // byte, as in gs (#1657; `widthshow` compares the whole code).
+            let code = match descendant {
+                Some(desc) => {
+                    gfx.set_font(desc);
+                    code & 0xff
+                }
+                None => code,
+            };
             c.in_proc = true;
             return Ok(ShowStep::Exec {
                 operands: vec![
@@ -2979,17 +3028,115 @@ impl ShowCtx {
         Ok(self.maybe_kshow(gfx, code)?.unwrap_or(ShowStep::Again))
     }
 
+    /// One glyph of a Type 0 font (#1657): the next code of the string,
+    /// decoded through the font's CMap and drawn by the descendant it names.
+    /// The lookup's work (records and entries visited) is charged a step
+    /// each, as building the map charged its entries. The code (its bytes,
+    /// big-endian) is what `widthshow` compares; `cshow` hands its procedure
+    /// the last byte, as gs does.
+    fn step_composite(
+        &mut self,
+        gfx: &mut Gfx,
+        fs: &FontState,
+        comp: &composite::Composite,
+    ) -> Result<ShowStep, PsError> {
+        // A `kshow` procedure that set a Type 0 font: refused as `kshow`
+        // itself refuses one (the PLRM's rule; gs's `invalidfont`).
+        if self.kshow_proc.is_some() {
+            return Err(PsError::InvalidFont);
+        }
+        let Some(rest) = self.text.get(self.pos..).filter(|r| !r.is_empty()) else {
+            return Ok(match self.mode {
+                ShowMode::Width if self.cshow.is_none() => {
+                    ShowStep::PopPushWidth(self.total.0, self.total.1)
+                }
+                _ => ShowStep::Pop,
+            });
+        };
+        let decoded = comp.cmap.decode_next(rest);
+        let code = composite::code_value(&rest[..decoded.consumed]);
+        self.work = self
+            .work
+            .saturating_add((decoded.work as u64).saturating_mul(1024));
+        self.pos += decoded.consumed;
+        // A tail too short to be a code draws CID 0, as gs's `show` does.
+        let cid = decoded.cid.unwrap_or(0);
+        let desc = comp.descendant(decoded.font_index, fs)?;
+        let adv = self.paint_cid_glyph(gfx, &desc, cid)?;
+        if self.cshow.is_some() {
+            let root = Rc::clone(&fs.dict);
+            self.cshow_font = Some(composite::scaled_descendant(
+                &desc,
+                &root,
+                &self.probe,
+                &mut self.work,
+            )?);
+        }
+        self.finish_glyph(gfx, code, adv)
+    }
+
+    /// `cid glyphshow` (#1657): the CID `cid` of the current CIDFont `fs`.
+    fn step_cid_glyph(
+        &mut self,
+        gfx: &mut Gfx,
+        fs: &FontState,
+        cid: u32,
+    ) -> Result<ShowStep, PsError> {
+        if self.pos >= self.text.len() {
+            return Ok(ShowStep::Pop);
+        }
+        self.pos = self.text.len();
+        let adv = self.paint_cid_glyph(gfx, fs, cid)?;
+        self.finish_glyph(gfx, cid, adv)
+    }
+
+    /// Record (when wanted) and paint the CID `cid` of the CIDFont state
+    /// `desc`. The character it stands for is looked up only when the page's
+    /// text or PDF text wants it.
+    fn paint_cid_glyph(
+        &mut self,
+        gfx: &mut Gfx,
+        desc: &FontState,
+        cid: u32,
+    ) -> Result<(f64, f64), PsError> {
+        let found = composite::glyph_of(desc, cid);
+        let ch = match found {
+            Some((fid, gid))
+                if self.paints() && (gfx.shown_text_wanted() || gfx.pdf_text_wanted()) =>
+            {
+                composite::char_of_glyph(fid, gid, &self.probe, &mut self.work)?
+            }
+            _ => None,
+        };
+        self.prepare_shown(gfx, desc, |_| ch.unwrap_or(char::REPLACEMENT_CHARACTER))?;
+        composite::paint_cid(
+            gfx,
+            desc,
+            found,
+            ch,
+            &self.mode,
+            self.pen,
+            &self.probe,
+            &mut self.work,
+        )
+    }
+
     /// The first half of recording a glyph in the page's shown text (#1563),
     /// before it paints: what it is (character, font, size, orientation) and
     /// the memory its record needs, asked of the limit. A refusal leaves the
     /// page as it was. The second half, [`record_shown`](Self::record_shown),
     /// runs when the glyph is done and cannot fail.
-    fn prepare_shown(&mut self, gfx: &mut Gfx, fs: &FontState, code: u32) -> Result<(), PsError> {
+    fn prepare_shown(
+        &mut self,
+        gfx: &mut Gfx,
+        fs: &FontState,
+        ch: impl FnOnce(&Self) -> char,
+    ) -> Result<(), PsError> {
         self.shown_pre = None;
         if !self.paints() || !gfx.shown_text_wanted() {
             return Ok(());
         }
-        let ch = self.shown_char(fs, code);
+        let ch = ch(self);
         gfx.shown_text_show(&mut self.text_show);
         let (lo, hi, unit) = line_extent(gfx, fs);
         let fm = fs.matrix;
@@ -3012,6 +3159,7 @@ impl ShowCtx {
         let frame = [em_x.0, em_x.1, em_y.0, em_y.1];
         gfx.shown_text_reserve(self.text_show, font, frame, ch, &self.probe)?;
         self.shown_pre = Some(ShownPre {
+            fs: fs.clone(),
             font,
             frame,
             ch,
@@ -3043,9 +3191,7 @@ impl ShowCtx {
         if !gfx.shown_text_wanted() || gfx.erase_pending() {
             return;
         }
-        let Some(fs) = gfx.state().font.clone() else {
-            return;
-        };
+        let fs = pre.fs;
         let fm = fs.matrix;
         let origin = ctm_lin(gfx, (fm[4], fm[5]));
         let (px, py) = (

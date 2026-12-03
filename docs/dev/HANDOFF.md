@@ -616,11 +616,14 @@ renders eight examples in both and compares block-downsampled output).
 - `charpath` on Type 3 advances without capturing outlines; its bool
   operand is ignored for outline fonts.
 - Type 1 hints are ignored entirely; no `/Metrics`, no CID/CFF.
-- No composite (Type 0) fonts or `composefont` yet (#1272). `findencoding`
+- Composite fonts: `composefont` and Type 0 fonts with `FMapType` 9 exist
+  (#1657): `show` and its family decode through the CMap into CIDFonts
+  (`src/font/composite.rs`, `notes/1657-composefont.md`); vertical writing,
+  base-font descendants and other `FMapType`s do not. `findencoding`
   (`key /Encoding findresource`), `undefinefont` (`key /Font undefineresource`;
   a `null` key, there and in `undefineresource`, is no error, as in gs) and
-  `rootfont` (always the current font, since no font descends from a Type 0
-  one) are defined; deviations in `notes/1272-composite-font-operators.md`.
+  `rootfont` (the Type 0 font inside a `cshow` procedure, else the current
+  font) are defined; deviations in `notes/1272-composite-font-operators.md`.
   The `Encoding` category has gs's fifteen resources (#1658, `src/encodings/gs.rs`,
   `notes/1658-encoding-resources.md`).
   CMap resources and the CIDInit procedure set exist (#1655): `Identity-H`/`-V`
@@ -628,8 +631,8 @@ renders eight examples in both and compares block-downsampled output).
   (`src/cmap.rs`, `notes/1655-cmap-resources.md`). CIDFont resources over the
   catalog's Noto KR/JP faces exist (#1656, first slice: `CIDFallBack` and one
   per face, Identity ordering, `src/font/cidfont.rs`,
-  `notes/1656-cidfont-resources.md`); program-defined CIDFonts, `StartData`
-  and `composefont` with `show` through a CMap (#1657) are still to come.
+  `notes/1656-cidfont-resources.md`); program-defined CIDFonts and
+  `StartData` are still to come.
 - Access control is modelled for arrays and strings, and only the write half (#1189, #1499):
   `readonly`, `executeonly`, `noaccess`, `packedarray` and `bind` (on the
   procedures nested in the one it is given) set a flag on the array or string

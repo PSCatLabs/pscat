@@ -255,9 +255,9 @@ paints as paths is not attempted; documented deviation).
 - **Symbol** — substituted, not mapped; revisit with Type 1.
 - **Composite (Type 0) fonts, CID fonts, `composefont`** — Level 2/3
   machinery (CMap and CIDFont resources, Type 0 decoding in `show`).
-  `findencoding`, `rootfont` and `undefinefont` exist (#1272): with no
-  composite fonts, `rootfont` is always the current font
-  (`notes/1272-composite-font-operators.md`). CMap resources and the
+  `findencoding`, `rootfont` and `undefinefont` exist (#1272,
+  `notes/1272-composite-font-operators.md`); `rootfont` gives the Type 0
+  font inside its `cshow` procedure (#1657), else the current font. CMap resources and the
   CIDInit procedure set exist (#1655, `src/cmap.rs`,
   `src/ops/cidinit.rs`): a CMap's `CodeMap` decodes a string to CIDs as
   gs does, for `show` to use once CIDFonts (#1656) and `composefont`
@@ -269,10 +269,33 @@ paints as paths is not attempted; documented deviation).
   (`cidfont::glyph_for_cid`, the seam #1657 draws by). A dict is built
   from its catalog face on the first `findresource` (the read is charged);
   `resourcestatus` and `resourceforall` read no face. `setfont` takes a
-  CIDFont, the show family refuses it (`typecheck`, as gs). Program-defined
+  CIDFont, the show family refuses it (`typecheck`, as gs), and `cid
+  glyphshow` draws by CID (#1657). Program-defined
   CIDFontType 0/2 fonts (gs's `.buildcidfont` checks, `StartData`) and the
   Adobe orderings (Japan1, Korea1: CID to Unicode to the face's `cmap`) are
   still to come (`notes/1656-cidfont-resources.md`).
+- **Type 0 fonts (`FMapType` 9) and `composefont`** (#1657,
+  `src/font/composite.rs`, `notes/1657-composefont.md`). `composefont`
+  builds gs's dict (`FontType` 0, `FMapType` 9, `CMap`, `FDepVector`,
+  `Encoding`, `WMode`, ...; no `OrigFont`) and files it as `definefont`
+  does. `setfont` recognises a Type 0 dict with `FMapType` 9 and a built
+  CMap (`FontState::composite`, behind an `Rc`); any other Type 0 dict keeps
+  the stand-in face. `show` and its family decode one code a step through
+  `CMap::decode_next`, charging the lookup's work a step per record and
+  entry visited, and draw the CID through `cidfont::glyph_for_cid` with the
+  descendant's `FontMatrix` composed with the Type 0 font's, its linear part
+  divided by 1000 (a CIDFont glyph space is one unit an em; the painter
+  takes 1000). A no-glyph tail and a code nothing maps draw CID 0, as gs.
+  `widthshow` compares the whole code (any integer), `cshow` hands its
+  procedure the code's last byte with the scaled descendant as the current
+  font (`rootfont` gives the Type 0 font there), `kshow` is `invalidfont`,
+  `xshow` counts codes. The glyphs paint as a catalog face's do, so PDF
+  output embeds them as a subset with `ToUnicode` text and SVG draws
+  outlines; the character a glyph draws comes from the face's `cmap` read
+  backwards once per face (`composite::char_of_glyph`, charged), for PDF
+  text and the page's recorded text. Not yet: vertical writing (`WMode` 1
+  draws horizontally), base-font descendants (`invalidfont`), `usefont`
+  and other `FMapType`s.
 
 ## Stage 18 addendum — the runtime catalog
 
