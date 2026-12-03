@@ -30,8 +30,10 @@ The sources (public, fetched 2026-12-03, not vendored; sha256 of the files used)
 | Adobe Technical Note 5176, The Compact Font Format Specification (4 Dec 03) | `https://adobe-type-tools.github.io/font-tech-notes/pdfs/5176.CFF.pdf` | `60e0696c4fac326de597722af37bcdbbd688e0337a548709a287405ff3b3996a` |
 | Adobe `stdenc.txt` (control only) | `https://www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/stdenc.txt` | `4bcda13f60f43b79fa403240f3557dc3f8018e80495d61e2b089b2607a372a9d` |
 
-Adobe's directory at the Unicode Consortium holds only `stdenc.txt`, `symbol.txt` and `zdingbat.txt`, so it
-documents none of the eleven.
+Adobe's directory at the Unicode Consortium (`www.unicode.org/Public/MAPPINGS/VENDORS/ADOBE/`, listing read
+2026-12-03) holds `ReadMe.txt`, `stdenc.txt`, `symbol.txt` and `zdingbat.txt`, so it documents none of the
+eleven. The parsers depend on the `pdftotext -layout` text layout (poppler 26.06.0 here); page numbers in the
+sources are the running heads at the top of each page.
 
 ### Result per table
 
@@ -42,9 +44,9 @@ documents none of the eleven.
 | `PDF_DOC` | PDF Ref D.1, PDF column | 256 of 256 agree (229 codes) |
 | `MAC_EXPERT` | PDF Ref D.3 | 256 of 256 agree (165 codes) |
 | `EXPERT` | PLRM E.9, and TN 5176 App. B | 256 of 256 agree with each (165 codes) |
-| `EXPERT_SUBSET` | derived: TN 5176 Expert Encoding restricted to the Expert Subset charset (App. C, 86 glyphs); no published code table | 254 of 256 agree, 2 differ (below) |
+| `EXPERT_SUBSET` | derived: TN 5176 Expert Encoding restricted to the Expert Subset charset (App. C, 86 glyphs); the PLRM's E.11 is a glyph chart with no names to compare | 254 of 256 agree, 2 differ (below) |
 | `CE` | PLRM E.5, CE column, note 5 and the E.8 vector | 251 of 256 agree, 5 differ (below) |
-| `MAC_ROMAN_TRUETYPE` | PDF Ref D.1 MAC + note 6 + Table 5.12 (5.5.5, pp. 432-433) | 255 of 256 agree, 1 differs (below) |
+| `MAC_ROMAN_TRUETYPE` | PDF Ref D.1 MAC + note 6 + Table 5.12 (5.5.5, pp. 431-432), which describes Mac OS Roman; the name is gs's | 255 of 256 agree, 1 differs (below) |
 | `NOT_DEF` | none needed | 256 `.notdef` |
 | `GS_EXTENDED_SYMBOL` | none: gs-only | SymbolEncoding (PLRM E.13) plus 67 placeholder names `x0`..`x255` in every code SymbolEncoding leaves empty; no code renamed or dropped |
 | `WINGDINGS` | none: gs-only | 224 codes, no Adobe or Microsoft table found |
@@ -69,6 +71,11 @@ gs and the PLRM (#1658's deviations table), unrelated to the table above.
 
 ### Proposed follow-ups
 
-- Whether to follow the PDF Reference for the disagreements (eight slots) instead of gs (each is a one-slot change in
+- Whether to follow the documents (PDF Reference, PLRM, TN 5176) for the disagreements (eight slots) instead of gs (each is a one-slot change in
   `gs.rs`, and a program that re-encodes a font with `CEEncoding` or `ExpertSubsetEncoding` would draw
   differently): an owner call, since gs is the oracle for these resources.
+- A licence question for the owner (not blocking): `Wingdings` and `NotDefEncoding` have no other source than
+  Ghostscript's `Resource/Encoding` files, which carry an Artifex copyright header (`CEEncoding`,
+  `ExpertEncoding` and `ExpertSubsetEncoding` come from the same directory but are now documented, apart from
+  the two misspellings above). `THIRD_PARTY_NOTICES.md` treats the tables as factual glyph-name lists with no
+  copyright claimed, as for Symbol and Dingbats; whether that is enough for the gs-only ones is the owner's call.

@@ -280,7 +280,7 @@ def main():
         "MacRomanEncodingForTrueType = MacRoman + Table 5.12",
         mac_tt,
         gs["MAC_ROMAN_TRUETYPE"],
-        "PDF Ref D.1 MAC + note 6 + Table 5.12 (5.5.5, p.432-433)",
+        "PDF Ref D.1 MAC + note 6 + Table 5.12 (5.5.5, pp. 431-432)",
     )
 
     # MacExpertEncoding: D.3

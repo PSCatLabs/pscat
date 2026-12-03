@@ -149,18 +149,19 @@ table keeps Ghostscript's value (no table data changed in #1676).
 
 - **WinAnsiEncoding, MacRomanEncoding and PDFDocEncoding** match the PDF
   Reference, sixth edition (version 1.7, Adobe, 2006), Appendix D.1 "Latin
-  Character Set and Encodings" (pp. 997-1001: its WIN, MAC and PDF columns),
+  Character Set and Encodings" (pp. 997-1000: its WIN, MAC and PDF columns),
   code for code. For WinAnsi and MacRoman that takes the table's footnotes 3, 5
   and 6: the unused WinAnsi codes are `bullet`, `hyphen` is also at 255 and
   `space` also at 240 (and, in MacRoman, at 312).
 - **MacExpertEncoding** matches the PDF Reference 1.7, Appendix D.3 "Expert Set
-  and MacExpertEncoding" (from p. 1010), code for code (165 codes).
+  and MacExpertEncoding" (pp. 1010-1012), code for code (165 codes).
 - **ExpertEncoding** matches the PostScript Language Reference, third edition,
-  Appendix E.9 "Expert Character Set" (from p. 787), code for code (165
+  Appendix E.9 "Expert Character Set" (pp. 787-789), code for code (165
   codes), and Adobe Technical Note 5176 (CFF), Appendix B "Expert Encoding".
-- **ExpertSubsetEncoding** has no published name-and-code table. Its derivation
-  (the Expert codes whose glyph is in the Expert Subset charset of Technical
-  Note 5176, Appendix C, 86 glyphs) agrees at 84 of its 86 codes. The two
+- **ExpertSubsetEncoding** is published by the PLRM only as a glyph chart (E.11),
+  with no names to compare. The check is a derivation: the Expert codes whose
+  glyph is in the Expert Subset charset of Technical Note 5176, Appendix C (86
+  glyphs), which agrees with the table at 84 of its 86 codes. The two
   that differ are misspellings in Ghostscript's resource file, kept as is:
   `Colonmonetary` (for `colonmonetary`) at code 123 and `thresuperior` (for
   `threesuperior`) at code 203.
@@ -170,10 +171,12 @@ table keeps Ghostscript's value (no table data changed in #1676).
   codes: it has `minus` at 55 where the PLRM has `hyphen`, and
   `grave acute circumflex tilde` at 145-148 where the PLRM has `quoteleft
   quoteright quotedblleft quotedblright`.
-- **MacRomanEncodingForTrueType** is MacRomanEncoding plus the 15 additions of
-  the PDF Reference 1.7, Table 5.12 (section 5.5.5, pp. 432-433). Table 5.12
-  also replaces `currency` at code 219 with `Euro`; Ghostscript keeps
-  `currency`, the only disagreement.
+- **MacRomanEncodingForTrueType** is Ghostscript's name; Adobe defines no such
+  encoding. Its contents are MacRomanEncoding plus the 15 additions the PDF
+  Reference 1.7 lists in Table 5.12 (section 5.5.5, pp. 431-432) for "the
+  standard Roman encoding used on Mac OS". That table also replaces `currency`
+  at code 219 with `Euro`; Ghostscript keeps `currency`, the only
+  disagreement.
 - **Wingdings, NotDefEncoding and `.GS_extended_SymbolEncoding`** have no
   documented Adobe source and are Ghostscript's own values. NotDefEncoding is
   256 `.notdef`. `.GS_extended_SymbolEncoding` is SymbolEncoding (PLRM E.13)
@@ -184,8 +187,9 @@ table keeps Ghostscript's value (no table data changed in #1676).
 The sources are the PDF Reference 1.7 (Adobe, public), the PLRM third edition
 (Adobe, public), Adobe Technical Note 5176 "The Compact Font Format
 Specification" (public) and, as a control, Adobe's `stdenc.txt` from the
-Unicode Consortium's `Public/MAPPINGS/VENDORS/ADOBE/`. Adobe's files there
-cover only Standard, Symbol and ZapfDingbats, not these eleven. The tables are
+Unicode Consortium's `Public/MAPPINGS/VENDORS/ADOBE/`. That directory holds
+only `stdenc.txt`, `symbol.txt` and `zdingbat.txt` (Standard, Symbol and
+ZapfDingbats), none of the eleven. The tables are
 factual lists of glyph names, and no copyright is claimed in them.
 
 ## Standard 35 faces (compiled in)
