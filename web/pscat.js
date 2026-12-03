@@ -116,6 +116,42 @@ export class Pscat {
   }
 
   /**
+   * Record the text the program draws, from now on and for every program
+   * begun after it (it holds until set again; begin() does not reset it, as
+   * with setClock). Off by default. The page's pixels, SVG and PDF are the
+   * same on and off. Turning it off drops what was recorded. Read it with
+   * shownText() and clearShownText() (#1652).
+   */
+  setTextRecording(on) {
+    this.ex.ps_set_text_recording(on ? 1 : 0);
+  }
+
+  /**
+   * The text of the page and of every page, as an object (what `pscat
+   * --text-json` writes): `{width, height, strings, pages}`. `strings` is
+   * the page in progress and `pages` has one `{width, height, strings}` per
+   * page pageCount() counts, each string `{text, font, size, angle, box,
+   * ink}`: `box` is the line box and `ink` the exact box of the glyph
+   * outlines (null where there are none), both `[x0, y0, x1, y1]` in device
+   * pixels with y down; `angle` is degrees counterclockwise. Text clipped
+   * away or off the page is not listed. Empty lists until
+   * setTextRecording(true). Null before any begin().
+   */
+  shownText() {
+    if (this.ex.ps_shown_text() !== 0) return null;
+    const bytes = new Uint8Array(this.ex.memory.buffer, this.ex.ps_text_ptr(), this.ex.ps_text_len());
+    return JSON.parse(new TextDecoder().decode(bytes));
+  }
+
+  /**
+   * Forget the text of the page in progress without erasing it, for a page
+   * that draws again over the same canvas; pages already emitted keep theirs.
+   */
+  clearShownText() {
+    this.ex.ps_clear_shown_text();
+  }
+
+  /**
    * Steps run since maxSteps was last set or the program began: counted
    * only while a cap is set, 0 otherwise, and trailing the true figure
    * by up to a slice of a few thousand.

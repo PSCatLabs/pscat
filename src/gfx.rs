@@ -561,7 +561,12 @@ impl PsPath {
     /// of each line, and nothing for a `moveto` no segment leaves. `None` for
     /// a path that draws nothing. One pass over the segments, no allocation.
     pub(crate) fn tight_bounds(&self) -> Option<[f64; 4]> {
-        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        let mut b = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
         let mut grow = |x: f64, y: f64| {
             b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
         };
@@ -6608,7 +6613,12 @@ impl Gfx {
         if let Some(log) = &mut self.shown_text {
             log.ink = Some(match log.ink {
                 None => b,
-                Some(a) => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+                Some(a) => [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ],
             });
         }
     }
@@ -6699,7 +6709,12 @@ impl Gfx {
         // (`18.000000000000004`) out of what a host prints.
         let size = (g.size * 1e4).round() / 1e4;
         let union = |a: [f64; 4], b: [f64; 4]| {
-            [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
         };
         if log.extends(g.show, g.font, g.frame)
             && let Some(last) = log.entries.last_mut()
@@ -6789,7 +6804,8 @@ impl Gfx {
         probe: &crate::limits::LimitProbe,
     ) -> Result<Vec<Vec<crate::host::ShownText>>, PsError> {
         let Some(log) = &self.shown_text else {
-            let n = self.completed.len() + usize::from(self.completed.is_empty() || self.painted_since_page);
+            let n = self.completed.len()
+                + usize::from(self.completed.is_empty() || self.painted_since_page);
             return Ok(vec![Vec::new(); n]);
         };
         let page = |a: usize, b: usize| {
@@ -6797,8 +6813,8 @@ impl Gfx {
             log.entries[a.min(end)..end].iter().filter(|e| e.visible)
         };
         let trailing = self.completed.is_empty() || self.painted_since_page;
-        let mut bytes = std::mem::size_of::<Vec<crate::host::ShownText>>()
-            .saturating_mul(log.pages.len() + 1);
+        let mut bytes =
+            std::mem::size_of::<Vec<crate::host::ShownText>>().saturating_mul(log.pages.len() + 1);
         for &(a, b) in &log.pages {
             bytes = bytes.saturating_add(copy_bytes(page(a, b)));
             probe.check_alloc(bytes)?;

@@ -238,7 +238,8 @@ struct Options {
     /// printed after the run (and after `--call`).
     hits: Vec<(f64, f64)>,
     /// `--text-json FILE` (#1563): after the run (and `--call`), write the
-    /// text the page drew, with device boxes, to FILE as JSON.
+    /// text the page drew, with device boxes, to FILE as JSON (#1652: with
+    /// each page's text too).
     text_json: Option<PathBuf>,
     /// `--allow-write DIR`, repeatable (issue #740): the directories a
     /// program may write files in. None by default.
@@ -3239,10 +3240,11 @@ fn print_usage() {
         "                      first. Repeatable; needs --png, --svg, --pdf, --headless or -e"
     );
     println!("      --text-json FILE  after the run (and --call), write the text the page");
-    println!("                      drew to FILE as JSON: each string with its font, size and");
-    println!("                      device box [x0,y0,x1,y1] (pixels, y down), in drawing");
-    println!("                      order. Of the last page; needs --png, --svg, --pdf,");
-    println!("                      --headless or -e");
+    println!("                      drew to FILE as JSON: each string with its font, size,");
+    println!("                      angle, line box and ink box [x0,y0,x1,y1] (pixels, y");
+    println!("                      down), in drawing order; \"strings\" is the last page,");
+    println!("                      \"pages\" every page. Text clipped away is not listed.");
+    println!("                      Needs --png, --svg, --pdf, --headless or -e");
     println!("      --max-pixels N  refuse a page of more than N device pixels, the first one");
     println!("                      or one the program's setpagedevice asks for (0 = no limit)");
     println!("      --max-memory MIB  stop a program that grows the heap by more than MIB");

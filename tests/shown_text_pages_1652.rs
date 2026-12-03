@@ -4,8 +4,8 @@
 
 mod common;
 
-use pscat::host::ShownText;
 use pscat::Interp;
+use pscat::host::ShownText;
 
 fn recording(w: u32, h: u32) -> Interp {
     let mut it = Interp::with_page(w, h).expect("valid page size");
@@ -77,8 +77,10 @@ fn the_angle_is_the_direction_the_text_runs_counterclockwise() {
 #[test]
 fn a_nonuniform_scale_gives_the_angle_of_the_baseline() {
     let mut it = recording(200, 200);
-    it.run_str("/Helvetica 20 selectfont 100 100 translate 45 rotate 2 1 scale 0 0 moveto (x) show")
-        .expect("draw");
+    it.run_str(
+        "/Helvetica 20 selectfont 100 100 translate 45 rotate 2 1 scale 0 0 moveto (x) show",
+    )
+    .expect("draw");
     let t = &live(&it)[0];
     assert!((t.angle - 45.0).abs() < 1e-3, "{}", t.angle);
 }
@@ -101,10 +103,22 @@ fn ink_is_tight(program: &str, w: u32, h: u32) -> ShownText {
         f64::from(px[3]),
     );
     // Antialiasing can mark the pixel an outline only grazes.
-    assert!(ink[0] >= px0 - 1.0 && ink[0] <= px0 + 1.5, "{ink:?} vs {px:?}");
-    assert!(ink[1] >= py0 - 1.0 && ink[1] <= py0 + 1.5, "{ink:?} vs {px:?}");
-    assert!(ink[2] <= px1 + 1.0 && ink[2] >= px1 - 1.5, "{ink:?} vs {px:?}");
-    assert!(ink[3] <= py1 + 1.0 && ink[3] >= py1 - 1.5, "{ink:?} vs {px:?}");
+    assert!(
+        ink[0] >= px0 - 1.0 && ink[0] <= px0 + 1.5,
+        "{ink:?} vs {px:?}"
+    );
+    assert!(
+        ink[1] >= py0 - 1.0 && ink[1] <= py0 + 1.5,
+        "{ink:?} vs {px:?}"
+    );
+    assert!(
+        ink[2] <= px1 + 1.0 && ink[2] >= px1 - 1.5,
+        "{ink:?} vs {px:?}"
+    );
+    assert!(
+        ink[3] <= py1 + 1.0 && ink[3] >= py1 - 1.5,
+        "{ink:?} vs {px:?}"
+    );
     shown.into_iter().next().expect("one")
 }
 
@@ -114,15 +128,27 @@ fn the_ink_box_is_the_ink_not_the_line_box() {
     let ink = t.ink.expect("ink");
     // Inside the line box vertically (it spans ascent to descent) and much
     // shorter than it: no descender in these letters.
-    assert!(ink[1] > t.bbox[1] + 1.0 && ink[3] < t.bbox[3] - 1.0, "{ink:?} {:?}", t.bbox);
+    assert!(
+        ink[1] > t.bbox[1] + 1.0 && ink[3] < t.bbox[3] - 1.0,
+        "{ink:?} {:?}",
+        t.bbox
+    );
 }
 
 #[test]
 fn an_italic_overhang_is_in_the_ink_box_and_may_leave_the_line_box() {
     // A slanted f reaches past its advance on the right and a j under the baseline.
-    let t = ink_is_tight("/Times-Italic 60 selectfont 10 60 moveto (f) show", 120, 140);
+    let t = ink_is_tight(
+        "/Times-Italic 60 selectfont 10 60 moveto (f) show",
+        120,
+        140,
+    );
     let ink = t.ink.expect("ink");
-    assert!(ink[2] > t.bbox[2], "overhang {ink:?} past advance {:?}", t.bbox);
+    assert!(
+        ink[2] > t.bbox[2],
+        "overhang {ink:?} past advance {:?}",
+        t.bbox
+    );
 }
 
 #[test]
@@ -144,7 +170,8 @@ fn a_curve_is_measured_by_its_extremes_not_its_control_points() {
 #[test]
 fn text_with_no_outline_has_no_ink_box() {
     let mut it = recording(120, 40);
-    it.run_str("/Helvetica 12 selectfont 5 20 moveto (   ) show").expect("draw");
+    it.run_str("/Helvetica 12 selectfont 5 20 moveto (   ) show")
+        .expect("draw");
     let shown = live(&it);
     assert_eq!(texts(&shown), ["   "]);
     assert_eq!(shown[0].ink, None);
@@ -168,7 +195,8 @@ fn text_with_no_outline_has_no_ink_box() {
 #[test]
 fn colour_emoji_and_type_1_text_have_ink() {
     let mut it = recording(200, 60);
-    it.run_str("/Helvetica 20 selectfont 5 30 moveto (ab) show").expect("draw");
+    it.run_str("/Helvetica 20 selectfont 5 30 moveto (ab) show")
+        .expect("draw");
     assert!(live(&it)[0].ink.is_some());
 }
 
@@ -412,13 +440,20 @@ fn pages_of_different_sizes_say_their_own_size_in_json() {
     it.set_text_recording(true);
     it.run_str("/Helvetica 12 selectfont 5 30 moveto (one) show showpage 5 30 moveto (two) show")
         .expect("draw");
-    let doc: serde_json::Value = serde_json::from_str(&it.shown_text_json().expect("json")).expect("valid");
-    assert_eq!((doc["width"].as_u64(), doc["height"].as_u64()), (Some(100), Some(60)));
+    let doc: serde_json::Value =
+        serde_json::from_str(&it.shown_text_json().expect("json")).expect("valid");
+    assert_eq!(
+        (doc["width"].as_u64(), doc["height"].as_u64()),
+        (Some(100), Some(60))
+    );
     let pages = doc["pages"].as_array().expect("pages");
     assert_eq!(pages.len(), 2);
     assert_eq!(pages[0]["strings"][0]["text"], "one");
     assert_eq!(pages[1]["strings"][0]["text"], "two");
-    assert_eq!((pages[1]["width"].as_u64(), pages[1]["height"].as_u64()), (Some(100), Some(60)));
+    assert_eq!(
+        (pages[1]["width"].as_u64(), pages[1]["height"].as_u64()),
+        (Some(100), Some(60))
+    );
     // The page in progress is also the top-level `strings`.
     assert_eq!(doc["strings"], pages[1]["strings"]);
 }
@@ -428,7 +463,8 @@ fn json_has_angle_and_ink_and_escapes_text() {
     let mut it = recording(120, 80);
     it.run_str("/Helvetica 12 selectfont 10 40 moveto (a \"q\" \\\\ b) show 10 20 moveto ( ) show")
         .expect("draw");
-    let doc: serde_json::Value = serde_json::from_str(&it.shown_text_json().expect("json")).expect("valid");
+    let doc: serde_json::Value =
+        serde_json::from_str(&it.shown_text_json().expect("json")).expect("valid");
     let s = &doc["strings"];
     assert_eq!(s[0]["text"], "a \"q\" \\ b");
     assert_eq!(s[0]["angle"], 0.0);
@@ -438,7 +474,8 @@ fn json_has_angle_and_ink_and_escapes_text() {
     // Recording off: empty lists, one page.
     let mut off = Interp::with_page(50, 50).expect("valid page size");
     off.run_str("0 0 10 10 rectfill").expect("draw");
-    let doc: serde_json::Value = serde_json::from_str(&off.shown_text_json().expect("json")).expect("valid");
+    let doc: serde_json::Value =
+        serde_json::from_str(&off.shown_text_json().expect("json")).expect("valid");
     assert_eq!(doc["strings"], serde_json::json!([]));
     assert_eq!(doc["pages"].as_array().map(Vec::len), Some(1));
 }
@@ -480,5 +517,8 @@ fn recording_changes_no_output_byte_for_clipped_rotated_type_3_and_paged_text() 
     let (off, on) = (render(false), render(true));
     assert_eq!(off.4, 0);
     assert!(on.4 >= 1);
-    assert_eq!((&off.0, &off.1, &off.2, &off.3), (&on.0, &on.1, &on.2, &on.3));
+    assert_eq!(
+        (&off.0, &off.1, &off.2, &off.3),
+        (&on.0, &on.1, &on.2, &on.3)
+    );
 }

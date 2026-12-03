@@ -33,6 +33,21 @@ documented deviation: a frozen clock — until the page sets one, see
 [Stopping a runaway program](#stopping-a-runaway-program). Works under node too — `tests/wasm.rs` drives
 the real module through the same JS library.
 
+### What text the page drew
+
+`ps.setTextRecording(true)` (`r.setTextRecording(true)` in the npm package)
+makes the module keep the text a program draws, as `pscat --text-json` does
+(#1652). It is off by default, holds across programs like the clock, and
+changes no pixel, SVG or PDF byte. `ps.shownText()` returns the object the
+command line writes: `{width, height, strings, pages}`, where `strings` is the
+page in progress and `pages` has one `{width, height, strings}` for each page
+`pageCount()` counts. A string is `{text, font, size, angle, box, ink}`:
+`box` is its line box, `ink` the exact box of its glyph outlines (`null` for
+spaces and Type 3 text), `[x0, y0, x1, y1]` in device pixels with y down;
+`angle` is degrees counterclockwise. Text the clip hides is not listed.
+`ps.clearShownText()` forgets the page in progress's text without erasing
+it. See [Interactive programs](interactive-programs.md), "Shown text".
+
 ### Setting the clock
 
 `ps.setClock(ms)` (`r.setClock(ms)` in the npm package) sets what `usertime`

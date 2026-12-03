@@ -1,0 +1,87 @@
+## Shown text: clip, angle, ink box, per-page text and a wasm export (issue #1652, 2026-12-03)
+
+The five follow-ups #1563 left (`notes/1563-shown-text.md`, "Not done"). All additive; the
+recording on/off byte identity and the limits checks of #1563 hold for each part.
+
+### What shipped
+
+- **`ShownText::angle`**: degrees counterclockwise as seen on the page, in (-180, 180], from the
+  glyph frame the entry already carries (`atan2` through `fmath`, rounded to four decimals as `size`
+  is, so a quarter turn is exactly 90 and no `-0` reaches a host). It is the direction of the
+  font's x axis: a mirror in y alone does not change it. The axis-aligned `bbox` plus the angle
+  tell a host the box is a rotated rectangle's; they do not give the rectangle's width and height
+  (they can be solved from the two for most angles, not at 45), so "draw its box" is by the
+  `ink` box for outline faces, or by the line box and a rotation about its centre.
+- **`ShownText::ink: Option<[f64; 4]>`**: the tight bounds of the outlines the raster took for
+  the string (`PsPath::tight_bounds`: the extremes of each cubic, not its control points). It is
+  taken where every outline glyph already passes, `fill_path_direct` and the text branch of
+  `paint_glyph` (outline faces, Type 1, colour emoji layers, CID), so no per-font case. It is
+  `None` for a string of spaces and for a Type 3 font: a `BuildChar` paints with any operator, and
+  no honest box exists without watching all of them (text a glyph procedure shows is not
+  recorded for the same reason). The box is before the clip.
+- **Clip**: a string no glyph of which reaches the visible page is not shown. A glyph is tested
+  by the union of its line box and its ink box against the tight box of the clip mask's nonzero
+  pixels (the page itself without a clip, so text wholly off the page is dropped too: the page
+  edge is the outermost clip). The mask is scanned once per distinct clip (a `Weak` in the log
+  recognises it; the bytes are charged as work), so a run of glyphs under one clip costs a box
+  test each. The test is by bounding box, so a circular clip leaves its corners "visible": exact
+  masks per glyph would be a scan of the glyph's box every glyph, and the box is what a
+  screen reader wants. **A partly visible string is listed whole**, with all its characters and
+  its whole box (the issue allows dropping or narrowing; narrowing a box to a clip the host cannot
+  see would mislead, and cutting characters out of a word would too). A string of spaces on an
+  unclipped page is listed (a space counts by its line box). A string with no visible glyph is a
+  dead entry: the last one is popped when the next string starts unless an emitted page owns it,
+  so a list scrolled far off the page holds one dead string, not all of them.
+- **Per-page text** (`Interp::shown_text_pages`, parallel to `Interp::pages`): the log keeps
+  every string until a clear; each emitted page (`showpage`, `copypage`) records the range of the
+  log it owns (`Gfx::note_page_text`, a 16-byte push beside the pixmap clone that `showpage`
+  already makes), so a page's text is kept without a copy and a `copypage`'d page that goes on
+  drawing shares its first strings with the page it emitted. A clear (`erasepage`, the erase a
+  `showpage` arms, a new page device, `redraw`, `clear_shown_text`) drops only what no emitted
+  page owns, so `shown_text()` is as it was and a `/redraw` loop that never emits a page does not
+  grow. A page emitted inside a `kshow` procedure seals the log: the next glyph starts a string of
+  its own (`ShownTextLog::extends`, the one test `shown_text_reserve` and `shown_text_push` both
+  use, so what is asked of the memory limit is what is spent). Two `showpage`s with nothing
+  between give the same text twice, as the lazy erase gives the same picture twice; recording
+  turned on part way pads the pages already emitted with empty lists.
+- **One JSON builder** (`Interp::shown_text_json`): `pscat --text-json`, `pscat_shown_text`
+  (C) and `ps_shown_text` (wasm) were going to be three writers. The shape is additive: the
+  top-level `width`, `height` and `strings` are as before, now with `angle` and `ink` per string,
+  and `pages: [{width, height, strings}]` is new (a page has its own size). The text is compact
+  (the CLI file was indented before; JSON readers do not care). The memory limit is asked for the
+  lists as they grow and for the document before either is built.
+- **wasm**: `ps_set_text_recording(on)` (held across `ps_begin`, as the clock is),
+  `ps_shown_text()` into a buffer of its own (`ps_text_ptr`/`ps_text_len`, not the vector
+  buffer), `ps_clear_shown_text()`; `Pscat` and `Renderer` get `setTextRecording`, `shownText`
+  and `clearShownText`, with typings, README and browser guide.
+
+### Limits (first-pass checklist)
+
+1. `check_alloc` before allocating: the entry grew two fields (the table doubles at the same
+   points, only the byte thresholds moved; `tests/shown_text_memory_1563.rs` still passes
+   unchanged); `shown_text_pages` asks as it counts, page by page, so it stops at the first page
+   past the cap; the JSON asks for the document first. The page ledger's push is 16 bytes in
+   `showpage`, which cannot fail (and clones a whole pixmap unchecked already).
+2. Charged by size: the clip scan adds the mask's bytes (W x H) to the show's `work`, once per
+   distinct clip; the ink pass over a glyph's segments is not charged again, since the rasteriser
+   has just walked and charged the same path (by pixels as well as segments). A charge for it
+   moved `text_is_charged_as_work_and_the_charge_is_proportional` by 44 steps with no change in
+   what is kept.
+3. No new long loop: the mask scan is one pass over W x H bytes, before the glyph's look at
+   the limits; `shown_text_pages` is bounded by the copy it is allowed.
+4. Final looks: unchanged (the show's own look after each glyph).
+5. A refused glyph leaves the page as it was: the clip is measured in `prepare_shown`, before
+   the paint, and nothing is recorded until after it.
+7. Mutation checks: see the PR.
+
+### Perceptual check
+
+Nothing visible changes: no render differs (`recording_changes_no_output_byte...` extends the
+on/off identity to a clipped, rotated, Type 3 and multi-page program, with SVG and PDF).
+
+### Not done
+
+- A Type 3 font's ink box (needs watching every painting operator in `BuildChar`).
+- The exact (per-pixel) clip test for a non-rectangular clip, and a box narrowed to the clip.
+- The rotated rectangle itself (origin plus two vectors) rather than angle plus the
+  axis-aligned box.

@@ -167,9 +167,11 @@ const uint8_t *pscat_output(pscat_interp *h, size_t *len);
 /* The text a program draws (#1563). Recording is off until turned on, and
  * on stays on; pscat_call starts each picture with no text. pscat_shown_text
  * sets *json to the page's strings as JSON with pscat --text-json's keys:
- * {"width", "height", "strings": [{"text", "font", "size",
- * "box": [x0, y0, x1, y1]}]}, boxes in device pixels, y down from the top
- * (as hit regions take points). pscat_clear_shown_text forgets them, for a
+ * {"width", "height", "strings": [{"text", "font", "size", "angle",
+ * "box": [x0, y0, x1, y1], "ink": [x0, y0, x1, y1] or null}], "pages":
+ * [{"width", "height", "strings"}]}, boxes in device pixels, y down from the
+ * top (as hit regions take points); "pages" has one entry for each page the
+ * program emitted (#1652), and text the clip hides is not listed. pscat_clear_shown_text forgets them, for a
  * host that draws again without erasing. */
 int32_t pscat_set_text_recording(pscat_interp *h, int32_t on);
 int32_t pscat_shown_text(pscat_interp *h, const char **json);

@@ -68,6 +68,22 @@
 //!   `requestAnimationFrame` timestamp is fractional). Nothing else reads
 //!   it: the clock only moves between calls, so a program that waits on it
 //!   inside one `ps_step` is stopped by `ps_set_max_steps`, not by time;
+//! - `ps_set_text_recording(on)` — record the text the program draws, from
+//!   now on and for every program begun after it (#1652; the flag outlives
+//!   `ps_begin`, as the clock does): 0 = off (the default), nonzero = on.
+//!   Turning it off drops what was recorded. Always 0. The page's bytes are
+//!   the same on and off;
+//! - `ps_shown_text()` — the text of the page and of every page, as the JSON
+//!   `pscat --text-json` writes (`Interp::shown_text_json`: `width`,
+//!   `height`, `strings` and `pages`, each string with `text`, `font`,
+//!   `size`, `angle`, `box` and `ink`), into the text buffer: 0 = ok,
+//!   -1 = refused by the memory limit (never set here, so not in practice),
+//!   -2 = no program begun. Callable mid-run: the text so far;
+//! - `ps_text_ptr`/`ps_text_len` — that buffer (UTF-8), valid until the
+//!   next `ps_shown_text` or begin, so copy it out first; a buffer of its
+//!   own, so reading text does not disturb a vector document in `ps_vector_*`;
+//! - `ps_clear_shown_text()` — forget the page in progress's text without
+//!   erasing it; 0 = ok, -2 = no program begun;
 //! - `ps_output_ptr`/`ps_output_len` — what the program has printed so
 //!   far (`=`, `==`, `stack`, `pstack`, `print`), UTF-8 as written; a
 //!   wasm32 module has no stdout, so `ps_begin` captures it (#252);
@@ -123,6 +139,11 @@ thread_local! {
     /// The step cap `ps_set_max_steps` set, for every program begun after
     /// it (the module instance outlives each `ps_begin`). 0 = none.
     static MAX_STEPS: Cell<u64> = const { Cell::new(0) };
+    /// Whether `ps_set_text_recording` turned text recording on, for every
+    /// program begun after it, for the same reason (#1652).
+    static TEXT_RECORDING: Cell<bool> = const { Cell::new(false) };
+    /// The last `ps_shown_text` result.
+    static TEXT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The milliseconds `ps_set_clock_ms` set, for every program begun after
     /// it, for the same reason. 0 = what the module read before there was a
     /// way to set it.
@@ -250,10 +271,12 @@ fn install(mut it: Interp, source: &[u8]) {
     }
     it.set_clock_source(ClockSource::fixed(CLOCK_MS.with(Cell::get)));
     FILES.with(|f| it.virtual_files = f.borrow().clone());
+    it.set_text_recording(TEXT_RECORDING.with(Cell::get));
     it.begin_source(source);
     INTERP.with(|s| *s.borrow_mut() = Some(it));
     ERROR.with(|e| e.borrow_mut().clear());
     VECTOR.with(|v| *v.borrow_mut() = Vec::new());
+    TEXT.with(|t| *t.borrow_mut() = Vec::new());
     SVG_PAGES.with(|p| *p.borrow_mut() = None);
 }
 
@@ -372,6 +395,56 @@ pub extern "C" fn ps_set_clock_ms(ms: f64) -> i32 {
         }
     });
     0
+}
+
+/// Record the text the program draws (nonzero) or stop (0), now and for every
+/// program begun after (#1652).
+#[unsafe(no_mangle)]
+pub extern "C" fn ps_set_text_recording(on: u32) -> i32 {
+    let on = on != 0;
+    TEXT_RECORDING.with(|r| r.set(on));
+    INTERP.with(|s| {
+        if let Some(it) = s.borrow_mut().as_mut() {
+            it.set_text_recording(on);
+        }
+    });
+    0
+}
+
+/// The recorded text as JSON, into the text buffer (#1652).
+#[unsafe(no_mangle)]
+pub extern "C" fn ps_shown_text() -> i32 {
+    let json = INTERP.with(|s| s.borrow().as_ref().map(Interp::shown_text_json));
+    match json {
+        None => -2,
+        Some(Err(_)) => -1,
+        Some(Ok(doc)) => {
+            TEXT.with(|t| *t.borrow_mut() = doc.into_bytes());
+            0
+        }
+    }
+}
+
+/// Forget the page in progress's recorded text (#1652).
+#[unsafe(no_mangle)]
+pub extern "C" fn ps_clear_shown_text() -> i32 {
+    INTERP.with(|s| match s.borrow_mut().as_mut() {
+        Some(it) => {
+            it.clear_shown_text();
+            0
+        }
+        None => -2,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ps_text_ptr() -> *const u8 {
+    TEXT.with(|t| t.borrow().as_ptr())
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ps_text_len() -> usize {
+    TEXT.with(|t| t.borrow().len())
 }
 
 /// Give `it` a step cap of `max` (0 = none), counting from now.

@@ -139,6 +139,35 @@ export class PostScriptError extends Error {
   readonly warnings: string[];
 }
 
+/** A string the program drew, as `Renderer.shownText()` lists it. */
+export interface ShownString {
+  /** The characters shown, as Unicode where the font maps them. */
+  text: string;
+  /** The font's `FontName`, cut to 128 bytes (`?` when it has none). */
+  font: string;
+  /** The em in device pixels. */
+  size: number;
+  /** The direction the text runs, degrees counterclockwise, in (-180, 180]. */
+  angle: number;
+  /** The line box, `[x0, y0, x1, y1]` in device pixels, y down. */
+  box: [number, number, number, number];
+  /** The exact box of the glyph outlines painted, or null where there are none. */
+  ink: [number, number, number, number] | null;
+}
+
+/** The strings of one page and its size in device pixels. */
+export interface ShownTextPage {
+  width: number;
+  height: number;
+  strings: ShownString[];
+}
+
+/** What `Renderer.shownText()` returns; the file `pscat --text-json` writes. */
+export interface ShownTextDocument extends ShownTextPage {
+  /** One entry for each page `pageCount()` counts, the last being `strings` again. */
+  pages: ShownTextPage[];
+}
+
 /** Anything with a 2D context to draw into: HTMLCanvasElement, OffscreenCanvas. */
 export interface CanvasLike {
   width: number;
@@ -189,6 +218,25 @@ export class Renderer {
    * 2^53 - 1.
    */
   setClock(ms: number): void;
+  /**
+   * Record the text the program draws, from now on: off by default, held
+   * across programs (`begin()` does not reset it, as with `setClock`), the
+   * page's pixels, SVG and PDF the same on and off. Turning it off drops
+   * what was recorded. Read it with `shownText()`.
+   */
+  setTextRecording(on: boolean): void;
+  /**
+   * The text the page drew. `strings` is the page in progress; `pages` has
+   * one entry for each page `pageCount()` counts. Text clipped away, or off
+   * the page, is not listed. The lists are empty until
+   * `setTextRecording(true)`. `null` before any `begin()` or `render()`.
+   */
+  shownText(): ShownTextDocument | null;
+  /**
+   * Forget the page in progress's text without erasing the page, for a
+   * program that draws again over it. Pages already emitted keep theirs.
+   */
+  clearShownText(): void;
   /** A copy of the page as RGBA bytes. */
   pixels(): Uint8ClampedArray;
   /** The page as width, height, RGBA data, output and warnings. */

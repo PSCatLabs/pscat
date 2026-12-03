@@ -188,7 +188,12 @@
 //! off by default and then costs nothing a render could notice. The page
 //! owns it as it owns its pixels and hit regions: an erase clears it, so
 //! with the `/redraw` convention each call's text is that call's picture's.
-//! `pscat --text-json FILE` writes it from the command line.
+//! A string no part of which reaches the page the clip leaves (#1652) is not
+//! shown; each string has its direction ([`ShownText::angle`]) and the exact
+//! box of its ink ([`ShownText::ink`]) beside its line box; and
+//! [`Interp::shown_text_pages`] keeps the text of each page a multi-page
+//! program emitted. [`Interp::shown_text_json`] and `pscat --text-json FILE`
+//! write it all as JSON.
 //!
 //! # Panics
 //!
@@ -1978,8 +1983,16 @@ impl Interp {
     ///
     /// Recording is of the page that `show` paints to: not under
     /// `nulldevice`, not inside a pattern's `PaintProc`, and not for a glyph
-    /// whose paint is suppressed. The clip is not applied, so text clipped
-    /// away is still listed, as a hit region ignores the clip. Charpath and
+    /// whose paint is suppressed. Text the clip hides is not listed (#1652):
+    /// a string is shown when any of its glyphs reaches the part of the page
+    /// the clip leaves (the page itself when there is no clip, so text off the
+    /// page is not shown either). Each glyph is tested by its line box and
+    /// its ink box against the tight box of the clip's nonzero pixels, so a
+    /// circular clip still shows text in its box's corners. A string
+    /// that is partly visible keeps all its characters and its whole box: a
+    /// host that wants the visible part intersects it with the clip it
+    /// drew under. A space counts by its line box, so a string of spaces on
+    /// the page is listed. Charpath and
     /// `stringwidth` draw nothing and record nothing. A glyph that is blank
     /// when a `showpage` erase is still pending is dropped (the page it
     /// would belong to has not started), as SVG and PDF text drop it.
@@ -1999,7 +2012,9 @@ impl Interp {
     /// the erase `showpage` arms (done when the next page starts, so the text
     /// of the page a program ended with stays, as its picture does), by a new
     /// page device and at the start of each [`redraw`](Self::redraw) call;
-    /// `restore` and `grestore` leave it. A host that draws again without
+    /// `restore` and `grestore` leave it. What it clears is the page in
+    /// progress's: the text of pages already emitted stays, for
+    /// [`shown_text_pages`](Self::shown_text_pages). A host that draws again without
     /// erasing calls [`clear_shown_text`](Self::clear_shown_text).
     /// [`swap_canvas`](crate::Interp::swap_canvas) leaves it alone.
     ///
@@ -2104,7 +2119,9 @@ impl Interp {
             .chain(std::iter::once((width, height)))
             .collect();
         let mut out = String::with_capacity(bytes.min(1 << 20));
-        out.push_str(&format!("{{\"width\":{width},\"height\":{height},\"strings\":"));
+        out.push_str(&format!(
+            "{{\"width\":{width},\"height\":{height},\"strings\":"
+        ));
         json_strings(&mut out, &live);
         out.push_str(",\"pages\":[");
         for (i, page) in pages.iter().enumerate() {
@@ -2135,7 +2152,15 @@ impl Interp {
 /// `list` as a JSON array of strings (#1652), appended to `out`.
 fn json_strings(out: &mut String, list: &[ShownText]) {
     let number = |x: f64| serde_json::Number::from_f64(x).map_or("null".into(), |n| n.to_string());
-    let boxed = |b: [f64; 4]| format!("[{},{},{},{}]", number(b[0]), number(b[1]), number(b[2]), number(b[3]));
+    let boxed = |b: [f64; 4]| {
+        format!(
+            "[{},{},{},{}]",
+            number(b[0]),
+            number(b[1]),
+            number(b[2]),
+            number(b[3])
+        )
+    };
     out.push('[');
     for (i, t) in list.iter().enumerate() {
         if i > 0 {
