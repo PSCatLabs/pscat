@@ -6,4 +6,4 @@
 
 | before | after |
 |---|---|
-| (new feature, no before) | ![three strings with their boxes](https://github.com/PSCatLabs/pscat/blob/2a27bed07d5c42fa5dac1d032524ce7257f04283/docs/dev/review-log/pending/1563-shown-text/three-strings-boxes.png?raw=true) |
+| (new feature, no before) | ![three strings with their boxes](https://github.com/PSCatLabs/pscat/blob/6d0e560f9db934d498265ba64718c4a90c736e0a/docs/dev/review-log/pending/1563-shown-text/three-strings-boxes.png?raw=true) |
