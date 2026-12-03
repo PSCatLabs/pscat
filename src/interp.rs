@@ -6810,14 +6810,16 @@ mod tests {
     }
 
     /// The same through a gstate's colour space: `Separation` keeps its
-    /// colorant operand (Codex review of #625).
+    /// tint transform and the operand (Codex review of #625). The chain is
+    /// in the tint transform: a colorant must be a name or a string (#1639).
     #[test]
     fn dropping_an_interp_with_a_chain_through_a_colour_space_does_not_overflow_the_stack() {
         let mut it = Interp::new();
         it.run_str(
             "userdict /chain 1 dict put
              1 1 100000 { pop
-               [/Separation userdict /chain get /DeviceGray { pop 0 }] setcolorspace
+               [/Separation /Foo /DeviceGray
+                 [ /pop cvx 0 userdict /chain get /pop cvx ] cvx] setcolorspace
                userdict /chain 1 dict dup /g gstate put put
              } for
              /DeviceGray setcolorspace",
