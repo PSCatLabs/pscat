@@ -3040,6 +3040,11 @@ impl ShowCtx {
         fs: &FontState,
         comp: &composite::Composite,
     ) -> Result<ShowStep, PsError> {
+        // A `kshow` procedure that set a Type 0 font: refused as `kshow`
+        // itself refuses one (the PLRM's rule; gs's `invalidfont`).
+        if self.kshow_proc.is_some() {
+            return Err(PsError::InvalidFont);
+        }
         let Some(rest) = self.text.get(self.pos..).filter(|r| !r.is_empty()) else {
             return Ok(match self.mode {
                 ShowMode::Width if self.cshow.is_none() => {

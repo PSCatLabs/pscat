@@ -198,9 +198,21 @@ pub(crate) fn glyph_of(desc: &FontState, cid: u32) -> Option<(i64, u16)> {
 
 /// Glyph index -> the character it draws, per registry face, made from the
 /// face's Unicode `cmap` the first time a CID glyph of that face is shown
-/// with text wanted (PDF text, the page's recorded text). The lowest code
-/// point wins where several map to one glyph.
+/// with text wanted (PDF text, the page's recorded text). Where several code
+/// points map to one glyph, [`rank`] picks.
 type Reverse = Arc<HashMap<u16, char>>;
+
+/// Which of the code points sharing a glyph it stands for: the lowest, except
+/// that a CJK radical (U+2E80-U+2FDF) or compatibility ideograph
+/// (U+F900-U+FAFF, U+2F800-U+2FA1F) gives way to the unified ideograph it
+/// duplicates (Noto Sans KR draws 一 for U+2F00 and U+4E00; text means U+4E00).
+fn rank(c: char) -> (bool, char) {
+    let alias = matches!(
+        u32::from(c),
+        0x2E80..=0x2FDF | 0xF900..=0xFAFF | 0x2F800..=0x2FA1F
+    );
+    (alias, c)
+}
 
 static REVERSE: Mutex<Vec<(i64, Reverse)>> = Mutex::new(Vec::new());
 
@@ -288,7 +300,7 @@ fn build_reverse(
                 };
                 map.entry(g.0)
                     .and_modify(|have| {
-                        if c < *have {
+                        if rank(c) < rank(*have) {
                             *have = c;
                         }
                     })

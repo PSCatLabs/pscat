@@ -503,6 +503,34 @@ fn the_recorded_text_has_the_line() {
     assert!((shown[0].size - 32.0).abs() < 0.01, "{}", shown[0].size);
 }
 
+/// Where a face draws a unified ideograph and its Kangxi radical with one
+/// glyph, the recorded text has the ideograph: 一 人 日, not U+2F00 U+2F08
+/// U+2F47.
+#[test]
+fn a_shared_glyph_records_the_unified_ideograph() {
+    let mut it = Interp::with_page(PAGE.0, PAGE.1).expect("page");
+    it.set_text_recording(true);
+    it.run_str(
+        "/K /Identity-H [/NotoSansKR-Regular /CIDFont findresource] composefont \
+         20 scalefont setfont 10 30 moveto <09E7 0A47 13EC> show",
+    )
+    .expect("draw");
+    let shown = it.shown_text().expect("read");
+    assert_eq!(shown[0].text, "一人日");
+}
+
+/// The pixel test tells a misplaced line from gs's: the same line a pixel to
+/// the right fails it.
+#[test]
+fn the_pixel_test_sees_a_line_a_pixel_out_of_place() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/composefont_cjk_gs10.07.1.png");
+    let gs =
+        tiny_skia::Pixmap::decode_png(&std::fs::read(path).expect("reference")).expect("decode");
+    let moved = render(&CJK_LINE.replace("10 30 moveto", "11 30 moveto"));
+    assert!(differing(&gs, &moved.gfx().pixmap, 600) >= 5);
+}
+
 /// A CMap of `blocks` blocks of 100 two-byte codes each, `<0001>` to the
 /// last, all CID 36, and a Type 0 font `K` over it. Each block is a record
 /// of 100 entries, the last defined searched first, so `<0001>` is found
@@ -659,4 +687,20 @@ fn a_long_descendant_array_is_charged() {
         .expect("compose");
     let used = it.steps_used();
     assert!(used >= 100_000 / 64, "{used} steps");
+}
+
+/// Deviation: a `kshow` procedure that sets a Type 0 font stops the show with
+/// `invalidfont`, as `kshow` on a Type 0 font is; gs carries on, decoding the
+/// rest of the string through the CMap.
+#[test]
+fn deviation_a_type0_font_set_mid_kshow_is_refused() {
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.run_str(PRELUDE).expect("prelude");
+    assert_eq!(
+        it.run_str(
+            "/Helvetica 20 selectfont 0 0 moveto \
+             {pop pop /F findfont 20 scalefont setfont} (ab) kshow"
+        ),
+        Err(PsError::InvalidFont)
+    );
 }

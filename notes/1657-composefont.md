@@ -70,10 +70,11 @@ Deviations (each a `deviation_*` test):
 | A base font (`Font` dict, or a key no CIDFont has) in the array | taken | `invalidfont` |
 | `WMode` 1 (`Identity-V`) | glyphs set down the page | `WMode` 1, glyphs set across |
 | A CID past the face's glyphs | advances one em | draws CID 0 |
+| A `kshow` procedure that sets a Type 0 font | the show carries on through the CMap | `invalidfont` |
 | A `show` in a Type 0 `cshow` procedure (descendant current) | depends on the string: `(A)` draws under a one-byte CMap, `(AB)` is `rangecheck` | `typecheck`, as a CIDFont's `show` is |
 | `CIDFallBack`'s face (all widths) | DroidSansFallback | Noto Sans KR (#1656) |
 
-Not done (the rest of #1657's scope, for follow-ups): vertical writing (`WMode` 1 metrics,
+Proposed follow-ups (beyond #1272's check): vertical writing (`WMode` 1 metrics,
 `setcachedevice2`'s vertical origin), base fonts as descendants (gs draws a CID through a Type 1
 or TrueType font), `usefont` and more than one descendant per CMap (`Decoded::font_index` is
 always 0 until the CIDInit procedure set has `usefont`), and the `FMapType`s 2 to 8 of

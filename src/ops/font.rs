@@ -342,7 +342,8 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
     }
     // The descendants, each looked up (a CIDFont's face is read and charged
     // by the lookup, #1656) and polled for.
-    it.charge_slots(fonts.len())?;
+    // Its `FDepVector` and its `Encoding`, one slot a descendant each.
+    it.charge_slots(fonts.len().saturating_mul(2))?;
     let category: Rc<str> = Rc::from("CIDFont");
     // alloc-checked: `charge_slots` above asked for these slots (free under 64).
     let mut fdep = Vec::with_capacity(fonts.len());
@@ -375,6 +376,7 @@ fn composefont(it: &mut Interp) -> Result<(), PsError> {
     // Filed under `key` (a string made a name, charged) and given an `FID`,
     // as `definefont` does; `FontName` keeps the key as given, as in gs.
     let dir_key = super::level2::key_as_name(it, key)?;
+    it.look_before_publish(fonts.len())?;
     let font = define_font(
         it,
         &dir_key,
@@ -467,8 +469,11 @@ fn show(it: &mut Interp) -> Result<(), PsError> {
 /// with `invalidfont` and an integer with `typecheck`, as gs does.
 fn glyphshow(it: &mut Interp) -> Result<(), PsError> {
     let operand = it.pop()?;
-    let fs = it.gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
-    let (cid_font, composite) = (fs.cid, fs.composite.is_some());
+    // The operand's type is checked first, so with no font set anything but
+    // a name is still `typecheck`.
+    let fs = it.gfx.state().font.as_ref();
+    let cid_font = fs.is_some_and(|fs| fs.cid);
+    let composite = fs.is_some_and(|fs| fs.composite.is_some());
     let name = match &operand.value {
         Value::Name(_) if composite => return Err(PsError::InvalidFont),
         Value::Name(n) => n.clone(),
