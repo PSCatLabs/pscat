@@ -193,11 +193,95 @@ fn text_with_no_outline_has_no_ink_box() {
 }
 
 #[test]
-fn colour_emoji_and_type_1_text_have_ink() {
-    let mut it = recording(200, 60);
-    it.run_str("/Helvetica 20 selectfont 5 30 moveto (ab) show")
-        .expect("draw");
-    assert!(live(&it)[0].ink.is_some());
+fn colour_emoji_and_cid_text_have_ink_and_unicode_faces_too() {
+    let mut it = recording(300, 120);
+    it.run_str(
+        "/Helvetica findfont dup length dict copy dup /PSCatUnicode true put
+         /Helvetica-U exch definefont 40 scalefont setfont 10 80 moveto (\\360\\237\\230\\200) show
+         /NotoSansKR-Regular findfont 30 scalefont setfont 90 80 moveto (\\355\\225\\234) show
+         /K /Identity-H [/NotoSansKR-Regular /CIDFont findresource] composefont
+         30 scalefont setfont 160 80 moveto <09E7 0A47> show",
+    )
+    .expect("draw");
+    let shown = live(&it);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    let px = it.canvas_premultiplied_rgba8();
+    for t in &shown {
+        let ink = t.ink.unwrap_or_else(|| panic!("no ink for {:?}", t.text));
+        assert!(ink[2] > ink[0] && ink[3] > ink[1], "{ink:?}");
+        // The ink is where the pixels are.
+        let mut n = 0;
+        for y in ink[1].floor().max(0.0) as u32..ink[3].ceil() as u32 {
+            for x in ink[0].floor().max(0.0) as u32..ink[2].ceil() as u32 {
+                let i = ((y * 300 + x) * 4) as usize;
+                if px[i] < 250 || px[i + 1] < 250 || px[i + 2] < 250 {
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 20, "{:?}: {n} inked pixels in {ink:?}", t.text);
+    }
+}
+
+#[test]
+fn a_circular_clip_is_judged_by_its_bounding_box() {
+    // The text sits in the corner of the circle's box, outside the circle:
+    // it is listed (a deliberate approximation, documented).
+    let mut it = recording(100, 100);
+    it.run_str(
+        "/Helvetica 8 selectfont gsave newpath 50 50 40 0 360 arc clip
+         12 12 moveto (corner) show grestore",
+    )
+    .expect("draw");
+    assert_eq!(texts(&live(&it)), ["corner"]);
+}
+
+#[test]
+fn a_page_emitted_and_the_page_erased_inside_a_kshow_does_not_join_the_owned_string() {
+    let mut it = recording(100, 60);
+    // After the first glyph a copypage emits a page; after the second an
+    // erasepage clears the page in progress. The third glyph must not join
+    // the string the emitted page owns.
+    it.run_str(
+        "/Helvetica 12 selectfont 5 30 moveto
+         /n 0 def
+         { pop pop n 0 eq { copypage } if n 1 eq { erasepage } if /n n 1 add def }
+         (abc) kshow",
+    )
+    .expect("draw");
+    let pages = page_texts(&it);
+    assert_eq!(pages[0], ["a"], "{pages:?}");
+    let last = pages.last().unwrap();
+    assert!(!last.iter().any(|t| t.contains('a')), "{pages:?}");
+}
+
+/// The clip scan is charged as work, once per clip (#1652): a show under each
+/// of 40 fresh clips pays 40 scans, 40 shows under one clip pay one.
+#[test]
+fn the_clip_scan_is_charged_once_per_clip() {
+    let (w, h, n) = (300u32, 400u32, 40u64);
+    let scan = u64::from(w) * u64::from(h) / 1024;
+    let steps = |program: &str, on: bool| {
+        let mut it = Interp::with_page(w, h).expect("valid page size");
+        it.set_text_recording(on);
+        it.set_limits(pscat::Limits::none().with_max_steps(100_000_000))
+            .expect("limits");
+        it.run_str(program).expect("draw");
+        assert!(it.steps_used() > 0);
+        it.steps_used()
+    };
+    let fresh = "/Helvetica 8 selectfont
+        0 1 39 { pop gsave 0 0 10 10 rectclip 5 20 moveto (x) show grestore } for";
+    let shared = "/Helvetica 8 selectfont gsave 0 0 10 10 rectclip
+        0 1 39 { pop 5 20 moveto (x) show } for grestore";
+    let extra_fresh = steps(fresh, true) - steps(fresh, false);
+    let extra_shared = steps(shared, true) - steps(shared, false);
+    assert!(extra_fresh >= n * scan, "{extra_fresh} < {}", n * scan);
+    assert!(
+        extra_shared <= 2 * scan + 60,
+        "{extra_shared} vs one scan {scan}"
+    );
+    assert!(extra_shared >= scan, "{extra_shared} < one scan {scan}");
 }
 
 // --- clip ----------------------------------------------------------------

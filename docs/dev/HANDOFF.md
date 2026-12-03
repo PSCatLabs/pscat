@@ -1010,6 +1010,16 @@ exempt from the time limit).
   `step` asks `check_alloc` (`shown_text_reserve`) before the glyph paints; the push
   after it adds its bytes to the show's work through a carry in the log, so a page
   of one-glyph shows is still charged. `pscat --text-json FILE` writes it.
+  Follow-ups (#1652, `notes/1652-shown-text-followups.md`): the log keeps a
+  `pages` ledger (a range of `entries` per emitted page, pushed by
+  `showpage`/`copypage`; a clear drops only what no emitted page owns) for
+  `Interp::shown_text_pages`; an entry has `ink` (the glyphs' tight outline
+  bounds, noted in `fill_path_direct`/`paint_glyph`), `visible` (any glyph
+  reaches the clip's tight box, measured once per clip in `prepare_shown`) and
+  the angle is read from its frame; `Interp::shown_text_json` is the one JSON
+  writer (CLI, C API, wasm). A new route that clears the page's text goes
+  through `clear_shown_text`; a new route that emits a page calls
+  `note_page_text`.
 - `gstate .sameclip bool` (issue #488) is a third pscat extension, dot-named
   because it is non-standard (gs has no `.sameclip`): true when the clip in
   force is the very clip chain the gstate holds (both none, or the same

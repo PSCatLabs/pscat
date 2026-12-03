@@ -6661,33 +6661,41 @@ impl Gfx {
         };
         let extends = log.extends(show, font, frame);
         let table = &mut log.entries;
-        let bytes = if extends {
-            let e = table.last().expect("extends names the last entry");
-            let need = e.text.len() + ch.len_utf8();
-            if need > e.text.capacity() {
-                e.text.capacity().saturating_mul(2).max(need).max(8)
-            } else {
-                0
+        // What a string that grows needs, and what a table with no free slot
+        // needs. Both are asked for whichever way the glyph goes: a Type 3
+        // glyph procedure that emits a page between this look and the push
+        // seals the log (`extends` turns false), and the push then starts an
+        // entry the look did not count. The slot is secured here; the entry's
+        // small strings are asked for, so the push stays inside what was
+        // looked at.
+        let grow_string = match table.last() {
+            Some(e) if extends => {
+                let need = e.text.len() + ch.len_utf8();
+                if need > e.text.capacity() {
+                    e.text.capacity().saturating_mul(2).max(need).max(8)
+                } else {
+                    0
+                }
             }
-        } else {
-            let grow = if table.len() == table.capacity() {
-                table
-                    .capacity()
-                    .saturating_mul(2)
-                    .max(4)
-                    .saturating_mul(std::mem::size_of::<ShownTextEntry>())
-            } else {
-                0
-            };
-            grow.saturating_add(SHOWN_TEXT_FONT_BYTES + 16)
+            _ => 0,
         };
-        probe.check_alloc(bytes)?;
-        if extends {
-            if let Some(e) = table.last_mut() {
-                e.text.reserve(ch.len_utf8());
-            }
+        let grow_table = if table.len() == table.capacity() {
+            table
+                .capacity()
+                .saturating_mul(2)
+                .max(4)
+                .saturating_mul(std::mem::size_of::<ShownTextEntry>())
         } else {
-            table.reserve(1);
+            0
+        };
+        probe.check_alloc(
+            grow_string
+                .saturating_add(grow_table)
+                .saturating_add(SHOWN_TEXT_FONT_BYTES + 16),
+        )?;
+        table.reserve(1);
+        if extends && let Some(e) = table.last_mut() {
+            e.text.reserve(ch.len_utf8());
         }
         Ok(())
     }
@@ -6761,9 +6769,8 @@ impl Gfx {
             log.entries.truncate(keep);
             log.live_from = log.entries.len();
             log.ink = None;
-            if keep == 0 {
-                log.sealed = false;
-            }
+            // What is left is owned by an emitted page: no glyph joins it.
+            log.sealed = keep > 0;
         }
     }
 
@@ -10688,6 +10695,26 @@ fn sh_kind(kind: crate::shading::ShadingKind, k: f32) -> crate::svg::ShKind {
 
 #[cfg(test)]
 mod tests {
+    /// `PsPath::tight_bounds` (#1652) is the curve's extremes, not its
+    /// control points', and a `moveto` nothing leaves draws nothing.
+    #[test]
+    fn tight_bounds_are_the_extremes_of_a_curve() {
+        let p = |x: f32, y: f32| DevPoint { x, y };
+        let mut path = PsPath::default();
+        path.move_to(p(0.0, 0.0));
+        path.curve_to(p(0.0, 10.0), p(10.0, 10.0), p(10.0, 0.0));
+        let b = path.tight_bounds().expect("a curve draws");
+        assert!((b[0], b[1], b[2]) == (0.0, 0.0, 10.0), "{b:?}");
+        // The curve peaks at 7.5 (t = 1/2), not at its control points' 10.
+        assert!((b[3] - 7.5).abs() < 1e-9, "{b:?}");
+        let mut lone = PsPath::default();
+        lone.move_to(p(3.0, 4.0));
+        assert_eq!(lone.tight_bounds(), None);
+        lone.move_to(p(5.0, 6.0));
+        lone.line_to(p(7.0, 6.5));
+        assert_eq!(lone.tight_bounds(), Some([5.0, 6.0, 7.0, 6.5]));
+    }
+
     use super::*;
 
     fn pt(x: f32, y: f32) -> DevPoint {
