@@ -13,6 +13,8 @@
 //! `DEVIATIONS` are the cases where pscat answers differently on purpose;
 //! `notes/1277-ccittfaxdecode.md` says why.
 
+mod common;
+
 use pscat::{Interp, PsError};
 
 const PRELUDE: &str = r"
@@ -223,6 +225,11 @@ fn the_parameter_dictionary_is_checked_as_gs_checks_it() {
     assert_eq!(ends("<8000> /CCITTFaxDecode filter pop"), "ok");
     assert_eq!(ends("1 /CCITTFaxDecode filter pop"), "typecheck");
     assert_eq!(ends("/CCITTFaxDecode filter"), "stackunderflow");
+    // A refused call leaves its operands where they were.
+    let mut it = Interp::with_page(10, 10).expect("test page");
+    it.run_str("{ <8000> << /Columns 1.5 >> /CCITTFaxDecode filter } stopped pop count")
+        .unwrap();
+    assert_eq!(it.pop().unwrap().repr(), "3");
 }
 
 #[test]
@@ -238,13 +245,16 @@ fn a_filter_without_a_dictionary_decodes_1728_columns_of_one_dimensional_rows() 
 /// What gs gives for a sample of the cases, when it is installed.
 #[test]
 fn the_cases_agree_with_ghostscript() {
-    let ok = std::process::Command::new("gs")
+    if !common::gs_available() {
+        return;
+    }
+    let version = std::process::Command::new("gs")
         .arg("--version")
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "10.07.1")
-        .unwrap_or(false);
-    if !ok {
-        eprintln!("skipped: gs 10.07.1 is not installed");
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if version != "10.07.1" {
+        eprintln!("skipped: the cases are gs 10.07.1's, this is gs {version}");
         return;
     }
     let all = cases();
@@ -256,8 +266,7 @@ fn the_cases_agree_with_ghostscript() {
             c.data, c.params
         ));
     }
-    let dir = std::env::temp_dir().join(format!("pscat-ccitt-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::scratch_dir("pscat-ccitt-gs");
     let file = dir.join("c.ps");
     std::fs::write(&file, prog).unwrap();
     let out = std::process::Command::new("gs")
