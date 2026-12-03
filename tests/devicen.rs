@@ -1356,6 +1356,14 @@ fn a_pattern_over_a_separation_paints_through_its_function() {
     assert_eq!(it.operand_stack()[0].repr(), "0");
     assert_eq!(rgb_at(&it, 4, 4), (179, 179, 179));
     assert_eq!(rgb_at(&it, 12, 4), (0, 0, 0));
+    // The tint reads back as set in a /None base, too (Codex round 1 on #1659).
+    assert_eq!(
+        eval(&format!(
+            "[/Pattern [/Separation /None /DeviceRGB {{pop 1 0 0}}]] setcolorspace \
+             {PAT} 0.4 exch setcolor currentcolor pop"
+        )),
+        ["0.4"]
+    );
 }
 
 #[test]

@@ -784,6 +784,15 @@ fn set_pattern_over(it: &mut Interp, base: Object, obj: Object) -> Result<(), Ps
 fn base_components(it: &Interp, base: &ColorSpace) -> Vec<Object> {
     let real = |v: f64| Object::real(f32_readback(v));
     match base {
+        ColorSpace::Separation { .. } => {
+            let tint = it
+                .gfx
+                .devn()
+                .and_then(|c| c.first())
+                .copied()
+                .unwrap_or(1.0);
+            vec![real(f64::from(tint))]
+        }
         ColorSpace::DeviceN { dn, .. } => {
             let comps = it.gfx.devn();
             (0..dn.n)
@@ -858,7 +867,14 @@ fn set_pattern_color(it: &mut Interp, base: Option<&ColorSpace>) -> Result<(), P
         it.gfx.set_devn(held.into());
         crate::tint::set_painted(&mut it.gfx, painted);
     } else if n > 0 && matches!(base, Some(ColorSpace::Separation { .. })) {
-        // A `/None` base: no ink to take a colour from.
+        // A `/None` base: no ink to take a colour from, but the tint reads
+        // back as it was set.
+        let tint = if comps[0].is_nan() {
+            0.0
+        } else {
+            comps[0].clamp(0.0, 1.0)
+        };
+        it.gfx.set_devn(Rc::from([tint as f32]));
         it.gfx.set_rgb(0.0, 0.0, 0.0);
     } else {
         match n {
