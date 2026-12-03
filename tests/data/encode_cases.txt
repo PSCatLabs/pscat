@@ -1283,3 +1283,8 @@ probe 32	(%stdout) (w) file /ASCIIHexEncode filter dup fileposition	0a2545525220
 probe 33	(%stdout) (w) file /ASCIIHexEncode filter (hello) writestring (|) print	7c
 probe 34	(%stdout) (w) file /ASCIIHexEncode filter dup (hello) writestring dup flushfile (|) print closefile	363836353643364336467c3e
 probe 35	(%stdout) (w) file /ASCII85Encode filter dup (hi) writestring dup flushfile (|) print closefile	7c4250407e3e
+probe 36	(%stdout) (w) file /ASCIIHexEncode filter dup (abc) writestring dup resetfile dup (d) writestring closefile	36343e
+probe 37	(%stdout) (w) file /ASCII85Encode filter dup 2050 0 3 gen writestring dup resetfile dup (xy) writestring closefile	len:2599:fnv:68530f8973fbb13c
+probe 38	(%stdout) (w) file /ASCIIHexEncode filter dup 2100 0 4 gen writestring dup resetfile dup (xy) writestring closefile	len:4165:fnv:5362286f7e0061a3
+probe 39	(%stdout) (w) file 0 /RunLengthEncode filter dup (aaaab) writestring dup resetfile dup (cc) writestring closefile	ff6380
+probe 40	(%stdout) (w) file /ASCIIHexEncode filter dup closefile dup resetfile status =	3e66616c73650a

@@ -769,15 +769,18 @@ impl PsFile {
     }
 
     /// `resetfile`: an output file throws away what it has buffered and
-    /// forgets a write error; an input file holds no buffer of its own
-    /// (its bytes are in memory), so nothing changes. A closed file is not
-    /// an error, as in Ghostscript.
+    /// forgets a write error, and an encode filter the bytes it has not
+    /// encoded (its encoder keeps its state, as gs's does); an input file
+    /// holds no buffer of its own (its bytes are in memory), so nothing
+    /// changes. A closed file is not an error, as in Ghostscript.
     pub fn reset(&mut self) {
         if self.closed {
             return;
         }
-        if let Kind::Output(Some(Sink::Disk(d))) = &mut self.kind {
-            d.reset();
+        match &mut self.kind {
+            Kind::Output(Some(Sink::Disk(d))) => d.reset(),
+            Kind::Encode { filter, .. } => filter.clear(),
+            _ => {}
         }
     }
 

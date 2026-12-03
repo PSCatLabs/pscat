@@ -281,6 +281,11 @@ def cases():
         "(%stdout) (w) file /ASCIIHexEncode filter (hello) writestring (|) print",
         "(%stdout) (w) file /ASCIIHexEncode filter dup (hello) writestring dup flushfile (|) print closefile",
         "(%stdout) (w) file /ASCII85Encode filter dup (hi) writestring dup flushfile (|) print closefile",
+        "(%stdout) (w) file /ASCIIHexEncode filter dup (abc) writestring dup resetfile dup (d) writestring closefile",
+        "(%stdout) (w) file /ASCII85Encode filter dup 2050 0 3 gen writestring dup resetfile dup (xy) writestring closefile",
+        "(%stdout) (w) file /ASCIIHexEncode filter dup 2100 0 4 gen writestring dup resetfile dup (xy) writestring closefile",
+        "(%stdout) (w) file 0 /RunLengthEncode filter dup (aaaab) writestring dup resetfile dup (cc) writestring closefile",
+        "(%stdout) (w) file /ASCIIHexEncode filter dup closefile dup resetfile status =",
     ]
     for i, p in enumerate(probes):
         add(f"probe {i}", p)

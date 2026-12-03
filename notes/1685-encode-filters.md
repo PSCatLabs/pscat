@@ -7,7 +7,7 @@ the deterministic encoders `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`, `Run
 
 Everything below was measured on gs 10.07.1 and read from its source (`base/sstring.c`,
 `base/sfilter2.c`, `base/srle.c`, `base/slzwe.c`, `base/stream.c`, `psi/zfilter.c`,
-`psi/zfilter2.c`, `psi/ziodevsc.c`). `tests/data/encode_cases.txt` pins 1281 programs to what gs
+`psi/zfilter2.c`, `psi/ziodevsc.c`). `tests/data/encode_cases.txt` pins 1286 programs to what gs
 wrote for them (`scripts/gen_encode_cases.py` regenerates it with gs; CI's gs is 10.06, so the test
 compares against the pinned values and never runs gs). `tests/encode_filters.rs` runs them,
 round-trips every encoder through pscat's own decoders, and `tests/encode_limits.rs` checks the
@@ -56,6 +56,7 @@ from its start. gs's buffers are modelled where they change the bytes or when th
 - **A buffer between.** `RunLengthEncode` can need 129 bytes at once, more than `%stdout`'s
   buffer: gs puts a `NullEncode` of 131 bytes between (`filter_ensure_buf`), which decides when
   its output reaches `%stdout`. pscat does the same, and closes it with the filter.
+- `resetfile` drops the bytes waiting in the filter's buffer; the encoder keeps its state.
 - `flushfile` runs the encoder (no end marker) and flushes the target, down the chain.
   `closefile` ends the data into the target and does not flush it; the target stays open unless
   `CloseTarget` is true. A failed `closefile` leaves the filter open. A filter never closed writes
