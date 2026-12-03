@@ -8,6 +8,8 @@
 
 use pscat::{Interp, Limits, PsError};
 
+mod common;
+
 #[global_allocator]
 static ALLOC: pscat::TrackingAllocator = pscat::TrackingAllocator;
 
@@ -257,9 +259,7 @@ fn interpreters_on_separate_threads_count_separately() {
 #[test]
 fn a_fifo_read_counts_against_the_reader() {
     let _serial = serial();
-    let dir = std::env::temp_dir().join(format!("pscat-1567-fifo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dir = common::scratch_dir("interp-memory-fifo");
     let fifo = dir.join("feed.ps");
     let made = std::process::Command::new("mkfifo")
         .arg(&fifo)
@@ -360,29 +360,33 @@ fn the_count_follows_what_a_run_keeps() {
     assert!(after < start + MIB, "{after} left of {}", start + kept);
 }
 
-/// The shading kernel's worker threads merge lists that this thread frees:
-/// they are carried over to it, so the interpreter's count does not drift
-/// below what it holds, run after run. Mutation-checked: without the carry,
-/// the count falls by the retired-pixel lists each run.
+/// The shading kernel's worker threads merge lists that this thread frees,
+/// and free the spawn bookkeeping this thread made: both are squared with
+/// the interpreter's thread, so its count neither falls nor creeps up, run
+/// after run. Mutation-checked both ways: without the carry the count falls
+/// by the retired-pixel lists (about 1 MB a run here); without squaring the
+/// spawn bookkeeping it climbs about 1.3 KB a run (with 10 workers).
 #[test]
 fn kernel_workers_do_not_drift_the_count() {
     let _serial = serial();
     let mut it = own(256);
     it.quiet_stderr();
     // Nearly every pixel overflows a 64-bit integer, which retires it to
-    // the interpreter: the workers list each one (about 4 MB a run).
-    let prog = "/auto .kernelmode gsave 512 512 scale \
-                512 512 [512 0 0 512 0 0] { /j exch def /i exch def \
+    // the interpreter: the workers list each one.
+    let prog = "/auto .kernelmode gsave 256 256 scale \
+                256 256 [256 0 0 256 0 0] { /j exch def /i exch def \
                 /x i 1000000000 mul def x x mul 0 mul 0.5 add } 1 kernelimage grestore";
-    // The first run fills the caches the later ones reuse.
-    it.run_str(prog).expect("the kernel runs");
-    let before = it.interp_memory_used().expect("the cap is set");
-    for _ in 0..4 {
+    // The first runs fill the caches the later ones reuse.
+    for _ in 0..3 {
         it.run_str(prog).expect("the kernel runs");
     }
-    let after = it.interp_memory_used().expect("the cap is set");
+    let before = it.interp_memory_used().expect("the cap is set") as i64;
+    for _ in 0..50 {
+        it.run_str(prog).expect("the kernel runs");
+    }
+    let after = it.interp_memory_used().expect("the cap is set") as i64;
     assert!(
-        after + MIB >= before,
-        "the count fell from {before} to {after}"
+        (after - before).abs() < 32 * 1024,
+        "the count moved from {before} to {after} over 50 runs that keep nothing"
     );
 }

@@ -20,9 +20,10 @@
 //! [`Limits::max_memory`](crate::Limits::max_memory) limits, the
 //! process-wide backstop. [`Limits::max_interp_memory`](crate::Limits::max_interp_memory)
 //! limits one interpreter's share instead (#1567): each thread also keeps an
-//! exact running total of what it allocated and freed,
-//! [`thread_net_bytes`], and an interpreter counts the change in it while it
-//! runs. Both need this allocator installed.
+//! exact running total of what it allocated and freed, and an interpreter
+//! counts the change in it while it runs
+//! ([`Interp::interp_memory_used`](crate::Interp::interp_memory_used)). Both
+//! need this allocator installed.
 //!
 //! Each thread keeps its own running total of what it allocated and freed,
 //! and folds it into the shared count once it passes 64 KiB either way
@@ -165,7 +166,7 @@ pub fn fold_thread() {
 /// An interpreter with [`Limits::max_interp_memory`](crate::Limits::max_interp_memory)
 /// set counts the change in this number while it runs as its own heap
 /// growth (#1567). Two reads of thread-locals; nothing shared.
-pub fn thread_net_bytes() -> isize {
+pub(crate) fn thread_net_bytes() -> isize {
     let pending = PENDING.try_with(Cell::get).unwrap_or(0);
     let folded = FOLDED.try_with(Cell::get).unwrap_or(0);
     folded + pending

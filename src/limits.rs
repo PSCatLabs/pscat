@@ -115,7 +115,12 @@ pub struct Limits {
     ///
     /// - Allocations the host makes between those calls (a value it pushes,
     ///   a canvas it swaps in) are not counted; the frees of what a program
-    ///   made, when the host drops it, are not counted either.
+    ///   made, when the host drops it between calls (pops a result, clears
+    ///   the shown text, swaps a canvas out), are not counted either. So the
+    ///   count of a long-lived interpreter whose host frees its output that
+    ///   way only climbs: [`set_limits`](crate::Interp::set_limits) starts
+    ///   it again from zero, and [`redraw`](crate::Interp::redraw), which
+    ///   runs inside the count, clears its regions and text there.
     /// - A nested interpreter that a host operator runs counts towards the
     ///   outer one too, since the outer one is running.
     /// - Memory other threads allocate on the interpreter's behalf counts

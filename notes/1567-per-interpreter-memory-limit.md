@@ -12,7 +12,8 @@ interpreters in one process could not give each its own memory budget, because
   `Limits::untrusted()`, the CLI's `--max-memory`, `--bands` and the MCP server
   are unchanged (process-wide only).
 - `Interp::interp_memory_used()`: the count, `None` without the cap.
-- `memtrack::thread_net_bytes()`: the calling thread's exact net heap bytes.
+- `memtrack::thread_net_bytes()` (crate-private): the calling thread's exact
+  net heap bytes.
 
 ## How it counts
 
@@ -49,8 +50,12 @@ Every memory look goes through `Interp::mem_budget()` -> `limits::MemBudget`
   drift low, so it is adopted (`memtrack::adopt`): a FIFO read's chunks
   (`file::read_path_limited`), and what the shading kernel's worker threads
   leave behind (`kernel::run`, the retired-pixel lists, about 4 MB per run of a
-  512x512 image that retires every pixel). What workers hold only while they
-  work is not counted; the process-wide cap still sees it.
+  512x512 image that retires every pixel). The other way round, the
+  interpreter's thread allocates each worker's spawn bookkeeping and the
+  worker frees it after its closure returns, which made the count creep up
+  about 1.3 KB a run with 10 workers; so the kernel sets this thread's count
+  across the scope to exactly what the workers left behind. What workers hold
+  only while they work is not counted; the process-wide cap still sees it.
 - Interpreters on different threads count separately and exactly (an `Interp`
   is not `Send`).
 
