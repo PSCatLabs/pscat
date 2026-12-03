@@ -465,18 +465,15 @@ impl FaxState {
         }
     }
 
-    /// Whether at least `n` more bits are left in the data, for a raw
-    /// source (a string or a file); `true` when the source is a filter,
-    /// whose end cannot be seen without decoding it.
-    fn bits_left_at_least(&self, c: &Cx, n: u32) -> bool {
+    /// Whether at least `n` more bits are left in the data (the source is
+    /// asked how many bytes it has, without taking any).
+    fn bits_left_at_least(&self, c: &Cx, n: u32) -> Result<bool, PsError> {
         let have = self.pre_len + self.left;
         if have >= n {
-            return true;
+            return Ok(true);
         }
-        match c.source.borrow().raw_bytes_left() {
-            Some(bytes) => (have as usize).saturating_add(bytes.saturating_mul(8)) >= n as usize,
-            None => true,
-        }
+        let bytes = ((n - have) as usize).div_ceil(8);
+        Ok(c.source.borrow_mut().bytes_ahead(bytes)? >= bytes)
     }
 
     /// Read zeros up to a one, at the start of a row.
@@ -553,7 +550,7 @@ impl FaxState {
             // is within a few bits of the end of the data is lost with it.
             if !white && len > 7 {
                 let need: u32 = if v >> (len - 6) == 0 { 13 } else { 12 };
-                if !self.bits_left_at_least(c, need.saturating_sub(len)) {
+                if !self.bits_left_at_least(c, need.saturating_sub(len))? {
                     return Err(RowErr::Eof);
                 }
             }

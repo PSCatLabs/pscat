@@ -16,13 +16,16 @@ The file has two kinds of line, tab separated:
     D  params  data(hex)  output(hex or -)  error
     F  params  data(hex)  what the program reads after the data
     R  params  data(hex)  n  bytes left in the file
+    H  params  data(hex)  output(hex or -)  error
 
 `D` decodes a string of `data` through `<< params >> /CCITTFaxDecode filter`
 and reads it to the end: the bytes it gives, and the error that stopped it
 (`none` for the end of the data). `F` gives the filter the program's own
 file (`currentfile`), with the data in the program text and `tk NEXT` just
 after it: `NEXT` says the filter left the file exactly after the data (an
-error name, or another token, says it took more or less). `R` reads `n` bytes
+error name, or another token, says it took more or less). `H` is `D` with the
+data behind an `ASCIIHexDecode` filter, so the source is not a string: where
+the data ends the decoder cannot see from the source's size. `R` reads `n` bytes
 of the filter's output with `readstring` and counts the bytes left in the
 program's file after them (the data, then 16 bytes of text): where the filter
 leaves the file after a short read, which is the buffer's read-ahead, and
@@ -95,10 +98,11 @@ def gs_run(gs, program, binary=False):
 
 
 def gs_decode_all(gs, cases):
-    """cases: list of (params text, data bytes) -> list of (hex or -, error)."""
+    """cases: list of (params text, data bytes, kind) -> list of (hex or -, error)."""
     prog = PRELUDE
-    for i, (p, data) in enumerate(cases):
-        prog += f"(#{i} ) print <{data.hex()}> << {p} >> /CCITTFaxDecode filter drain exch hexs print ( ) print =\n"
+    for i, (p, data, kind) in enumerate(cases):
+        src = f"({data.hex()}>) /ASCIIHexDecode filter" if kind == "H" else f"<{data.hex()}>"
+        prog += f"(#{i} ) print {src} << {p} >> /CCITTFaxDecode filter drain exch hexs print ( ) print =\n"
     out = gs_run(gs, prog)
     res = {}
     for line in out.splitlines():
@@ -399,6 +403,10 @@ def build_cases(gs):
     D({"K": -1, "Columns": 1728}, drop4 + b"\x00")
     D({"K": -1, "Columns": 1728}, drop4 + b"\x00\x10\x01")
     cases.append(("F", {"K": -1, "Columns": 1728}, drop4, None))
+    cases.append(("H", {"K": -1, "Columns": 1728}, drop4, None))
+    cases.append(("H", {"K": -1, "Columns": 1728}, drop4 + b"\x00", None))
+    cases.append(("H", {"K": 0, "Columns": 18, "Rows": 1, "EndOfBlock": False}, bytes.fromhex("1c18"), None))
+    D({"K": 0, "Columns": 18, "Rows": 1, "EndOfBlock": False}, bytes.fromhex("1c18"))
     drop1 = bits(WT[1] + BT[16])
     D({"K": 0, "Columns": 17, "EndOfBlock": False}, drop1)
     D({"K": 0, "Columns": 17, "EndOfBlock": False}, drop1 + b"\x00")
@@ -435,14 +443,14 @@ def main():
         else:
             fixed.append((kind, p, data, extra))
     cases = fixed
-    dec = gs_decode_all(a.gs, [(pdict(p), d) for k, p, d, _ in cases if k == "D"])
+    dec = gs_decode_all(a.gs, [(pdict(p), d, k) for k, p, d, _ in cases if k in "DH"])
     lines = []
     di = 0
     for kind, p, data, extra in cases:
-        if kind == "D":
+        if kind in "DH":
             h, err = dec[di]
             di += 1
-            lines.append(f"D\t{pdict(p)}\t{data.hex()}\t{h}\t{err}")
+            lines.append(f"{kind}\t{pdict(p)}\t{data.hex()}\t{h}\t{err}")
         elif kind == "F":
             lines.append(f"F\t{pdict(p)}\t{data.hex()}\t{gs_file_case(a.gs, pdict(p), data)}")
         else:

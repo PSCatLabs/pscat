@@ -58,10 +58,15 @@ fn cases() -> Vec<Case> {
 fn pscat_answer(c: &Case) -> Vec<String> {
     let mut it = Interp::with_page(10, 10).expect("test page");
     match c.kind {
-        'D' => {
+        'D' | 'H' => {
+            let source = if c.kind == 'H' {
+                format!("({}>) /ASCIIHexDecode filter", c.data)
+            } else {
+                format!("<{}>", c.data)
+            };
             let src = format!(
-                "{PRELUDE} <{}> << {} >> /CCITTFaxDecode filter drain exch hexs",
-                c.data, c.params
+                "{PRELUDE} {source} << {} >> /CCITTFaxDecode filter drain exch hexs",
+                c.params
             );
             it.run_str(&src)
                 .unwrap_or_else(|e| panic!("{}: {}", c.params, it.error_report(&e)));
@@ -275,11 +280,20 @@ fn the_cases_agree_with_ghostscript() {
     }
     let all = cases();
     let mut prog = String::from(PRELUDE);
-    let sample: Vec<&Case> = all.iter().filter(|c| c.kind == 'D').step_by(9).collect();
+    let sample: Vec<&Case> = all
+        .iter()
+        .filter(|c| matches!(c.kind, 'D' | 'H'))
+        .step_by(9)
+        .collect();
     for (i, c) in sample.iter().enumerate() {
+        let source = if c.kind == 'H' {
+            format!("({}>) /ASCIIHexDecode filter", c.data)
+        } else {
+            format!("<{}>", c.data)
+        };
         prog.push_str(&format!(
-            "(#{i} ) print <{}> << {} >> /CCITTFaxDecode filter drain exch hexs print ( ) print =\n",
-            c.data, c.params
+            "(#{i} ) print {source} << {} >> /CCITTFaxDecode filter drain exch hexs print ( ) print =\n",
+            c.params
         ));
     }
     let dir = common::scratch_dir("pscat-ccitt-gs");
@@ -365,4 +379,25 @@ fn a_one_bit_scan_drawn_through_the_filter_has_the_pixels_gs_decodes() {
         drawn += 1;
     }
     assert!(drawn > 100, "scans drawn: {drawn}");
+}
+
+#[test]
+fn a_zero_length_read_leaves_the_source_alone() {
+    // `readreals` asks the file for no bytes before it reads: the filter
+    // must not decode, or the data after the filter's own would be missed.
+    use pscat::file::{Decoder, PsFile};
+    let src = PsFile::from_bytes(vec![0xff, 0xff, 0xff, 0xff]);
+    let params = pscat::ccitt::FaxParams {
+        k: -1,
+        columns: 8,
+        ..Default::default()
+    };
+    let f = PsFile::filtered(src.clone(), Decoder::ccitt_fax(params));
+    let mut buf = Vec::new();
+    assert_eq!(f.borrow_mut().read_into(&mut buf, 0), Ok(0));
+    assert_eq!(src.borrow().pos(), 0, "no byte of the source was taken");
+    // One byte of output asked for: the buffer fills (2049 bytes is more
+    // than four rows) and takes the four bytes.
+    assert_eq!(f.borrow_mut().read_into(&mut buf, 1), Ok(1));
+    assert_eq!(src.borrow().pos(), 4);
 }

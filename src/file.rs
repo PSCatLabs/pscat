@@ -388,7 +388,7 @@ impl PsFile {
                         out.drain(..take);
                     }
                 }
-                if result.is_ok() && buf.len() - start == max {
+                if result.is_ok() && max > 0 && buf.len() - start == max {
                     result = Self::refill_when_empty(source, dec, out, eod, deferred, budget);
                 }
             }
@@ -419,6 +419,43 @@ impl PsFile {
                 Ok(())
             }
             r => r,
+        }
+    }
+
+    /// How many of the next `want` bytes this file has (a raw file's rest, or
+    /// a filter's output decoded far enough to say), without taking any:
+    /// fewer than `want` means the data ends there. A decoder that has to
+    /// look ahead of what it takes (CCITTFaxDecode, #1277) asks its source.
+    /// A decoding error waits behind the bytes before it, as in a read.
+    pub(crate) fn bytes_ahead(&mut self, want: usize) -> Result<usize, PsError> {
+        if self.closed {
+            return Ok(0);
+        }
+        match &mut self.kind {
+            Kind::Bytes { data, pos } => Ok((data.len() - *pos).min(want)),
+            Kind::Filter {
+                source,
+                dec,
+                out,
+                eod,
+                budget,
+                deferred,
+            } => {
+                let charged = budget.as_deref().filter(|b| b.active());
+                while out.len() < want && !*eod && deferred.is_none() {
+                    let before = out.len();
+                    match dec.pull(source, out, eod, budget.as_deref()) {
+                        Ok(()) => {}
+                        Err(PsError::Io) => *deferred = Some(PsError::Io),
+                        Err(e) => return Err(e),
+                    }
+                    if let Some(b) = charged {
+                        b.charge(out.len() - before)?;
+                    }
+                }
+                Ok(out.len().min(want))
+            }
+            Kind::Output(_) => Ok(0),
         }
     }
 
@@ -687,18 +724,6 @@ impl PsFile {
     pub(crate) fn bytes_from(&self, at: usize) -> Option<&[u8]> {
         match &self.kind {
             Kind::Bytes { data, .. } => data.get(at..),
-            Kind::Filter { .. } | Kind::Output(_) => None,
-        }
-    }
-
-    /// The bytes left in a raw file or string; `None` for a filter, whose
-    /// end cannot be seen without decoding it.
-    pub(crate) fn raw_bytes_left(&self) -> Option<usize> {
-        if self.closed {
-            return Some(0);
-        }
-        match &self.kind {
-            Kind::Bytes { data, pos } => Some(data.len() - pos),
             Kind::Filter { .. } | Kind::Output(_) => None,
         }
     }

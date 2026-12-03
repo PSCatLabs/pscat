@@ -9,7 +9,7 @@ not done; the issue stays open (`Refs #1277`).
 
 Every behaviour below was measured on gs 10.07.1, by encoding images with gs's own
 `CCITTFaxEncode`, with libtiff (Pillow) and by hand, decoding each with gs and with pscat, and
-comparing byte for byte. The 858 cases that remain are in `tests/data/ccitt_cases.txt`
+comparing byte for byte. The 917 cases that remain are in `tests/data/ccitt_cases.txt`
 (`scripts/gen_ccitt_cases.py` rewrites them from gs); `tests/ccitt.rs` runs them with no gs.
 
 ### What the output is
