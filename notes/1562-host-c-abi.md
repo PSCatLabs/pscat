@@ -14,7 +14,13 @@ once, so it cannot do that.
   `pscat_call` (= `redraw_named`, the `/redraw` convention), `pscat_init`
   (= `redraw_init`), `pscat_width`/`_height`/`_pixels`/`_copy_pixels`,
   `pscat_error` (JSON) / `pscat_error_text` (the CLI's report), `pscat_output`,
-  `pscat_poisoned`, `pscat_version` and `pscat_open_error`. No `crate-type`
+  `pscat_poisoned`, `pscat_version` and `pscat_open_error`. Shown text
+  (#1563, merged while this was in progress) is in too:
+  `pscat_set_text_recording`, `pscat_shown_text` (JSON with `--text-json`'s
+  keys, written by serde_json, so numbers print as `20.0` where the CLI writes
+  `20`; owned by the handle like the error strings, not the caller-buffer
+  shape `notes/1563-shown-text.md` sketched, so the ABI has one ownership
+  rule) and `pscat_clear_shown_text`. No `crate-type`
   change (#565): `scripts/capi_smoke.sh` asks for `--crate-type staticlib`, as
   `build_wasm.sh` asks for its cdylib. A build without the feature compiles
   nothing new; only `procedure_named` and `panic_message` in `src/host.rs`

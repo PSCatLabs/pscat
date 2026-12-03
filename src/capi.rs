@@ -112,6 +112,8 @@ pub struct PscatInterp {
     error_text: CString,
     /// What [`pscat_output`] handed out last.
     output: Vec<u8>,
+    /// What [`pscat_shown_text`] handed out last.
+    shown_text: CString,
 }
 
 /// Live handles, with the thread that opened each.
@@ -198,6 +200,11 @@ impl Failure {
 
     /// A program run that failed: its details as the interpreter has them.
     fn run(interp: &Interp, err: &PsError) -> Failure {
+        // A poisoned interpreter's state is wherever the panic left it, so
+        // its details are not read.
+        if let PsError::Panicked(message) = err {
+            return Failure::panic(message);
+        }
         let ErrorDetails {
             name,
             command,
@@ -231,10 +238,7 @@ impl Failure {
                 "detail": detail,
                 "backtrace": backtrace,
             }),
-            text: match err {
-                PsError::Panicked(m) => format!("panic: {m}"),
-                _ => interp.error_report(err),
-            },
+            text: interp.error_report(err),
         }
     }
 
@@ -388,24 +392,20 @@ pub unsafe extern "C" fn pscat_open(opts: *const PscatOptions) -> *mut PscatInte
             Some(unsafe { *opts })
         };
         // SAFETY: the caller's contract.
-        unsafe { open(opts.as_ref()) }
+        let handle = unsafe { open(opts.as_ref()) }?;
+        let owner = thread::current().id();
+        let h = Box::into_raw(Box::new(handle));
+        live().insert(h as usize, owner);
+        Ok(h)
     });
-    let result = match opened {
-        Ok(result) => result,
-        Err(message) => Err(format!("panic: {message}")),
+    let (h, message) = match opened {
+        Ok(Ok(h)) => (h, String::new()),
+        Ok(Err(message)) => (std::ptr::null_mut(), message),
+        Err(panic) => (std::ptr::null_mut(), format!("panic: {panic}")),
     };
-    match result {
-        Ok(handle) => {
-            OPEN_ERROR.with(|e| *e.borrow_mut() = CString::default());
-            let h = Box::into_raw(Box::new(handle));
-            live().insert(h as usize, thread::current().id());
-            h
-        }
-        Err(message) => {
-            OPEN_ERROR.with(|e| *e.borrow_mut() = c_string(&message));
-            std::ptr::null_mut()
-        }
-    }
+    // `try_with`: nothing to record into while the thread is being torn down.
+    let _ = OPEN_ERROR.try_with(|e| *e.borrow_mut() = c_string(&message));
+    h
 }
 
 /// [`pscat_open`]'s work, every refusal first.
@@ -497,6 +497,7 @@ unsafe fn open(opts: Option<&PscatOptions>) -> Result<PscatInterp, String> {
         error_json: CString::default(),
         error_text: CString::default(),
         output: Vec::new(),
+        shown_text: CString::default(),
     })
 }
 
@@ -853,6 +854,74 @@ pub unsafe extern "C" fn pscat_output(h: *mut PscatInterp, len: *mut usize) -> *
         unsafe { *len = n };
     }
     ptr
+}
+
+/// Record the text the program draws from now on (`on` nonzero) or stop
+/// (#1563, [`Interp::set_text_recording`]). Off by default; turning it on
+/// keeps what is already recorded.
+///
+/// # Safety
+/// `h` is null or a pointer `pscat_open` returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pscat_set_text_recording(h: *mut PscatInterp, on: i32) -> i32 {
+    status_call(h, |handle| {
+        handle.interp.set_text_recording(on != 0);
+        Ok(())
+    })
+}
+
+/// The strings the page holds, as JSON with the keys of `pscat
+/// --text-json`: `{"width", "height", "strings": [{"text", "font", "size",
+/// "box": [x0, y0, x1, y1]}]}`, boxes in device pixels with `y` down from
+/// the top. `*json` (NUL-terminated) is valid until the next
+/// `pscat_shown_text` or [`pscat_close`]. A copy too large for the memory
+/// limit is an error (kind `VMerror`) and leaves `*json` alone.
+///
+/// # Safety
+/// `h` is null or a pointer `pscat_open` returned; `json` is null or
+/// points at a writable `const char *`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pscat_shown_text(h: *mut PscatInterp, json: *mut *const c_char) -> i32 {
+    status_call(h, |handle| {
+        if json.is_null() {
+            return Err(Failure::argument("json is NULL"));
+        }
+        let strings = handle
+            .interp
+            .shown_text()
+            .map_err(|e| Failure::refused(e.name(), &e.to_string(), None))?;
+        let (width, height) = handle.interp.canvas_size();
+        let strings: Vec<_> = strings
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "text": t.text,
+                    "font": t.font,
+                    "size": t.size,
+                    "box": t.bbox,
+                })
+            })
+            .collect();
+        let doc = serde_json::json!({ "width": width, "height": height, "strings": strings });
+        handle.shown_text = c_string(&doc.to_string());
+        // SAFETY: the caller's contract.
+        unsafe { *json = handle.shown_text.as_ptr() };
+        Ok(())
+    })
+}
+
+/// Forget the recorded text, for a host that draws again without erasing
+/// the page ([`pscat_call`] starts each picture with none). Recording
+/// stays on.
+///
+/// # Safety
+/// `h` is null or a pointer `pscat_open` returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pscat_clear_shown_text(h: *mut PscatInterp) -> i32 {
+    status_call(h, |handle| {
+        handle.interp.clear_shown_text();
+        Ok(())
+    })
 }
 
 /// 1 if a panic poisoned the handle (every call on it fails until it is

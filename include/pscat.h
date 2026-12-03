@@ -45,6 +45,8 @@
  *   - pscat_error, pscat_error_text: until the next call on the handle that
  *     returns int32_t, or pscat_close.
  *   - pscat_output: until the next pscat_output or pscat_close.
+ *   - pscat_shown_text's *json: until the next pscat_shown_text or
+ *     pscat_close.
  * The library copies everything passed in (source, names, strings,
  * arrays) before the call returns; the caller keeps ownership of them.
  *
@@ -159,6 +161,17 @@ const char *pscat_error_text(pscat_interp *h);
 /* With PSCAT_CAPTURE_OUTPUT: what the program printed since the last call,
  * *len bytes, not NUL-terminated (at most 64 KiB, then a note). */
 const uint8_t *pscat_output(pscat_interp *h, size_t *len);
+
+/* The text a program draws (#1563). Recording is off until turned on, and
+ * on stays on; pscat_call starts each picture with no text. pscat_shown_text
+ * sets *json to the page's strings as JSON with pscat --text-json's keys:
+ * {"width", "height", "strings": [{"text", "font", "size",
+ * "box": [x0, y0, x1, y1]}]}, boxes in device pixels, y down from the top
+ * (as hit regions take points). pscat_clear_shown_text forgets them, for a
+ * host that draws again without erasing. */
+int32_t pscat_set_text_recording(pscat_interp *h, int32_t on);
+int32_t pscat_shown_text(pscat_interp *h, const char **json);
+int32_t pscat_clear_shown_text(pscat_interp *h);
 
 /* 1 if a panic poisoned the handle, 0 if not; -1 or -2 as above. */
 int32_t pscat_poisoned(pscat_interp *h);

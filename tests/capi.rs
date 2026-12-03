@@ -504,6 +504,64 @@ fn output_is_captured_per_call_when_asked() {
 }
 
 #[test]
+fn shown_text_comes_back_as_json_per_call() {
+    let h = open(Some(&page(200, 100)));
+    let program = "/Helvetica findfont 20 scalefont setfont
+                   /redraw { 10 40 moveto label show } def";
+    assert_eq!(run(h, program), PSCAT_OK);
+    let label = CString::new("label").unwrap();
+    let read = |h| {
+        let mut json: *const c_char = null();
+        assert_eq!(unsafe { pscat_shown_text(h, &mut json) }, PSCAT_OK);
+        let text = unsafe { CStr::from_ptr(json) }.to_str().unwrap();
+        serde_json::from_str::<serde_json::Value>(text).unwrap()
+    };
+    // Off by default: nothing is recorded.
+    let s = b"Hello";
+    unsafe { pscat_define_string(h, label.as_ptr(), s.as_ptr().cast(), s.len()) };
+    assert_eq!(call(h, "redraw"), PSCAT_OK);
+    assert_eq!(read(h)["strings"], serde_json::json!([]));
+
+    assert_eq!(unsafe { pscat_set_text_recording(h, 1) }, PSCAT_OK);
+    assert_eq!(call(h, "redraw"), PSCAT_OK);
+    let doc = read(h);
+    assert_eq!(
+        (doc["width"].as_u64(), doc["height"].as_u64()),
+        (Some(200), Some(100))
+    );
+    let strings = doc["strings"].as_array().unwrap();
+    assert_eq!(strings.len(), 1);
+    assert_eq!(strings[0]["text"], "Hello");
+    assert_eq!(strings[0]["font"], "Helvetica");
+    let b: Vec<f64> = strings[0]["box"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    // From x = 10, around the baseline 60 pixels down from the top.
+    assert!(b[0] == 10.0 && b[1] < 60.0 && b[3] > 60.0, "{b:?}");
+
+    // Each call is its own picture: a new label replaces the old one.
+    let s = b"Bye \"now\"";
+    unsafe { pscat_define_string(h, label.as_ptr(), s.as_ptr().cast(), s.len()) };
+    assert_eq!(call(h, "redraw"), PSCAT_OK);
+    let doc = read(h);
+    assert_eq!(doc["strings"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["strings"][0]["text"], "Bye \"now\"");
+
+    assert_eq!(unsafe { pscat_clear_shown_text(h) }, PSCAT_OK);
+    assert_eq!(read(h)["strings"], serde_json::json!([]));
+    assert_eq!(unsafe { pscat_shown_text(h, null_mut()) }, PSCAT_ERROR);
+    assert_eq!(error(h)["kind"], "argument");
+    assert_eq!(
+        unsafe { pscat_shown_text(null_mut(), null_mut()) },
+        PSCAT_BAD_HANDLE
+    );
+    close(h);
+}
+
+#[test]
 fn the_version_is_the_crate_version() {
     let v = unsafe { CStr::from_ptr(pscat_version()) };
     assert_eq!(v.to_str().unwrap(), env!("CARGO_PKG_VERSION"));
