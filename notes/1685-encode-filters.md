@@ -1,13 +1,16 @@
 ## Encode filters, as Ghostscript 10.07.1 writes them (#1685, 2026-12-03)
 
-Every encode filter was `undefined`. This first slice of #1685 adds the writable filter object and
-the deterministic encoders `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`, `RunLengthEncode` and
-`LZWEncode`. `CCITTFaxEncode`, `FlateEncode` and `DCTEncode` are still `undefined` (the rest of
-#1685).
+Every encode filter was `undefined`. The first slice of #1685 (PR #1687) added the writable filter
+object and the deterministic encoders `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
+`RunLengthEncode` and `LZWEncode`. The second slice adds `CCITTFaxEncode` and `LZWEncode`'s
+predictors (`Predictor` 2 and 10 to 15). `FlateEncode` and `DCTEncode` are still `undefined`, and a
+procedure target is still a `typecheck` (the rest of #1685).
 
 Everything below was measured on gs 10.07.1 and read from its source (`base/sstring.c`,
 `base/sfilter2.c`, `base/srle.c`, `base/slzwe.c`, `base/stream.c`, `psi/zfilter.c`,
-`psi/zfilter2.c`, `psi/ziodevsc.c`). `tests/data/encode_cases.txt` pins 1286 programs to what gs
+`psi/zfilter2.c`, `psi/ziodevsc.c`; for the second slice `base/scfe.c`, `base/scf.h`, `base/shc.h`,
+`base/scfparam.c`, `base/spdiff.c`, `base/spngp.c`, `psi/zfdecode.c`). `tests/data/encode_cases.txt`
+pins 3376 programs (1286 from the first slice, 2090 from the second) to what gs
 wrote for them (`scripts/gen_encode_cases.py` regenerates it with gs; CI's gs is 10.06, so the test
 compares against the pinned values and never runs gs). `tests/encode_filters.rs` runs them,
 round-trips every encoder through pscat's own decoders, and `tests/encode_limits.rs` checks the
@@ -34,6 +37,45 @@ state for the next call, as gs's does.
   `EarlyChange` 0 or 1 (an integral real is taken). `InitialCodeLength` (2 to 11),
   `FirstBitLowOrder` and `BlockData` are checked and not used, as in gs.
 - `NullEncode` copies.
+- `CCITTFaxEncode` (`src/encode/ccitt.rs`, a port of `s_CFE_process`): `target dict` (the
+  dictionary is required). Its bytes depend on gs's buffers, which are modelled:
+  - **The row buffers.** A row goes into a buffer of `raster` bytes with 4 bytes of slack each side,
+    and gs rewrites its end so that two colour changes follow the last pixel. A 2-D row reads the
+    previous row's buffer, those bits included, to find `b1` and `b2`, so a change just past the end
+    decides a code at the end of a row: a `b1` one pixel past it gives `VR1` where a T.6 encoder
+    gives `V0`. The first reference row is white with its own end bits, which differ when `Columns`
+    is a multiple of 8 (a whole black byte after the row). The buffers swap after each 2-D row.
+  - **`raster`** is the row's bytes rounded up to `DecodedByteAlign`, and gs encodes every bit of it
+    but the last `-Columns & 7`: with `DecodedByteAlign` above 1 a row is wider than `Columns`
+    (12 columns at 4 encode 28 pixels a row).
+  - **The code word.** Codes collect in a 32-bit word written out four bytes at a time; the rest is
+    written at the end of the data. `FirstBitLowOrder` reverses each byte.
+  - **The output.** A row's codes go straight to the target when it has room for the longest row
+    (`max_code_bytes`), else into a side buffer copied out as room comes, which decides when they
+    reach `%stdout`. A row not complete when the data ends is dropped. `EncodedByteAlign` pads
+    before each EOL by an EOL's 12 bits (so a 2-D EOL's tag bit starts the next byte), or, without
+    EOLs, before each row. The end of the data is 6 EOLs (RTC; `EOL+1` with `K` > 0), 2 for `K` < 0
+    (EOFB), none without `EndOfBlock`.
+  - Its parameters are checked as `s_CF_put_params` checks them: every key's type first
+    (`typecheck`, and an integer key takes no real), then the ranges (`rangecheck`): `K` and `Rows`
+    within a million, `Columns` up to 54613333, `DecodedByteAlign` 1, 2, 4, 8 or 16.
+    `Uncompressed`, `Rows`, `ErrsAsEOD` and `DamagedRowsBeforeError` are checked and not used.
+- `LZWEncode`'s predictors (`src/encode/predict.rs`): as gs's `filter_write_predictor`, the
+  predictor is a filter of its own above the LZW filter, which is marked temporary (closed with it)
+  and carries `CloseTarget` up to it. `Predictor` 2 is `PixelDifferenceEncode` (`Colors` 1 to 60),
+  10 to 15 `PNGPredictorEncode` (`Colors` 1 to 256; `Columns` an integer only, no real). Both
+  take `BitsPerComponent` 1, 2, 4, 8 or 16 (8 by default). The order of errors is gs's: the
+  parameters, then the target, then a row too wide (`PixelDifferenceEncode`: its bits pass an
+  `int`).
+  - `PixelDifferenceEncode` takes a whole pixel at a time until the data ends, when it takes a
+    partial one too: at 8 and 16 bits a component the leftover bytes are differenced a byte at a
+    time (a 16-bit component as a byte). The bits past the row's last pixel are copied through.
+  - `PNGPredictorEncode` writes each row's tag byte and the row; 15 (optimum) is always Sub. It
+    does nothing at the end of the data, so a partial last row stays partial. The previous row
+    (Up, Average, Paeth) grows as the data comes, so a row of 2^32 pixels costs only what is
+    written, and each growth is asked of the memory cap.
+  - Whole rows decode back with `LZWDecode` and the PNG or TIFF prediction undone
+    (`tests/encode_filters.rs`), so gs's predictors are the standard ones there.
 
 ### The filter object
 
@@ -65,7 +107,9 @@ from its start. gs's buffers are modelled where they change the bytes or when th
   encoder wrote before it ran out of room (gs's bytes, since the room is modelled).
 
 The driver (`src/ops/file.rs`, `run_encoder`) is iterative, so a chain thousands deep takes no
-stack.
+stack. `closefile` ends the data down through the temporary filters below a filter (the LZW filter
+under a predictor, the buffer between `RunLengthEncode` and `%stdout`) before it closes anything, as
+gs's `s_filter_close` does, so a string target too short leaves the filter open.
 
 ### Operands
 
@@ -80,18 +124,40 @@ Each run of an encoder charges what it took and what it made to the decode budge
 KiB, the clock and the memory cap every 64 KiB), layer by layer, so a chain of `ASCIIHexEncode`
 filters (which doubles the bytes each layer) is charged for all of it and a long `writestring`
 stops inside the operator. The buffers and the LZW table (about 30 KiB) are asked of the memory cap
-before a filter is made. `writestring` and `writehexstring` copy a piece at a time to a filter, so
+before a filter is made, and so are `CCITTFaxEncode`'s row buffers and side buffer (up to about
+55 MB at the widest row). A `CCITTFaxEncode` row is encoded in the run that takes its last byte, so
+the row's scan is charged as it goes (a step per KiB of pixels looked at, the clock every 64 KiB):
+a row of 54 million pixels stops at a limit inside it. gs rescans the reference row from `a0` for
+every code, which is quadratic in a wide row with many changes over a long run; pscat remembers the
+last scan of each colour, so the bytes are gs's and the work is linear in practice, and only the
+pixels actually looked at are charged. `writestring` and `writehexstring` copy a piece at a time to a filter, so
 a filter whose target is the string being written does not write under the reader.
 
 ### Deviations and what is not done
 
 - A procedure target (`{ ... } /ASCIIHexEncode filter`) is a `typecheck`; gs calls the procedure
-  with each buffer of output.
-- `LZWEncode` with a `Predictor` of 2 or 10 to 15 is `undefined` (gs puts a predictor filter
-  above); other values are a `rangecheck` as in gs.
+  with each buffer of output. Doing it needs every write operator (`write`, `writestring`,
+  `writehexstring`, `writeobject`, `flushfile`, `closefile`) to stop part way, call the procedure
+  through the execution stack, and resume, which is a slice of its own.
 - An encode filter over a disk file opened for reading is `invalidaccess`; gs says `ioerror`
   (`invalidaccess` for a string-run `currentfile`, as here).
 - Writing to a closed filter or reading one is an `ioerror`, as for pscat's other output files;
   gs says `invalidaccess`.
-- `CCITTFaxEncode` (scfe.c, deterministic), `FlateEncode` and `DCTEncode` (gs's bytes depend on
-  its zlib and libjpeg builds) are the rest of #1685.
+- `CCITTFaxEncode` with `Columns` 0 is a `rangecheck`; gs takes it and loops forever on the first
+  write (so it is a Rust test, not a pinned case).
+- A `CCITTFaxEncode` row padded by `DecodedByteAlign` to much more than `Columns` (5 columns at
+  16: 125 pixels a row) can need more than gs's `max_code_bytes`, sized for `Columns`: gs then
+  writes past its buffer. pscat keeps such a row's codes and copies out what fits. At the end of
+  the data with `EncodedByteAlign`, gs asks for room for the EOLs without the alignment bits and can
+  write a byte past its limit; pscat asks for both. Only the gs cases that stay inside its buffers
+  are pinned.
+- A `PNGPredictorEncode` row of more than 7 x 2^32 bits is a `rangecheck`; gs's init fails with
+  `ERRC`, which its interpreter reports as `dictfull`.
+- `PixelDifferenceEncode` over a row whose bytes are not whole pixels (`Colors` 5 at 4 bits and 33
+  columns: 83 bytes, 2 a pixel) never takes the row's last byte until the data ends, so once more
+  than a buffer is written gs loops forever. pscat says `ioerror` (its writer finds the full buffer
+  did not drain).
+- pscat's `LZWDecode` and `CCITTFaxDecode` do not take `Predictor`, `FirstBitLowOrder` or
+  `DecodedByteAlign` yet: the round-trip tests undo those themselves.
+- `FlateEncode` and `DCTEncode` (gs's bytes depend on its zlib and libjpeg builds) are the rest of
+  #1685.

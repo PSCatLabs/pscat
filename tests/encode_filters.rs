@@ -1,6 +1,6 @@
 //! The encode filters (#1685): `NullEncode`, `ASCIIHexEncode`,
-//! `ASCII85Encode`, `RunLengthEncode` and `LZWEncode`, byte for byte as
-//! Ghostscript 10.07.1 writes them.
+//! `ASCII85Encode`, `RunLengthEncode`, `LZWEncode` (with its predictors) and
+//! `CCITTFaxEncode`, byte for byte as Ghostscript 10.07.1 writes them.
 //!
 //! `tests/data/encode_cases.txt` holds the cases, written by
 //! `scripts/gen_encode_cases.py`: each is a program and everything gs 10.07.1
@@ -9,7 +9,9 @@
 //! line boundaries, writes of one byte and of odd chunks with `flushfile`
 //! between, output interleaved with `print` (where the filter's buffer and
 //! `%stdout`'s decide what comes out when), chains of filters, string and
-//! disk targets, ASCII85's `%%` and `%!` line starts, and the operand checks.
+//! disk targets, ASCII85's `%%` and `%!` line starts, `CCITTFaxEncode`'s
+//! modes and flags, its run tables and 2-D codes at the row's end, every
+//! predictor over every component size, and the operand checks.
 //! `notes/1685-encode-filters.md` says what was measured.
 
 mod common;
@@ -136,6 +138,328 @@ fn what_is_encoded_decodes_back() {
     }
 }
 
+/// `data` as `<hex>`, a PostScript string.
+fn hex(data: &[u8]) -> String {
+    let h: String = data.iter().map(|b| format!("{b:02x}")).collect();
+    format!("<{h}>")
+}
+
+/// The test's own copy of the generator's random data (`gen`).
+fn random_bytes(n: usize, kind: u32, seed: i64) -> Vec<u8> {
+    let out = run(&format!("{n} {kind} {seed} gen print"), "unused");
+    assert_eq!(out.len(), n);
+    out
+}
+
+/// `CCITTFaxEncode` decodes back with pscat's `CCITTFaxDecode` (#1277),
+/// row for row, in every mode. The bits past `Columns` in a row's last byte
+/// are not encoded, so they are masked off on both sides. `FirstBitLowOrder`
+/// is undone here (the decoder does not take it), and a row padded by
+/// `DecodedByteAlign` decodes as a row that wide, which is what gs encodes.
+#[test]
+fn ccitt_encoded_decodes_back() {
+    let mut cases = 0;
+    for columns in [1usize, 7, 8, 9, 17, 61, 100, 1728, 2600] {
+        for k in [0, -1, 1, 3] {
+            for (eol, eba, eob, black) in [
+                (false, false, true, false),
+                (true, false, true, false),
+                (true, true, true, true),
+                (false, true, false, false),
+                (false, false, false, true),
+            ] {
+                if k > 0 && !eol {
+                    continue;
+                }
+                for (kind, rows) in [(1, 9), (3, 5), (0, 2)] {
+                    let raster = columns.div_ceil(8);
+                    let data = random_bytes(raster * rows, kind, (columns + rows) as i64);
+                    let params = format!(
+                        "/Columns {columns} /K {k} /EndOfLine {eol} /EncodedByteAlign {eba} \
+                         /EndOfBlock {eob} /BlackIs1 {black}"
+                    );
+                    let encoded = run(
+                        &format!(
+                            "/F (%stdout) (w) file << {params} >> /CCITTFaxEncode filter def \
+                             F {} writestring F closefile",
+                            hex(&data)
+                        ),
+                        "unused",
+                    );
+                    let decoded = run(
+                        &format!(
+                            "{} << {params} >> /CCITTFaxDecode filter \
+                             {{ dup 4096 string readstring exch print not {{ exit }} if }} loop pop",
+                            hex(&encoded)
+                        ),
+                        "unused",
+                    );
+                    let mask = |d: &[u8]| -> Vec<u8> {
+                        let pad = (8 - columns % 8) % 8;
+                        d.chunks(raster)
+                            .flat_map(|r| {
+                                let mut r = r.to_vec();
+                                if let Some(last) = r.last_mut() {
+                                    *last &= 0xffu8 << pad;
+                                }
+                                r
+                            })
+                            .collect()
+                    };
+                    assert_eq!(
+                        mask(&decoded),
+                        mask(&data),
+                        "{params} kind {kind}: encoded {}",
+                        hex(&encoded)
+                    );
+                    cases += 1;
+                }
+            }
+        }
+    }
+    assert!(cases > 350, "{cases}");
+    // FirstBitLowOrder reverses each byte; DecodedByteAlign 2 with 12
+    // columns encodes rows 12 bits wide (raster 2), 4 a row of 28 bits.
+    for (params, width) in [
+        ("/Columns 50 /K -1 /FirstBitLowOrder true", 50),
+        (
+            "/Columns 50 /K 0 /FirstBitLowOrder true /EncodedByteAlign true /EndOfLine true",
+            50,
+        ),
+        ("/Columns 12 /K -1 /DecodedByteAlign 2", 12),
+        ("/Columns 12 /K 0 /DecodedByteAlign 4", 28),
+        ("/Columns 17 /K -1 /DecodedByteAlign 4", 25),
+    ] {
+        let raster = (width as usize).div_ceil(8);
+        let data = random_bytes(raster * 20, 1, 3);
+        let mut encoded = run(
+            &format!(
+                "/F (%stdout) (w) file << {params} >> /CCITTFaxEncode filter def \
+                 F {} writestring F closefile",
+                hex(&data)
+            ),
+            "unused",
+        );
+        if params.contains("FirstBitLowOrder") {
+            encoded.iter_mut().for_each(|b| *b = b.reverse_bits());
+        }
+        let decode_params = params.replace("/FirstBitLowOrder true", "").replace(
+            &format!("/Columns {}", params.split_whitespace().nth(1).unwrap()),
+            &format!("/Columns {width}"),
+        );
+        let decoded = run(
+            &format!(
+                "{} << {decode_params} >> /CCITTFaxDecode filter \
+                 {{ dup 4096 string readstring exch print not {{ exit }} if }} loop pop",
+                hex(&encoded)
+            ),
+            "unused",
+        );
+        let pad = (8 - width % 8) % 8;
+        let mask = |d: &[u8]| -> Vec<u8> {
+            d.chunks(raster)
+                .flat_map(|r| {
+                    let mut r = r.to_vec();
+                    if let Some(last) = r.last_mut() {
+                        *last &= 0xffu8 << pad;
+                    }
+                    r
+                })
+                .collect()
+        };
+        assert_eq!(mask(&decoded), mask(&data), "{params}");
+    }
+}
+
+/// Undo `Predictor` 2 (TIFF): each sample less the one a pixel before, per
+/// row, modulo its size.
+fn undo_tiff(data: &[u8], colors: usize, bpc: usize, columns: usize) -> Vec<u8> {
+    let row = (colors * bpc * columns).div_ceil(8);
+    let mut out = Vec::new();
+    for r in data.chunks(row) {
+        let mut r = r.to_vec();
+        let samples = colors * columns;
+        let get = |r: &[u8], i: usize| -> u32 {
+            match bpc {
+                16 => u32::from(r[2 * i]) << 8 | u32::from(r[2 * i + 1]),
+                8 => u32::from(r[i]),
+                _ => {
+                    let bit = i * bpc;
+                    u32::from(r[bit / 8] >> (8 - bpc - bit % 8)) & ((1 << bpc) - 1)
+                }
+            }
+        };
+        let set = |r: &mut [u8], i: usize, v: u32| match bpc {
+            16 => {
+                r[2 * i] = (v >> 8) as u8;
+                r[2 * i + 1] = v as u8;
+            }
+            8 => r[i] = v as u8,
+            _ => {
+                let bit = i * bpc;
+                let shift = 8 - bpc - bit % 8;
+                let m = (((1u32 << bpc) - 1) << shift) as u8;
+                r[bit / 8] = (r[bit / 8] & !m) | (((v << shift) as u8) & m);
+            }
+        };
+        if r.len() == row {
+            for i in colors..samples {
+                let v = (get(&r, i) + get(&r, i - colors)) & ((1u32 << bpc) - 1);
+                set(&mut r, i, v);
+            }
+        }
+        out.extend(r);
+    }
+    out
+}
+
+/// Undo the PNG predictors: each row a tag byte and the row.
+fn undo_png(data: &[u8], colors: usize, bpc: usize, columns: usize) -> Vec<u8> {
+    let row = (colors * bpc * columns).div_ceil(8);
+    let bpp = (colors * bpc).div_ceil(8);
+    let mut prev = vec![0u8; row];
+    let mut out = Vec::new();
+    for r in data.chunks(row + 1) {
+        let (tag, r) = (r[0], &r[1..]);
+        let mut cur = vec![0u8; r.len()];
+        for i in 0..r.len() {
+            let a = if i >= bpp { i32::from(cur[i - bpp]) } else { 0 };
+            let b = i32::from(prev[i]);
+            let c = if i >= bpp {
+                i32::from(prev[i - bpp])
+            } else {
+                0
+            };
+            let pred = match tag {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => (a + b) / 2,
+                4 => {
+                    let p = a + b - c;
+                    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+                    if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    }
+                }
+                t => panic!("tag {t}"),
+            };
+            cur[i] = r[i].wrapping_add(pred as u8);
+        }
+        prev[..cur.len()].copy_from_slice(&cur);
+        out.extend(cur);
+    }
+    out
+}
+
+/// `LZWEncode` with a predictor decodes back: pscat's `LZWDecode` (which
+/// takes no `Predictor` yet), then the prediction undone here. Whole rows,
+/// written in pieces of every size, so the predictors' state across calls is
+/// what is checked.
+#[test]
+fn predicted_lzw_decodes_back() {
+    let mut cases = 0;
+    for bpc in [1usize, 2, 4, 8, 16] {
+        for colors in [1usize, 2, 3, 4, 5, 8, 9, 60] {
+            for columns in [1usize, 7, 40] {
+                let row = (colors * bpc * columns).div_ceil(8);
+                let rows = (3000 / row).clamp(2, 40);
+                let data = random_bytes(row * rows, 0, (bpc + colors + columns) as i64);
+                // Predictor 2 takes a pixel of `nb` bytes at a time; a row
+                // that is not whole such pixels keeps its last bytes until
+                // the data ends, so more than a buffer would not drain (gs
+                // hangs, pscat says `ioerror`): such rows are tested within
+                // one buffer.
+                let nb = colors * bpc / 8;
+                let stuck = nb >= 2 && row % nb != 0;
+                let short = &data[..data.len().min(2048 / row * row)];
+                for (pred, chunk) in [
+                    (2, 65536),
+                    (2, 3),
+                    (10, 7),
+                    (11, 1),
+                    (12, 999),
+                    (13, 2),
+                    (14, 65536),
+                    (15, 5),
+                ] {
+                    let data = if pred == 2 && stuck { short } else { &data[..] };
+                    let prog = format!(
+                        "/F (%stdout) (w) file << /Predictor {pred} /BitsPerComponent {bpc} \
+                         /Colors {colors} /Columns {columns} >> /LZWEncode filter def \
+                         F {} {chunk} W F closefile",
+                        hex(data)
+                    );
+                    let encoded = run(&prog, "unused");
+                    let lzw = run(
+                        &format!(
+                            "{} /LZWDecode filter {{ dup 4096 string readstring exch print not {{ exit }} if }} loop pop",
+                            hex(&encoded)
+                        ),
+                        "unused",
+                    );
+                    let back = if pred == 2 {
+                        undo_tiff(&lzw, colors, bpc, columns)
+                    } else {
+                        undo_png(&lzw, colors, bpc, columns)
+                    };
+                    assert_eq!(back, data, "{prog}");
+                    cases += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 5 * 8 * 3 * 8);
+}
+
+/// Where gs 10.07.1 is not followed, because what it does is a hang or
+/// a memory error (`notes/1685-encode-filters.md`, "Deviations").
+#[test]
+fn where_ghostscript_hangs_or_overruns_pscat_stops() {
+    let err = |prog: &str| {
+        let mut it = Interp::new();
+        it.capture_stdout();
+        it.run_str(prog).err()
+    };
+    // gs takes Columns 0 and loops forever on the first write.
+    assert_eq!(
+        err("(%stdout) (w) file << /Columns 0 >> /CCITTFaxEncode filter"),
+        Some(PsError::Rangecheck)
+    );
+    // A PNG row past 7 x 2^32 bits: gs's init fails with ERRC (`dictfull`).
+    assert_eq!(
+        err(
+            "(%stdout) (w) file << /Predictor 12 /Columns 4294967295 /Colors 2 >> /LZWEncode filter"
+        ),
+        Some(PsError::Rangecheck)
+    );
+    // A row of pixels that are not whole bytes, whose last byte is not a
+    // whole pixel: the encoder takes it only at the end of the data, so a
+    // full buffer cannot drain. gs loops forever; pscat says `ioerror`.
+    assert_eq!(
+        err(
+            "(%stdout) (w) file << /Predictor 2 /Colors 5 /BitsPerComponent 4 /Columns 33 >> \
+             /LZWEncode filter 3000 string writestring"
+        ),
+        Some(PsError::Io)
+    );
+    // A row padded by DecodedByteAlign to many times Columns: gs writes its
+    // codes past its buffer; pscat keeps them and writes what fits.
+    let mut it = Interp::new();
+    it.capture_stdout();
+    let r = it.run_str(
+        "/S 40 string def /F S << /Columns 5 /DecodedByteAlign 16 /K 0 >> /CCITTFaxEncode filter def \
+         { F 300 string writestring F closefile } stopped pop \
+         /G (%stdout) (w) file << /Columns 5 /DecodedByteAlign 16 >> /CCITTFaxEncode filter def \
+         G 3000 string writestring G closefile",
+    );
+    assert_eq!(r, Ok(()));
+}
+
 #[test]
 fn a_string_written_to_itself_through_a_filter_does_not_panic() {
     let out = run(
@@ -146,8 +470,8 @@ fn a_string_written_to_itself_through_a_filter_does_not_panic() {
 }
 
 #[test]
-fn flate_dct_and_ccitt_encode_are_still_undefined() {
-    for name in ["FlateEncode", "DCTEncode", "CCITTFaxEncode"] {
+fn flate_and_dct_encode_are_still_undefined() {
+    for name in ["FlateEncode", "DCTEncode"] {
         let mut it = Interp::new();
         let r = it.run_str(&format!("(%stdout) (w) file << >> /{name} filter"));
         assert_eq!(r, Err(PsError::Undefined(name.into())), "{name}");

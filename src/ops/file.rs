@@ -667,7 +667,7 @@ fn encoder_step(it: &mut Interp, f: &FileHandle, last: bool) -> Result<Next, PsE
         if filter.ended {
             return Ok(Next::Done);
         }
-        let (full, took) = filter.run(&mut out, room, last);
+        let (full, took) = filter.run(&mut out, room, last, budget)?;
         // A run that moves nothing (a layer `flushfile` walks past) still
         // costs a floor, so a loop over a deep chain is metered.
         if let Some(b) = budget {
@@ -738,6 +738,14 @@ fn close_encoder(it: &mut Interp, f: &FileHandle) -> Result<(), PsError> {
             return Ok(());
         }
         run_encoder(it, &f, true)?;
+        // gs ends the data through the buffers it put below (`is_temp`)
+        // before it closes anything, so a failure there leaves this filter
+        // open too.
+        let mut below = f.clone();
+        while let Some(t) = temp_target(&below)? {
+            run_encoder(it, &t, true)?;
+            below = t;
+        }
         let target = encode_target(&f)?;
         let close_target = f.borrow_mut().encode_parts()?.0.close_target;
         f.borrow_mut().close();
@@ -756,6 +764,17 @@ fn close_encoder(it: &mut Interp, f: &FileHandle) -> Result<(), PsError> {
         }
         f = g;
     }
+}
+
+/// The target of an open encode filter, when it is a buffer gs put below
+/// it (closed with it: the `LZWEncode` under a predictor, the buffer
+/// between `RunLengthEncode` and `%stdout`) and still open.
+fn temp_target(f: &FileHandle) -> Result<Option<FileHandle>, PsError> {
+    let EncodeTarget::File(g) = encode_target(f)? else {
+        return Ok(None);
+    };
+    let temp = g.borrow().is_open() && g.borrow_mut().encode_parts().is_ok_and(|(t, _, _)| t.temp);
+    Ok(temp.then_some(g))
 }
 
 fn bytesavailable(it: &mut Interp) -> Result<(), PsError> {
@@ -1162,17 +1181,21 @@ fn top_dict(it: &Interp) -> Option<std::rc::Rc<std::cell::RefCell<Dict>>> {
 ///   must be a boolean and is not used: the end marker is always written.
 /// - `LZWEncode`: `target [dict]`, with `EarlyChange` (0 or 1, default 1).
 ///   `InitialCodeLength`, `FirstBitLowOrder` and `BlockData` are checked as gs
-///   checks them and not used (gs's encoder does not). A `Predictor` other
-///   than 0 or 1 is not done yet: 2 and 10 to 15 are `undefined`, the rest
-///   `rangecheck`.
+///   checks them and not used (gs's encoder does not). `Predictor` 2 puts a
+///   `PixelDifferenceEncode` above the LZW filter, 10 to 15 a
+///   `PNGPredictorEncode` (with `Colors`, `BitsPerComponent` and `Columns`);
+///   0 and 1 are none, anything else a `rangecheck`.
+/// - `CCITTFaxEncode`: `target dict` (the dictionary is required), with the
+///   PLRM's parameters and gs's `FirstBitLowOrder` and `DecodedByteAlign`
+///   ([`ccitt_encode_params`]).
 ///
 /// The dictionary's `CloseTarget` makes `closefile` close the target too.
 /// The target is a string (filled from its start; `invalidaccess` if
 /// read-only) or a file open for writing, an encode filter included
 /// (`invalidaccess` otherwise). A procedure target is not done yet
-/// (`typecheck`). `CCITTFaxEncode`, `FlateEncode` and `DCTEncode` are still
-/// `undefined`.
+/// (`typecheck`). `FlateEncode` and `DCTEncode` are still `undefined`.
 fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
+    use crate::encode::ccitt::{CcittEncodeState, FaxEncodeParams};
     use crate::encode::{
         Ascii85State, AsciiHexState, EncodeFilter, Encoder, FILTER_BUFFER, LzwEncodeState,
         RunLengthState,
@@ -1184,7 +1207,8 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Hex,
         A85,
         Rle(u64),
-        Lzw(bool),
+        Lzw(bool, Option<Predict>),
+        Ccitt(FaxEncodeParams),
     }
     let spec = match name {
         "NullEncode" => Spec::Null,
@@ -1206,6 +1230,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         }
         "LZWEncode" => {
             let mut early = true;
+            let mut predict = None;
             if let Some(d) = top_dict(it) {
                 let d = d.borrow();
                 if let Some(e) = dict_int(&d, "EarlyChange", 0, 1)? {
@@ -1214,22 +1239,29 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
                 dict_int(&d, "InitialCodeLength", 2, 11)?;
                 dict_bool(&d, "FirstBitLowOrder")?;
                 dict_bool(&d, "BlockData")?;
-                match dict_int(&d, "Predictor", 0, 15)? {
-                    None | Some(0 | 1) => {}
-                    Some(2 | 10..=15) => return Err(PsError::Undefined(name.to_string())),
-                    Some(_) => return Err(PsError::Rangecheck),
-                }
+                predict = predictor_params(&d)?;
             }
-            Spec::Lzw(early)
+            Spec::Lzw(early, predict)
         }
+        "CCITTFaxEncode" => match top_dict(it) {
+            Some(d) => Spec::Ccitt(ccitt_encode_params(&d.borrow())?),
+            None if it.ostack.is_empty() => return Err(PsError::StackUnderflow),
+            None => return Err(PsError::Typecheck),
+        },
         _ => return Err(PsError::Undefined(name.to_string())),
     };
-    let (min_out, table) = match spec {
+    let (min_out, table) = match &spec {
         Spec::Null => (1, 0),
         Spec::Hex => (3, 0),
         Spec::A85 => (6, 0),
         Spec::Rle(_) => (129, std::mem::size_of::<RunLengthState>()),
-        Spec::Lzw(_) => (4, std::mem::size_of::<LzwEncodeState>()),
+        Spec::Lzw(_, None) => (4, std::mem::size_of::<LzwEncodeState>()),
+        // The predictor's own input buffer, on top of the LZW filter's.
+        Spec::Lzw(_, Some(p)) => (
+            4,
+            std::mem::size_of::<LzwEncodeState>() + 2 * FILTER_BUFFER + p.heap_bytes(),
+        ),
+        Spec::Ccitt(p) => (1, p.heap_bytes()),
     };
     let mut close_target = false;
     if let Some(d) = top_dict(it) {
@@ -1257,7 +1289,13 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         }
         _ => return Err(PsError::Typecheck),
     };
-    // The input buffers and the encoder's table, asked of the memory cap
+    // A predictor's row too wide for gs (`PixelDifferenceEncode`: its bits
+    // pass an `int`; `PNGPredictorEncode`: 7 x 2^32 bits, gs's `ERRC`).
+    let predictor = match &spec {
+        Spec::Lzw(_, Some(p)) => Some(p.build().ok_or(PsError::Rangecheck)?),
+        _ => None,
+    };
+    // The input buffers and the encoder's tables, asked of the memory cap
     // before any is made.
     it.check_alloc(2 * FILTER_BUFFER + table)?;
     let enc = match spec {
@@ -1265,7 +1303,8 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Spec::Hex => Encoder::AsciiHex(AsciiHexState::default()),
         Spec::A85 => Encoder::Ascii85(Ascii85State::default()),
         Spec::Rle(size) => Encoder::RunLength(Box::new(RunLengthState::new(size))),
-        Spec::Lzw(early) => Encoder::Lzw(LzwEncodeState::new(early)),
+        Spec::Lzw(early, _) => Encoder::Lzw(LzwEncodeState::new(early)),
+        Spec::Ccitt(p) => Encoder::CcittFax(CcittEncodeState::new(p)),
     };
     debug_assert_eq!(enc.min_out(), min_out);
     // gs's `filter_ensure_buf`: a file whose buffer is smaller than the
@@ -1286,10 +1325,173 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         }
         t => t,
     };
-    let filter = EncodeFilter::new(enc, close_target);
+    let mut filter = EncodeFilter::new(enc, close_target);
+    // gs's `filter_write_predictor`: the predictor is a filter of its own
+    // above the LZW filter, which is closed with it (`filter_mark_strm_temp`)
+    // and carries `CloseTarget` up to it.
+    let filter = match predictor {
+        None => filter,
+        Some(pred) => {
+            filter.temp = true;
+            let lzw = PsFile::encoder(filter, target, Some(it.decode_budget()));
+            let top = EncodeFilter::new(pred, close_target);
+            let f = PsFile::encoder(top, EncodeTarget::File(lzw), Some(it.decode_budget()));
+            it.push(Object::lit(Value::File(f)));
+            return Ok(());
+        }
+    };
     let f = PsFile::encoder(filter, target, Some(it.decode_budget()));
     it.push(Object::lit(Value::File(f)));
     Ok(())
+}
+
+/// `LZWEncode`'s predictor, from its parameters.
+enum Predict {
+    /// `Predictor` 2: `PixelDifferenceEncode`.
+    Diff { colors: u32, bpc: u32, columns: u32 },
+    /// `Predictor` 10 to 15: `PNGPredictorEncode`.
+    Png {
+        predictor: u8,
+        colors: u32,
+        bpc: u32,
+        columns: u32,
+    },
+}
+
+impl Predict {
+    /// The predictor's state, `None` when gs's init refuses the row size.
+    fn build(&self) -> Option<crate::encode::Encoder> {
+        use crate::encode::Encoder;
+        use crate::encode::predict::{PixelDiffState, PngPredictState};
+        Some(match *self {
+            Predict::Diff {
+                colors,
+                bpc,
+                columns,
+            } => Encoder::PixelDiff(PixelDiffState::new(colors, bpc, columns)?),
+            Predict::Png {
+                predictor,
+                colors,
+                bpc,
+                columns,
+            } => Encoder::PngPredict(PngPredictState::new(predictor, colors, bpc, columns)?),
+        })
+    }
+
+    /// What the state holds up front (the PNG predictor's previous row grows
+    /// with the data, asked of the memory cap as it does).
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Predict::Diff { .. } => std::mem::size_of::<crate::encode::predict::PixelDiffState>(),
+            Predict::Png { .. } => {
+                std::mem::size_of::<crate::encode::predict::PngPredictState>() + 512
+            }
+        }
+    }
+}
+
+/// `LZWEncode`'s `Predictor` and the parameters it reads, checked as gs's
+/// `filter_write_predictor`, `zpd_setup` and `zpp_setup` check them: each an
+/// integer (an integral real is taken) in its range, `BitsPerComponent` a
+/// power of 2 (`rangecheck` otherwise). `None` for no predictor (0 or 1).
+fn predictor_params(d: &Dict) -> Result<Option<Predict>, PsError> {
+    use crate::encode::predict::{PDIFF_MAX_COLORS, PNG_MAX_COLORS};
+    let predictor = dict_int(d, "Predictor", 0, 15)?.unwrap_or(1);
+    let bpc = |d: &Dict| -> Result<u32, PsError> {
+        let b = dict_int(d, "BitsPerComponent", 1, 16)?.unwrap_or(8);
+        if b & (b - 1) != 0 {
+            return Err(PsError::Rangecheck);
+        }
+        Ok(b as u32)
+    };
+    Ok(match predictor {
+        0 | 1 => None,
+        2 => {
+            let colors = dict_int(d, "Colors", 1, PDIFF_MAX_COLORS)?.unwrap_or(1) as u32;
+            let bpc = bpc(d)?;
+            let columns = dict_int(d, "Columns", 1, i64::from(i32::MAX))?.unwrap_or(1) as u32;
+            Some(Predict::Diff {
+                colors,
+                bpc,
+                columns,
+            })
+        }
+        10..=15 => {
+            let colors = dict_int(d, "Colors", 1, PNG_MAX_COLORS)?.unwrap_or(1) as u32;
+            let bpc = bpc(d)?;
+            // gs's `dict_uint_param`: an integer only, no real.
+            let columns = match d.get("Columns").map(|o| o.value) {
+                None => 1,
+                Some(Value::Integer(n)) if (1..=i64::from(u32::MAX)).contains(&n) => n as u32,
+                Some(Value::Integer(_)) => return Err(PsError::Rangecheck),
+                Some(_) => return Err(PsError::Typecheck),
+            };
+            Some(Predict::Png {
+                predictor: predictor as u8,
+                colors,
+                bpc,
+                columns,
+            })
+        }
+        _ => return Err(PsError::Rangecheck),
+    })
+}
+
+/// `CCITTFaxEncode`'s parameters, as gs's `s_CF_put_params` reads them:
+/// every key's type first (`typecheck`: an integer key takes no real), then
+/// the ranges (`rangecheck`): `K` and `Rows` within a million, `Columns` up
+/// to gs's widest row, `DecodedByteAlign` 1, 2, 4, 8 or 16. `Uncompressed`,
+/// `Rows`, `ErrsAsEOD` and `DamagedRowsBeforeError` are checked and not used.
+/// `Columns` 0, which gs takes and then loops on forever, is a `rangecheck`.
+fn ccitt_encode_params(d: &Dict) -> Result<crate::encode::ccitt::FaxEncodeParams, PsError> {
+    use crate::encode::ccitt::{FaxEncodeParams, MAX_COLUMNS};
+    let int = |key: &str| -> Result<Option<i64>, PsError> {
+        match d.get(key).map(|o| o.value) {
+            None => Ok(None),
+            Some(Value::Integer(n)) => Ok(Some(n)),
+            Some(_) => Err(PsError::Typecheck),
+        }
+    };
+    let flag = |key: &str| dict_bool(d, key);
+    let mut p = FaxEncodeParams::default();
+    flag("Uncompressed")?;
+    let k = int("K")?;
+    let eol = flag("EndOfLine")?;
+    let eba = flag("EncodedByteAlign")?;
+    let columns = int("Columns")?;
+    let rows = int("Rows")?;
+    let eob = flag("EndOfBlock")?;
+    flag("ErrsAsEOD")?;
+    let black = flag("BlackIs1")?;
+    let damaged = int("DamagedRowsBeforeError")?;
+    let fblo = flag("FirstBitLowOrder")?;
+    let align = int("DecodedByteAlign")?;
+    const MAX_ROWS: i64 = 1_000_000;
+    let within = |v: Option<i64>, lo: i64, hi: i64| v.is_none_or(|v| (lo..=hi).contains(&v));
+    if !within(k, -MAX_ROWS, MAX_ROWS)
+        || !within(columns, 1, MAX_COLUMNS)
+        || !within(rows, 0, MAX_ROWS)
+        || !within(damaged, 0, MAX_ROWS)
+        || !within(align, 1, 16)
+        || align.is_some_and(|a| a & (a - 1) != 0)
+    {
+        return Err(PsError::Rangecheck);
+    }
+    if let Some(k) = k {
+        p.k = k as i32;
+    }
+    if let Some(c) = columns {
+        p.columns = c as u32;
+    }
+    if let Some(a) = align {
+        p.decoded_byte_align = a as u32;
+    }
+    p.end_of_line = eol.unwrap_or(p.end_of_line);
+    p.encoded_byte_align = eba.unwrap_or(p.encoded_byte_align);
+    p.end_of_block = eob.unwrap_or(p.end_of_block);
+    p.black_is_1 = black.unwrap_or(p.black_is_1);
+    p.first_bit_low_order = fblo.unwrap_or(p.first_bit_low_order);
+    Ok(p)
 }
 
 /// file eexec — execute the encrypted region as program source. The
