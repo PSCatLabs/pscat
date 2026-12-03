@@ -261,7 +261,18 @@ paints as paths is not attempted; documented deviation).
   CIDInit procedure set exist (#1655, `src/cmap.rs`,
   `src/ops/cidinit.rs`): a CMap's `CodeMap` decodes a string to CIDs as
   gs does, for `show` to use once CIDFonts (#1656) and `composefont`
-  (#1657) land (`notes/1655-cmap-resources.md`).
+  (#1657) land (`notes/1655-cmap-resources.md`). The `CIDFont` category
+  exists (#1656, `src/font/cidfont.rs`): `CIDFallBack`, gs's CJK
+  substitute, and a CIDFont of each of `NotoSansKR-Regular` and
+  `NotoSansJP-Regular`, all CIDFontType 2 with the `Adobe-Identity-0`
+  collection, so a CID is the face's glyph index
+  (`cidfont::glyph_for_cid`, the seam #1657 draws by). A dict is built
+  from its catalog face on the first `findresource` (the read is charged);
+  `resourcestatus` and `resourceforall` read no face. `setfont` takes a
+  CIDFont, the show family refuses it (`typecheck`, as gs). Program-defined
+  CIDFontType 0/2 fonts (gs's `.buildcidfont` checks, `StartData`) and the
+  Adobe orderings (Japan1, Korea1: CID to Unicode to the face's `cmap`) are
+  still to come (`notes/1656-cidfont-resources.md`).
 
 ## Stage 18 addendum — the runtime catalog
 

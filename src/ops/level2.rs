@@ -181,12 +181,12 @@ fn pop_category(it: &mut Interp) -> Result<Rc<str>, PsError> {
 /// `/InstanceType` Ghostscript 10.07.1 gives its implementation dictionary
 /// (`None`: none, instances may be anything). A category is listed when pscat
 /// has the object family it names, or is the mechanism itself (`Category`,
-/// `Generic`). Ghostscript lists 36; the 15 left out belong to machinery pscat
-/// does not have: composite fonts (`CIDFont`, `CIDMap`, `CIDDecoding`,
+/// `Generic`). Ghostscript lists 36; the 14 left out belong to machinery pscat
+/// does not have: composite fonts (`CIDMap`, `CIDDecoding`,
 /// `SubstCID`, `FMapType`, `Decoding`, #1272) and the device and
 /// environment categories (`OutputDevice`, `IODevice`, `Emulator`, `PDL`,
 /// `ControlLanguage`, `HWOptions`, `Localization`, `IdiomSet`, `FontSet`).
-/// A program that wants one defines it (`/CIDFont ... /Category defineresource`),
+/// A program that wants one defines it (`/CIDMap ... /Category defineresource`),
 /// as the Adobe prologs do for the ones they find missing.
 const BUILTIN_CATEGORIES: &[(&str, Option<&str>)] = &[
     ("Category", Some("dicttype")),
@@ -194,6 +194,7 @@ const BUILTIN_CATEGORIES: &[(&str, Option<&str>)] = &[
     ("Font", Some("dicttype")),
     ("Encoding", Some("arraytype")),
     ("CMap", Some("dicttype")),
+    ("CIDFont", Some("dicttype")),
     ("ColorRendering", Some("dicttype")),
     ("ColorRenderingType", None),
     ("Form", Some("dicttype")),
@@ -245,12 +246,13 @@ fn category_instance(name: &str, instance_type: Option<&str>) -> Object {
 /// use: the implementation dictionary of each listed category for `Category`,
 /// the fifteen of gs for `Encoding` (`StandardEncoding` and `ISOLatin1Encoding` are the very arrays of
 /// systemdict), `DefaultColorRendering` for `ColorRendering`, `Identity-H` and
-/// `Identity-V` for `CMap` and `CIDInit` for `ProcSet` (#1655). `None` for
-/// every other category.
+/// `Identity-V` for `CMap` and `CIDInit` for `ProcSet` (#1655). `CIDFont`'s
+/// layer starts empty: each catalog CIDFont is added the first time it is
+/// found (`cidfont_instance`, #1656). `None` for every other category.
 pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<RefCell<Dict>>> {
     if !matches!(
         category,
-        "Category" | "Encoding" | "ColorRendering" | "CMap" | "ProcSet"
+        "Category" | "Encoding" | "ColorRendering" | "CMap" | "ProcSet" | "CIDFont"
     ) {
         return None;
     }
@@ -273,6 +275,8 @@ pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<Re
                 RefCell::new(super::cidinit::procset()),
             ))),
         );
+    } else if category == "CIDFont" {
+        // Filled one font at a time by `cidfont_instance`.
     } else if category == "ColorRendering" {
         // gs defines the default colour rendering dictionary as an instance of
         // its category (#1269).
@@ -374,6 +378,26 @@ fn lookup_in_tables(
     key: &Object,
     global_only: bool,
 ) -> Result<Option<Object>, PsError> {
+    if let Some(found) = lookup_own(it, category, key, global_only)? {
+        return Ok(Some(found));
+    }
+    if &**category == "CIDFont" {
+        return cidfont_instance(it, key);
+    }
+    match builtin_layer(it, category)? {
+        Some(b) => b.borrow().get_obj(key),
+        None => Ok(None),
+    }
+}
+
+/// The program's own definition of `key`: the local table unless
+/// `global_only`, then the global one.
+fn lookup_own(
+    it: &mut Interp,
+    category: &Rc<str>,
+    key: &Object,
+    global_only: bool,
+) -> Result<Option<Object>, PsError> {
     for global in [false, true] {
         if global_only && !global {
             continue;
@@ -386,10 +410,59 @@ fn lookup_in_tables(
             return Ok(found);
         }
     }
-    match builtin_layer(it, category)? {
-        Some(b) => b.borrow().get_obj(key),
-        None => Ok(None),
+    Ok(None)
+}
+
+/// The text of a name or string key, as a CIDFont name is matched.
+fn key_text(key: &Object) -> Option<String> {
+    match &key.value {
+        Value::Name(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.text()),
+        _ => None,
     }
+}
+
+/// The built-in CIDFont `key` (#1656): from the layer once it is made, else
+/// made now from the catalog face behind it, which is read (and kept for the
+/// life of the process, as `findfont` keeps a face) if it is not loaded yet.
+/// The read is asked of the memory cap and counted as work, a step per KiB,
+/// before it is made; the clock is read again before the font is published.
+/// `None` for a name pscat has no CIDFont for, or whose face is not
+/// installed or does not parse.
+fn cidfont_instance(it: &mut Interp, key: &Object) -> Result<Option<Object>, PsError> {
+    let Some(layer) = builtin_instances(it, "CIDFont") else {
+        return Ok(None);
+    };
+    if let Some(found) = layer.borrow().get_obj(key)? {
+        return Ok(Some(found));
+    }
+    let Some(name) = key_text(key) else {
+        return Ok(None);
+    };
+    let Some((stem, file)) = crate::font::cidfont::backing(&name) else {
+        return Ok(None);
+    };
+    let fid = match file {
+        crate::font::CatalogFile::Loaded(fid) => fid,
+        crate::font::CatalogFile::OnDisk(path, len) => {
+            it.charge_copy(usize::try_from(len).unwrap_or(usize::MAX))?;
+            match crate::font::load_catalog_file(&path) {
+                Some(fid) => fid,
+                None => return Ok(None),
+            }
+        }
+        crate::font::CatalogFile::Missing => return Ok(None),
+    };
+    // The dict is twenty-odd entries whatever the face: free, as a small
+    // `dict` is.
+    let Some(font) = crate::font::cidfont::build(&name, stem, fid) else {
+        return Ok(None);
+    };
+    // The face may have taken the clock past a limit while it was read.
+    it.poll_limits(0)?;
+    let font = Object::lit(Value::Dict(Rc::new(RefCell::new(font))));
+    layer.borrow_mut().put(name.as_str().into(), font.clone());
+    Ok(Some(font))
 }
 
 /// `instance` must have the type `/InstanceType` of the category's
@@ -538,6 +611,17 @@ fn resourcestatus(it: &mut Interp) -> Result<(), PsError> {
                 _ => None,
             };
             name.and_then(|n| crate::font::locate(&n)).map(|_| 2)
+        }
+    } else if &*category == "CIDFont" {
+        // A catalog CIDFont is 2 (on disk) until the program defines its
+        // own; gs answers 1 once it has loaded one (deviation, as `CMap`).
+        // Its face is not read for this (#1656).
+        if lookup_own(it, &category, &key, it.vm_mode.global)?.is_some() {
+            Some(0)
+        } else {
+            key_text(&key)
+                .filter(|n| crate::font::cidfont::backing(n).is_some())
+                .map(|_| 2)
         }
     } else {
         let found = lookup_instance(it, &category, &key)?;
@@ -744,6 +828,12 @@ fn matching_keys(
         let entries = crate::font::catalog_entries();
         it.charge_slots(entries.len())?;
         names.extend(entries.into_iter().map(|e| e.name.into_bytes()));
+    } else if &**category == "CIDFont" {
+        // The catalog CIDFonts not made yet: named, their faces not read.
+        for n in crate::font::cidfont::available_names() {
+            // alloc-checked: at most three fixed names, not sized by the program.
+            names.push(n.as_bytes().to_vec());
+        }
     }
     names.sort_unstable();
     names.dedup();

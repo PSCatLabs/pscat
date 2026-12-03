@@ -504,7 +504,8 @@ fn printed(src: &str) -> String {
 }
 
 /// The categories pscat lists (`BUILTIN_CATEGORIES` in `src/ops/level2.rs`).
-const LISTED: [&str; 21] = [
+const LISTED: [&str; 22] = [
+    "CIDFont",
     "CMap",
     "Category",
     "ColorRendering",
@@ -531,7 +532,7 @@ const LISTED: [&str; 21] = [
 /// Per listed category: its status, the `/Category` it names, and its
 /// `/InstanceType` or `none`. Plain PostScript, so gs runs it too.
 const LISTED_PROGRAM: &str = "/p { 40 string cvs print ( ) print } def \
-    [ /CMap /Category /ColorRendering /ColorRenderingType /ColorSpace /ColorSpaceFamily /Encoding /Filter /Font /FontType /Form /FormType \
+    [ /CIDFont /CMap /Category /ColorRendering /ColorRenderingType /ColorSpace /ColorSpaceFamily /Encoding /Filter /Font /FontType /Form /FormType \
       /FunctionType /Generic /Halftone /HalftoneType /ImageType /Pattern /PatternType /ProcSet \
       /ShadingType ] { dup p dup /Category resourcestatus { pop pop (listed) } { (missing) } ifelse p \
       /Category findresource dup /Category get p \
@@ -541,6 +542,7 @@ const LISTED_PROGRAM: &str = "/p { 40 string cvs print ( ) print } def \
 fn every_listed_category_has_gs_s_instance_type_and_names_itself() {
     let got = printed(LISTED_PROGRAM);
     let want: String = [
+        ("CIDFont", "dicttype"),
         ("CMap", "dicttype"),
         ("Category", "dicttype"),
         ("ColorRendering", "dicttype"),
@@ -582,14 +584,14 @@ fn every_listed_category_has_gs_s_instance_type_and_names_itself() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), want, "gs disagrees");
 }
 
-/// pscat lists 21 of Ghostscript's 36 categories (the doc of
+/// pscat lists 22 of Ghostscript's 36 categories (the doc of
 /// `BUILTIN_CATEGORIES` says why), sorted here because gs's order is a hash
 /// order and pscat's is the key order.
 #[test]
 fn resourceforall_on_category_lists_the_listed_categories() {
     let out = printed("/n 0 def (*) { == /n n 1 add def } 40 string /Category resourceforall n =");
     let mut lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.pop(), Some("21"));
+    assert_eq!(lines.pop(), Some("22"));
     let names: Vec<String> = lines
         .iter()
         .map(|l| l.trim_matches(['(', ')']).to_string())
