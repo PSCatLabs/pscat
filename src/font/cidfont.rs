@@ -175,7 +175,7 @@ fn font_info(face: &Face, em: f64) -> Object {
 /// The registry face and the glyph index the CID `cid` of the CIDFont
 /// `font` draws with: the seam a Type 0 font's `show` (#1657) and a CID
 /// `glyphshow` go through. A CIDFontType 2 dict whose face is a registry
-/// face (`FID` or [`FACE_KEY`]), with an integer `CIDMap` (the glyph index is
+/// face (`FID` or `PSCatFace`), with an integer `CIDMap` (the glyph index is
 /// the CID plus it). `None` for a CID at or past `CIDCount`, a glyph index
 /// the face does not have, or any other dict; the caller draws CID 0 then,
 /// as Ghostscript draws `.notdef`.
