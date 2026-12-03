@@ -23,13 +23,15 @@ TARGET_DIR=$(cargo metadata --format-version 1 --no-deps --manifest-path "$ROOT/
 LOG=$(mktemp "${TMPDIR:-/tmp}/pscat-capi-build.XXXXXX")
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/pscat-capi-smoke.XXXXXX")
 trap 'rm -rf "$LOG" "$OUT"' EXIT
-if ! cargo rustc --lib --profile "$PROFILE" --no-default-features --features capi \
+# `--color never`: CI sets CARGO_TERM_COLOR=always, and the colour codes
+# would end up glued to the last library name.
+if ! cargo rustc --color never --lib --profile "$PROFILE" --no-default-features --features capi \
   --crate-type staticlib --manifest-path "$ROOT/Cargo.toml" \
   -- --print native-static-libs 2>"$LOG"; then
   cat "$LOG" >&2
   exit 1
 fi
-NATIVE=$(sed -n 's/.*native-static-libs: //p' "$LOG" | tail -1)
+NATIVE=$(sed -n 's/.*native-static-libs: //p' "$LOG" | tail -1 | sed $'s/\x1b\\[[0-9;]*m//g')
 # A no-op rebuild prints no note; the libraries do not change between builds
 # of one target, so fall back to the usual set for this platform.
 if [[ -z "$NATIVE" ]]; then
