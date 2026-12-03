@@ -79,18 +79,6 @@ const PROBES: &[(&str, &[&str])] = &[
     ),
     ("/Identity-H /CMap findresource /CMapType get", &["1"]),
     (
-        "/Identity-H /CMap findresource /CMapVersion get",
-        &["10.005"],
-    ),
-    (
-        "/Identity-H /CMap findresource /XUID get",
-        &["[1 10 25404 9999]"],
-    ),
-    (
-        "/Identity-V /CMap findresource /XUID get",
-        &["[1 10 25404 9991]"],
-    ),
-    (
         "/Identity-H /CMap findresource /CIDSystemInfo get dup /Registry get exch /Ordering get",
         &["(Adobe)", "(Identity)"],
     ),
@@ -757,6 +745,21 @@ fn restore_takes_the_code_map_back() {
     )
     .expect("define");
     assert_eq!(decode(&mut it, "R1655", "(A)"), vec![1]);
+}
+
+/// The entries of gs 10.07.1's `Identity-H` and `Identity-V` files. Not in the
+/// gs comparison: other gs releases ship other file versions (10.06's says
+/// `CMapVersion 10.003`).
+#[test]
+fn the_identity_cmaps_carry_the_entries_of_gs_10_07_1_s_files() {
+    assert_eq!(
+        stack("/Identity-H /CMap findresource dup /CMapVersion get exch /XUID get"),
+        s(&["10.005", "[1 10 25404 9999]"])
+    );
+    assert_eq!(
+        stack("/Identity-V /CMap findresource /XUID get"),
+        s(&["[1 10 25404 9991]"])
+    );
 }
 
 // ------------------------------------------------------------- deviations
