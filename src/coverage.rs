@@ -132,7 +132,7 @@ pub(crate) fn rasterize_limited(
     clip: Option<&Mask>,
     probe: &LimitProbe,
 ) -> Result<(Vec<Run>, u64), PsError> {
-    if *probe == LimitProbe::NONE {
+    if probe.is_none() {
         rasterize_body::<false>(path, rule, mask, clip, probe, Stream::Never)
     } else {
         rasterize_body::<true>(path, rule, mask, clip, probe, Stream::Auto)

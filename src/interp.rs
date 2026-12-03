@@ -1598,10 +1598,19 @@ impl Interp {
 
     /// The limits for a loop that cannot borrow the interpreter (#1176,
     /// [`LimitProbe`](crate::limits::LimitProbe)).
+    #[inline]
     pub(crate) fn limit_probe(&self) -> crate::limits::LimitProbe {
         if self.limits.is_none() {
             return crate::limits::LimitProbe::NONE;
         }
+        self.limit_probe_set()
+    }
+
+    /// [`limit_probe`](Self::limit_probe) with a limit set: out of line,
+    /// so the inlined test above is all that the interpreter's hot loop
+    /// (`next_item`'s image and show frames) carries (#1669).
+    #[inline(never)]
+    fn limit_probe_set(&self) -> crate::limits::LimitProbe {
         let (steps_left, deadline_ns) = self.remaining_budget();
         crate::limits::LimitProbe {
             steps_left,
@@ -2153,8 +2162,22 @@ impl Interp {
     /// before making it. For the operators that can ask for megabytes in
     /// one step (`array`, `string`); everything else is caught by the
     /// per-slice check in `step_n_limited`.
+    #[inline]
     pub(crate) fn check_alloc(&self, bytes: usize) -> Result<(), PsError> {
-        if self.limits.limits_memory() && self.mem_budget().exceeded_by(bytes) {
+        if self.limits.limits_memory() {
+            return self.check_alloc_slow(bytes);
+        }
+        Ok(())
+    }
+
+    /// [`check_alloc`](Self::check_alloc) with a memory cap set. Out of
+    /// line: `check_alloc` is inlined into `execute_resolved` and so into
+    /// the hot loop, where the caps' whole look cost 2-3% of instructions
+    /// on a plain run with no limits (#1669).
+    #[cold]
+    #[inline(never)]
+    fn check_alloc_slow(&self, bytes: usize) -> Result<(), PsError> {
+        if self.mem_budget().exceeded_by(bytes) {
             return Err(PsError::MemoryExceeded);
         }
         Ok(())
@@ -3195,8 +3218,10 @@ impl Interp {
             // (Codex round 2 on PR #1367).
             let image_probe =
                 matches!(self.estack.last(), Some(Frame::Image(_))).then(|| self.limit_probe());
-            let show_probe = (!self.limits.is_none()
-                && matches!(self.estack.last(), Some(Frame::Show(_))))
+            // The frame first: it is the cheaper test, and this runs on
+            // every pass (#1669).
+            let show_probe = (matches!(self.estack.last(), Some(Frame::Show(_)))
+                && !self.limits.is_none())
             .then(|| self.limit_probe());
             let action = {
                 // Split borrow: the scanner needs the dictionary stack
