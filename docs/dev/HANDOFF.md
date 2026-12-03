@@ -661,7 +661,9 @@ renders eight examples in both and compares block-downsampled output).
   is kept for the `[shadowed-operator]` lint. See
   `notes/1337-systemdict-read-only.md`.
 - Filter parameter dicts accepted and ignored, except `SubFileDecode`'s and `CCITTFaxDecode`'s
-  (#1277, `notes/1277-ccittfaxdecode.md`) and the encode filters'. Encode filters (#1685,
+  (#1277, `notes/1277-ccittfaxdecode.md`), `LZWDecode`'s and `FlateDecode`'s `Predictor` (#1704,
+  `notes/1704-decode-predictors.md`: TIFF 2 and PNG 10-15 undone by a second filter, as in gs; LZW's
+  `EarlyChange 0`/code-size keys checked, not yet honoured) and the encode filters'. Encode filters (#1685,
   `notes/1685-encode-filters.md`): `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
   `RunLengthEncode`, `LZWEncode` (`src/encode.rs`, byte for byte gs 10.07.1, gs's buffers
   modelled); `CCITTFaxEncode`, `FlateEncode`, `DCTEncode`, procedure targets and LZW predictors not
