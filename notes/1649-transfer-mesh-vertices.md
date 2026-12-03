@@ -29,7 +29,7 @@ halving table):
 - **A `/Function`** has its ramp's stops mapped (`apply_stops`, a copy of the stops: never the shading's data) and
   the colour is read from that ramp. The PDF already did this for the same case.
 - **A Gray or RGB triangle or lattice, and a patch whose four corner colours are a plane** (`c0 + c2 == c1 + c3`
-  within 1e-4: `Patch::affine`) have their vertex or corner colours mapped to RGB, and the layer blends those
+  within 0.002: `Patch::affine`) have their vertex or corner colours mapped to RGB, and the layer blends those
   linearly. For a patch the mapping is at the *corners*, before the patch is cut into triangles, not at the
   tessellation's own vertices (which would be per pixel again).
 - **Everything else** (a patch with a cross term, a CMYK or DeviceN mesh) is mapped at each pixel, as before,
@@ -38,9 +38,15 @@ halving table):
 
 For a straight table (an inversion, a halving) every case is as it was.
 
+A patch is a plane to gs within a tolerance of its own, not exactly: gray corners `0 0 1 0.999` are still shaded
+as a plane (128 at the middle), `0 0 1 0.995` is cut in places (a pixel at 90 where the plane gives 128 and the
+cut one 64), and `0 0 1 0.97` or less is cut throughout. pscat's cut-off is a corner sum 0.002 off, between the
+first two; a patch gs cuts in only some places is not modelled (it is painted per pixel).
+
 ### Limits
 
-The mapped-ramp copy is held by `check_alloc` before it is made. The vertex mapping is three table lookups a
+The mapped-ramp copy is held by `check_alloc` before it is made (at most 1024 stops, `MAX_RASTER_STOPS`; no test
+can tell it from the shading's own allocation, which is far larger). The vertex mapping is three table lookups a
 triangle; the per-pixel mapping three lookups a pixel the loop already charges for. So a mesh pattern costs the
 same steps mapped or not (`mapping_a_shading_patterns_layer_is_held_against_the_step_limit` now says so, and
 still holds a Type 1 pattern's extra pass).
@@ -49,8 +55,10 @@ still holds a Type 1 pattern's extra pass).
 
 `tests/transfer.rs`, constants measured on gs 10.07.1 (CI has 10.06, so none is a live comparison): the triangle,
 lattice, function, plane patch, cross-term patch and Type 1 pixels above, each as a `shfill` and as a pattern, a
-mapped-once check per kind, and a straight table leaving every kind as it was. Mutation-checked: disabling the
-vertex mapping, mapping the ramp twice, and treating every patch as a plane each fail a test.
+mapped-once check per kind, a straight table leaving every kind (a CMYK mesh included) as it was, and a CMYK mesh
+staying per pixel. Near-planar patches are pinned at both sides of the tolerance. Mutation-checked: disabling the
+vertex mapping, mapping the ramp twice, treating every patch as a plane, a tolerance so wide that every patch is
+one, and vertex-mapping a CMYK mesh each fail a test.
 
 ### Not done (proposed follow-ups)
 

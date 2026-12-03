@@ -15,7 +15,9 @@
 //! holds its centre (later data paints over earlier, and a folded patch's
 //! larger v, then larger u, wins, as the PDF spec has it). The colour is
 //! interpolated in the shading's own components, or as `t` through the
-//! `/Function`, never in converted RGB. Coverage is a 4x4 grid of samples
+//! `/Function`, never in converted RGB, except under a transfer function
+//! (#1649), where a Gray or RGB triangle, or a patch whose colour is a
+//! plane, is mapped at its vertices and blended in RGB, as gs does. Coverage is a 4x4 grid of samples
 //! per pixel, OR-ed over all triangles, so shared edges have no seams and
 //! only the mesh's outer edge is anti-aliased.
 //!
@@ -128,8 +130,13 @@ impl Patch {
 }
 
 /// How far a patch's corner colours may stray from a plane and still count
-/// as one (`Patch::affine`): a fortieth of an 8-bit level.
-const AFFINE_TOLERANCE: f32 = 1.0 / 10_000.0;
+/// as one (`Patch::affine`), in `c0 + c2 - c1 - c3`: half an 8-bit level.
+/// gs cuts a patch finer where its colour leaves a plane by more than a
+/// tolerance of its own, between a corner sum of 0.001 off (gray `0 0 1
+/// 0.999` is still shaded as a plane) and 0.005 off (cut in places, which
+/// is neither); this is between the two. A patch that gs cuts only in
+/// places is not modelled.
+const AFFINE_TOLERANCE: f32 = 0.002;
 
 /// A decoded mesh.
 pub(crate) enum Mesh {

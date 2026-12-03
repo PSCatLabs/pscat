@@ -551,6 +551,10 @@ const PATCH_CROSS: &str = "<< /ShadingType 6 /ColorSpace /DeviceRGB /DataSource 
 const TENSOR_PLANE: &str = "<< /ShadingType 7 /ColorSpace /DeviceGray /DataSource [0 \
      0 0  0 33  0 66  0 100  33 100  66 100  100 100  100 66  100 33  100 0  66 0  33 0 \
      33 33  33 66  66 66  66 33  0 0 1 1] >>";
+/// A CMYK triangle whose cyan and black both vary: its colour is not linear
+/// in RGB, so it is blended in CMYK and converted at each pixel.
+const MESH_CMYK: &str = "<< /ShadingType 4 /ColorSpace /DeviceCMYK /DataSource \
+     [0 0 0 1 0 0 0  0 100 0 0 0 0 1  0 50 100 0 0 0 0] >>";
 /// A triangle whose `/Function` is linear in the vertex's `t`: 0 at the
 /// base, 1 at the top.
 const MESH_RAMP: &str = "<< /ShadingType 4 /ColorSpace /DeviceGray \
@@ -666,7 +670,7 @@ fn a_ramp_between_two_stops_stays_linear_between_the_mapped_stops() {
 
 // Ghostscript 10.07.1 maps a mesh's colours as follows under a curved
 // transfer (`{dup mul}`), measured on `png16m` at 72 dpi (#1649); each
-// expected value below is a gs pixel, and pscat is held to within 3 levels
+// expected value below is a gs pixel, and pscat is held to within 2 levels
 // of it. The unmapped colour at the same pixel is far away, so a program
 // that maps each pixel (the old behaviour) or maps twice fails.
 //
@@ -766,6 +770,19 @@ fn a_patch_is_mapped_at_its_corners_when_its_colour_is_a_plane_and_per_pixel_oth
         &pattern_page("{dup mul}", "{}", PATCH_PLANE),
         &plane,
     );
+    // Gray corners 0 0 1 0.999 are still a plane to gs (128 at the middle),
+    // and 0 0 1 0.9 is not (56: mapped at each pixel).
+    let nearly = |last: &str| PATCH_PLANE.replace("0 0 1 1]", &format!("0 0 1 {last}]"));
+    assert_near(
+        "a nearly flat patch",
+        &square(&nearly("0.999")),
+        &[((50, 70), (128, 128, 128)), ((25, 75), (65, 65, 65))],
+    );
+    assert_near(
+        "a patch that is not flat",
+        &square(&nearly("0.9")),
+        &[((50, 70), (56, 56, 56)), ((25, 75), (14, 14, 14))],
+    );
     // A cross term (red, green, white, blue corners): gs maps each pixel.
     assert_near(
         "coons cross term",
@@ -852,6 +869,26 @@ fn a_mesh_pattern_and_a_shfill_agree_and_every_colour_is_mapped_once() {
 }
 
 #[test]
+fn a_cmyk_mesh_is_still_mapped_at_each_pixel() {
+    // Its colour is blended in CMYK and converted at each pixel, which is not
+    // linear in RGB, so mapping the converted vertices would change the
+    // picture even for a straight table. Not modelled on gs, whose CMYK
+    // conversion is its own: the mapping is per pixel, as it was.
+    let plain = run(&format!("{MESH_CMYK} shfill"));
+    let squared = square(MESH_CMYK);
+    for (x, y) in [(50, 70), (40, 80), (60, 85), (35, 60)] {
+        let p = px(&plain, x, y);
+        let sq = |c: u8| (f32::from(c) / 255.0).powi(2) * 255.0;
+        let want = (sq(p.0) as u8, sq(p.1) as u8, sq(p.2) as u8);
+        assert!(
+            near(px(&squared, x, y), want, 2),
+            "({x}, {y}): {:?} vs {want:?}",
+            px(&squared, x, y)
+        );
+    }
+}
+
+#[test]
 fn a_straight_transfer_leaves_every_kind_of_mesh_as_it_was() {
     // Inversion is a straight line, so mapping the vertices and blending is
     // the same as blending and mapping: the new path and the old agree.
@@ -861,6 +898,7 @@ fn a_straight_transfer_leaves_every_kind_of_mesh_as_it_was() {
         ("function mesh", MESH_RAMP),
         ("plane patch", PATCH_PLANE),
         ("cross patch", PATCH_CROSS),
+        ("cmyk", MESH_CMYK),
     ] {
         let plain = run(&format!("{shading} shfill"));
         let inverted = run(&format!("{INVERT} settransfer {shading} shfill"));
