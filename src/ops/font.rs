@@ -252,10 +252,12 @@ fn font_state_of(d: Rc<RefCell<Dict>>) -> Result<FontState, PsError> {
         _ => return Err(PsError::InvalidFont),
     };
     let matrix = font_matrix_of(&d)?;
+    let cid = font::cidfont::is_cid_font(&d.borrow());
     Ok(FontState {
         dict: d,
         fid,
         matrix,
+        cid,
     })
 }
 
@@ -306,6 +308,18 @@ fn selectfont(it: &mut Interp) -> Result<(), PsError> {
     })
 }
 
+/// The current font, for an operator of the show family: `invalidfont`
+/// with none set, `typecheck` for a CIDFont, which only a Type 0 font can
+/// draw through (Ghostscript 10.07.1, `show`, `stringwidth`, `charpath`,
+/// `cshow`, `xshow` and the rest, an empty string included; #1656).
+fn show_font(it: &Interp) -> Result<(), PsError> {
+    let fs = it.gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
+    if fs.cid {
+        return Err(PsError::Typecheck);
+    }
+    Ok(())
+}
+
 /// The shared front door of the show family: validate what the PLRM
 /// wants validated *before* anything paints (font set; current point
 /// for the painting/charpath forms), then queue the show as an
@@ -327,6 +341,8 @@ fn begin_show(
             .device_current_point()
             .ok_or(PsError::NoCurrentPoint)?,
     };
+    // After the current point, as in Ghostscript.
+    show_font(it)?;
     it.begin_show(font::ShowCtx::new(
         text.to_vec(),
         params,
@@ -350,7 +366,7 @@ fn glyphshow(it: &mut Interp) -> Result<(), PsError> {
         Value::Name(n) => n.clone(),
         _ => return Err(PsError::Typecheck),
     };
-    it.gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
+    show_font(it)?;
     let pen = it
         .gfx
         .device_current_point()
@@ -454,6 +470,8 @@ fn positioned_show(it: &mut Interp, axes: Axes) -> Result<(), PsError> {
         .gfx
         .device_current_point()
         .ok_or(PsError::NoCurrentPoint)?;
+    // After the count and the current point, as in Ghostscript.
+    show_font(it)?;
     let displace = font::Displacements::new(nums.into_numbers()?, axes);
     it.begin_show(font::ShowCtx::positioned(text, displace, pen))
 }
@@ -494,6 +512,7 @@ fn cshow(it: &mut Interp) -> Result<(), PsError> {
     if !is_proc(&proc) {
         return Err(PsError::Typecheck);
     }
+    show_font(it)?;
     let base = it.gfx.state().font.clone().ok_or(PsError::InvalidFont)?;
     it.begin_show(font::ShowCtx::cshow(s.to_vec(), proc, base))
 }

@@ -37,6 +37,7 @@ pub(crate) const SUBSTITUTE: i64 = 0;
 /// can't serve: the idiom often renames it.
 pub(crate) const FACE_KEY: &str = "PSCatFace";
 
+pub mod cidfont;
 mod unicode;
 pub(crate) use unicode::missing_glyph_note;
 
@@ -814,12 +815,19 @@ fn catalog_fid(requested: &str) -> Option<i64> {
     if let Some(fid) = loaded_fid(stem, requested) {
         return Some(fid);
     }
+    load_catalog_face(&find_catalog_file(stem, &fallback)?)
+}
+
+/// The catalog file `stem` (else `fallback`) names, by the scan
+/// [`catalog_fid`] makes, without reading it.
+#[cfg(not(target_arch = "wasm32"))]
+fn find_catalog_file(stem: &str, fallback: &str) -> Option<std::path::PathBuf> {
     let roots = catalog_roots();
     let mut found: Option<std::path::PathBuf> = None;
     // Roots outer, stems inner: a higher-priority directory's
     // `<stem>-Regular` beats a lower one's exact `<stem>`.
     'outer: for root in &roots {
-        for want in [stem, fallback.as_str()] {
+        for want in [stem, fallback] {
             for family in std::fs::read_dir(root).into_iter().flatten().flatten() {
                 let dir = family.path();
                 if !dir.is_dir() {
@@ -840,7 +848,45 @@ fn catalog_fid(requested: &str) -> Option<i64> {
             }
         }
     }
-    load_catalog_face(&found?)
+    found
+}
+
+/// Where the catalog face whose file stem is `stem` stands: already
+/// loaded, on disk (with the file and its size, for a caller that charges
+/// the read before it is made), or nowhere. Neither reads nor parses the
+/// file, so a status or a listing costs a directory scan, not the 10 MB
+/// a CJK face weighs (#1214, #1656).
+pub(crate) enum CatalogFile {
+    Loaded(i64),
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    OnDisk(std::path::PathBuf, u64),
+    Missing,
+}
+
+pub(crate) fn catalog_file(stem: &str) -> CatalogFile {
+    if let Some(fid) = loaded_fid(stem, "") {
+        return CatalogFile::Loaded(fid);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(path) = find_catalog_file(stem, stem)
+        && let Ok(meta) = std::fs::metadata(&path)
+    {
+        return CatalogFile::OnDisk(path, meta.len());
+    }
+    CatalogFile::Missing
+}
+
+/// Load the catalog file [`catalog_file`] found (deduplicated by its stem,
+/// as [`catalog_fid`] loads it). `None` when it cannot be read or parsed.
+pub(crate) fn load_catalog_file(path: &std::path::Path) -> Option<i64> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return load_catalog_face(path);
+    // wasm has no disk catalog: `catalog_file` never answers `OnDisk` there.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// Read, leak, parse, register. Returns None (→ substitution) on any
@@ -1071,8 +1117,14 @@ fn parse_face(data: &[u8], index: u32) -> Option<Face<'_>> {
 /// the disk catalog and `register_font_bytes`.
 fn register_face(key: String, data: &'static [u8]) -> Option<i64> {
     let (face, encoding, ps_name) = prepare_face(&key, data)?;
-    let face: &'static Face<'static> = Box::leak(Box::new(face));
     let mut cat = catalog_mut();
+    // Another thread (another interpreter in the same process: a test
+    // binary, a host running several) may have registered this file while
+    // this one read it; its FID stands, so a face has one FID (#1656).
+    if let Some(i) = cat.iter().position(|c| c.key.eq_ignore_ascii_case(&key)) {
+        return Some((BUILTINS.len() + i) as i64);
+    }
+    let face: &'static Face<'static> = Box::leak(Box::new(face));
     cat.push(CatalogFace {
         key,
         ps_name,
@@ -1656,6 +1708,10 @@ pub struct FontState {
     /// Composed FontMatrix `[a b c d tx ty]`: glyph space (1000/em) →
     /// user space, scale included.
     pub matrix: [f64; 6],
+    /// A CIDFont (`/FontType` 9, 10 or 11 when `setfont` took it, #1656):
+    /// `setfont` accepts one, as Ghostscript does, but the show family
+    /// refuses it (`typecheck`); only a Type 0 font draws through it.
+    pub cid: bool,
 }
 
 /// Build the font dict for a built-in face. Each dict gets its own
@@ -2781,6 +2837,12 @@ impl ShowCtx {
         // font is live right now rather than trusting a decision made
         // when the show began (issue #31).
         let fs = gfx.state().font.clone().ok_or(PsError::InvalidFont)?;
+        // A kshow proc that set a CIDFont: refused here as the show's front
+        // door refuses one (#1656; Ghostscript carries on). A cshow proc's
+        // font is gone by now: the base font is back.
+        if fs.cid {
+            return Err(PsError::Typecheck);
+        }
         let unicode = font_unicode_mode(&fs);
         // A kshow proc that switched to a byte-mode font mid-sequence ends
         // the emoji ligature: its remaining bytes are glyphs of their own.
