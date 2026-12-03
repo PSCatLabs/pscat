@@ -519,6 +519,21 @@ fn a_shared_glyph_records_the_unified_ideograph() {
     assert_eq!(shown[0].text, "一人日");
 }
 
+/// A character past the SIP (Codex review, round 3): Noto Sans KR maps
+/// U+30EDE 𰻞 (CJK Extension G), and the recorded text has it, not U+FFFD.
+#[test]
+fn a_character_past_plane_2_is_recorded() {
+    let mut it = Interp::with_page(PAGE.0, PAGE.1).expect("page");
+    it.set_text_recording(true);
+    it.run_str(
+        "/K /Identity-H [/NotoSansKR-Regular /CIDFont findresource] composefont \
+         20 scalefont setfont 10 30 moveto <56CE> show",
+    )
+    .expect("draw");
+    let shown = it.shown_text().expect("read");
+    assert_eq!(shown[0].text, "\u{30EDE}");
+}
+
 /// The pixel test tells a misplaced line from gs's: the same line a pixel to
 /// the right fails it.
 #[test]
