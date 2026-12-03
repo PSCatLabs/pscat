@@ -33,7 +33,7 @@ Deviations (each a `deviation_*` test):
 | `rootfont` (and `currentfont`) with no font set | its default font dictionary | `invalidfont` |
 | `systemdict /findencoding get type` | `packedarraytype` (a procedure) | `operatortype` |
 | local `undefinefont` of a standard face `findfont` loaded | stays (gs loads it in global VM) | removed (one VM); `findfont` loads it again |
-| `Encoding` resources | 15, `SymbolEncoding`, `WinAnsiEncoding`, `MacRomanEncoding`, ... | the two systemdict encodings |
+| `Encoding` resources | 15, `SymbolEncoding`, `WinAnsiEncoding`, `MacRomanEncoding`, ... | the two systemdict encodings (all fifteen since #1658, `notes/1658-encoding-resources.md`) |
 
 Still to do for #1272: `composefont`, which needs `CMap` and `CIDFont` resources (the CIDInit
 procedure set's `begincmap` ... `endcmap` and `StartData`), a Type 0 font dictionary that `show`

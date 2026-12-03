@@ -621,6 +621,8 @@ renders eight examples in both and compares block-downsampled output).
   a `null` key, there and in `undefineresource`, is no error, as in gs) and
   `rootfont` (always the current font, since no font descends from a Type 0
   one) are defined; deviations in `notes/1272-composite-font-operators.md`.
+  The `Encoding` category has gs's fifteen resources (#1658, `src/encodings/gs.rs`,
+  `notes/1658-encoding-resources.md`).
   CMap resources and the CIDInit procedure set exist (#1655): `Identity-H`/`-V`
   built in, a CMap's `CodeMap` an opaque `Value::CMap` that decodes as gs does
   (`src/cmap.rs`, `notes/1655-cmap-resources.md`); CIDFonts (#1656) and

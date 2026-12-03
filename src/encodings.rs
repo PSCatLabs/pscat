@@ -6,6 +6,8 @@
 //! 0x27 is `quoteright`, 0x60 is `quoteleft` — not the ASCII apostrophe
 //! and grave), and differ above 0x7f.
 
+mod gs;
+
 /// Names for codes 0x20..=0x7e, shared by both encodings.
 const ASCII_NAMES: [&str; 95] = [
     "space",
@@ -1186,6 +1188,58 @@ pub fn symbol_encoding() -> [&'static str; 256] {
 
 pub fn dingbats_encoding() -> [&'static str; 256] {
     DINGBATS_ENCODING
+}
+
+/// The `Encoding` resources of Ghostscript 10.07.1, in the order its
+/// `resourceforall` happens to list them (#1658). Every instance is read-only
+/// in gs (`wcheck` is false for all fifteen); seven of them are packed arrays
+/// there, which pscat's `type` cannot say.
+pub(crate) const RESOURCE_ENCODINGS: &[&str] = &[
+    "WinAnsiEncoding",
+    "ISOLatin1Encoding",
+    "SymbolEncoding",
+    "MacExpertEncoding",
+    "PDFDocEncoding",
+    "StandardEncoding",
+    "MacRomanEncodingForTrueType",
+    ".GS_extended_SymbolEncoding",
+    "DingbatsEncoding",
+    "MacRomanEncoding",
+    "Wingdings",
+    "ExpertSubsetEncoding",
+    "ExpertEncoding",
+    "NotDefEncoding",
+    "CEEncoding",
+];
+
+/// The 256 glyph names of the `Encoding` resource `name`, one of
+/// [`RESOURCE_ENCODINGS`]; `None` for any other name.
+pub(crate) fn resource_encoding(name: &str) -> Option<[&'static str; 256]> {
+    let sparse = |table: &[(u8, &'static str)]| {
+        let mut names = [".notdef"; 256];
+        for &(code, glyph) in table {
+            names[usize::from(code)] = glyph;
+        }
+        names
+    };
+    Some(match name {
+        "StandardEncoding" => standard_encoding(),
+        "ISOLatin1Encoding" => iso_latin1_encoding(),
+        "SymbolEncoding" => symbol_encoding(),
+        "DingbatsEncoding" => dingbats_encoding(),
+        "WinAnsiEncoding" => sparse(gs::WIN_ANSI),
+        "MacExpertEncoding" => sparse(gs::MAC_EXPERT),
+        "PDFDocEncoding" => sparse(gs::PDF_DOC),
+        "MacRomanEncodingForTrueType" => sparse(gs::MAC_ROMAN_TRUETYPE),
+        ".GS_extended_SymbolEncoding" => sparse(gs::GS_EXTENDED_SYMBOL),
+        "MacRomanEncoding" => sparse(gs::MAC_ROMAN),
+        "Wingdings" => sparse(gs::WINGDINGS),
+        "ExpertSubsetEncoding" => sparse(gs::EXPERT_SUBSET),
+        "ExpertEncoding" => sparse(gs::EXPERT),
+        "NotDefEncoding" => sparse(gs::NOT_DEF),
+        "CEEncoding" => sparse(gs::CE),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
