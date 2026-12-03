@@ -844,6 +844,8 @@ currentscreen          % 60.0 45.0 { ... }: the numbers come back as reals
 currenthalftone /HalftoneType get =     % 3
 ```
 
+After a type 1 `sethalftone`, `currentscreen` gives that dictionary where a
+procedure would be (`currentscreen setscreen` puts the very dictionary back).
 `sethalftone` takes types 1 (a spot function), 2 (four), 3 and 6 (a threshold
 array), 4 (four arrays), 5 (a `/Default` and colorants), 10 and 16, with gs's
 errors: a missing entry is `undefined`, one of the wrong type `typecheck`, an

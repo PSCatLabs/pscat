@@ -379,11 +379,13 @@ fn an_exit_out_of_a_spot_function_installs_nothing() {
 fn sethalftone_type_1_reads_back_the_very_dictionary() {
     // gs: currenthalftone is the dictionary sethalftone took (`eq`), and
     // /Frequency and /Angle keep their types (30 and 15 stay integers).
+    // `currentscreen` gives that dictionary as its third value, not the spot
+    // function (#1637).
     assert_eq!(
         eval(&format!(
-            "/d {HT1} def d sethalftone currenthalftone d eq currentscreen"
+            "/d {HT1} def d sethalftone currenthalftone d eq currentscreen d eq 4 1 roll"
         )),
-        ["true", "30", "15", "{pop}"]
+        ["true", "true", "30", "15"]
     );
     // A key added afterwards is seen: the object is the same.
     assert_eq!(
@@ -865,9 +867,12 @@ fn a_type_1_dictionary_takes_the_operands_frequency_and_angle() {
     );
     // The screen in force reads back as the operands, the spot function the
     // dictionary's.
+    // (as numbers, and the dictionary where a procedure would be, #1637).
     assert_eq!(
-        eval(&format!("20 10 {HT1} setscreen currentscreen")),
-        ["20", "10", "{pop}"]
+        eval(&format!(
+            "/d {HT1} def 20 10 d setscreen currentscreen d eq 3 1 roll"
+        )),
+        ["true", "20", "10"]
     );
     // A type 1 dictionary needs neither entry of its own.
     assert_eq!(
@@ -1130,9 +1135,7 @@ fn ghostscript_gives_the_same_errors_and_readbacks() {
         "20 10 {pop} setscreen initgraphics currentscreen pop pop =only",
         "currenthalftone dup length exch /HalftoneType get",
         "currenthalftone sethalftone currenthalftone /HalftoneType get",
-        // A halftone dictionary for the procedure (#1623). The third value of
-        // `currentscreen` is left out: gs gives a type 1 dictionary back as
-        // itself, pscat as its spot function (the 1268 notes).
+        // A halftone dictionary for the procedure (#1623).
         "<< /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> sethalftone currentscreen setscreen currenthalftone /HalftoneType get",
         "20 10 << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setscreen currenthalftone dup /Frequency get exch /Angle get",
         "20 10 << /HalftoneType 1 /Frequency 50 /Angle 30 /SpotFunction {pop} >> setscreen currentscreen pop 3 1 roll",
@@ -1161,6 +1164,77 @@ fn ghostscript_gives_the_same_errors_and_readbacks() {
         "1 2 3 4 5 6 7 8 9 10 11 << /HalftoneType 1 /SpotFunction {foo} >> setcolorscreen",
         "1 2 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> 1 2 {pop} 1 2 {pop} 1 2 {pop} setcolorscreen",
         "20 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> {pop} setscreen",
+        // currentscreen and currentcolorscreen give a type 1 dictionary as itself (#1637).
+        "<< /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> sethalftone currentscreen type",
+        "<< /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> sethalftone currentcolorscreen 12 array astore 5 get type",
+        "<< /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> sethalftone currentcolorscreen 12 array astore 9 get type",
+        "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> def d sethalftone d /Frequency 50 put d /Angle (x) put currentscreen type exch",
+        "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> def d sethalftone d /HalftoneType 7 put currentscreen type",
+        "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> def d sethalftone d /HalftoneType 1.0 put currentscreen type",
+        "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> def d sethalftone d /HalftoneType (x) put currentscreen type",
+        "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> def d sethalftone d /Frequency undef currentscreen",
+        "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> def d sethalftone d /Angle undef currentcolorscreen",
+        "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> def d sethalftone d /HalftoneType undef currentscreen",
+        "<< /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> sethalftone currentscreen setscreen currenthalftone /Frequency get",
+        "/d << /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> def d sethalftone currentscreen setscreen currenthalftone d eq { 1 } { 0 } ifelse",
+        "currenthalftone sethalftone currentscreen type",
+        "<< /HalftoneType 1 /Frequency 30 /Angle 15 /SpotFunction {pop} >> sethalftone gsave currentscreen type grestore",
+        // Too few operands under a dictionary (#1637): the screen is installed, what is there is taken.
+        "{  << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setscreen } stopped pop clear currenthalftone /HalftoneType get",
+        " << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setscreen",
+        "{ 5 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setscreen } stopped pop clear currenthalftone /HalftoneType get",
+        "5 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setscreen",
+        "<< /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setcolorscreen",
+        "1 2 3 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setcolorscreen",
+        "1 2 3 4 5 6 7 8 9 10 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setcolorscreen",
+        "{ 1 2 3 4 5 << /HalftoneType 3 /Width 1 /Height 1 /Thresholds <80> >> setcolorscreen } stopped pop clear currenthalftone /HalftoneType get",
+        "{ 1 2 << /HalftoneType 1 /SpotFunction {pop} >> setcolorscreen } stopped pop clear currenthalftone /Frequency get",
+        "<< /HalftoneType 1 /SpotFunction {pop} >> setscreen",
+        "7 << /HalftoneType 1 /SpotFunction {pop} >> setscreen",
+        "5 << /HalftoneType 1 /SpotFunction {pop} >> setcolorscreen",
+        "<< /HalftoneType 1 >> setscreen",
+        "<< >> setscreen",
+        "<< /HalftoneType 3 /Width 2 /Height 2 /Thresholds <00> >> setscreen",
+        "1 << /HalftoneType 3 /Width 2 /Height 2 /Thresholds <00> >> setscreen",
+        "<< /HalftoneType 3 /Width 2 /Height 2 /Thresholds <00> >> setcolorscreen",
+        "<< /HalftoneType 99 >> setscreen",
+        "{ << /HalftoneType 2 /RedFrequency 30 /RedAngle 45 /RedSpotFunction {pop} /GreenFrequency 30 /GreenAngle 45 /GreenSpotFunction {pop} /BlueFrequency 30 /BlueAngle 45 /BlueSpotFunction {pop} /GrayFrequency 30 /GrayAngle 45 /GraySpotFunction {pop} >> setscreen } stopped pop clear currentscreen pop pop",
+        // A spot function that eats its way down the stack (#1637): gs keeps a `false` above the dictionary, and for the dictionary forms a second dictionary.
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop stop} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop stop} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop pop stop} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop pop pop stop} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop pop pop pop stop} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop pop pop pop pop stop} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop stop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop stop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop stop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop stop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop pop stop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop pop pop stop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop pop pop pop stop} >> setscreen",
+        "21 22 0 0 0 0 0 0 0 0 0 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop stop} >> setcolorscreen",
+        "21 22 0 0 0 0 0 0 0 0 0 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop pop stop} >> setcolorscreen",
+        "21 22 0 0 0 0 0 0 0 0 0 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop pop pop pop pop stop} >> setcolorscreen",
+        "21 22 0 0 0 0 0 0 0 0 0 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop pop pop pop pop pop stop} >> setcolorscreen",
+        "21 22 0 0 0 0 0 0 0 0 0 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop pop pop pop pop pop pop stop} >> setcolorscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop 1.5} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop 1.5} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop (a)} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {count 1 index 1 index 1 index stop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop count 1 add stop} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop 0.5} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop 0.5} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop 0 1.5} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop 1.5 0} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop} >> sethalftone",
+        "<< /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop} >> sethalftone",
+        "/s << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop 0 stop} >> def true setglobal 8 9 1 2 s { sethalftone } stopped { pstack } { } ifelse",
+        "/seen 0 def /s << /HalftoneType 1 /SpotFunction {pop pop dup /seen exch store 0} >> def true setglobal 8 9 1 2 s { setscreen } stopped pop seen",
+        "/seen 0 def 8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop count /seen exch store 0} >> sethalftone seen",
+        "/seen 0 def 8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop count /seen exch store 0} >> setscreen seen",
+        "/seen 0 def 21 22 0 0 0 0 0 0 0 0 0 1 2 << /HalftoneType 1 /SpotFunction {pop pop count /seen exch store 0} >> setcolorscreen seen",
     ];
     // Where a spot function stops with x and y still on the stack, only the
     // verdict is compared: gs's coordinates are its own cell's pixels.
@@ -1212,8 +1286,10 @@ fn ghostscript_gives_the_same_errors_and_readbacks() {
 // ------------------------------------------------- review round 1 (PR #1599)
 
 #[test]
-fn sethalftone_gives_the_dictionary_back_when_the_spot_function_ate_it() {
-    // gs: `7 <dict>` after a function that pops below its own operands and stops.
+fn sethalftone_leaves_the_dictionary_when_the_spot_function_ate_only_what_gs_hides() {
+    // gs: `7 <dict>` after a function that pops below its own operands and
+    // stops: it ate x, y and the `false` gs keeps above the dictionary (#1637;
+    // before that pscat put the dictionary back, here it never left).
     assert_eq!(
         eval(
             "/d << /HalftoneType 1 /Frequency 60 /Angle 0 /SpotFunction {pop pop pop stop} >> def \
@@ -1248,5 +1324,242 @@ fn a_type_5_dictionarys_own_transfer_function_is_ignored() {
             "<< /HalftoneType 5 /Default {HT1} /TransferFunction 5 >> sethalftone count"
         )),
         ["0"]
+    );
+}
+
+// ------------------------------------------------- the type 1 dictionary (#1637)
+
+#[test]
+fn currentscreen_gives_a_type_1_dictionary_as_the_third_value() {
+    // gs `.fixcurrenthalftonescreen`: `/Frequency /Angle <dict>`, the dictionary
+    // the program set (so the `currentscreen setscreen` idiom reinstalls the
+    // very dictionary and keeps keys such as /HalftoneName).
+    assert_eq!(
+        eval(&format!(
+            "/d {HT1} dup /HalftoneName (mine) put def d sethalftone currentscreen setscreen \
+             currenthalftone d eq currenthalftone /HalftoneName get"
+        )),
+        ["true", "(mine)"]
+    );
+    // Four times for `currentcolorscreen`.
+    assert_eq!(
+        eval(&format!(
+            "/d {HT1} def d sethalftone currentcolorscreen 12 array astore \
+             dup 2 get d eq exch dup 5 get d eq exch dup 8 get d eq exch 11 get d eq"
+        )),
+        ["true", "true", "true", "true"]
+    );
+}
+
+#[test]
+fn the_dictionary_is_read_when_currentscreen_asks() {
+    // gs: a key changed after `sethalftone` shows, whatever it was changed to;
+    // `/HalftoneType` other than 1 (a real 1.0 is 1) gives `60.0 0.0`.
+    let out = |changes: &str| {
+        eval(&format!(
+            "/d {HT1} def d sethalftone {changes} currentscreen pop"
+        ))
+    };
+    assert_eq!(out("d /Frequency 50 put"), ["50", "15"]);
+    assert_eq!(out("d /Angle (x) put"), ["30", "(x)"]);
+    assert_eq!(out("d /HalftoneType 1.0 put"), ["30", "15"]);
+    assert_eq!(out("d /HalftoneType 7 put"), ["60.0", "0.0"]);
+    assert_eq!(out("d /HalftoneType (x) put"), ["60.0", "0.0"]);
+}
+
+#[test]
+fn currentscreen_with_a_key_gone_is_undefined_and_pushes_nothing() {
+    for gone in ["/Frequency", "/Angle", "/HalftoneType"] {
+        for op in ["currentscreen", "currentcolorscreen"] {
+            let (e, stack) = fails(&format!("/d {HT1} def d sethalftone d {gone} undef {op}"));
+            assert!(matches!(e, PsError::Undefined(_)), "{gone} {op}: {e:?}");
+            assert!(stack.is_empty(), "{gone} {op}: {stack:?}");
+        }
+    }
+}
+
+#[test]
+fn a_short_stack_still_installs_the_dictionary_and_then_underflows() {
+    // gs: `<dict> setscreen` with nothing under the dictionary installs it,
+    // takes what there is, and is a `stackunderflow`; so are 0 to 10 operands
+    // under it for `setcolorscreen`.
+    for (src, below_taken) in [
+        (format!("{HT3} setscreen"), 0),
+        (format!("1 {HT3} setscreen"), 1),
+        (format!("{HT3} setcolorscreen"), 0),
+        (format!("1 2 3 4 5 {HT3} setcolorscreen"), 5),
+        (format!("1 2 3 4 5 6 7 8 9 10 {HT3} setcolorscreen"), 10),
+    ] {
+        let mut it = Interp::with_page(100, 100).expect("test page");
+        let e = it.run_str(&src).expect_err("expected an error");
+        assert_eq!(e, PsError::StackUnderflow, "{src} ({below_taken})");
+        assert!(it.operand_stack().is_empty(), "{src}");
+        it.run_str("currenthalftone /HalftoneType get")
+            .expect("readback");
+        assert_eq!(it.operand_stack()[0].repr(), "3", "{src}: installed");
+    }
+    // A type 1 dictionary takes the two numbers under it first.
+    let mut it = Interp::with_page(100, 100).expect("test page");
+    let e = it
+        .run_str("1 2 << /HalftoneType 1 /SpotFunction {pop} >> setcolorscreen")
+        .expect_err("expected an error");
+    assert_eq!(e, PsError::StackUnderflow);
+    assert!(it.operand_stack().is_empty());
+    it.run_str("currenthalftone dup /Frequency get exch /Angle get")
+        .expect("readback");
+    let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+    assert_eq!(stack, ["1", "2"]);
+}
+
+#[test]
+fn a_type_1_dictionary_with_fewer_than_two_operands_under_it_changes_nothing() {
+    // gs asks for the frequency and the angle before it writes or installs
+    // anything: a `stackunderflow` with the operands where they were, for both
+    // operators.
+    let spot = "<< /HalftoneType 1 /SpotFunction {pop} >>";
+    for src in [
+        format!("{spot} setscreen"),
+        format!("7 {spot} setscreen"),
+        format!("{spot} setcolorscreen"),
+        format!("7 {spot} setcolorscreen"),
+    ] {
+        let (e, stack) = fails(&format!("/d {spot} def {}", src.replace(spot, "d")));
+        assert_eq!(e, PsError::StackUnderflow, "{src}");
+        assert_eq!(stack.len(), src.matches('7').count() + 1, "{src}");
+    }
+    assert_eq!(
+        eval(&format!(
+            "/d {spot} def {{ d setscreen }} stopped pop d length currenthalftone /Frequency get"
+        )),
+        ["-dict-", "2", "4.4997192"]
+    );
+}
+
+#[test]
+fn a_bad_dictionary_is_refused_before_the_operand_count_is_looked_at() {
+    // gs: the dictionary's own error, the operands left as they were.
+    let bad = "<< /HalftoneType 3 /Width 2 /Height 2 /Thresholds <00> >>";
+    assert_eq!(fails(&format!("{bad} setscreen")).0, PsError::Rangecheck);
+    assert_eq!(
+        fails(&format!("{bad} setcolorscreen")).0,
+        PsError::Rangecheck
+    );
+    assert_eq!(fails(&format!("1 {bad} setscreen")).1.len(), 2);
+    assert_eq!(
+        fails("<< /HalftoneType 99 >> setscreen").0,
+        PsError::Rangecheck
+    );
+}
+
+#[test]
+fn a_spot_function_finds_what_gs_keeps_under_its_operands() {
+    // gs runs these as PostScript: `sethalftone` leaves the dictionary and a
+    // `false` (the saved VM mode, `true` under `true setglobal`) under x and y; `setscreen` and
+    // `setcolorscreen` the dictionary twice. `count` after the function's two
+    // pops is 6, 7 and 16 in gs 10.07.1 for 4, 4 and 13 operands under.
+    let seen = |src: &str| eval(&format!("/seen 0 def {src} seen")).pop().unwrap();
+    assert_eq!(
+        seen(
+            "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop count /seen exch store 0} >> sethalftone"
+        ),
+        "6"
+    );
+    assert_eq!(
+        seen(
+            "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop count /seen exch store 0} >> setscreen"
+        ),
+        "7"
+    );
+    assert_eq!(
+        seen(
+            "21 22 0 0 0 0 0 0 0 0 0 1 2 << /HalftoneType 1 /SpotFunction {pop pop count /seen exch store 0} >> setcolorscreen"
+        ),
+        "16"
+    );
+}
+
+#[test]
+fn a_spot_function_that_stops_leaves_the_stack_cut_back_to_the_dictionary() {
+    // gs: `8 9 1 2 <dict>` while the function ate no more than x, y and the
+    // hidden `false` (three pops); one more takes the dictionary and it is not
+    // put back, and each pop after that takes an operand from under it.
+    let ht = |pops: usize, op: &str| {
+        let body = "pop ".repeat(pops);
+        let dict =
+            format!("<< /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {{{body}stop}} >>");
+        let out = eval(&format!("8 9 1 2 {dict} {{ {op} }} stopped pop"));
+        out.iter()
+            .map(|s| {
+                if s == "-dict-" {
+                    "D".to_string()
+                } else {
+                    s.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for pops in 0..=3 {
+        assert_eq!(
+            ht(pops, "sethalftone"),
+            "8 9 1 2 D",
+            "sethalftone, {pops} pops"
+        );
+    }
+    assert_eq!(ht(4, "sethalftone"), "8 9 1 2");
+    assert_eq!(ht(5, "sethalftone"), "8 9 1");
+    assert_eq!(ht(7, "sethalftone"), "8");
+    assert_eq!(ht(8, "sethalftone"), "");
+    // The dictionary forms have one more hidden operand.
+    for pops in 0..=4 {
+        assert_eq!(ht(pops, "setscreen"), "8 9 1 2 D", "setscreen, {pops} pops");
+    }
+    assert_eq!(ht(5, "setscreen"), "8 9 1 2");
+    assert_eq!(ht(6, "setscreen"), "8 9 1");
+    assert_eq!(ht(8, "setscreen"), "8");
+    assert_eq!(ht(9, "setscreen"), "");
+}
+
+#[test]
+fn a_rangecheck_in_a_spot_function_is_looked_at_before_the_operand_count() {
+    // gs: `{pop pop pop 1.5}` is a rangecheck, not a typecheck.
+    assert_eq!(
+        error_of("8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop 1.5} >> setscreen"),
+        PsError::Rangecheck
+    );
+}
+
+#[test]
+fn a_spot_function_that_ate_into_what_gs_hides_underflows_the_stack() {
+    // gs: a number left after the function took the hidden operands (or its
+    // own) is a `stackunderflow` that takes everything; more than one result
+    // is a `typecheck`; a range error is looked at before either.
+    let one = |body: &str| {
+        fails(&format!(
+            "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {{{body}}} >> sethalftone"
+        ))
+    };
+    assert_eq!(
+        one("pop pop pop 0.5"),
+        (PsError::StackUnderflow, Vec::<String>::new())
+    );
+    assert_eq!(one("pop pop pop pop pop 0.5").0, PsError::StackUnderflow);
+    assert_eq!(one("pop pop 0.5 0.5").0, PsError::Typecheck);
+    assert_eq!(one("pop pop 0 1.5").0, PsError::Rangecheck);
+    assert_eq!(one("pop pop 1.5 0").0, PsError::Typecheck);
+}
+
+#[test]
+fn the_operand_under_a_spot_function_is_the_saved_vm_mode() {
+    // gs: `.currentglobal`, so `true` after `true setglobal`.
+    assert_eq!(
+        eval(
+            "/seen null def /s << /HalftoneType 1 /Frequency 5 /Angle 6 \
+             /SpotFunction {pop pop dup /seen exch store 0} >> def \
+             true setglobal s sethalftone seen"
+        )
+        .last()
+        .unwrap(),
+        "true"
     );
 }

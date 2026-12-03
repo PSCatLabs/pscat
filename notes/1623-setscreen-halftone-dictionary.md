@@ -26,7 +26,7 @@ the first write, so a limit refusal changes nothing.
 
 | | gs | pscat |
 |---|---|---|
-| a dictionary with too few operands under it (`<dict> setscreen`) | installs it, eats what is there, `stackunderflow` | `stackunderflow`, operands and screen untouched |
-| a spot function that pops past the dictionary and `stop`s | leaves two operands | leaves `freq angle dict` |
-| `currentscreen` after a type 1 dictionary is installed | the dictionary as the third value | the spot function (the #1268 behaviour; the same for `sethalftone`) |
+| ~~a dictionary with too few operands under it (`<dict> setscreen`)~~ | installs it, eats what is there, `stackunderflow` | fixed in #1637 (`notes/1637-currentscreen-type-1-dictionary.md`) |
+| ~~a spot function that pops past the dictionary and `stop`s~~ | leaves two operands | fixed in #1637 |
+| ~~`currentscreen` after a type 1 dictionary is installed~~ | the dictionary as the third value | fixed in #1637 (`sethalftone` too) |
 | a read-only dictionary | a copy is written and installed | dictionaries have no access model, so it is written in place |
