@@ -1,7 +1,7 @@
 //! `CCITTFaxDecode` (ITU-T T.4 one- and two-dimensional coding, T.6 Group 4),
 //! as Ghostscript 10.07.1 runs it (#1277, `notes/1277-ccittfaxdecode.md`).
 //!
-//! The decoder is a streaming one: each [`FaxState::pull`] decodes one row
+//! The decoder is a streaming one: each pull decodes one row
 //! and hands it over packed, most significant bit first, rows padded to a
 //! byte. The memory it holds is two lists of changing elements, each at most
 //! `Columns + 2` entries, which the caller has already put to the memory cap.
