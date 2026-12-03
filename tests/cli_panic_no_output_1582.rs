@@ -172,6 +172,65 @@ fn text_json_alone_is_not_written_after_a_panic() {
     );
     assert_eq!(code, Some(101), "{err}");
     assert_eq!(files(&d), Vec::<String>::new());
+    // #1668: with no PNG, SVG or PDF beside it, the skipped file is still named.
+    assert!(
+        err.contains("no output file was written"),
+        "the skipped output is explained: {err}"
+    );
+}
+
+/// #1668: `--profile-json PATH` is a written output too: not after a panic.
+#[test]
+fn profile_json_is_not_written_after_a_panic() {
+    let d = fresh("profile-json");
+    let json = d.join("p.json");
+    let args = [
+        "--headless",
+        "--page",
+        "40x40",
+        "--allow-write",
+        s(&d),
+        "--profile-json",
+        s(&json),
+        "-",
+    ];
+    let (code, _out, err) = run(&args, PANICS, true);
+    assert_panicked(code, &err);
+    assert!(
+        err.contains("no output file was written"),
+        "the skipped output is explained: {err}"
+    );
+    assert_eq!(files(&d), Vec::<String>::new(), "no profile file: {err}");
+    // The control: the same run without a panic writes it.
+    let (code, _out, err) = run(&args, FINE, true);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(files(&d), vec!["p.json".to_string()], "{err}");
+}
+
+/// #1668: a seed sweep whose frames all panic says nothing about `srand`: the
+/// frames never got to it. The warning still shows for a sweep that ran.
+#[test]
+fn a_sweep_of_panicked_frames_does_not_warn_about_srand() {
+    let d = fresh("sweep-srand");
+    let png = d.join("f.png");
+    let args = [
+        "--page",
+        "40x40",
+        "--sweep-seed",
+        "1:3",
+        "--png",
+        s(&png),
+        "-",
+    ];
+    let (code, _out, err) = run(&args, PANICS, true);
+    assert_eq!(code, Some(101), "{err}");
+    assert!(!err.contains("never called srand"), "{err}");
+    let (code, _out, err) = run(&args, FINE, true);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(
+        err.contains("never called srand"),
+        "the control warns: {err}"
+    );
 }
 
 #[test]

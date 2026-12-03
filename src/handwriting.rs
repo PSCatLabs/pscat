@@ -477,13 +477,25 @@ struct Discovery {
 /// files, so a library that loops, allocates without end or tries to `run`
 /// something yields no glyphs rather than hanging the caller.
 fn discover_glyphs(library_src: &str) -> Discovery {
+    match discovery_interp() {
+        Some(mut interp) => discover_glyphs_in(&mut interp, library_src),
+        None => Discovery {
+            table: [false; 128],
+            cacheable: false,
+        },
+    }
+}
+
+/// The throwaway interpreter discovery runs in: bounded, with no file reads.
+/// `None` when its limits or read roots could not be set.
+fn discovery_interp() -> Option<crate::Interp> {
     #[cfg(test)]
     INTERPS_BUILT.with(|n| n.set(n.get() + 1));
-    let mut found = Discovery {
-        table: [false; 128],
-        cacheable: true,
-    };
     let mut interp = crate::Interp::new();
+    // A panic here is absorbed (an empty table, not cached): it is not a
+    // reason for the process to exit as a crash or to withhold the render
+    // that asked (#1668).
+    interp.uncount_panics();
     let no_extra_roots: [&str; 0] = [];
     let mut limits = crate::Limits::none()
         .with_max_steps(DISCOVERY_STEPS)
@@ -492,9 +504,17 @@ fn discover_glyphs(library_src: &str) -> Discovery {
         limits = limits.with_max_memory(DISCOVERY_MEMORY);
     }
     if interp.set_limits(limits).is_err() || interp.set_read_roots(&no_extra_roots).is_err() {
-        found.cacheable = false;
-        return found;
+        return None;
     }
+    Some(interp)
+}
+
+/// Run `library_src` and the glyph-table program in `interp`.
+fn discover_glyphs_in(interp: &mut crate::Interp, library_src: &str) -> Discovery {
+    let mut found = Discovery {
+        table: [false; 128],
+        cacheable: true,
+    };
     interp.capture_stdout();
     let mut src = String::with_capacity(library_src.len() + GLYPH_TABLE_PROGRAM.len());
     src.push_str(library_src);
@@ -831,6 +851,44 @@ mod tests {
         assert!(!has_glyph(' ') && !has_glyph('@') && !has_glyph('\n'));
         assert!(!has_glyph('\u{e9}') && !has_glyph('\u{0}') && !has_glyph('\u{7f}'));
         assert!(drawable("  x") && !drawable("") && !drawable(" \t\n") && !drawable("\u{e9}"));
+    }
+
+    /// #1668: a panic inside the glyph-discovery interpreter is absorbed (no
+    /// glyphs, nothing remembered) and is not counted toward the process's
+    /// contained-panic latch, which would make the CLI exit 101 and write no
+    /// file for a render that does not depend on discovery. A panic in any
+    /// other interpreter still counts.
+    #[test]
+    fn a_panic_in_discovery_does_not_trip_the_process_latch() {
+        struct Disarm;
+        impl Drop for Disarm {
+            fn drop(&mut self) {
+                crate::failpoint::arm(None);
+            }
+        }
+        let _disarm = Disarm;
+        let library = library_text(Library::Resolved);
+        let before = crate::host::contained_panics_on_thread();
+
+        let mut interp = discovery_interp().expect("discovery interpreter");
+        crate::failpoint::arm(Some("dict-put"));
+        let found = discover_glyphs_in(&mut interp, &library);
+        crate::failpoint::arm(None);
+        assert!(interp.poisoned().is_some(), "the panic was contained");
+        assert_eq!(found.table, [false; 128]);
+        assert!(!found.cacheable, "a panic is not remembered");
+        assert_eq!(
+            crate::host::contained_panics_on_thread(),
+            before,
+            "discovery's panic stays out of the latch"
+        );
+
+        // Control: the same panic in an ordinary interpreter is counted.
+        let mut ordinary = crate::Interp::new();
+        crate::failpoint::arm(Some("dict-put"));
+        let err = ordinary.run_str("/d 4 dict def d /k 1 put").unwrap_err();
+        assert!(matches!(err, crate::PsError::Panicked(_)), "{err:?}");
+        assert_eq!(crate::host::contained_panics_on_thread(), before + 1);
     }
 
     #[test]
