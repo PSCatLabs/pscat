@@ -62,7 +62,16 @@ A new test file needs a line. `scripts/check_test_classes.py` fails CI (in
 or an `interpreter` file that names a PostScript-lane path. When unsure, pick
 `postscript`.
 
-<!-- unit-tests-note -->
+A few `src/` unit tests and doctests read `lib/` too (`chalkboard`,
+`handwriting`, `ops::ovals`, `paths`, `filenames`). The manifest lists them as
+`unit` and `doc` name filters, and the PostScript lane runs them with
+`cargo test --lib -- FILTERS` and `cargo test --doc -- FILTERS`. So a
+PostScript-only change does run a handful of Rust unit tests: it has to, since
+these break when a library changes. They were found empirically (#1691): every
+`lib/*.ps` made to fail on load, `gallery/`, `examples/`, `selftest/`,
+`site/`, `art/`, the skills and the guides removed, then every
+`interpreter`-class test, all unit tests and all doctests run. Only those
+listed failed. Repeat that probe after a large refactor.
 
 ## The required check
 

@@ -241,9 +241,10 @@ jobs:
   # The PostScript lane (issue #1691): a pull request that changes only
   # PostScript the repo ships (lib/, gallery/, examples/, selftest/, the
   # skills, docs/guides/, ...). No Rust changed, so no fmt, clippy or Rust
-  # unit tests: build pscat (lib/ is embedded, so it rebuilds), run the
-  # self-checks, then the PostScript-class tests of tests/test_classes.txt,
-  # golden and identity tests included. On Linux, and only on PRs: a push runs
+  # tests beyond those: build pscat (lib/ is embedded, so it rebuilds), run
+  # the self-checks, then the PostScript-class tests of tests/test_classes.txt
+  # (golden and identity tests included) and the handful of src/ unit tests
+  # and doctests it lists as reading lib/. On Linux, and only on PRs: a push runs
   # `test`, which covers this.
   postscript-tests:
     needs: changes
@@ -277,10 +278,17 @@ jobs:
           PSCAT_REQUIRE_POPPLER: "1"
           PSCAT_GS_LOG: ${{ github.workspace }}/gs-parity.log
           PSCAT_REQUIRE_PIPE_TESTS: "1"
+        # Plus the few src/ unit tests and doctests that read lib/ (the
+        # manifest's `unit` and `doc` lines): a lib/ change can break them.
         run: |
-          args=$(python3 scripts/check_test_classes.py --cargo-args postscript)
-          # shellcheck disable=SC2086 # one `--test NAME` pair per line
-          cargo test --profile ci --no-fail-fast $args 2>&1 | tee test-output.log
+          read -ra args <<< "$(python3 scripts/check_test_classes.py --cargo-args postscript | tr '\n' ' ')"
+          read -ra units <<< "$(python3 scripts/check_test_classes.py --filters unit | tr '\n' ' ')"
+          read -ra docs <<< "$(python3 scripts/check_test_classes.py --filters doc | tr '\n' ' ')"
+          failed=0
+          cargo test --profile ci --no-fail-fast "${args[@]}" 2>&1 | tee test-output.log || failed=1
+          cargo test --profile ci --no-fail-fast --lib -- "${units[@]}" 2>&1 | tee -a test-output.log || failed=1
+          cargo test --profile ci --no-fail-fast --doc -- "${docs[@]}" 2>&1 | tee -a test-output.log || failed=1
+          exit "$failed"
       - name: Ghostscript parity tests that ran
         if: "!cancelled()"
         run: ./scripts/gs_parity_summary.sh gs-parity.log "PostScript lane" | tee -a "$GITHUB_STEP_SUMMARY"

@@ -16,6 +16,25 @@
 # and an `interpreter` file that names one of those paths is an error. When
 # unsure, pick `postscript`: running a test too often costs minutes, missing
 # one lets a broken library merge. docs/dev/CI.md explains the lanes.
+#
+# Unit tests and doctests in src/ that read lib/ (its text, or the copy
+# embedded in the binary) are listed too, as cargo test name filters:
+#
+#   unit FILTER   `cargo test --lib -- FILTER` (a module path prefix)
+#   doc  FILTER   `cargo test --doc -- FILTER` (a module name)
+#
+# These were found by running every other test with each lib/*.ps file made
+# to fail on load and gallery/, examples/, selftest/, site/, the skills and
+# the guides removed (issue #1691): only these failed. A new src/ test that
+# reads lib/ needs a line here; the checker can only see that the module
+# exists.
+unit chalkboard::
+unit handwriting::
+unit ops::ovals::
+unit paths::
+unit filenames::
+doc  chalkboard
+doc  handwriting
 
 interpreter  access.rs
 postscript   apparel.rs

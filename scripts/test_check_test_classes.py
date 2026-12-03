@@ -97,6 +97,29 @@ class Manifest(unittest.TestCase):
         self.assertEqual(code, 0, err)
 
 
+class Filters(unittest.TestCase):
+    def tree_with_src(self, manifest):
+        root = tree(manifest, {"a.rs": ""})
+        os.makedirs(os.path.join(root, "src", "ops"))
+        for p in ("src/chalk.rs", "src/ops/ovals.rs"):
+            open(os.path.join(root, p), "w").close()
+        return root
+
+    def test_unit_and_doc_filters_name_existing_modules(self):
+        root = self.tree_with_src("interpreter a.rs\nunit chalk::\nunit ops::ovals::\ndoc chalk\n")
+        self.assertEqual(run(root)[0], 0)
+        code, out, _ = run(root, "--filters", "unit")
+        self.assertEqual(out.split(), ["chalk::", "ops::ovals::"])
+        code, out, _ = run(root, "--filters", "doc")
+        self.assertEqual(out.split(), ["chalk"])
+
+    def test_a_filter_for_a_missing_module_fails(self):
+        root = self.tree_with_src("interpreter a.rs\nunit gone::\n")
+        code, _, err = run(root)
+        self.assertEqual(code, 1)
+        self.assertIn("names no module src/gone.rs", err)
+
+
 class CargoArgs(unittest.TestCase):
     def test_lists_one_test_target_per_file_of_the_class(self):
         root = tree(
