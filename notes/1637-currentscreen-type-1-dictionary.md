@@ -35,7 +35,7 @@ are corrected (the `Halftone` no longer carries four screens for a `sethalftone`
 ### A spot function that goes below its own operands
 
 gs runs `sethalftone` as PostScript, so a spot function finds more under x and y than the dictionary: the saved VM mode
-`false` above the dictionary, and for the dictionary forms of `setscreen` and `setcolorscreen` the dictionary again
+(`currentglobal`: `false`, or `true` after `true setglobal`) above the dictionary, and for the dictionary forms of `setscreen` and `setcolorscreen` the dictionary again
 (`count` after two pops is 6 for `8 9 1 2 <dict> sethalftone`, 7 for `setscreen`, 16 for a `setcolorscreen` with 13
 operands). pscat now pushes the same operands (one or two, charged with the run), so a function that counts or pops past
 its own sees the same stack. On an error or a `stop` the stack is cut back to its depth with the dictionary on it if the
@@ -43,16 +43,19 @@ function left it deeper, and left as it is if the function ate its way below tha
 #1623 code put it back, and gave `freq angle dict` where gs gives what was under). `{pop pop pop pop stop}` on
 `8 9 1 2 <dict> sethalftone` leaves `8 9 1 2`, five pops `8 9 1`; for `setscreen` the same one pop later.
 
-The result check is the gs order: a number first (`typecheck`), then its range (`rangecheck`), then that it is the only
-result (`typecheck`). `{pop pop pop 1.5}` is a `rangecheck` as in gs (it was a `typecheck`).
+The result check is the gs order, probed with the `sethalftone` and `setscreen` forms: the top must be a number
+(`typecheck`) in range (`rangecheck`); then more than one result is a `typecheck`, and a function that took what is
+under its operands and left a number is a `stackunderflow` that empties the stack (`{pop pop pop 0.5}`). So
+`{pop pop pop 1.5}` and `{pop pop 0 1.5}` are `rangecheck`s, as in gs (both were `typecheck`s).
 
 ### Limits
 
-No loop or charge is new. The two operands pushed for a spot function are asked of the memory cap with the run before
-anything is pushed, and taken off again if the frame cannot be pushed (`execstackoverflow`).
+No loop or charge is new. The two operands pushed for a spot function are asked of the memory cap with the run (in the
+first ask of `set_screen_dict` too, so a refusal never leaves `/Frequency` and `/Angle` written) before anything is
+pushed, and taken off again if the frame cannot be pushed (`execstackoverflow`).
 
 ### Deviations
 
-| | gs | pscat |
-|---|---|---|
-| a spot function that eats the `false`, takes the dictionary and then leaves a number (`{pop pop pop 0.5}`) | `stackunderflow`, the stack empty | `typecheck`, the stack cut back to the dictionary |
+None found for the cases above: `tests/screens.rs`'s gs comparison pins them all. A `/TransferFunction` is still not
+called (#1268), and gs's own state under a transfer function's operands is not copied.
+

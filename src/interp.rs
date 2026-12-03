@@ -2194,8 +2194,10 @@ impl Interp {
             // An `execform` unwound: the form's operands and graphics state
             // come back (#1271).
             Frame::Form(run) => self.abort_form(*run),
-            // A `sethalftone` whose spot function failed or was stopped (by
-            // a limit too) leaves just its dictionary, as gs does (#1268).
+            // A `sethalftone` (or a `setscreen` or `setcolorscreen` given a
+            // dictionary) whose spot function failed or was stopped (by a
+            // limit too) has the stack cut back to its dictionary, as gs does
+            // (#1268, #1637).
             Frame::PostOp(PostOp::Screen(run)) => {
                 run.settle_after_error(&mut self.ostack);
             }

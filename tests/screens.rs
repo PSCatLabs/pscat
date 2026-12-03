@@ -1223,6 +1223,15 @@ fn ghostscript_gives_the_same_errors_and_readbacks() {
         "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop (a)} >> setscreen",
         "8 9 1 2 << /HalftoneType 1 /SpotFunction {count 1 index 1 index 1 index stop} >> setscreen",
         "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop count 1 add stop} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop 0.5} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop 0.5} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop pop pop pop} >> setscreen",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop 0 1.5} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop 1.5 0} >> sethalftone",
+        "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop} >> sethalftone",
+        "<< /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop pop pop} >> sethalftone",
+        "/s << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop 0 stop} >> def true setglobal 8 9 1 2 s { sethalftone } stopped { pstack } { } ifelse",
+        "/seen 0 def /s << /HalftoneType 1 /SpotFunction {pop pop dup /seen exch store 0} >> def true setglobal 8 9 1 2 s { setscreen } stopped pop seen",
         "/seen 0 def 8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {pop pop count /seen exch store 0} >> sethalftone seen",
         "/seen 0 def 8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop count /seen exch store 0} >> setscreen seen",
         "/seen 0 def 21 22 0 0 0 0 0 0 0 0 0 1 2 << /HalftoneType 1 /SpotFunction {pop pop count /seen exch store 0} >> setcolorscreen seen",
@@ -1445,7 +1454,7 @@ fn a_bad_dictionary_is_refused_before_the_operand_count_is_looked_at() {
 #[test]
 fn a_spot_function_finds_what_gs_keeps_under_its_operands() {
     // gs runs these as PostScript: `sethalftone` leaves the dictionary and a
-    // `false` (the saved VM mode) under x and y; `setscreen` and
+    // `false` (the saved VM mode, `true` under `true setglobal`) under x and y; `setscreen` and
     // `setcolorscreen` the dictionary twice. `count` after the function's two
     // pops is 6, 7 and 16 in gs 10.07.1 for 4, 4 and 13 operands under.
     let seen = |src: &str| eval(&format!("/seen 0 def {src} seen")).pop().unwrap();
@@ -1517,5 +1526,40 @@ fn a_rangecheck_in_a_spot_function_is_looked_at_before_the_operand_count() {
     assert_eq!(
         error_of("8 9 1 2 << /HalftoneType 1 /SpotFunction {pop pop pop 1.5} >> setscreen"),
         PsError::Rangecheck
+    );
+}
+
+#[test]
+fn a_spot_function_that_ate_into_what_gs_hides_underflows_the_stack() {
+    // gs: a number left after the function took the hidden operands (or its
+    // own) is a `stackunderflow` that takes everything; more than one result
+    // is a `typecheck`; a range error is looked at before either.
+    let one = |body: &str| {
+        fails(&format!(
+            "8 9 1 2 << /HalftoneType 1 /Frequency 5 /Angle 6 /SpotFunction {{{body}}} >> sethalftone"
+        ))
+    };
+    assert_eq!(
+        one("pop pop pop 0.5"),
+        (PsError::StackUnderflow, Vec::<String>::new())
+    );
+    assert_eq!(one("pop pop pop pop pop 0.5").0, PsError::StackUnderflow);
+    assert_eq!(one("pop pop 0.5 0.5").0, PsError::Typecheck);
+    assert_eq!(one("pop pop 0 1.5").0, PsError::Rangecheck);
+    assert_eq!(one("pop pop 1.5 0").0, PsError::Typecheck);
+}
+
+#[test]
+fn the_operand_under_a_spot_function_is_the_saved_vm_mode() {
+    // gs: `.currentglobal`, so `true` after `true setglobal`.
+    assert_eq!(
+        eval(
+            "/seen null def /s << /HalftoneType 1 /Frequency 5 /Angle 6 \
+             /SpotFunction {pop pop dup /seen exch store 0} >> def \
+             true setglobal s sethalftone seen"
+        )
+        .last()
+        .unwrap(),
+        "true"
     );
 }

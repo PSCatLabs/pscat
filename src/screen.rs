@@ -453,8 +453,8 @@ pub(crate) fn set_halftone(it: &mut Interp) -> Result<(), PsError> {
 /// true for them). On an error they stay, as gs leaves `freq angle dict`.
 ///
 /// gs runs `sethalftone` as PostScript, so a spot function finds more than
-/// its own x and y on the stack: the saved VM mode `false` above the
-/// dictionary, and for `setscreen` and `setcolorscreen` the dictionary again
+/// its own x and y on the stack: the saved VM mode (`currentglobal`, `false`
+/// unless the program set it) above the dictionary, and for `setscreen` and `setcolorscreen` the dictionary again
 /// under it (#1637). Those are pushed here too, so a function that counts or
 /// pops past its operands sees what it sees in gs.
 fn start_halftone(it: &mut Interp, below: usize, copy: bool) -> Result<(), PsError> {
@@ -493,7 +493,7 @@ fn start_halftone(it: &mut Interp, below: usize, copy: bool) -> Result<(), PsErr
     if copy {
         it.ostack.push(top);
     }
-    it.ostack.push(Object::bool(false));
+    it.ostack.push(Object::bool(it.vm_mode.global));
     let run = Run::new(halftone, plan.jobs, Some(strict));
     it.begin_screen(run)
         .inspect_err(|_| it.ostack.truncate(entry))
@@ -534,7 +534,11 @@ fn set_screen_dict(it: &mut Interp, below: usize) -> Result<(), PsError> {
         // The journal's copy of the dictionary, the run and its one spot
         // function are asked for before anything is written.
         it.charge_slots(it.dict_snapshot_slots(&d))?;
-        it.check_alloc(std::mem::size_of::<Run>() + std::mem::size_of::<Job>())?;
+        it.check_alloc(
+            std::mem::size_of::<Run>()
+                + std::mem::size_of::<Job>()
+                + 2 * std::mem::size_of::<Object>(),
+        )?;
         let accurate = crate::ops::params::accurate_screens(it);
         it.journal_dict(&d);
         let mut dict = d.borrow_mut();
@@ -722,11 +726,14 @@ pub(crate) enum Step {
 /// A screen operator sampling its spot functions: the state of the loop the
 /// interpreter keeps on its execution stack (`PostOp::Screen`).
 ///
-/// `setscreen` and `setcolorscreen` take each result as the top of the stack
-/// (extra values a function leaves stay there, as in gs); `sethalftone`
-/// (`strict`) wants exactly one result above its dictionary, which stays on
-/// the stack until it is installed, and answers a `typecheck` for any other
-/// number, as gs does. Either way a result is a number from -1 to 1.
+/// `setscreen` and `setcolorscreen` given procedures take each result as the
+/// top of the stack (extra values a function leaves stay there, as in gs);
+/// `sethalftone` and the dictionary forms (`strict`) want exactly one result
+/// above the operands gs keeps under a function's own, which stay on the
+/// stack until the screen is installed: a number that is out of range is a
+/// `rangecheck`, more than one result a `typecheck`, a function that ate
+/// into what is under it a `stackunderflow`. Either way a result is a number
+/// from -1 to 1.
 pub(crate) struct Run {
     halftone: Rc<Halftone>,
     jobs: Vec<Job>,
@@ -745,8 +752,8 @@ struct Strict {
     /// (and left as it is if the function ate its way below).
     entry: usize,
     /// How many operands gs puts between the dictionary and a spot
-    /// function's x and y: the saved VM mode, and for `setscreen` and
-    /// `setcolorscreen` the dictionary again.
+    /// function's x and y: the saved VM mode (a boolean), and for `setscreen`
+    /// and `setcolorscreen` the dictionary again.
     hidden: usize,
     /// How many operands under the dictionary go with it when the screen is
     /// installed (those there are: see `short`).
@@ -793,10 +800,18 @@ impl Run {
                 if !(-1.0..=1.0).contains(&v) {
                     return Err(PsError::Rangecheck);
                 }
-                if let Some(s) = &self.strict
-                    && ostack.len() != s.entry + s.hidden + 1
-                {
-                    return Err(PsError::Typecheck);
+                if let Some(s) = &self.strict {
+                    let want = s.entry + s.hidden + 1;
+                    if ostack.len() > want {
+                        return Err(PsError::Typecheck);
+                    }
+                    if ostack.len() < want {
+                        // The function took what gs keeps under its operands
+                        // and left a number: gs goes on taking until it runs
+                        // out.
+                        ostack.clear();
+                        return Err(PsError::StackUnderflow);
+                    }
                 }
                 ostack.pop();
                 self.awaiting = false;
