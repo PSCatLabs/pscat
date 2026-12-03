@@ -1277,13 +1277,23 @@ fn symbolic_char(fid: i64, name: &str) -> Option<char> {
 }
 
 /// A hash of the font dict's `FontName`, without copying it (#1563): what
-/// tells two copies of one face apart in the page's shown text.
+/// tells two copies of one face apart in the page's shown text. Only the
+/// bytes an entry keeps of the name are read (the first
+/// `UTF8_FONT_NAME_MAX + 1`), however long a program made it, so the cost of
+/// a glyph does not grow with the name.
 fn font_name_hash(fs: &FontState) -> usize {
     use std::hash::{Hash, Hasher};
+    const READ: usize = UTF8_FONT_NAME_MAX + 1;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     match fs.dict.borrow().get("FontName").map(|o| o.value.clone()) {
-        Some(Value::Name(n)) => n.as_bytes().hash(&mut h),
-        Some(Value::String(s)) => s.borrow_bytes().hash(&mut h),
+        Some(Value::Name(n)) => {
+            let b = n.as_bytes();
+            b[..b.len().min(READ)].hash(&mut h);
+        }
+        Some(Value::String(s)) => {
+            let b = s.borrow_bytes();
+            b[..b.len().min(READ)].hash(&mut h);
+        }
         _ => 0u8.hash(&mut h),
     }
     h.finish() as usize

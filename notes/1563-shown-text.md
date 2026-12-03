@@ -86,8 +86,10 @@ does. Nothing here knows time, scenes or events.
    `String::reserve`), so a Type 3 glyph procedure that runs in between cannot spend the room the
    look found (Codex round 2); the push after the paint never allocates the table or the string.
    The font of an entry is told by the registry face and a hash of the dict's `FontName` (a copy under
-   another name is another font; re-selecting the same name is not), for a font with no face the
-   dict's address. `record_shown`, after the paint, cannot fail. `shown_text()` asks for its copy before cloning.
+   another name is another font; re-selecting the same name is not; only the 129 bytes an entry keeps
+   of the name are hashed, so a 4 MB `FontName` costs a glyph nothing extra: Codex's confirmation
+   round caught the whole-name hash, `a_huge_font_name_does_not_make_a_glyph_dearer`), for a font
+   with no face the dict's address. `record_shown`, after the paint, cannot fail. `shown_text()` asks for its copy before cloning.
 2. Charged by size: the bytes a record adds go to the show's `work` (a step per KiB), through
    a carry in the log (`ShownTextLog::uncharged`), because a show takes whole KiB only and a page of
    one-glyph shows would round each entry to nothing.

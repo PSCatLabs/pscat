@@ -3,6 +3,8 @@
 //! raster render. The memory cap is in `tests/shown_text_memory_1563.rs` (a
 //! binary of its own); the command-line flag is in `tests/text_json_1563.rs`.
 
+mod common;
+
 use pscat::host::{ShownText, Value};
 use pscat::{Interp, Limits, PsError};
 
@@ -526,4 +528,35 @@ fn a_type_3_glyph_is_recorded_after_its_procedure_ran() {
     let shown = it.shown_text().expect("read");
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].text, "AAAA");
+}
+
+/// Codex review, PR #1645, confirmation round: telling fonts apart reads only
+/// the bytes of the name an entry keeps, so a program-sized `FontName` costs a
+/// glyph nothing extra: 2 000 glyphs over a 4 MB name must not scan 8 GB.
+/// (Names that agree in their first 129 bytes are one font here, as they are
+/// one name in `ShownText::font`.) The guard is the cut: with the whole name
+/// hashed the show takes seconds of CPU (about 2 s here), which the budget refuses.
+#[test]
+fn a_huge_font_name_does_not_make_a_glyph_dearer() {
+    let mut it = Interp::with_page(100, 40).expect("valid page size");
+    it.set_text_recording(true);
+    it.run_str(
+        "/big 4000000 string def big 0 1 3999999 { big exch 78 put } for
+         /Helvetica findfont dup length dict copy dup /FontName big put
+         /Huge exch definefont 12 scalefont setfont 5 20 moveto",
+    )
+    .expect("define");
+    let program = format!("({}) show", "x".repeat(2000));
+    common::within_cpu_budget(
+        "2000 glyphs over a 4 MB FontName",
+        std::time::Duration::from_millis(500),
+        1,
+        || {
+            it.run_str(&program).expect("draw");
+        },
+    );
+    let shown = it.shown_text().expect("read");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].text.len(), 2000);
+    assert!(shown[0].font.ends_with("..."));
 }
