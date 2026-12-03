@@ -612,19 +612,19 @@ fn a_category_nobody_defined_still_takes_instances() {
 #[test]
 fn a_local_category_still_checks_the_type_of_a_global_define() {
     // Deviation (#1636): gs cannot make a category in local VM (`invalidaccess`,
-    // since `Category`'s table is global), pscat can. Its instances are looked
-    // up in the program's local table too in global VM mode, but the category
-    // itself is still found there, so a global define into it is type-checked
-    // as in local VM. (An instance of it is found by `findresource` only in the
-    // VM mode that made it, as in gs.)
+    // since `Category`'s table is global), pscat can. Like any local instance
+    // it is hidden from `resourcestatus` and `findresource` in global VM, but
+    // `defineresource`'s type check still finds it there, so a global define
+    // into it is checked as in local VM.
     let got = printed(
         "/Generic /Category findresource dup length dict copy dup /InstanceType /arraytype put \
          /LocalCat exch /Category defineresource pop \
          true setglobal \
          { /k 1 /LocalCat defineresource pop } stopped { $error /errorname get == } if \
+         /LocalCat /Category resourcestatus == \
          /k [ 1 ] /LocalCat defineresource pop false setglobal /k /LocalCat findresource ==",
     );
-    assert_eq!(got, "/typecheck\n[1]\n");
+    assert_eq!(got, "/typecheck\nfalse\n[1]\n");
 }
 
 #[test]

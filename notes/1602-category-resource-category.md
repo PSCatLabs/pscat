@@ -41,7 +41,7 @@ for run in `tests/resource_categories.rs` (50 cases in one table, run by pscat a
 - **Two instance tables, as gs's `.LocalInstances` and `.Instances`.** A `defineresource` or
   `undefineresource` made after `true setglobal` goes to a global table that `restore` does not roll back;
   one made in local VM goes to the local table, which is journaled as before. `findresource`,
-  `resourcestatus` and `resourceforall` read local, then global, then the built-in layer. Pinned against gs:
+  `resourcestatus` and `resourceforall` read local, then global, then the built-in layer in local VM, and global then the built-in layer in global VM (#1624, #1636). Pinned against gs:
   a global category, instance and undefine survive `restore`; a global write after a local one in the same
   category survives it too (one save, and two); and a local `undefineresource` leaves a global instance.
   pscat has one VM (`ops/vm.rs`), so the `setglobal` flag decides which table; nothing else about VM is modelled.

@@ -16,7 +16,8 @@ Follow-up of #1624, measured on gs 10.07.1 (`gs_res.ps`: `.GetInstance` reads `.
   pscat allows one and still type-checks a global define into it. Pinned by a pscat-only test.
 
 Tests: six cases added to the table in `tests/resource_categories.rs` (pscat and gs both run it), and
-`a_local_category_still_checks_the_type_of_a_global_define`. The new table cases fail on the previous lookup.
+`a_local_category_still_checks_the_type_of_a_global_define`. Five of the six table cases fail on the previous lookup
+(mutation-checked); "global VM still finds a global instance and the built-in layer" is a guard that passes on both.
 
 ### Left open: gs leaves local VM after a caught error
 
