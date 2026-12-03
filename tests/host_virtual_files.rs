@@ -405,3 +405,161 @@ fn a_virtual_file_that_runs_another_names_both_and_a_stopped_error_unwinds_clean
     it.run_str("(ok.ps) run").unwrap();
     assert_eq!(it.pop_int().unwrap(), 42);
 }
+
+// ---- filenameforall lists virtual files (#1407) ----
+
+/// What `template filenameforall` yields, in order, as the program sees it.
+fn listed(it: &mut Interp, template: &str) -> Vec<String> {
+    it.run_str(&format!(
+        "[ ({template}) {{ dup length string copy }} 4200 string filenameforall ]"
+    ))
+    .unwrap();
+    match it.pop_value().unwrap() {
+        pscat::host::Value::Array(items) => items
+            .into_iter()
+            .map(|v| match v {
+                pscat::host::Value::String(s) => String::from_utf8(s).unwrap(),
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect(),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn filenameforall_lists_virtual_files_in_a_directory() {
+    let mut it = interp();
+    for name in [
+        "components/b.ps",
+        "components/a.ps",
+        "components/a.txt",
+        "top.ps",
+    ] {
+        it.add_virtual_file(name, b"1").unwrap();
+    }
+    it.add_virtual_file("components/deeper/x.ps", b"1").unwrap();
+    assert_eq!(
+        listed(&mut it, "components/*.ps"),
+        ["components/a.ps", "components/b.ps"]
+    );
+    assert_eq!(listed(&mut it, "components/a.???"), ["components/a.txt"]);
+    // A leading `./` is ignored as it is in `run`; the name comes back as
+    // the template wrote it, so it opens the same file.
+    assert_eq!(listed(&mut it, "./components/b*"), ["./components/b.ps"]);
+    it.run_str("(./components/b.ps) (r) file closefile")
+        .unwrap();
+    // A wildcard in the directory part, and a deeper directory, list nothing.
+    assert!(listed(&mut it, "comp*/a.ps").is_empty());
+    assert!(listed(&mut it, "components/deeper").is_empty());
+    assert_eq!(
+        listed(&mut it, "components/deeper/*"),
+        ["components/deeper/x.ps"]
+    );
+    // The top directory is the relative names with no slash.
+    assert!(listed(&mut it, "top.ps").contains(&"top.ps".to_string()));
+    // Every name listed opens.
+    for name in listed(&mut it, "components/*") {
+        it.run_str(&format!("({name}) (r) file closefile")).unwrap();
+    }
+    // A removed file is no longer listed.
+    assert!(it.remove_virtual_file("components/a.ps"));
+    assert_eq!(listed(&mut it, "components/*.ps"), ["components/b.ps"]);
+}
+
+#[test]
+fn a_virtual_file_that_shadows_a_disk_or_embedded_name_is_listed_once() {
+    let mut it = interp();
+    let before = listed(&mut it, "lib/artkit.ps");
+    assert_eq!(before, ["lib/artkit.ps"]);
+    it.add_virtual_file("lib/artkit.ps", b"% mine").unwrap();
+    it.add_virtual_file("lib/zzz-host.ps", b"% mine").unwrap();
+    assert_eq!(listed(&mut it, "lib/artkit.ps"), ["lib/artkit.ps"]);
+    let all = listed(&mut it, "lib/*.ps");
+    assert_eq!(all.iter().filter(|n| *n == "lib/artkit.ps").count(), 1);
+    assert!(all.contains(&"lib/zzz-host.ps".to_string()));
+    let mut sorted = all.clone();
+    sorted.sort();
+    assert_eq!(all, sorted);
+}
+
+#[test]
+fn virtual_names_are_listed_under_read_roots_even_outside_them() {
+    let dir = common::scratch_dir("virtual-listing-roots");
+    let root = dir.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(dir.join("outside.ps"), "1").unwrap();
+    let mut it = interp();
+    it.set_read_roots(&[&root]).unwrap();
+    // A relative name, and an absolute one in a directory that is not under
+    // the roots: both are readable, so both are listed.
+    it.add_virtual_file("components/foo.ps", b"1").unwrap();
+    let abs = format!("{}/virtual.ps", common::ps_path(&dir));
+    it.add_virtual_file(&abs, b"2").unwrap();
+    assert_eq!(listed(&mut it, "components/*"), ["components/foo.ps"]);
+    let template = format!("{}/*", common::ps_path(&dir));
+    // The disk file outside the roots stays unlisted.
+    assert_eq!(listed(&mut it, &template), [abs.clone()]);
+    for name in [abs.as_str(), "components/foo.ps"] {
+        it.run_str(&format!("({name}) (r) file closefile")).unwrap();
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn listing_virtual_files_is_charged_to_the_step_cap() {
+    let mut it = interp();
+    for i in 0..400 {
+        it.add_virtual_file(&format!("many/f{i}.ps"), b"1").unwrap();
+    }
+    it.set_limits(Limits::none().with_max_steps(100_000))
+        .unwrap();
+    it.run_str("0 (many/*) { pop 1 add } 40 string filenameforall")
+        .unwrap();
+    assert_eq!(it.pop_int().unwrap(), 400);
+    // Each listing costs a step an entry at least, and the store scan.
+    assert!(it.steps_used() >= 400, "steps {}", it.steps_used());
+    // A loop of listings meets the cap rather than running on.
+    assert_eq!(
+        it.run_str("1000000 { (many/*) { pop } 40 string filenameforall } repeat"),
+        Err(PsError::StepsExceeded)
+    );
+    // Even a template that matches nothing scans the store, and pays for it:
+    // the same loop on an interpreter with no virtual files is cheaper.
+    let none = |it: &mut Interp| {
+        it.set_limits(Limits::none().with_max_steps(1_000_000))
+            .unwrap();
+        it.run_str("100 { (none/*) { pop } 40 string filenameforall } repeat")
+            .unwrap();
+        it.steps_used()
+    };
+    let with = none(&mut it);
+    let without = none(&mut interp());
+    assert!(with >= without + 100, "{with} vs {without}");
+}
+
+#[test]
+fn a_long_match_against_a_long_virtual_name_polls_inside_the_match() {
+    let mut it = interp();
+    // A name near the length bound against `*aaa...ab` backtracks for about
+    // eight million comparisons before it fails; the match polls every
+    // million, a step each. A template of the same length that fails at once
+    // is the baseline for what the listing itself costs.
+    let long = "a".repeat(4000);
+    for i in 0..16 {
+        it.add_virtual_file(&format!("{long}{i}"), b"1").unwrap();
+    }
+    let list = |template: String| format!("({template}) {{ pop }} 4200 string filenameforall");
+    let cheap = list(format!("*{}b", "c".repeat(2000)));
+    let heavy = list(format!("*{}b", "a".repeat(2000)));
+    it.set_limits(Limits::none().with_max_steps(1_000_000))
+        .unwrap();
+    it.run_str(&cheap).unwrap();
+    let base = it.steps_used();
+    it.run_str(&heavy).unwrap();
+    let heavy_cost = it.steps_used();
+    assert!(heavy_cost >= base + 50, "cheap {base}, heavy {heavy_cost}");
+    // A cap below the heavy cost stops it inside the match.
+    it.set_limits(Limits::none().with_max_steps(base + 30))
+        .unwrap();
+    assert_eq!(it.run_str(&heavy), Err(PsError::StepsExceeded));
+}

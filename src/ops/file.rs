@@ -381,15 +381,36 @@ fn filenameforall(it: &mut Interp) -> Result<(), PsError> {
     let template = pop_ps_string(it)?.to_vec();
     // Under read roots (issue #763) only names inside them are listed.
     let roots = it.read_policy().cloned();
+    // A host's virtual files in the template's directory (#1407) are listed
+    // whatever the roots say, as they are read whatever they say. The scan
+    // over the store is charged (a step per 256 files), and the names are
+    // held to the memory cap before they are copied out.
+    let virtuals = match crate::filenames::split_template(&template) {
+        Some((dir, _)) if it.virtual_files.len() > 0 => {
+            it.poll_limits(it.virtual_files.len().div_ceil(256) as u64)?;
+            it.check_alloc(it.virtual_files.names_in_bytes(dir))?;
+            it.virtual_files.names_in(dir)
+        }
+        _ => Vec::new(),
+    };
     // Under execution limits each entry looked at is a step, and each
     // match's bytes are checked against the memory cap as it is added.
-    #[cfg(not(target_arch = "wasm32"))]
     let limited = !it.limits().is_none();
     #[cfg(not(target_arch = "wasm32"))]
     let mut poll = |n: usize| if limited { it.poll_read(1, n) } else { Ok(()) };
+    // The wasm build has no clock and its only limit is the step cap, which
+    // is what stops a listing of the files a page registered (#1407).
     #[cfg(target_arch = "wasm32")]
-    let mut poll = |_: usize| Ok(());
-    let names = crate::filenames::matching_names(&template, roots.as_ref(), &mut poll)?;
+    let mut poll = |n: usize| {
+        if limited {
+            it.poll_limits(1)?;
+            it.check_alloc(n)
+        } else {
+            Ok(())
+        }
+    };
+    let names =
+        crate::filenames::matching_names_with(&template, roots.as_ref(), &virtuals, &mut poll)?;
     let names: Vec<Object> = names.into_iter().map(Object::string).collect();
     // `{ scratch copy proc exec }` over the names, with the operators
     // themselves rather than their names, so a program that redefines
