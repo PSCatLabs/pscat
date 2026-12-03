@@ -52,8 +52,22 @@ non-recursive is enough for the common case):
 |---|---|---|---|
 | `Cargo.toml` | Rust | `cargo build && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --all -- --check` | `dtolnay/rust-toolchain@stable` + `Swatinem/rust-cache@v2` |
 | `package.json` | Node/TS | `npm ci && npm run build --if-present && npm test --if-present && npm run lint --if-present` | `actions/setup-node@v4` |
-| `pyproject.toml` / `requirements.txt` (or top-level `*.py` files with no other marker) | Python | `pip install -e .[dev] && pytest && ruff check . && ruff format --check .` | `actions/setup-python@v5` |
+| `pyproject.toml` / `requirements.txt` (or top-level `*.py` files with no other marker) | Python | `<install step> && pytest && ruff check . && ruff format --check .` (install step: see below) | `actions/setup-python@v5` |
 | `go.mod` | Go | `go build ./... && go test ./... && go vet ./... && test -z "$(gofmt -l .)"` | `actions/setup-go@v5` |
+
+**Python's install step comes from the files present**, not from a fixed
+command (a script-only repo has no package to install, so
+`pip install -e .[dev]` would fail its first CI run):
+
+| Files present | Install step |
+|---|---|
+| `pyproject.toml` or `setup.py` | `pip install -e .[dev]` (`pip install -e .` if the project declares no `dev` extra) |
+| `requirements.txt`, no `pyproject.toml`/`setup.py` | `pip install -r requirements.txt ruff pytest` (add `-r requirements-dev.txt` when that file exists) |
+| neither (bare top-level `*.py`) | `pip install ruff pytest` (nothing of the repo's own to install) |
+
+Leave `pytest` out of the gate when the repo has no tests (no `tests/`
+directory and no `test_*.py` or `*_test.py` file): with none collected it
+exits 5 and turns CI red.
 
 The quality-gate column is only the *default starting* command. If
 `SDLC.md`'s frontmatter has a `quality_gate:` field, that command wins

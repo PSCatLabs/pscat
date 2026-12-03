@@ -11,15 +11,25 @@ Bash call by re-declaring `WORKTREE_DIR` (absolute path) and `BRANCH`, and `cd` 
 main checkout (`git worktree list` shows it first).
 
 One Bash call; the first line aborts it unless the PR is `MERGED`. Never reorder it
-(worktree before branch). If `Closes #<N>` did not close the issue (seen on #224 even
-with a correct `Closes` line), the second line closes it with a comment linking the PR.
+(worktree before branch). The close is conditional (#1622): only a PR whose body has
+`Closes|Fixes|Resolves #<N>` finishes the issue. If `Closes #<N>` did not close it (seen on #224
+even with a correct `Closes` line, and always for a PR into a non-default branch, where
+`closingIssuesReferences` stays empty, so the block reads the body instead), the `if` branch closes it
+with a comment linking the PR. A PR that says `Refs #<N>` (a partial fix) leaves the issue open: the
+`else` branch comments the PR link and what remains, and the label line below puts the issue back in
+the backlog.
 ```sh
 WORKTREE_DIR=<absolute path>; BRANCH=<branch>
 EXTRA_WORKTREES=()   # exact paths of extra step-5 worktrees (a comparison base, before/after trees), e.g. ("/abs/idbase" "/abs/other"); empty if none
 cd "$(git worktree list --porcelain | sed -n '1s/^worktree //p')" || exit 1   # the main checkout
 test "$(gh pr view <PR#> --json state --jq .state)" = MERGED || { echo "PR not MERGED: stop, no cleanup"; exit 1; }
-[ "$(gh issue view <N> --json state --jq .state)" = OPEN ] && gh issue close <N> --comment "Merged in <PR URL>."
-gh issue view <N> --json state   # must print CLOSED
+if gh pr view <PR#> --json body --jq .body | grep -Eiq '(closes|fixes|resolves) #<N>([^0-9]|$)'; then
+  [ "$(gh issue view <N> --json state --jq .state)" = OPEN ] && gh issue close <N> --comment "Merged in <PR URL>."
+  gh issue view <N> --json state   # must print CLOSED
+else   # a `Refs #<N>` PR: partial work, the issue stays open
+  gh issue comment <N> --body "Partial work merged in <PR URL>. This issue stays open: <what remains>."
+  gh issue view <N> --json state   # must print OPEN
+fi
 gh issue edit <N> --remove-label in-review --remove-label in-progress
 gh issue view <N> --json labels --jq '[.labels[].name]'   # must list neither in-review nor in-progress
 gh issue view <N> --json comments --jq '[.comments[].body | select(startswith("## Summary of work"))] | length'   # both counts >= 1
@@ -42,7 +52,8 @@ git -C "$(git rev-parse --show-toplevel)" ls-remote --exit-code --heads origin "
 rm -rf "$(git rev-parse --path-format=absolute --git-common-dir)/work-issue-lock-<N>"
 ```
 **Won't-change outcome (#303, from #287/PR #304).** The PR body said `Refs #<N>`, so the issue stays OPEN
-after the merge. Replace the `gh issue close` line above with:
+after the merge. Replace the whole `if ... fi` block above (its `else` comment is the partial-fix
+wording) with:
 ```sh
 gh label create wontfix --color FFFFFF --description "This will not be worked on" 2>/dev/null || true
 gh issue edit <N> --add-label wontfix

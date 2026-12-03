@@ -211,7 +211,7 @@ cd "$WORKTREE_DIR" && git push -u origin "$BRANCH" && gh pr create --base <DEV> 
 ```
 The body must contain `Closes #<N>` on its own line even when you write it without this template.
 **Won't-change outcome or a partial fix**: write `Refs #<N>` instead, because merging `Closes #<N>` closes the issue as completed
-(won't-change: step 9 closes it as not planned). A close keyword in a negated or partial sentence ("does not fix #12") still
+(won't-change: step 9 closes it as not planned; a partial fix: step 9 leaves it open). A close keyword in a negated or partial sentence ("does not fix #12") still
 closes the issue (the lint hook, where a repo has one, catches it). A PR that needs a real owner decision (8.10 tier c: a design choice that is the owner's, or tier b failed twice) opens with the Decision block (perceptual-review.md); touching a CODEOWNERS path is not one. Then:
 ```sh
 gh issue edit <N> --remove-label in-progress --add-label in-review
@@ -296,11 +296,12 @@ gh issue comment <N> --body "Opened <PR URL>."
     Wait for the notification; no `sleep` loops, no `| tail`, no hand-back while it runs. Read only the end of the
     log (`tail -n 25 <SCRATCH>/ci-<N>.log`); `exit=` is a hint only. Heartbeat after every watch, wait ~10 s, re-run the
     `merge-tree` line above, then merge only if this prints `true` (a brief post-watch `false` or `UNKNOWN`: re-query
-    up to 3 times, ~10 s apart, before calling it a failure):
+    up to 3 times, ~10 s apart, before calling it a failure). **The query exits 0 even when it prints `false`**, so never chain
+    it as `query && gh pr merge` (that merged PR #1632 unchecked): capture and compare, `[ "$(<the query>)" = true ]`, and merge only when that test passes:
     `gh pr view <PR#> --json mergeable,mergeStateStatus,statusCheckRollup --jq '(.mergeable == "MERGEABLE" and .mergeStateStatus != "DIRTY") and ([.statusCheckRollup[] | {n: (.name // .context // ""), c: (.conclusion // .state)}] as $r | ($r | length > 0) and all($r[]; .c == "SUCCESS" or .c == "SKIPPED" or (.n == "CodeQL" and .c == "NEUTRAL" and ([$r[] | select(.n | startswith("Analyze ("))] | (length > 0 and all(.c == "SUCCESS"))))))'`
     SKIPPED passes; NEUTRAL passes only for `CodeQL` with every `Analyze (...)` SUCCESS; anything else blocks (test: `.claude/skills/work-issue/scripts/test-merge-ready.sh`).
     Otherwise see pitfalls.md "CI wait" (pending, infra failure: `gh run rerun --failed`; a failed step: stop and report). Never merge past a failure or use `--admin`. Cannot wait: pitfalls.md "Pending-CI hand-back".
-13. Immediately before merging, re-run the `merge-tree` check and the query above (state settles late). `gh pr merge <PR#> --squash`
+13. Immediately before merging, re-run the `merge-tree` check and the query above (state settles late), testing its output with `[ "$(<the query>)" = true ]`, never `&&` on the query itself. `gh pr merge <PR#> --squash`
     (or the shape `merge_button` allows; no `--delete-branch`: the repo deletes the remote branch; step 9 the local).
     Then run the merge checklist's after-merge items (10), if any, and say in the report what each did.
 
@@ -308,7 +309,8 @@ gh issue comment <N> --body "Opened <PR URL>."
 
 **Read `.claude/skills/work-issue/references/finish.md` now** and run its "Step 9" block as one Bash call. It runs from the
 main checkout (not the worktree) and starts by re-declaring `WORKTREE_DIR` and `BRANCH`. It aborts unless the PR is `MERGED`;
-if the issue is still `OPEN` it closes it with a comment linking the PR (won't-change: finish.md's variant), and removes any
+if the PR body claimed the issue (`Closes|Fixes|Resolves #<N>`) and it is still `OPEN` it closes it with a comment linking the PR
+(a `Refs #<N>` partial fix leaves it open with a comment saying what remains; won't-change: finish.md's variant), and removes any
 extra worktrees you recorded. Then confirm `<DEV>` CI for your merge commit (pitfalls.md "Main CI after merge"). Red: stop,
 report it first, start no other work.
 
