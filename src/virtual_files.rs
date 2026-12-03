@@ -167,6 +167,12 @@ impl VirtualFiles {
 
     /// Register or replace `name`. Nothing changes on an error.
     pub(crate) fn add(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), PsError> {
+        self.add_shared(name, Rc::new(bytes))
+    }
+
+    /// [`add`](Self::add) for a buffer another store already holds, so the
+    /// bytes are shared and not copied.
+    pub(crate) fn add_shared(&mut self, name: &str, bytes: Rc<Vec<u8>>) -> Result<(), PsError> {
         self.check(name, bytes.len(), bytes.capacity())?;
         let key = key(name);
         let old = self
@@ -174,7 +180,7 @@ impl VirtualFiles {
             .get(key)
             .map(|old| cost(key.len(), old.capacity()));
         self.total = self.total - old.unwrap_or(0) + cost(key.len(), bytes.capacity());
-        self.files.insert(key.to_owned(), Rc::new(bytes));
+        self.files.insert(key.to_owned(), bytes);
         Ok(())
     }
 

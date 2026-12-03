@@ -37,9 +37,9 @@ function the first three share).
 - **Frames.** `run_file` is given the name the program wrote, so the error's
   `file`, a frame's `file`/`line` (#1405) and `currentfilename` name it; the
   test runs a procedure that fails in a virtual file.
-- **Not done.** `filenameforall` lists disk and embedded names, not virtual
-  ones; `(w) file`, `deletefile`, `renamefile` are the write policy's. A
-  `wasm` binding (`pscat.addFile`) is not in the JS module.
+- **Not done here.** `(w) file`, `deletefile`, `renamefile` are the write
+  policy's. (`filenameforall` and the wasm `addFile` binding came in the second
+  slice, below.)
 
 ### A host raster under the CTM
 
@@ -152,3 +152,44 @@ disk). A program can read only the names the host registered, so `pscat-mcp`'s
 sandbox and `--allow-read` are unaffected by registering files; the
 registration is the host's grant of that one name. Documented in
 `docs/guides/library.md` and on `add_virtual_file`.
+
+### Second slice: the "Not done" list (2026-12-03)
+
+Items 1 and 2 of the issue shipped in #1432; this slice takes what that PR
+left out, except item 3.
+
+- **`filenameforall` lists virtual files.** The invariant is that every name it
+  yields opens with `run` or `(r) file`, so a virtual name is listed whatever
+  the read roots say (they never gated reading it), including an absolute one
+  in a directory outside the roots. `matching_names` keeps its signature (it is
+  `pub`); `matching_names_with` takes the virtual names in the template's
+  directory (`VirtualFiles::names_in`, one leading `./` ignored as in a
+  lookup) and lists them before the roots' refusal of the directory on disk.
+  A name that is also a disk or embedded file is listed once (the result is a
+  set). The name comes back with the template's own directory text, so it
+  opens as written. Cost: a step per 256 registered files for the scan of the
+  store (an empty store costs nothing), the names are held to the memory cap
+  before they are copied out, and each entry goes through the same poll as a
+  disk entry, with the glob match itself polled (`glob_match_polled`: a name of
+  4096 bytes against a long template backtracks for seconds). On wasm the
+  listing's poll used to be a no-op; it is now `poll_limits(1)` plus
+  `check_alloc` under a step cap, since a page can register files and the step
+  cap is its only limit.
+- **A wasm and npm binding.** `ps_add_virtual_file` / `ps_remove_virtual_file`,
+  `Pscat.addFile` / `removeFile` and `Renderer.addFile` / `removeFile`. Each
+  `ps_begin` builds a new interpreter, so the registrations live in a
+  module-level `VirtualFiles` (the buffers are `Rc`-shared, not copied) that
+  `install` clones into the interpreter; a file added while a program is
+  running is added to the running interpreter too. As natively, name and sizes
+  are checked before the bytes are copied (`ps_add_font` copies first); a
+  refusal returns -2 with the PostScript error name in `ps_error_*`, and the JS
+  wrapper throws it. A string is accepted as UTF-8.
+- **Not done: `MAX_HOST_OPERATORS` (item 3).** Raising it means more
+  monomorphized trampolines (each a few dozen bytes of code, in the wasm too),
+  and a dynamic scheme needs the running operator's slot on the hot path of the
+  step loop. Nothing has come near 256 (psanim registers about 70). It belongs
+  with the `Extensions` registrar of #857, which would decide how a crate
+  registers many operators.
+- **Not done: a resolver callback.** A host that wants lazy loading can still
+  register the file from a host operator before the program asks for it;
+  nothing has asked for a callback.

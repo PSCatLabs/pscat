@@ -225,6 +225,18 @@ export class Renderer {
    * added, and say so in `warnings`.
    */
   addFont(name: string, bytes: ArrayBuffer | ArrayBufferView): void;
+  /**
+   * Serve `bytes` (or a string, as UTF-8) to programs as the file `name`,
+   * with no disk: `(name) run`, `(name) (r) file`, `readreals`, `status` and
+   * `filenameforall` read it. A second call with the same name replaces it,
+   * and the name wins over the built-in library of the same name. Files stay
+   * for this renderer, across programs. Throws when the name is empty, has a
+   * `..` part or starts with `%`, or a bound is passed (64 MiB a file, 4096
+   * files, 512 MiB together).
+   */
+  addFile(name: string, bytes: string | ArrayBuffer | ArrayBufferView): void;
+  /** Stop serving the file `name`. Returns whether it was registered. */
+  removeFile(name: string): boolean;
 }
 
 /** Load the interpreter and return a Renderer. */

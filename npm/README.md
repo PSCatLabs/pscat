@@ -271,9 +271,10 @@ requestAnimationFrame(frame);
 | `imageData()` | The page as an `ImageData` (browsers and workers). |
 | `paintTo(canvas)` | Draw the page into a canvas or `OffscreenCanvas`. |
 | `addFont(name, bytes)` | Make a TrueType or OpenType font available to `findfont`. |
+| `addFile(name, bytes)`, `removeFile(name)` | Serve `bytes` (or a string) to programs as the file `name`: `(name) run`, `(name) (r) file`, `readreals`, `status` and `filenameforall` read it, with no disk. A name wins over the built-in library of the same name; `..` in a name, 64 MiB a file, 4096 files and 512 MiB together are refused. Files outlive each program. `removeFile` says whether it was registered. |
 | `PostScriptError` | Thrown by `render` and `step`. It has `errorName`, `command`, `line`, `file`, `runChain`, `report`, `output` and `warnings` (the font notes up to the error). |
 
-There is no file system and no clock of its own: `usertime` and `realtime` read 0
+There is no file system (`addFile` serves a program files from memory) and no clock of its own: `usertime` and `realtime` read 0
 until you set them with `setClock(ms)`.
 The [browser guide](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/browser.md)
 has more.

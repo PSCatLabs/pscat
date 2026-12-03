@@ -26,7 +26,7 @@
 //!   another thread can raise to stop a running program with
 //!   [`PsError::Interrupted`].
 //! - **Virtual files.** [`Interp::add_virtual_file`] serves a named source
-//!   from memory to `run` and `(name) (r) file`, so a program can load
+//!   from memory to `run`, `(name) (r) file` and `filenameforall`, so a program can load
 //!   `components/foo.ps` where no disk (or no right to read it) exists.
 //! - **A raster under the transformation.** [`Interp::draw_page`] paints a
 //!   [`Page`](crate::Page) the host holds through the current transformation,
@@ -1420,8 +1420,10 @@ impl Interp {
     /// the roots do not gate them: a program can read exactly the names the
     /// host registered, which is how a sandbox (`pscat-mcp`, `--allow-read`)
     /// stays closed, since only the host's own code registers a file. Only
-    /// reading is served: opening one for writing, `deletefile`,
-    /// `renamefile` and `filenameforall` do not see them. An error inside a
+    /// reading is served: opening one for writing, `deletefile` and
+    /// `renamefile` do not see them. `filenameforall` lists them with the
+    /// disk and embedded names (every name it yields opens), under read roots
+    /// too, once where a virtual file shadows another name. An error inside a
     /// file `run` this way is reported with the name (`error_details().file`,
     /// the backtrace frames, `currentfilename`).
     ///
