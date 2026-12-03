@@ -622,7 +622,9 @@ fn separation_all_and_none_do_not_call_the_procedure_in_setcolor() {
     );
     // A spot colorant runs the procedure in setcolor, as before.
     assert_eq!(
-        eval(&format!("{SEP_SAMPLED} setcolorspace /cnt 0 store 0.5 setcolor cnt")),
+        eval(&format!(
+            "{SEP_SAMPLED} setcolorspace /cnt 0 store 0.5 setcolor cnt"
+        )),
         ["1"]
     );
 }
@@ -631,16 +633,14 @@ fn separation_all_and_none_do_not_call_the_procedure_in_setcolor() {
 fn separation_none_marks_nothing_and_all_paints_gray() {
     // gs png16m: a /None colour leaves the page as it was under every
     // marking operator; /All paints 1 - tint gray.
-    let it = run(
-        "1 0 0 setrgbcolor 0 0 100 100 rectfill \
+    let it = run("1 0 0 setrgbcolor 0 0 100 100 rectfill \
          [/Separation /None /DeviceRGB {pop 0 0 1}] setcolorspace 0.5 setcolor \
          0 0 10 10 rectfill 20 0 10 10 rectstroke 0 0 moveto 100 100 lineto 4 setlinewidth stroke \
          /Helvetica 30 selectfont 40 0 moveto (W) show \
          gsave 70 0 translate 20 20 scale 2 1 false [2 0 0 1 0 0] {<00>} imagemask grestore \
          gsave 0 20 translate 20 20 scale << /ImageType 1 /Width 2 /Height 1 /BitsPerComponent 8 \
          /Decode [0 1] /ImageMatrix [2 0 0 1 0 0] /DataSource <00ff> >> image grestore \
-         [/Separation /All /DeviceRGB {pop 0 0 1}] setcolorspace 0.25 setcolor 0 50 10 10 rectfill",
-    );
+         [/Separation /All /DeviceRGB {pop 0 0 1}] setcolorspace 0.25 setcolor 0 50 10 10 rectfill");
     let page = &it.gfx().pixmap;
     for y in 0..100 {
         for x in 0..100 {
@@ -659,8 +659,10 @@ fn separation_none_marks_nothing_and_all_paints_gray() {
     );
     let page = it.gfx().pages().last().expect("a page");
     assert!(
-        (0..100).all(|y| (0..100).all(|x| page.pixel(x, y).expect("pixel").red() == 255
-            && page.pixel(x, y).expect("pixel").blue() == 255)),
+        (0..100).all(
+            |y| (0..100).all(|x| page.pixel(x, y).expect("pixel").red() == 255
+                && page.pixel(x, y).expect("pixel").blue() == 255)
+        ),
         "a /None fill marked the page"
     );
 }
@@ -930,9 +932,21 @@ fn ghostscript_paints_separations_the_same() {
     let ground = "1 0 0 setrgbcolor 0 0 64 40 rectfill";
     // (what, program, tolerance) on a 64 x 40 red page.
     let cases: Vec<(&str, String, u8)> = vec![
-        ("calculator image", format!("{SEP_CALC} setcolorspace {}", sep_image(&ramp)), 1),
-        ("sampled image", format!("{sampled} setcolorspace {}", sep_image(&ramp)), 1),
-        ("sampled image over gray", format!("{gray} setcolorspace {}", sep_image(&ramp)), 1),
+        (
+            "calculator image",
+            format!("{SEP_CALC} setcolorspace {}", sep_image(&ramp)),
+            1,
+        ),
+        (
+            "sampled image",
+            format!("{sampled} setcolorspace {}", sep_image(&ramp)),
+            1,
+        ),
+        (
+            "sampled image over gray",
+            format!("{gray} setcolorspace {}", sep_image(&ramp)),
+            1,
+        ),
         (
             "inverted decode",
             format!(
@@ -987,7 +1001,9 @@ fn ghostscript_paints_separations_the_same() {
         ),
         (
             "the operand-form image is gray",
-            format!("{sampled} setcolorspace gsave 64 20 scale 64 1 8 [64 0 0 1 0 0] <{ramp}> image grestore"),
+            format!(
+                "{sampled} setcolorspace gsave 64 20 scale 64 1 8 [64 0 0 1 0 0] <{ramp}> image grestore"
+            ),
             1,
         ),
     ];
@@ -1160,7 +1176,11 @@ fn pdf_and_svg_paint_separations_as_the_page_does() {
     );
     let (png, svg, pdf) = three_outputs(&src, 64, 60);
     let theirs = hayro_pixels(&pdf);
-    for (what, y0) in [("calculator image", 0), ("sampled image", 20), ("none marks", 40)] {
+    for (what, y0) in [
+        ("calculator image", 0),
+        ("sampled image", 20),
+        ("none marks", 40),
+    ] {
         let worst = worst_in_rows(&png, &theirs, y0 + 2, y0 + 18);
         assert!(worst <= 1, "PDF {what}: off by {worst}");
     }
