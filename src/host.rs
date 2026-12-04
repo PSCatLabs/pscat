@@ -1560,11 +1560,7 @@ impl Interp {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn begin_paint_recording(&mut self) -> Result<(), PaintRecordError> {
-        let probe = if self.running() {
-            self.limit_probe()
-        } else {
-            crate::limits::LimitProbe::NONE
-        };
+        let probe = self.paint_record_probe();
         self.gfx_mut().begin_recording(&probe)
     }
 
@@ -1605,12 +1601,13 @@ impl Interp {
     /// everything a fill or stroke paints with (else
     /// [`PaintRecordError::Mismatch`], naming the first difference, and
     /// nothing is painted): the CTM, the colour and colour space kind, alpha,
-    /// blend mode, the transfer function, black generation, undercolor
-    /// removal and halftone (the same objects), line width, cap, join, miter
-    /// limit, dash, stroke adjustment, overprint, flatness, smoothness, the
-    /// current path, and the page device (size and CMYK model). The clip may
-    /// differ: that is the point. Under `nulldevice` nothing is painted, as
-    /// the procedure would paint nothing. The host answers for the procedure
+    /// blend mode, the transfer function (the same object), line width, cap,
+    /// join, miter limit, dash, stroke adjustment, overprint, flatness,
+    /// smoothness, the current path (usually none: `newpath` before both),
+    /// the current font (the same font dictionary and matrix), and the page
+    /// device (size and CMYK model); and SVG or PDF output must be off. The
+    /// clip may differ: that is the point. Under `nulldevice` nothing is
+    /// painted, as the procedure would paint nothing. The host answers for the procedure
     /// painting the same marks every time it runs (a recording cannot see
     /// it read a clock or a frame number).
     ///
@@ -1630,11 +1627,7 @@ impl Interp {
         for i in 0..rec.mark_count() {
             self.host_poll(1).map_err(PaintRecordError::Limit)?;
             let running = self.running();
-            let probe = if running {
-                self.limit_probe()
-            } else {
-                crate::limits::LimitProbe::NONE
-            };
+            let probe = self.paint_record_probe();
             let work = self
                 .gfx_mut()
                 .replay_mark(&rec, i, &mut clips, &probe)
@@ -1644,6 +1637,18 @@ impl Interp {
             }
         }
         Ok(())
+    }
+
+    /// The limits a recording or a replay looks at: all of them while a
+    /// program runs (from a host operator), and between runs the memory cap
+    /// alone, since the clock and the step count belong to the run that
+    /// ended.
+    fn paint_record_probe(&self) -> crate::limits::LimitProbe {
+        if self.running() {
+            self.limit_probe()
+        } else {
+            crate::limits::LimitProbe::memory_only(self.mem_budget())
+        }
     }
 
     /// What is known about `err`, the error the last program run on this

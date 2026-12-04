@@ -232,6 +232,7 @@ pub(crate) struct Recording {
     /// The graphics state the procedure inherited (path included, clip
     /// not), which a replay requires again.
     base: GraphicsState,
+    base_font: Option<FontKey>,
     marks: Vec<RecMark>,
     /// The heap the marks hold, as charged when they were made.
     bytes: usize,
@@ -251,6 +252,7 @@ impl Recording {
 pub(crate) struct Recorder {
     id: u64,
     base: GraphicsState,
+    base_font: Option<FontKey>,
     base_clip: Option<Rc<ClipNode>>,
     /// The `gsave` depth the recording began at.
     base_depth: usize,
@@ -315,10 +317,13 @@ fn first_difference(a: &GraphicsState, b: &GraphicsState) -> Option<&'static str
         stroke_adjust,
         overprint,
         transfer,
-        black_generation,
-        undercolor_removal,
+        // Not painted with: they apply where a colour is read back as CMYK
+        // (#1269), and nothing paints through the halftone (#1268) or the
+        // colour rendering dictionary (#1274).
+        black_generation: _,
+        undercolor_removal: _,
         color_rendering: _,
-        halftone,
+        halftone: _,
         smoothness,
         alpha,
         blend,
@@ -329,6 +334,7 @@ fn first_difference(a: &GraphicsState, b: &GraphicsState) -> Option<&'static str
         line_join,
         miter_limit,
         dash,
+        // Compared apart ([`FontKey`]): a recording keeps no font.
         font: _,
         path,
         clip: _,
@@ -338,7 +344,7 @@ fn first_difference(a: &GraphicsState, b: &GraphicsState) -> Option<&'static str
         pattern,
         rec_stamp: _,
     } = a;
-    let checks: [(&'static str, bool); 24] = [
+    let checks: [(&'static str, bool); 21] = [
         ("the CTM", *ctm == b.ctm),
         (
             "the colour",
@@ -356,15 +362,6 @@ fn first_difference(a: &GraphicsState, b: &GraphicsState) -> Option<&'static str
         ("the stroke adjustment", *stroke_adjust == b.stroke_adjust),
         ("the overprint flag", *overprint == b.overprint),
         ("the transfer function", same_rc(transfer, &b.transfer)),
-        (
-            "the black generation",
-            same_rc(black_generation, &b.black_generation),
-        ),
-        (
-            "the undercolor removal",
-            same_rc(undercolor_removal, &b.undercolor_removal),
-        ),
-        ("the halftone", same_rc(halftone, &b.halftone)),
         ("the smoothness", *smoothness == b.smoothness),
         ("the alpha", *alpha == b.alpha),
         ("the blend mode", *blend == b.blend),
@@ -390,6 +387,39 @@ fn first_difference(a: &GraphicsState, b: &GraphicsState) -> Option<&'static str
         ),
     ];
     checks.iter().find(|(_, same)| !same).map(|(what, _)| *what)
+}
+
+/// Which font was current, without keeping it alive: a weak pointer to its
+/// dictionary (which keeps the address from being reused while it lives),
+/// its id and its matrix. The procedure may have read it (`charpath`, glyph
+/// widths), so a replay asks for the same one.
+pub(crate) struct FontKey {
+    dict: std::rc::Weak<std::cell::RefCell<crate::object::Dict>>,
+    fid: i64,
+    matrix: [f64; 6],
+}
+
+impl FontKey {
+    fn of(state: &GraphicsState) -> Option<FontKey> {
+        state.font.as_ref().map(|f| FontKey {
+            dict: Rc::downgrade(&f.dict),
+            fid: f.fid,
+            matrix: f.matrix,
+        })
+    }
+
+    /// Whether `state`'s font is the one `key` names.
+    fn matches(key: &Option<FontKey>, state: &GraphicsState) -> bool {
+        match (key, &state.font) {
+            (None, None) => true,
+            (Some(k), Some(f)) => {
+                std::rc::Weak::as_ptr(&k.dict) == Rc::as_ptr(&f.dict)
+                    && k.fid == f.fid
+                    && k.matrix == f.matrix
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Both `None`, or the very same object.
@@ -514,6 +544,7 @@ impl Gfx {
         self.recorder = Some(Box::new(Recorder {
             id,
             base,
+            base_font: FontKey::of(&self.state),
             base_clip: self.state.clip.as_ref().map(|c| c.node.clone()),
             base_depth: self.saved.len(),
             base_clip_stack: self.state.clip_stack.len(),
@@ -546,6 +577,7 @@ impl Gfx {
         if self.saved.len() != r.base_depth
             || !same_clip
             || first_difference(&self.state, &r.base).is_some()
+            || !FontKey::matches(&r.base_font, &self.state)
         {
             return Err(PaintRecordError::Unrecordable(
                 "the procedure left the graphics state changed (wrap it in gsave ... grestore)",
@@ -553,6 +585,7 @@ impl Gfx {
         }
         Ok(Recording {
             base: r.base,
+            base_font: r.base_font,
             marks: r.marks,
             bytes: r.bytes,
         })
@@ -629,6 +662,12 @@ impl Gfx {
         }
         if !(Rc::ptr_eq(&self.device, &rec.base.device) || *self.device == *rec.base.device) {
             return Some("the page device");
+        }
+        if self.svg.is_some() || self.pdf.is_some() {
+            return Some("the output (SVG or PDF is on)");
+        }
+        if !FontKey::matches(&rec.base_font, &self.state) {
+            return Some("the current font");
         }
         first_difference(&self.state, &rec.base)
     }
