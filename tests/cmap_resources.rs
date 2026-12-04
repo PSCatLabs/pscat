@@ -1993,6 +1993,27 @@ fn the_codes_of_a_bf_call_are_charged_by_their_bytes() {
     assert!(it.steps_used() > 0);
 }
 
+/// A code over 4 bytes makes no record, so an array of destinations does not
+/// copy it once an element (Codex round 1 on #1748): 4096 destinations of a
+/// 4 MiB code are 16 GiB of copying that no step limit would see.
+#[test]
+fn a_long_bf_code_is_not_copied_for_every_destination() {
+    common::within_cpu_budget(
+        "bfrange of 4096 destinations over a 4 MiB code",
+        std::time::Duration::from_millis(100),
+        3,
+        || {
+            let mut it = Interp::new();
+            it.run_str(
+                "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+                 1 beginbfrange 4194304 string <> \
+                 [ 4096 { <41> } repeat ] endbfrange",
+            )
+            .expect("the call");
+        },
+    );
+}
+
 /// `usefont` under a `save` journals the current dictionary: charged.
 #[test]
 fn usefont_under_save_charges_the_journal_copy() {

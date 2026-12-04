@@ -574,11 +574,16 @@ pub fn bf_records(
                         Code::Denied => return Err(PsError::InvalidAccess),
                         Code::Other => return Err(PsError::Typecheck),
                     };
-                    let mut bytes = code.to_vec();
-                    if let Some(last) = bytes.last_mut() {
-                        *last = last.wrapping_add(i as u8);
-                    }
-                    let made = single(&bytes, font)?;
+                    // A code over 4 bytes makes no record: it is not copied
+                    // (one copy a destination of a long code is work no
+                    // step limit would see).
+                    let made = if code.len() > MAX_CODE_SIZE {
+                        None
+                    } else {
+                        let mut bytes = array4(code);
+                        bytes[code.len() - 1] = code[code.len() - 1].wrapping_add(i as u8);
+                        single(&bytes[..code.len()], font)?
+                    };
                     let shape = made.is_none().then_some(Defect::Range);
                     note(
                         Defect::and(font.defect(), Defect::and(dd, shape)),
