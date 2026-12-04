@@ -381,7 +381,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                             }
                             let name = match &b.value {
                                 // gs: a CIE-based family's name alone.
-                                Value::Name(n) if crate::cie::is_family_name(&n) => {
+                                Value::Name(n) if crate::cie::is_family_name(n) => {
                                     return Err(PsError::Typecheck);
                                 }
                                 Value::Name(n) => n.clone(),
