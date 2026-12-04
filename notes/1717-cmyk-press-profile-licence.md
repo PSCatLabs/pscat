@@ -24,7 +24,7 @@ North American default, `U.S. Web Coated (SWOP) v2`, is also SWOP; Coated FOGRA3
 European default. **For the acceptance target, "within a few levels of gs 10.07.1", a
 SWOP source (CGATS TR 001, or a SWOP-condition data set from Idealliance) is therefore the closer
 fit**. GRACoL (coated sheetfed) has a larger gamut, closer to ISO coated, so it is not obviously
-closer to gs than FOGRA39, and FOGRA39 would leave a systematic difference from gs.
+closer to gs than FOGRA39 is. FOGRA39 would leave a systematic difference from gs.
 
 On the legal frame: bare measured values may have only thin copyright protection in some
 jurisdictions (in the US, *Feist*), but the EU sui generis database right can cover Fogra, a
