@@ -4,7 +4,7 @@
 It reads its source to the end when it is made, through the filters its dictionary names, and gives back a file of
 the result that can be read again from the start. Its row in `tests/data/level3_features.txt` is `present`.
 
-Behaviour is pinned against gs 10.07.1 in `tests/data/reusable_cases.txt` (240 cases, `scripts/gen_reusable_cases.py`,
+Behaviour is pinned against gs 10.07.1 in `tests/data/reusable_cases.txt` (250 cases, `scripts/gen_reusable_cases.py`,
 `tests/reusable_stream.rs`): reads, repositioning, closing, every check the dictionary gets, each filter and chain, every
 kind of source and a procedure source's call counts, and the shapes real files use (`currentfile` with inline data,
 `cvx exec` of the stream). The limits are in `tests/reusable_stream_limits.rs`.
