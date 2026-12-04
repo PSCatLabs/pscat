@@ -134,3 +134,26 @@ fn the_empty_lists_of_a_recording_off_document_are_asked_of_the_cap() {
     it.set_limits(Limits::none()).expect("lift");
     assert_eq!(it.shown_text_pages().expect("all").len(), it.pages().len());
 }
+
+/// What the JSON holds at once is asked of the cap as one sum (Codex, round
+/// 2): the page copy, the live copy and the document are not each checked
+/// against the same unspent room. 32 768 strings are some 10 MB as JSON worst
+/// case and 15 MB with the copies beside it: a 12 MB cap passes each part and
+/// refuses the whole, before anything big is made.
+#[test]
+fn the_json_asks_for_its_parts_together() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut it = Interp::with_page(50, 50).expect("valid page size");
+    it.set_text_recording(true);
+    it.run_str(MANY).expect("setup");
+    it.set_limits(Limits::none().with_max_interp_memory(12 << 20))
+        .expect("limits");
+    take_largest();
+    assert_eq!(it.shown_text_json().unwrap_err(), PsError::MemoryExceeded);
+    assert!(take_largest() < 1 << 20, "a large request was made");
+    // Each part alone fits.
+    assert_eq!(it.shown_text_pages().expect("copy").len(), 1);
+    it.set_limits(Limits::none().with_max_interp_memory(64 << 20))
+        .expect("limits");
+    assert!(it.shown_text_json().expect("json").len() > 1 << 20);
+}

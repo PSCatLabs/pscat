@@ -2094,22 +2094,14 @@ impl Interp {
         let mut probe = self.limit_probe();
         probe.steps_left = None;
         probe.deadline_ns = None;
+        // Everything that exists at once, asked of the limit before any of it
+        // is made: the copy of every page, the copy of the live page and the
+        // document (every character escaped to six bytes, and the keys and
+        // numbers of each string), so the three are not each checked against
+        // the same unspent room.
+        let bytes = self.gfx().shown_text_json_bytes(&probe)?;
         let pages = self.gfx().shown_text_pages(&probe)?;
         let live = self.gfx().shown_text(&probe)?;
-        // Worst case for the document: every character escaped to six bytes,
-        // and the keys and numbers of each string; asked for before it is built.
-        let entries = |list: &[ShownText]| {
-            list.iter().fold(0usize, |n, t| {
-                n.saturating_add(t.text.len().saturating_mul(6))
-                    .saturating_add(t.font.len().saturating_mul(6))
-                    .saturating_add(256)
-            })
-        };
-        let bytes = pages
-            .iter()
-            .map(|p| entries(p).saturating_add(96))
-            .fold(entries(&live), usize::saturating_add);
-        probe.check_alloc(bytes)?;
         let (width, height) = self.canvas_size();
         let gfx = self.gfx();
         let sizes: Vec<(u32, u32)> = gfx

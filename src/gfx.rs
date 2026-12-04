@@ -6866,6 +6866,40 @@ impl Gfx {
         Ok(pages)
     }
 
+    /// What `Interp::shown_text_json` holds at once, asked of the memory
+    /// limit as it is counted (so a document past the cap stops the count at
+    /// the first page that passes it): the copy of every page, the copy of the
+    /// live page, and the document, each string worst-cased at six bytes a
+    /// character and its keys and numbers.
+    pub(crate) fn shown_text_json_bytes(
+        &self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<usize, PsError> {
+        let per = |entries: &mut dyn Iterator<Item = &ShownTextEntry>| {
+            entries.fold(0usize, |n, e| {
+                n.saturating_add(std::mem::size_of::<crate::host::ShownText>())
+                    .saturating_add(e.text.len().saturating_mul(7))
+                    .saturating_add(e.font.len().saturating_mul(7))
+                    .saturating_add(256)
+            })
+        };
+        let n = self.completed.len() + 1;
+        let mut bytes = std::mem::size_of::<Vec<crate::host::ShownText>>().saturating_mul(n);
+        if let Some(log) = &self.shown_text {
+            for &(a, b) in &log.pages {
+                let end = b.min(log.entries.len());
+                let mut page = log.entries[a.min(end)..end].iter().filter(|e| e.visible);
+                bytes = bytes.saturating_add(per(&mut page)).saturating_add(96);
+                probe.check_alloc(bytes)?;
+            }
+            bytes = bytes
+                .saturating_add(per(&mut log.live()))
+                .saturating_add(96);
+        }
+        probe.check_alloc(bytes)?;
+        Ok(bytes)
+    }
+
     /// Completed page snapshots, oldest first.
     pub fn pages(&self) -> &[Pixmap] {
         &self.completed
