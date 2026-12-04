@@ -594,13 +594,20 @@ fn numbers(dict: &Dict, key: &str, len: usize, out: &mut [f64]) -> Result<bool, 
 
 /// A range array: pairs with each low end at most its high end (compared as
 /// gs's floats).
+///
+/// The endpoints are kept as gs keeps them, 32-bit reals: compared in that
+/// precision, a pair could otherwise pass the check and still be reversed.
 fn range(dict: &Dict, key: &str, len: usize, out: &mut [f64]) -> Result<(), PsError> {
-    if numbers(dict, key, len, out)?
-        && out[..len]
+    if numbers(dict, key, len, out)? {
+        for v in out[..len].iter_mut() {
+            *v = f64::from(*v as f32);
+        }
+        if out[..len]
             .chunks(2)
-            .any(|p| (p[1] as f32) < (p[0] as f32) || p[0].is_nan() || p[1].is_nan())
-    {
-        return Err(PsError::Rangecheck);
+            .any(|p| p[1] < p[0] || p[0].is_nan() || p[1].is_nan())
+        {
+            return Err(PsError::Rangecheck);
+        }
     }
     Ok(())
 }

@@ -1294,3 +1294,37 @@ fn a_table_with_a_long_axis_is_gridded_along_its_own_count() {
         );
     }
 }
+
+#[test]
+fn a_range_reversed_below_a_32_bit_real_is_taken_as_gs_takes_it() {
+    // Codex round 1: `[1.00000001 1 ...]` passes gs's check (both ends are
+    // 1.0 as 32-bit reals) and read back as gs reads it; it panicked in a
+    // clamp when the ends were kept in 64 bits.
+    let out = eval(&format!(
+        "[/CIEBasedABC << /WhitePoint {W} /RangeABC [1.00000001 1 0 1 0 1] >>] setcolorspace \
+         currentcolor 0.5 0.5 0.5 setcolor 0 0 1 1 rectfill"
+    ));
+    assert_eq!(out, ["1.0", "0.0", "0.0"]);
+}
+
+#[test]
+fn a_refused_alternate_is_charged_for_its_table() {
+    // Codex round 1: a Separation or DeviceN space over a DEFG alternate whose
+    // table (1024 x 1024 strings) is walked before a null `DecodeDEFG` refuses
+    // it: the walk is charged, so a 1000-step limit stops it.
+    // Mutation-checked: without the charges in `parse_separation` and
+    // `parse_tint` (`ops/color.rs`) the typecheck wins.
+    for space in ["[/Separation /Spot s {}]", "[/DeviceN [/a] s {}]"] {
+        let mut it = Interp::with_page(10, 10).expect("page");
+        it.run_str(&shared_defg(1024, "/DecodeDEFG null"))
+            .expect("built");
+        it.set_limits(Limits::none().with_max_steps(1000))
+            .expect("no memory limit");
+        assert_eq!(
+            it.run_str(&format!("{space} setcolorspace")),
+            Err(PsError::StepsExceeded),
+            "{space}"
+        );
+        assert!(it.steps_used() > 0);
+    }
+}

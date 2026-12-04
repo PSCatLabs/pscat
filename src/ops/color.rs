@@ -291,11 +291,11 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     }
                     let mut devn = if crate::tint::is_devicen(&base_obj) {
                         Some((
-                            crate::tint::parse(&base_obj, 0)?,
+                            parse_tint(it, &base_obj)?,
                             crate::tint::SepKind::Spot,
                         ))
                     } else if crate::tint::is_separation(&base_obj) {
-                        Some(crate::tint::parse_separation(&base_obj)?)
+                        Some(parse_separation(it, &base_obj)?)
                     } else {
                         None
                     };
@@ -417,7 +417,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     // alternate. `/All` and `/None` paint without the tint
                     // transform (#1638); otherwise the colorant is kept only
                     // inside `src`.
-                    let (mut spec, kind) = crate::tint::parse_separation(&obj)?;
+                    let (mut spec, kind) = parse_separation(it, &obj)?;
                     // A CIE-based alternate is sampled first, `/All` and
                     // `/None` too (gs, #1731); `setcolorspace` runs again then.
                     if !ready_alternate(it, &mut spec, || again(&obj))? {
@@ -533,6 +533,31 @@ fn parse_cie(it: &mut Interp, obj: &Object) -> Result<crate::cie::Spec, PsError>
     let mut walked = 0;
     let spec = crate::cie::parse(obj, &mut walked);
     it.poll_limits(walk_steps(walked))?;
+    spec
+}
+
+/// [`crate::tint::parse`] of a DeviceN space, the tables of any CIE-based
+/// spaces in it charged as walked whether or not it is good (#1274).
+pub(super) fn parse_tint(it: &mut Interp, obj: &Object) -> Result<crate::tint::Spec, PsError> {
+    let mut walked = 0;
+    let spec = crate::tint::parse(obj, 0, &mut walked);
+    if walked > 0 {
+        it.poll_limits(walk_steps(walked))?;
+    }
+    spec
+}
+
+/// [`crate::tint::parse_separation`], a CIE-based alternate's table charged
+/// as walked whether or not the space is good (#1274).
+pub(super) fn parse_separation(
+    it: &mut Interp,
+    obj: &Object,
+) -> Result<(crate::tint::Spec, crate::tint::SepKind), PsError> {
+    let mut walked = 0;
+    let spec = crate::tint::parse_separation(obj, &mut walked);
+    if walked > 0 {
+        it.poll_limits(walk_steps(walked))?;
+    }
     spec
 }
 
@@ -892,7 +917,7 @@ pub(super) fn compile_tint(
 /// force reuses its samples, as gs does (it does not call the procedure
 /// again); the colour is still reset to its initial value.
 fn set_devicen(it: &mut Interp, obj: Object) -> Result<(), PsError> {
-    let mut spec = crate::tint::parse(&obj, 0)?;
+    let mut spec = parse_tint(it, &obj)?;
     it.poll_limits(walk_steps(spec.walked))?;
     // A CIE-based alternate is sampled first (#1731): `setcolorspace` runs
     // again then.
@@ -1081,9 +1106,9 @@ fn set_devicen_color(it: &mut Interp, dn: Rc<crate::tint::DeviceN>) -> Result<()
 /// `unregistered` at the first mark in a `/None` one), with no call.
 fn set_pattern_over(it: &mut Interp, base: Object, obj: Object) -> Result<(), PsError> {
     let (mut spec, kind) = if crate::tint::is_devicen(&base) {
-        (crate::tint::parse(&base, 0)?, crate::tint::SepKind::Spot)
+        (parse_tint(it, &base)?, crate::tint::SepKind::Spot)
     } else {
-        crate::tint::parse_separation(&base)?
+        parse_separation(it, &base)?
     };
     it.poll_limits(walk_steps(spec.walked))?;
     // A CIE-based alternate (#1731): sampled first, then `setcolorspace` runs

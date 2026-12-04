@@ -311,7 +311,12 @@ pub(crate) fn is_separation(obj: &Object) -> bool {
 /// `undefined`, anything else `typecheck`). Gives the space as a one-input
 /// function spec and the colorant's kind: `/All` and `/None` need no
 /// function (gs paints `1 - tint` gray and nothing).
-pub(crate) fn parse_separation(obj: &Object) -> Result<(Spec, SepKind), PsError> {
+/// `cie_walked` counts what a CIE-based alternate's table took to check, for
+/// the caller to charge whether or not the space is good (#1274).
+pub(crate) fn parse_separation(
+    obj: &Object,
+    cie_walked: &mut usize,
+) -> Result<(Spec, SepKind), PsError> {
     let Value::Array(a) = &obj.value else {
         return Err(PsError::Typecheck);
     };
@@ -330,10 +335,9 @@ pub(crate) fn parse_separation(obj: &Object) -> Result<(Spec, SepKind), PsError>
         return Err(PsError::Typecheck);
     }
     let alt = get(2)?;
-    let mut walked = 4;
-    let alt_ncomp = alternate_ncomp(&alt, &mut walked)?;
+    let alt_ncomp = alternate_ncomp(&alt, cie_walked)?;
     let mut spec = separation_spec(tint, alt_ncomp);
-    spec.walked = walked;
+    spec.walked = 4;
     spec.cie_alt = cie_alt(&alt);
     match kind {
         SepKind::All => spec.special = Special::All,
@@ -369,14 +373,14 @@ fn walk(walked: &mut usize, n: usize) -> Result<(), PsError> {
 /// gs: an unknown name is `undefined`; a Separation `rangecheck`; any other
 /// special space, a non-name, or an empty array `typecheck` (the empty array
 /// `rangecheck`).
-/// `walked` counts what a CIE-based alternate's table took to check (#1274);
-/// it is charged with the rest, and bounded by `cie`'s own table limit rather
-/// than [`MAX_WALK`].
-pub(crate) fn alternate_ncomp(o: &Object, walked: &mut usize) -> Result<usize, PsError> {
+/// `cie_walked` counts what a CIE-based alternate's table took to check
+/// (#1274), for the caller to charge whether or not the space is good; it is
+/// bounded by `cie`'s own table limit rather than [`MAX_WALK`].
+pub(crate) fn alternate_ncomp(o: &Object, cie_walked: &mut usize) -> Result<usize, PsError> {
     // A CIE-based alternate (#1731), checked as `setcolorspace` checks the
     // space; the family's name alone is a `typecheck` (gs).
     if let Some(fam) = crate::cie::family(o) {
-        crate::cie::parse(o, walked)?;
+        crate::cie::parse(o, cie_walked)?;
         return Ok(fam.n());
     }
     let name = match &o.value {
@@ -421,12 +425,17 @@ fn cie_alt(o: &Object) -> Option<Object> {
 /// as a name or an array, a Separation array whose alternate is one, or a
 /// DeviceN array (checked as one); an unknown name is `undefined`, anything
 /// else `typecheck`.
-fn check_named_space(o: &Object, depth: usize, walked: &mut usize) -> Result<(), PsError> {
+fn check_named_space(
+    o: &Object,
+    depth: usize,
+    walked: &mut usize,
+    cie_walked: &mut usize,
+) -> Result<(), PsError> {
     walk(walked, 1)?;
     // A CIE-based space, checked as `setcolorspace` checks one; its name
     // alone is a `typecheck` (gs, #1731).
     if crate::cie::family(o).is_some() {
-        return crate::cie::parse(o, walked).map(|_| ());
+        return crate::cie::parse(o, cie_walked).map(|_| ());
     }
     let (name, arr) = match &o.value {
         Value::Name(n) if is_cie_name(n) => return Err(PsError::Typecheck),
@@ -451,9 +460,11 @@ fn check_named_space(o: &Object, depth: usize, walked: &mut usize) -> Result<(),
             if !is_proc(&tint) {
                 return Err(PsError::Typecheck);
             }
-            alternate_ncomp(&alt, walked).map(|_| ())
+            alternate_ncomp(&alt, cie_walked).map(|_| ())
         }
-        ("DeviceN", Some(_)) if depth < 4 => parse_walk(o, depth + 1, walked).map(|_| ()),
+        ("DeviceN", Some(_)) if depth < 4 => {
+            parse_walk(o, depth + 1, walked, cie_walked).map(|_| ())
+        }
         ("Separation" | "DeviceN" | "Indexed" | "Pattern", _) => Err(PsError::Typecheck),
         _ => Err(PsError::Undefined(name)),
     }
@@ -464,7 +475,12 @@ fn check_named_space(o: &Object, depth: usize, walked: &mut usize) -> Result<(),
 /// device): `/Subtype` a name or a string; `/Colorants` a dictionary of
 /// colour spaces; `/Process` a dictionary with a `/ColorSpace` and a
 /// `/Components` array. Returns the entries walked, for the step charge.
-fn check_attributes(o: &Object, depth: usize, walked: &mut usize) -> Result<(), PsError> {
+fn check_attributes(
+    o: &Object,
+    depth: usize,
+    walked: &mut usize,
+    cie_walked: &mut usize,
+) -> Result<(), PsError> {
     let Value::Dict(d) = &o.value else {
         return Err(PsError::Typecheck);
     };
@@ -479,7 +495,7 @@ fn check_attributes(o: &Object, depth: usize, walked: &mut usize) -> Result<(), 
             return Err(PsError::Typecheck);
         };
         for space in cd.borrow().name_values() {
-            check_named_space(space, depth, walked)?;
+            check_named_space(space, depth, walked, cie_walked)?;
         }
     }
     if let Some(p) = d.get("Process") {
@@ -493,7 +509,7 @@ fn check_attributes(o: &Object, depth: usize, walked: &mut usize) -> Result<(), 
         let comps = pd
             .get("Components")
             .ok_or_else(|| PsError::Undefined("Components".into()))?;
-        check_named_space(&cs, depth, walked)?;
+        check_named_space(&cs, depth, walked, cie_walked)?;
         if !matches!(comps.value, Value::Array(_)) {
             return Err(PsError::Typecheck);
         }
@@ -505,13 +521,21 @@ fn check_attributes(o: &Object, depth: usize, walked: &mut usize) -> Result<(), 
 /// length, the names (an array of names or strings, not empty, at most
 /// [`MAX_COLORANTS`]), the tint transform (a procedure), the alternate
 /// space, then the attributes dictionary. A sixth element is ignored.
-pub(crate) fn parse(obj: &Object, depth: usize) -> Result<Spec, PsError> {
+///
+/// `cie_walked` counts what CIE-based spaces' tables took to check (#1274),
+/// for the caller to charge whether or not the space is good.
+pub(crate) fn parse(obj: &Object, depth: usize, cie_walked: &mut usize) -> Result<Spec, PsError> {
     let mut walked = 0;
-    parse_walk(obj, depth, &mut walked)
+    parse_walk(obj, depth, &mut walked, cie_walked)
 }
 
 /// [`parse`], counting what it reads into `walked` (nested spaces too).
-fn parse_walk(obj: &Object, depth: usize, walked: &mut usize) -> Result<Spec, PsError> {
+fn parse_walk(
+    obj: &Object,
+    depth: usize,
+    walked: &mut usize,
+    cie_walked: &mut usize,
+) -> Result<Spec, PsError> {
     let Value::Array(a) = &obj.value else {
         return Err(PsError::Typecheck);
     };
@@ -541,9 +565,9 @@ fn parse_walk(obj: &Object, depth: usize, walked: &mut usize) -> Result<Spec, Ps
         return Err(PsError::Typecheck);
     }
     let alt = get(2)?;
-    let alt_ncomp = alternate_ncomp(&alt, walked)?;
+    let alt_ncomp = alternate_ncomp(&alt, cie_walked)?;
     if let Some(attrs) = a.get(4) {
-        check_attributes(&attrs, depth, walked)?;
+        check_attributes(&attrs, depth, walked, cie_walked)?;
     }
     let special = if kinds == [Colorant::All] {
         Special::All
