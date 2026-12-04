@@ -13,7 +13,7 @@
 //! characterization data, ICC profile or Ghostscript output went into it.
 //! The lookup is integer arithmetic over the table, so the result is the
 //! same on every platform. A measured table could replace this one later
-//! behind the same switch: only the bytes and [`GRID`] would change.
+//! behind the same switch: only the bytes and `GRID` would change.
 
 /// How DeviceCMYK colours become RGB. Ghostscript's `UseFastColor` page
 /// device parameter chooses the same thing: `true` is the formula.
