@@ -221,6 +221,7 @@ interpreter  print_gs_parity.rs
 interpreter  print_only.rs
 postscript   printkit.rs
 interpreter  proc_source.rs
+interpreter  proc_source_limits.rs
 postscript   profile.rs
 interpreter  pstack_dump.rs
 postscript   qr.rs

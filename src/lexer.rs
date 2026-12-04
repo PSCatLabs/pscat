@@ -104,6 +104,9 @@ pub struct Lexer {
     starves: bool,
     scan: Option<crate::file::ReadMark>,
     log: Vec<u8>,
+    /// A comment was being skipped when a source ran dry: the rest of it is
+    /// skipped first (it is not given back, since nothing in it matters).
+    resume_comment: bool,
 }
 
 const fn is_whitespace(b: u8) -> bool {
@@ -143,6 +146,7 @@ impl Lexer {
             starves: false,
             scan: None,
             log: Vec::new(),
+            resume_comment: false,
         }
     }
 
@@ -163,6 +167,7 @@ impl Lexer {
             starves: false,
             scan: None,
             log: Vec::new(),
+            resume_comment: false,
         }
     }
 
@@ -197,6 +202,7 @@ impl Lexer {
             starves,
             scan: None,
             log: Vec::new(),
+            resume_comment: false,
         }
     }
 
@@ -363,6 +369,8 @@ impl Lexer {
         if matches!(r, Err(PsError::NeedInput)) {
             self.charge_work(bytes.len())?;
             self.file.borrow_mut().put_back(&bytes, mark);
+            // A comment cut short is given back with the rest.
+            self.resume_comment = false;
         }
         Ok(())
     }
@@ -371,9 +379,18 @@ impl Lexer {
         if !self.starves || self.scan.is_some() {
             return self.next_token_raw();
         }
+        // Space and comments before the token are skipped first, outside the
+        // scan: nothing in them is given back, so a long run of them takes
+        // no room and costs nothing again.
+        self.skip_insignificant()?;
         self.begin_scan();
         let r = self.next_token_raw();
-        self.end_scan(&r)?;
+        // A `{` starts a body that the caller scans token by token: its scan
+        // stays open until the caller ends it ([`Self::end_scan`]), so a
+        // body cut by a dry procedure source starts over from its `{`.
+        if !matches!(r, Ok(Some(Token::LBrace))) {
+            self.end_scan(&r)?;
+        }
         r
     }
 
@@ -391,6 +408,10 @@ impl Lexer {
     /// byte (or EOF). Split out from `next_token` so the token's start
     /// line can be captured exactly once, right after this returns.
     fn skip_insignificant(&mut self) -> Result<(), PsError> {
+        if self.resume_comment {
+            self.skip_comment()?;
+            self.resume_comment = false;
+        }
         loop {
             match self.peek()? {
                 Some(b) if is_whitespace(b) => {
@@ -398,7 +419,11 @@ impl Lexer {
                 }
                 Some(b'%') => {
                     self.bump()?;
+                    // A source that runs dry inside the comment goes on from
+                    // here (#1697).
+                    self.resume_comment = true;
                     self.skip_comment()?;
+                    self.resume_comment = false;
                 }
                 _ => return Ok(()),
             }

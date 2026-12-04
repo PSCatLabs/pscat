@@ -3299,12 +3299,11 @@ impl Interp {
                                 main_name: main_file_name,
                                 lint: shadow_trace.is_some(),
                             };
-                            Action::Yield(Item::Obj(scan_procedure(
-                                lexer,
-                                0,
-                                dstack,
-                                Some(&positions),
-                            )?))
+                            let body = scan_procedure(lexer, 0, dstack, Some(&positions));
+                            // A body cut by a dry procedure source gives back
+                            // everything it took, its `{` too (#1697).
+                            lexer.end_scan(&body)?;
+                            Action::Yield(Item::Obj(body?))
                         }
                         Some(Token::ImmediateName(n)) => {
                             Action::Yield(Item::Obj(resolve_immediate(&n, dstack)?))

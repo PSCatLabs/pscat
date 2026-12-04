@@ -52,7 +52,14 @@ EPILOGUE = (
 )
 
 
-def wrap(prog):
+def wrap(prog, out_case=False):
+    if out_case:
+        # The program prints what it means to show (`==`, `=`, `print`).
+        return (
+            "{ " + PROLOGUE + prog + " } stopped "
+            "{ (%ERR ) print $error /errorname get 40 string cvs print } if "
+            "(|c=) print ci 20 string cvs print flush"
+        )
     return (
         "{ " + PROLOGUE + prog + EPILOGUE + " } stopped "
         "{ (%ERR ) print $error /errorname get 40 string cvs print } if "
@@ -65,6 +72,15 @@ def fnv(data):
     for b in data:
         h = ((h ^ b) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
     return h
+
+
+def record_out(out):
+    """The expectation for an `out` case: what the program printed, its
+    newlines and anything unprintable escaped, then |c=N."""
+    text = out.decode("latin-1")
+    text, calls = text.rsplit("|c=", 1)
+    esc = "".join(c if 32 <= ord(c) < 127 else "\\x%02x" % ord(c) for c in text)
+    return esc + "|c=" + calls.strip()
 
 
 def record(out):
@@ -83,11 +99,11 @@ def record(out):
     return (body or "-") + err + "|c=" + calls.strip()
 
 
-def run_gs(gs, prog):
+def run_gs(gs, prog, out_case=False):
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "case.ps")
         with open(path, "w") as f:
-            f.write(wrap(prog) + "\n")
+            f.write(wrap(prog, out_case) + "\n")
         try:
             r = subprocess.run(
                 [gs, "-q", "-dNODISPLAY", "-dNOSAFER", "-dBATCH", "-dNOPAUSE", path],
@@ -351,6 +367,96 @@ def cases():
     return out
 
 
+TOKEN_TEXT = (
+    b"12 -7 3.5 .5e2 16#ff 2#101 /name abc (str\\(x\\)\\n) (nest (ed) paren) <48656c6C6f> "
+    b"<~87cURD]i,\"Ebo80~> << /a 1 >> [ 1 2 ] { 1 { 2 } add } % comment here\n next%c2\r\n"
+    b"   /longname_with_many_characters_in_it 1234567890 )x"
+)
+
+EXEC_TEXT = (
+    b"1 2 add = (a(b)c) = <4869> = [ 1 2 3 ] == /x 5 def x = % a comment\n"
+    b"{ 3 4 mul } exec = 1 1 3 { = } for (end) = % tail"
+)
+
+
+def out_cases():
+    out = []
+
+    def add(name, prog):
+        out.append(("out " + name, prog))
+
+    def src_lit(data):
+        return "/src %s def " % strlit(data)
+
+    for cname, csz in (("1", [1]), ("2", [2]), ("3", [3]), ("mixed", [1, 7, 13, 2, 40]), ("whole", [10000])):
+        base = "%s%s{ P } 0 () /SubFileDecode filter /f exch def " % (sizes(csz), src_lit(TOKEN_TEXT))
+        add("token chunk %s" % cname, base + "{ f token { == } { (eof) = exit } ifelse } loop")
+        add(
+            "exec chunk %s" % cname,
+            "%s%s{ P } 0 () /SubFileDecode filter cvx exec" % (sizes(csz), src_lit(EXEC_TEXT)),
+        )
+        add(
+            "exec inside stopped chunk %s" % cname,
+            "%s%s{ P } 0 () /SubFileDecode filter cvx { exec } stopped { (stopped) = } if"
+            % (sizes(csz), src_lit(b"1 = 2 = 99 0 div 3 =")),
+        )
+        add(
+            "token then line chunk %s" % cname,
+            "%s%s{ P } 0 () /SubFileDecode filter /f exch def "
+            "f token pop == f 30 string readline pop == f 30 string readline pop == f token pop == "
+            "f 5 string readstring pop == f 20 string readhexstring pop == f read pop ==" % (
+                sizes(csz), src_lit(b"first rest of line one\nsecond line\r\nthird (tok) 0123456789abcdefg4142 4 3x")),
+        )
+        add(
+            "flushfile chunk %s" % cname,
+            "%s%s{ P } 0 () /SubFileDecode filter /f exch def f flushfile (flushed) = f read == "
+            "ci ="  % (sizes(csz), src_lit(payload(300, 5))),
+        )
+        add(
+            "hex filter token chunk %s" % cname,
+            "%s%s{ P } /ASCIIHexDecode filter /f exch def { f token { == } { (eof) = exit } ifelse } loop"
+            % (sizes(csz), src_lit(ascii_hex(b"12 (str) /nm [ 1 2 ] { 3 4 add } 5.5"))),
+        )
+        add(
+            "a85 filter exec chunk %s" % cname,
+            "%s%s{ P } /ASCII85Decode filter cvx exec"
+            % (sizes(csz), src_lit(ascii85(b"1 2 add = (a85) = 3 4 mul ="))),
+        )
+        add(
+            "bytesavailable and closefile chunk %s" % cname,
+            "%s%s{ P } 0 () /SubFileDecode filter /f exch def f bytesavailable = f 2 string readstring pop == "
+            "f bytesavailable = f closefile f status = { f read } stopped { $error /errorname get = } if"
+            % (sizes(csz), src_lit(b"abcdef")),
+        )
+    # What the data procedure sees: the operand stack, with the reader's own
+    # operands on it while it runs (gs leaves them there, so the procedure
+    # could take them; a count printed from inside shows it).
+    seen = "/P { /ci ci 1 add def (depth ) print count =only ( ) print ci 3 le { (abcdefgh) } { () } ifelse } def "
+    for what, read in (
+        ("read", "f read pop pop"),
+        ("readstring", "f 20 string readstring pop pop"),
+        ("readline", "f 20 string readline pop pop"),
+        ("readhexstring", "f 20 string readhexstring pop pop"),
+        # Not `token`: gs takes its file off the stack while the procedure
+        # runs, pscat leaves it there (notes/1697-decode-procedure-source.md).
+        ("flushfile", "f flushfile"),
+        ("exec", "f cvx exec"),
+    ):
+        add(
+            "operands seen by the procedure in %s" % what,
+            "1 2 3 %s{ P } 0 () /SubFileDecode filter /f exch def %s" % (seen, read),
+        )
+    # A token or line cut by the end of the data.
+    for text in (b"12 (unterminated", b"12 <4a4", b"abc /nam", b"1 2 % comment no newline", b"(a\\", b"<~87cURD"):
+        for cname, csz in (("1", [1]), ("3", [3])):
+            add(
+                "token cut %s chunk %s" % (text.decode().replace(" ", "_"), cname),
+                "%s%s{ P } 0 () /SubFileDecode filter /f exch def "
+                "{ f token { == } { (eof) = exit } ifelse } loop" % (sizes(csz), src_lit(text)),
+            )
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gs", default="gs")
@@ -364,16 +470,18 @@ def main():
         "# gs 10.07.1 (`gs -q -dNODISPLAY -dNOSAFER -dBATCH -dNOPAUSE`) printed for the case.",
         "# Regenerate with scripts/gen_proc_source_cases.py (it needs gs; `--check` compares).",
         "# name <TAB> program <TAB> decoded bytes (hex, - for none, or len:N:fnv:H), then %ERR name, then |c=N",
-        "# (N: how many times the data procedure was called)",
+        "# (N: how many times the data procedure was called); an `out` case is not read to its end: its",
+        "# expectation is what its program printed (the escapes are \\xNN), then |c=N",
     ]
     skipped = 0
-    for name, prog in cases():
-        out = run_gs(args.gs, prog)
+    for name, prog in cases() + out_cases():
+        is_out = name.startswith("out ")
+        out = run_gs(args.gs, prog, is_out)
         if out is None:
             skipped += 1
             sys.stderr.write("gs timed out, case left out: %s\n" % name)
             continue
-        lines.append("%s\t%s\t%s" % (name, prog, record(out)))
+        lines.append("%s\t%s\t%s" % (name, prog, (record_out if is_out else record)(out)))
     text = "\n".join(lines) + "\n"
     if args.check:
         with open(OUT) as f:

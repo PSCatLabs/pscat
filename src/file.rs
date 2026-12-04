@@ -698,13 +698,6 @@ impl PsFile {
                     match dec.pull(source, out, eod, budget.as_deref()) {
                         Ok(()) => {}
                         Err(PsError::Io) => *deferred = Some(PsError::Io),
-                        Err(PsError::NeedInput) => {
-                            // What the pull made before it starved is charged.
-                            if let Some(b) = charged {
-                                b.charge(out.len() - before)?;
-                            }
-                            return Err(PsError::NeedInput);
-                        }
                         Err(e) => return Err(e),
                     }
                     if let Some(b) = charged {
@@ -877,11 +870,9 @@ impl PsFile {
                 // times, not as many as a read-ahead would): with bytes in
                 // the buffer, hand them over and stop filling; with none,
                 // the interpreter runs the procedure and the read starts
-                // again. What the pull made before it starved is charged.
+                // again. (A pull that starves has made no output: every
+                // decoder says what it has made only when it returns.)
                 if e == PsError::NeedInput {
-                    if let Some(b) = charged {
-                        b.charge(out.len() - before)?;
-                    }
                     return if out.is_empty() { Err(e) } else { Ok(()) };
                 }
                 // A decode error (`ioerror`) waits behind the bytes decoded
@@ -1148,12 +1139,12 @@ pub enum Decoder {
     /// JPEG needs whole-stream context (Huffman tables, progressive
     /// scans), so the first pull reads one complete JPEG — marker-aware,
     /// stopping exactly at the EOI — and decodes it all at once. The
-    /// flag records that the image has been consumed. `held` is what a read
-    /// from a procedure source took before the source ran dry (#1697): the
-    /// next pull reads it again first.
+    /// flag records that the image has been consumed. The scan for its end
+    /// ([`JpegScan`]) keeps its place when a procedure source runs dry
+    /// (#1697).
     Dct {
         done: bool,
-        held: Vec<u8>,
+        scan: Box<JpegScan>,
     },
     /// PLRM `SubFileDecode`: the source up to a byte count or an
     /// end-of-data string; see [`SubFileState`].
@@ -1516,7 +1507,7 @@ impl Decoder {
     pub fn dct() -> Self {
         Decoder::Dct {
             done: false,
-            held: Vec::new(),
+            scan: Box::default(),
         }
     }
 
@@ -1796,16 +1787,18 @@ impl Decoder {
                     }
                 }
             },
-            Decoder::Dct { done, held } => {
+            Decoder::Dct { done, scan } => {
                 if *done {
                     *eod = true;
                     return Ok(());
                 }
-                let read = buffer_jpeg(source, held, budget);
-                // A source that ran dry is read again from the start of the
-                // image once the procedure has run; anything else ends it.
+                // A source that runs dry keeps the scan where it is: the
+                // image is read on once the procedure has run (#1697);
+                // anything else ends it.
+                let read = scan.run(source, budget);
                 *done = !matches!(read, Err(PsError::NeedInput));
-                let data = read?;
+                read?;
+                let data = std::mem::take(&mut scan.buf);
                 // zune-jpeg is third-party code on untrusted bytes, and a
                 // crafted progressive JPEG can trip an `assert!` in its NEON
                 // upsampler (aarch64; found by the `filters` fuzz target,
@@ -1884,86 +1877,94 @@ fn decode_jpeg(data: Vec<u8>, budget: Option<&DecodeBudget>) -> Result<Vec<u8>, 
     dec.decode().map_err(|_| PsError::Io)
 }
 
-/// Read one complete JPEG from `source`, consuming exactly through its
-/// EOI marker so bytes after the image stay unread (the shared-cursor
-/// contract every other decoder keeps). Marker-aware: segment lengths
-/// are honored (an EXIF thumbnail's embedded EOI is skipped, not
-/// mistaken for the end) and entropy-coded data is scanned respecting
-/// FF00 byte stuffing and RST0–7 restart markers. Premature EOF just
-/// ends the buffer — zune-jpeg reports the damage.
-fn buffer_jpeg(
-    source: &FileHandle,
-    held: &mut Vec<u8>,
-    budget: Option<&DecodeBudget>,
-) -> Result<Vec<u8>, PsError> {
-    let mut buf = Vec::new();
-    // What an attempt that met a procedure source with nothing ready took
-    // (#1697) is read again first, and counted as work again: the scan
-    // starts over, so a procedure that hands out a byte at a time is paid
-    // for by the limits.
-    let replay = std::mem::take(held);
-    if let Some(b) = budget
-        && !replay.is_empty()
-    {
-        b.charge(replay.len())?;
-    }
-    let mut again = 0usize;
-    macro_rules! byte {
-        // The inner block scopes the RefCell borrow — two byte!()s can
-        // share a statement.
-        () => {{
-            let got = if again < replay.len() {
-                again += 1;
-                Ok(Some(replay[again - 1]))
-            } else {
-                let b = source.borrow_mut().read_byte();
-                b
+/// The scan for the end of one JPEG in a source: it takes the bytes of one
+/// complete JPEG (marker-aware, stopping exactly at the EOI) and keeps its
+/// place between calls, so a read that finds a procedure source with nothing
+/// ready (#1697) goes on from the byte it stopped at.
+///
+/// Segment lengths are honored (an EXIF thumbnail's embedded EOI is skipped,
+/// not mistaken for the end) and entropy-coded data is scanned respecting
+/// FF00 byte stuffing and RST0-7 restart markers. Premature EOF just ends the
+/// buffer: zune-jpeg reports the damage.
+#[derive(Default)]
+pub struct JpegScan {
+    buf: Vec<u8>,
+    phase: JpegPhase,
+    /// Bytes taken since the last charge to the limits.
+    taken: usize,
+}
+
+/// How many bytes a JPEG scan takes between charges to the limits.
+const JPEG_CHARGE_EVERY: usize = 64 * 1024;
+
+#[derive(Default, Clone, Copy)]
+enum JpegPhase {
+    /// Looking for an FF (entropy-coded data, fill bytes).
+    #[default]
+    Scan,
+    /// After an FF: the marker code, skipping further FFs.
+    Code,
+    /// A segment's length: its high byte, then its low byte.
+    LenHigh,
+    LenLow(u8),
+    /// This many bytes of a segment's payload are left.
+    Skip(usize),
+}
+
+impl JpegScan {
+    /// Take bytes from `source` until the EOI or the end of the data
+    /// (`Ok`; the bytes are in `buf`), or until the source has nothing ready
+    /// (`NeedInput`; call again).
+    fn run(&mut self, source: &FileHandle, budget: Option<&DecodeBudget>) -> Result<(), PsError> {
+        use JpegPhase::{Code, LenHigh, LenLow, Scan, Skip};
+        loop {
+            let got = source.borrow_mut().read_byte()?;
+            let Some(b) = got else {
+                return Ok(());
             };
-            match got {
-                Ok(Some(b)) => {
-                    buf.push(b);
-                    b
+            if let Some(budget) = budget {
+                if self.buf.len() == self.buf.capacity() {
+                    // The buffer doubles: asked of the memory cap first, so a
+                    // source that expands far (a decompression bomb) cannot
+                    // pass it by the buffer's size.
+                    budget.check_alloc(self.buf.capacity().max(4096))?;
                 }
-                Ok(None) => return Ok(buf),
-                Err(PsError::NeedInput) => {
-                    // Keep everything taken, the replay's rest included.
-                    buf.extend_from_slice(&replay[again..]);
-                    *held = buf;
-                    return Err(PsError::NeedInput);
-                }
-                Err(e) => return Err(e),
-            }
-        }};
-    }
-    loop {
-        // Find the next marker: skip to an FF (entropy data or fill
-        // bytes), take the code, and treat FF00 stuffing and restart
-        // markers as data.
-        let marker = loop {
-            if byte!() != 0xFF {
-                continue;
-            }
-            let mut code = byte!();
-            while code == 0xFF {
-                code = byte!();
-            }
-            match code {
-                0x00 | 0xD0..=0xD7 => {}
-                _ => break code,
-            }
-        };
-        match marker {
-            0xD9 => return Ok(buf), // EOI
-            0xD8 | 0x01 => {}       // SOI, TEM: no payload
-            _ => {
-                // Every other marker carries a 16-bit length that
-                // counts itself; SOS's header is followed by entropy
-                // data, which the scan above walks through.
-                let len = usize::from(byte!()) << 8 | usize::from(byte!());
-                for _ in 2..len {
-                    byte!();
+                // A source that never ends: the bytes taken are work, a
+                // step per KiB, looked at every 64 KiB.
+                self.taken += 1;
+                if self.taken == JPEG_CHARGE_EVERY {
+                    self.taken = 0;
+                    budget.charge(JPEG_CHARGE_EVERY)?;
                 }
             }
+            self.buf.push(b);
+            self.phase = match self.phase {
+                Scan if b == 0xFF => Code,
+                Scan => Scan,
+                Code => match b {
+                    0xFF => Code,
+                    // Stuffing and restart markers are data.
+                    0x00 | 0xD0..=0xD7 => Scan,
+                    // EOI.
+                    0xD9 => return Ok(()),
+                    // SOI, TEM: no payload.
+                    0xD8 | 0x01 => Scan,
+                    // Every other marker carries a 16-bit length that counts
+                    // itself; SOS's header is followed by entropy data,
+                    // which the scan walks through.
+                    _ => LenHigh,
+                },
+                LenHigh => LenLow(b),
+                LenLow(hi) => {
+                    let len = usize::from(hi) << 8 | usize::from(b);
+                    match len.saturating_sub(2) {
+                        0 => Scan,
+                        n => Skip(n),
+                    }
+                }
+                Skip(1) => Scan,
+                Skip(n) => Skip(n - 1),
+            };
         }
     }
 }

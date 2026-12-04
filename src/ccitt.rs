@@ -91,12 +91,13 @@ pub struct FaxState {
     sized: bool,
     /// A source that is a procedure can run dry in the middle of a row
     /// (#1697). The row is then decoded again from its start once the
-    /// procedure has run: `log` is what this attempt took from the source
-    /// (kept only for such a source) and `held` what a failed attempt took,
-    /// which the next one reads before the source.
+    /// procedure has run: `taken` is every byte the row has taken from the
+    /// source (kept only for such a source) and `at` how many of them this
+    /// attempt has used, so a failed attempt is started over with `at` at 0
+    /// and reads `taken` before the source again.
     recording: bool,
-    log: Vec<u8>,
-    held: VecDeque<u8>,
+    taken: Vec<u8>,
+    at: usize,
 }
 
 /// The bit reader and row state a pull may change before it knows it has a
@@ -443,8 +444,8 @@ impl FaxState {
             k_left: 0,
             sized: false,
             recording: false,
-            log: Vec::new(),
-            held: VecDeque::new(),
+            taken: Vec::new(),
+            at: 0,
         }
     }
 
@@ -467,18 +468,28 @@ impl FaxState {
         if self.src_end {
             return Ok(false);
         }
-        let next = match self.held.pop_front() {
-            Some(b) => Some(b),
-            None => c.source.borrow_mut().read_byte()?,
+        let next = if self.at < self.taken.len() {
+            self.at += 1;
+            Some(self.taken[self.at - 1])
+        } else {
+            let b = c.source.borrow_mut().read_byte()?;
+            if let Some(b) = b
+                && self.recording
+            {
+                if self.taken.len() == self.taken.capacity()
+                    && let Some(budget) = c.budget
+                {
+                    // The row's bytes grow without end for a run of zero
+                    // bits: asked of the cap before the buffer doubles.
+                    budget.check_alloc(self.taken.capacity().max(4096))?;
+                }
+                self.taken.push(b);
+                self.at += 1;
+            }
+            b
         };
         match next {
             Some(b) => {
-                if self.recording {
-                    // alloc-checked: one row's bytes at most, and only for a
-                    // procedure source; the row's own buffers are put to the
-                    // cap at the first pull.
-                    self.log.push(b);
-                }
                 self.byte = b;
                 self.left = 8;
                 // The source below charges what it decodes, but a raw
@@ -508,7 +519,7 @@ impl FaxState {
         }
         let bytes = ((n - have) as usize).div_ceil(8);
         // The bytes a failed attempt took come first (#1697).
-        let rest = bytes.saturating_sub(self.held.len());
+        let rest = bytes.saturating_sub(self.taken.len() - self.at);
         if rest == 0 {
             return Ok(true);
         }
@@ -836,7 +847,7 @@ impl FaxState {
             k_left: self.k_left,
         };
         self.recording = source.borrow().starves();
-        self.log.clear();
+        self.at = 0;
         let row = match self.decode_row(&c) {
             Err(PsError::NeedInput) => {
                 // The row starts over: what this attempt took is read again
@@ -848,14 +859,15 @@ impl FaxState {
                 self.src_end = snap.src_end;
                 self.fetched = snap.fetched;
                 self.k_left = snap.k_left;
-                let mut again: VecDeque<u8> = self.log.drain(..).collect();
-                again.append(&mut self.held);
-                self.held = again;
+                self.at = 0;
                 return Err(PsError::NeedInput);
             }
             r => r?,
         };
-        self.log.clear();
+        // Whatever a failed attempt took and this one did not use stays for
+        // the next row.
+        self.taken.drain(..self.at);
+        self.at = 0;
         if !row {
             self.done = true;
             *eod = true;
