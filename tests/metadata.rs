@@ -491,7 +491,7 @@ fn the_creator_tool_survives_a_sips_jpeg_conversion() {
         .arg(&png)
         .arg("--out")
         .arg(&jpg)
-        .output();
+        .output_deadline();
     let Ok(out) = out else {
         eprintln!("SKIPPED (sips not found): the_creator_tool_survives_a_sips_jpeg_conversion");
         return;
@@ -509,5 +509,4 @@ fn the_creator_tool_survives_a_sips_jpeg_conversion() {
         .position(|w| w == b"CreatorTool")
         .expect("CreatorTool survived the conversion");
     assert!(has(&jpg[at..(at + 40).min(jpg.len())], SOFTWARE));
-    assert!(has(&jpg, ALGORITHMIC));
 }

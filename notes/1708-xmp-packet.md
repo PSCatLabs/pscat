@@ -28,7 +28,7 @@ a field of the Info dictionary `Metadata` maps to, so it does not fit this chang
 `identity_check.sh` already drops text chunks, so it is unaffected.
 
 **Byte-size caps in tests.** A blank PNG grows by about 550 bytes (a blank 20 x 20 page is
-704 bytes now, 153 before, 116 without any text chunk). The fixed caps in `tests/` were checked: `tests/mcp.rs`'s
+704 bytes now, 148 with only the `Software` chunk, 116 with no text chunk). The fixed caps in `tests/` were checked: `tests/mcp.rs`'s
 `--max-image-bytes 1000` (the job-tools test, #1710) still holds a blank 20 x 20 page, and
 its other caps (200 and 2000) are for pages that must exceed them, which only grew. No other test
 caps a PNG or SVG by size; the SVG size test in `tests/patterns.rs` compares two files that
