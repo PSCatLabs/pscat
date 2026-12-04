@@ -835,24 +835,80 @@ impl Calc {
     /// nested procedures only before `if`, `ifelse` or `repeat`. Counts the
     /// elements read into `walked`.
     pub(crate) fn compile(proc: &Object, walked: &mut usize) -> Option<Calc> {
+        Self::compile_body(proc, 0, walked)
+            .ok()
+            .map(|body| Calc { body })
+    }
+
+    /// Bytes a compiled element takes, at most (#1273: a calculator
+    /// function's list is asked of the memory cap before it is built).
+    pub(crate) const ITEM_BYTES: usize = std::mem::size_of::<Item>();
+
+    /// The elements of `proc` and the procedures nested in it, counted up to
+    /// `most` (and no further), down to [`CALC_MAX_DEPTH`] levels.
+    pub(crate) fn elements(proc: &Object, most: usize) -> usize {
+        fn walk(o: &Object, depth: usize, left: &mut usize) {
+            let Value::Array(a) = &o.value else {
+                return;
+            };
+            if depth > CALC_MAX_DEPTH || *left == 0 {
+                return;
+            }
+            let n = a.len().min(*left);
+            *left -= n;
+            a.with_slice(|elems| {
+                for e in elems.iter().take(n) {
+                    if is_proc(e) {
+                        walk(e, depth + 1, left);
+                    }
+                }
+            });
+        }
+        let mut left = most;
+        walk(proc, 0, &mut left);
+        most - left
+    }
+
+    /// `proc` as a `FunctionType` 4 function's `/Function` (#1273), with the
+    /// errors gs 10.07.1 gives for what a calculator function cannot hold:
+    /// `typecheck` for a non-procedure or an element that is not a number,
+    /// boolean, name, operator or procedure (a string, `null`); `rangecheck`
+    /// for a literal name, an operator or name that is not a calculator
+    /// operator, and a procedure not followed by `if`, `ifelse` or `repeat`.
+    /// gs looks a name up first and gives `undefined` for one it does not
+    /// know and `typecheck` for one that is a procedure; this has no
+    /// dictionary stack to look in and gives `rangecheck` for both. A
+    /// procedure past [`CALC_MAX_ELEMENTS`] elements or [`CALC_MAX_DEPTH`]
+    /// levels is a `limitcheck` (gs has no such cap).
+    pub(crate) fn compile_function(proc: &Object, walked: &mut usize) -> Result<Calc, PsError> {
+        if !is_proc(proc) {
+            return Err(PsError::Typecheck);
+        }
         Self::compile_body(proc, 0, walked).map(|body| Calc { body })
     }
 
-    fn compile_body(proc: &Object, depth: usize, walked: &mut usize) -> Option<Vec<Item>> {
-        if depth > CALC_MAX_DEPTH || !is_proc(proc) {
-            return None;
+    fn compile_body(proc: &Object, depth: usize, walked: &mut usize) -> Result<Vec<Item>, PsError> {
+        if depth > CALC_MAX_DEPTH {
+            return Err(PsError::Limitcheck);
+        }
+        if !is_proc(proc) {
+            return Err(PsError::Rangecheck);
         }
         let Value::Array(a) = &proc.value else {
-            return None;
+            return Err(PsError::Rangecheck);
         };
         *walked = walked.saturating_add(a.len());
         if *walked > CALC_MAX_ELEMENTS {
-            return None;
+            return Err(PsError::Limitcheck);
         }
         a.with_slice(|elems| Self::compile_elems(elems, depth, walked))
     }
 
-    fn compile_elems(elems: &[Object], depth: usize, walked: &mut usize) -> Option<Vec<Item>> {
+    fn compile_elems(
+        elems: &[Object],
+        depth: usize,
+        walked: &mut usize,
+    ) -> Result<Vec<Item>, PsError> {
         let mut out = Vec::with_capacity(elems.len());
         let mut i = 0;
         while i < elems.len() {
@@ -870,9 +926,12 @@ impl Calc {
                         i += 2;
                     }
                     _ => {
-                        let second = elems.get(i + 1).filter(|o| is_proc(o))?;
+                        let second = elems
+                            .get(i + 1)
+                            .filter(|o| is_proc(o))
+                            .ok_or(PsError::Rangecheck)?;
                         if elems.get(i + 2).and_then(exec_name).as_deref() != Some("ifelse") {
-                            return None;
+                            return Err(PsError::Rangecheck);
                         }
                         let second = Self::compile_body(second, depth + 1, walked)?;
                         out.push(Item::IfElse(first, second));
@@ -885,18 +944,21 @@ impl Calc {
                 Value::Integer(n) => out.push(Item::Push(Val::Int(*n))),
                 Value::Real(r) => out.push(Item::Push(Val::Real(*r))),
                 Value::Boolean(b) => out.push(Item::Push(Val::Bool(*b))),
-                _ => {
-                    let name = exec_name(e)?;
+                Value::Name(_) | Value::Operator(_) => {
+                    let name = exec_name(e).ok_or(PsError::Rangecheck)?;
                     match name.as_str() {
                         "true" => out.push(Item::Push(Val::Bool(true))),
                         "false" => out.push(Item::Push(Val::Bool(false))),
-                        _ => out.push(Item::Op(calc_op(&name)?)),
+                        // gs reads `null` as the null object: a typecheck.
+                        "null" => return Err(PsError::Typecheck),
+                        _ => out.push(Item::Op(calc_op(&name).ok_or(PsError::Rangecheck)?)),
                     }
                 }
+                _ => return Err(PsError::Typecheck),
             }
             i += 1;
         }
-        Some(out)
+        Ok(out)
     }
 
     /// Run the function on `x` (each input clamped to 0..1, as the function's
@@ -909,7 +971,7 @@ impl Calc {
             .map(|v| Val::Real(if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }))
             .collect();
         let mut ops = 0usize;
-        run_items(&self.body, &mut st, &mut ops)?;
+        run_items(&self.body, &mut st, &mut ops, CALC_BUDGET)?;
         if st.len() < m || m > 4 {
             return None;
         }
@@ -919,12 +981,33 @@ impl Calc {
         }
         Some((out, ops))
     }
+
+    /// Run as a `FunctionType` 4 function (#1273): `x` pushed as given (the
+    /// caller clamps it to the Domain), the top `out.len()` results into
+    /// `out`. False on an error (as [`Calc::eval`], with at most `budget`
+    /// operations), `out` then untouched. Gives the operations run either way.
+    pub(crate) fn eval_function(&self, x: &[f64], out: &mut [f64], budget: usize) -> (bool, usize) {
+        let mut st: Vec<Val> = Vec::with_capacity(x.len() + out.len());
+        st.extend(x.iter().map(|&v| Val::Real(v)));
+        let mut ops = 0usize;
+        if run_items(&self.body, &mut st, &mut ops, budget).is_none() || st.len() < out.len() {
+            return (false, ops);
+        }
+        let top = &st[st.len() - out.len()..];
+        if top.iter().any(|v| v.num().is_none()) {
+            return (false, ops);
+        }
+        for (slot, v) in out.iter_mut().zip(top) {
+            *slot = v.num().unwrap_or(0.0);
+        }
+        (true, ops)
+    }
 }
 
-fn run_items(items: &[Item], st: &mut Vec<Val>, ops: &mut usize) -> Option<()> {
+fn run_items(items: &[Item], st: &mut Vec<Val>, ops: &mut usize, budget: usize) -> Option<()> {
     for item in items {
         *ops += 1;
-        if *ops > CALC_BUDGET || st.len() > CALC_MAX_STACK {
+        if *ops > budget || st.len() > CALC_MAX_STACK {
             return None;
         }
         match item {
@@ -933,7 +1016,7 @@ fn run_items(items: &[Item], st: &mut Vec<Val>, ops: &mut usize) -> Option<()> {
             Item::If(body) => {
                 if let Val::Bool(b) = st.pop()? {
                     if b {
-                        run_items(body, st, ops)?;
+                        run_items(body, st, ops, budget)?;
                     }
                 } else {
                     return None;
@@ -943,7 +1026,7 @@ fn run_items(items: &[Item], st: &mut Vec<Val>, ops: &mut usize) -> Option<()> {
                 let Val::Bool(c) = st.pop()? else {
                     return None;
                 };
-                run_items(if c { a } else { b }, st, ops)?;
+                run_items(if c { a } else { b }, st, ops, budget)?;
             }
             Item::Repeat(body) => {
                 let Val::Int(n) = st.pop()? else {
@@ -953,9 +1036,9 @@ fn run_items(items: &[Item], st: &mut Vec<Val>, ops: &mut usize) -> Option<()> {
                     return None;
                 }
                 for _ in 0..n {
-                    run_items(body, st, ops)?;
+                    run_items(body, st, ops, budget)?;
                     *ops += 1;
-                    if *ops > CALC_BUDGET {
+                    if *ops > budget {
                         return None;
                     }
                 }

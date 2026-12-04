@@ -10858,10 +10858,15 @@ fn function_layer(
         }
     }
     let rows = shfill_strip_rows(w, 64);
+    // A calculator function's operations are charged as they run (#1273),
+    // up to thousands a pixel: the limits are looked at every row then.
+    let calc = shading.has_calculator();
     let cov = cover.data();
     let px = layer.data_mut();
     for y in 0..h {
-        if y % rows == 0 {
+        if calc {
+            crate::mesh::check(probe, 0)?;
+        } else if y % rows == 0 {
             probe.check(0)?;
         }
         let dy = y0 + y as f64 + 0.5;
