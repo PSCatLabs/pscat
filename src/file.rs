@@ -44,6 +44,25 @@ pub struct PsFile {
     /// ready can raise [`PsError::NeedInput`] so the interpreter runs the
     /// procedure; see [`ProcFeed`].
     starves: bool,
+    /// What a `ReusableStreamDecode` stream does that another in-memory file
+    /// does not (#1739).
+    reuse: Reuse,
+}
+
+/// The file a `ReusableStreamDecode` filter makes (PLRM 3.13.3, #1739): the
+/// whole decoded source in memory, read from the start as often as the
+/// program rewinds it. It is [`Kind::Bytes`] with the differences gs's
+/// stream has: a position past the end is an `ioerror` (a file's is a
+/// `rangecheck` here), and `resetfile` rewinds it.
+enum Reuse {
+    No,
+    Stream,
+    /// The stream `AsyncRead true` makes over a plain file: the file is not
+    /// read, so it keeps its place, and it is closed with the stream when
+    /// `CloseSource` is true. `resetfile` does nothing to it, as in gs.
+    View {
+        close_source: Option<FileHandle>,
+    },
 }
 
 enum Kind {
@@ -296,6 +315,11 @@ impl PsFile {
     /// Take the file this one is layered on (a filter's source, an encode
     /// filter's target), leaving a closed placeholder, for [`Drop`].
     fn take_layer(&mut self) -> Option<FileHandle> {
+        if let Reuse::View { close_source } = &mut self.reuse
+            && let Some(source) = close_source.take()
+        {
+            return Some(source);
+        }
         match &mut self.kind {
             Kind::Filter { source, .. } => Some(std::mem::replace(source, PsFile::closed_file())),
             Kind::Encode {
@@ -340,7 +364,66 @@ impl PsFile {
             line: 1,
             last_was_cr: false,
             starves: false,
+            reuse: Reuse::No,
         }))
+    }
+
+    /// The stream a `ReusableStreamDecode` filter makes of `data` (#1739).
+    /// `view` is for the one `AsyncRead true` makes over a plain file, which
+    /// closes `Some(file)` when it is closed itself.
+    pub(crate) fn reusable_stream(data: Vec<u8>, view: Option<Option<FileHandle>>) -> FileHandle {
+        let f = Self::from_bytes(data);
+        f.borrow_mut().reuse = match view {
+            None => Reuse::Stream,
+            Some(close_source) => Reuse::View { close_source },
+        };
+        f
+    }
+
+    /// Whether this is a `ReusableStreamDecode` stream (#1739).
+    pub(crate) fn is_reusable(&self) -> bool {
+        !matches!(self.reuse, Reuse::No)
+    }
+
+    /// The bytes an open in-memory file has not read yet: `None` for a
+    /// filter, an output file or a closed file.
+    pub(crate) fn unread(&self) -> Option<&[u8]> {
+        match &self.kind {
+            Kind::Bytes { data, pos } if !self.closed => data.get(*pos..),
+            _ => None,
+        }
+    }
+
+    /// Everything this file has left, taken: a filter's decoded bytes that
+    /// [`Self::bytes_ahead`] has buffered (its end reached, or the error it
+    /// stopped at: the bytes before a damage are not a stream), an in-memory
+    /// file's unread rest. `ioerror` for an output file. The caller has asked
+    /// the memory cap for a copy of the rest of an in-memory file.
+    pub(crate) fn take_rest(&mut self) -> Result<Vec<u8>, PsError> {
+        if self.closed {
+            return Ok(Vec::new());
+        }
+        let taken = match &mut self.kind {
+            Kind::Bytes { data, pos } => {
+                // alloc-checked: the caller's `charge_copy` of the rest.
+                let rest = data[(*pos).min(data.len())..].to_vec();
+                *pos = data.len();
+                rest
+            }
+            Kind::Filter { out, deferred, .. } => {
+                if let Some(e) = deferred.take() {
+                    return Err(e);
+                }
+                let mut bytes = Vec::from(std::mem::take(out));
+                if bytes.capacity() > bytes.len() + bytes.len() / 4 {
+                    bytes.shrink_to_fit();
+                }
+                bytes
+            }
+            Kind::Proc { .. } | Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
+        };
+        self.count_read(&taken);
+        Ok(taken)
     }
 
     /// A file for writing to `sink`.
@@ -352,6 +435,7 @@ impl PsFile {
             line: 1,
             last_was_cr: false,
             starves: false,
+            reuse: Reuse::No,
         }))
     }
 
@@ -387,6 +471,7 @@ impl PsFile {
             line: 1,
             last_was_cr: false,
             starves: false,
+            reuse: Reuse::No,
         }))
     }
 
@@ -452,6 +537,7 @@ impl PsFile {
             line: 1,
             last_was_cr: false,
             starves,
+            reuse: Reuse::No,
         }))
     }
 
@@ -464,6 +550,7 @@ impl PsFile {
             line: 1,
             last_was_cr: false,
             starves: true,
+            reuse: Reuse::No,
         }))
     }
 
@@ -920,6 +1007,12 @@ impl PsFile {
     }
 
     pub fn close(&mut self) {
+        if !self.closed
+            && let Reuse::View { close_source } = &mut self.reuse
+            && let Some(source) = close_source.take()
+        {
+            source.borrow_mut().close();
+        }
         self.closed = true;
         // Drop a disk file's handle now; `%stdout`/`%stderr` only mark
         // this file object closed, never the process's streams.
@@ -960,6 +1053,11 @@ impl PsFile {
         }
         match &mut self.kind {
             Kind::Bytes { data, pos } => {
+                if !matches!(self.reuse, Reuse::No) && to >= 0 && to as u64 > data.len() as u64 {
+                    // A reusable stream's seek past its end fails in the
+                    // stream, not in the operator's range check (gs).
+                    return Err(PsError::Io);
+                }
                 let to = usize::try_from(to)
                     .ok()
                     .filter(|t| *t <= data.len())
@@ -1002,6 +1100,13 @@ impl PsFile {
         match &mut self.kind {
             Kind::Output(Some(Sink::Disk(d))) => d.reset(),
             Kind::Encode { filter, .. } => filter.clear(),
+            // A reusable stream's reset is a rewind (gs).
+            Kind::Bytes { pos, .. } if matches!(self.reuse, Reuse::Stream) => {
+                *pos = 0;
+                self.consumed = 0;
+                self.line = 1;
+                self.last_was_cr = false;
+            }
             _ => {}
         }
     }
@@ -1016,8 +1121,9 @@ impl PsFile {
 
     /// `bytesavailable`: None means unknown (filters), per the PLRM's -1.
     pub fn bytes_available(&self) -> Option<usize> {
+        // A closed file has no count, as in gs (#1739).
         if self.closed {
-            return Some(0);
+            return None;
         }
         match &self.kind {
             Kind::Bytes { data, pos } => Some(data.len() - pos),

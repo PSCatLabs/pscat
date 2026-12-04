@@ -1173,11 +1173,14 @@ fn ccitt_params(dict: Option<&Dict>) -> Result<crate::ccitt::FaxParams, PsError>
 /// (`source << /EODString (x) /EODCount n >> /SubFileDecode filter`, the
 /// string required) or as two operands (`source n (x) /SubFileDecode
 /// filter`). What it refuses is Ghostscript 10.07.1's (`notes/1603-...`).
-fn filter(it: &mut Interp) -> Result<(), PsError> {
+pub(super) fn filter(it: &mut Interp) -> Result<(), PsError> {
     let name = match &it.pop()?.value {
         Value::Name(n) => n.clone(),
         _ => return Err(PsError::Typecheck),
     };
+    if &*name == "ReusableStreamDecode" {
+        return super::reusable::reusable_stream_decode(it);
+    }
     if name.ends_with("Encode") {
         return encode_filter(it, &name);
     }
@@ -1247,10 +1250,12 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
 /// 3.13.1, #1697: called each time the filter runs out of data, an empty
 /// string ending it, and nothing is called until a read needs it);
 /// `typecheck` otherwise.
-fn decode_source(it: &mut Interp, src: &Object) -> Result<FileHandle, PsError> {
+pub(super) fn decode_source(it: &mut Interp, src: &Object) -> Result<FileHandle, PsError> {
     match &src.value {
         Value::File(f) => Ok(f.clone()),
         Value::String(s) => {
+            // A `noaccess` string cannot be read (gs: `invalidaccess`).
+            src.check_readable()?;
             it.charge_copy(s.len())?;
             Ok(PsFile::from_bytes(s.to_vec()))
         }
