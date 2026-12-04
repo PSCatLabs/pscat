@@ -147,7 +147,8 @@ build exactly the boxes they built before, with no tags.
 
 - `mkalign` lines cut into atoms (a derivation's lines, each with its own records).
 - Exposing the records through `pscat::chalk` (and so pscat-mcp's `chalkboard_math`):
-  the Rust driver renders a board and returns image bytes. Returning records needs a
-  new structured result type and a PostScript-to-JSON step, so it is not a cheap add.
+  the Rust driver renders a board and returns image bytes, and it lays every board out
+  with `mkalign` (`src/chalk.rs`). So it needs the `mkalign` follow-up above first,
+  then a structured result type and a PostScript-to-JSON step. It is not a cheap add.
 - `/Tex` for parts: a `/frac-num` or a `/sup` has none (its atoms do). A host that
   wants the numerator's source joins its children's.
