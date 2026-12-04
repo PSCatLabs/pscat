@@ -413,8 +413,9 @@ fn undo_png(data: &[u8], colors: usize, bpc: usize, columns: usize) -> Vec<u8> {
     out
 }
 
-/// `LZWEncode` with a predictor decodes back: pscat's `LZWDecode` (which
-/// takes no `Predictor` yet), then the prediction undone here. Whole rows,
+/// `LZWEncode` with a predictor decodes back two ways: pscat's plain
+/// `LZWDecode` with the prediction undone here, and `LZWDecode` with the same
+/// `Predictor` (#1704), which must give the data itself. Whole rows,
 /// written in pieces of every size, so the predictors' state across calls is
 /// what is checked.
 #[test]
@@ -465,6 +466,16 @@ fn predicted_lzw_decodes_back() {
                         undo_png(&lzw, colors, bpc, columns)
                     };
                     assert_eq!(back, data, "{prog}");
+                    let predicted = run(
+                        &format!(
+                            "{} << /Predictor {pred} /BitsPerComponent {bpc} /Colors {colors} \
+                             /Columns {columns} >> /LZWDecode filter \
+                             {{ dup 4096 string readstring exch print not {{ exit }} if }} loop pop",
+                            hex(&encoded)
+                        ),
+                        "unused",
+                    );
+                    assert_eq!(predicted, data, "decoding with the predictor: {prog}");
                     cases += 1;
                 }
             }

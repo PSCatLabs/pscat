@@ -157,7 +157,8 @@ a filter whose target is the string being written does not write under the reade
   columns: 83 bytes, 2 a pixel) never takes the row's last byte until the data ends, so once more
   than a buffer is written gs loops forever. pscat says `ioerror` (its writer finds the full buffer
   did not drain).
-- pscat's `LZWDecode` and `CCITTFaxDecode` do not take `Predictor`, `FirstBitLowOrder` or
-  `DecodedByteAlign` yet: the round-trip tests undo those themselves.
+- pscat's `LZWDecode` and `CCITTFaxDecode` do not take `FirstBitLowOrder` or `DecodedByteAlign`
+  yet: the round-trip tests undo those themselves. `LZWDecode` takes `Predictor` since #1704, and
+  `predicted_lzw_decodes_back` checks it against these encoders too.
 - `FlateEncode` and `DCTEncode` (gs's bytes depend on its zlib and libjpeg builds) are the rest of
   #1685.

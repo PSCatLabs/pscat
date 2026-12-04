@@ -42,6 +42,9 @@ wherever gs finishes. The generator leaves the cases gs cannot finish out.
 what the predictor decodes is charged a step per KiB like any filter's output (on top of the decompressor's own).
 The predictor's held-back input is less than a pixel between pulls.
 
-**Not done.** Round trips through #1685's predictor encoders (`LZWEncode` with `Predictor`) are for when that
-branch lands; this ticket's own round trips use textbook filtering and pscat's `LZWEncode` without a predictor.
-`LZWDecode`'s `EarlyChange 0`, `InitialCodeLength`/`UnitSize` and low-bit-first codes are still not honoured.
+**Round trips.** #1685's predictor encoders landed while this was in review: `predicted_lzw_decodes_back`
+(`tests/encode_filters.rs`) now also decodes every `LZWEncode` predictor case (5 component sizes, 8 colour counts,
+3 widths, the 6 predictors, written in pieces) with `LZWDecode` and the same `Predictor`, and gets the data back.
+`tests/predictor_decode.rs` adds textbook PNG/TIFF filtering through Flate.
+
+**Not done.** `LZWDecode`'s `EarlyChange 0`, `InitialCodeLength`/`UnitSize` and low-bit-first codes are still not honoured.
