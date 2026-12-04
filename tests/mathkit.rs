@@ -238,8 +238,14 @@ fn mkatoms_paints_the_same_pixels_as_mkpath() {
         it.gfx().pixmap.data().to_vec()
     };
     for (i, tex) in formulas.enumerate() {
-        for opts in ["<< /Size 22 >>", "<< /Size 20 /Seed 4 /Irregular 0 /Jitter 0 >>"] {
-            let whole = paint(&format!("({tex}) 30 {y} {opts} mkpath", y = 120 + 40 * (i % 4)));
+        for opts in [
+            "<< /Size 22 >>",
+            "<< /Size 20 /Seed 4 /Irregular 0 /Jitter 0 >>",
+        ] {
+            let whole = paint(&format!(
+                "({tex}) 30 {y} {opts} mkpath",
+                y = 120 + 40 * (i % 4)
+            ));
             let parts = paint(&format!(
                 "({tex}) 30 {y} {opts} mkatoms {{ /Path get exec }} forall",
                 y = 120 + 40 * (i % 4)

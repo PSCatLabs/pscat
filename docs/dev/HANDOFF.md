@@ -1493,6 +1493,11 @@ exempt from the time limit).
    `/ColumnWander` (off by default, so older layouts are unchanged) and
    `/ColumnGap 0` as `alignat`, and the `mkbrace` annotation (the same
    turned brace between two points): `notes/439-mathkit-columns-braces.md`.
+   #1743 added `mkatoms` (for psanim's equation morphs): `mkpath`'s layout
+   returned as one record per TeX atom and part (`/Kind /Path /Box /Ink`, a
+   flat depth-first list with `/Parent`), every mark in exactly one record.
+   The layout tags parts only while `mkTag` is set, so `mkpath` builds what it
+   always did: `notes/1743-mathkit-atoms.md`.
    Chalk (#235) shipped `lib/drychalk.ps`. `dcchalk` is the chalk preset
    over `dkstroke`. `dcboard` dresses a slate or green board: haze,
    `/Ghost` writing, swipes, wipes, ledge dust and a tray. It was tuned
