@@ -2499,14 +2499,16 @@
   /mkdP exch mkset /mkdF exch mkset /mkdA exch mkset /mkIrr exch mkset
   /mkSlant exch mkset /mkJitter exch mkset /mkG exch mkset
   /mkslopeA exch mkset /mky0 exch mkset /mkx0 exch mkset
-  matrix currentmatrix exch
-  mkx0 mky0 translate mkslopeA rotate
-  { aload pop mkrender } forall
-  setmatrix
+  matrix currentmatrix /mkasm exch def
+  % on an error too: put the state back, then raise it again
+  { mkx0 mky0 translate mkslopeA rotate
+    { aload pop mkrender } forall } stopped
+  mkasm setmatrix
   mkasave aload pop
   /mkdP exch mkset /mkdF exch mkset /mkdA exch mkset /mkIrr exch mkset
   /mkSlant exch mkset /mkJitter exch mkset /mkG exch mkset
   /mkslopeA exch mkset /mky0 exch mkset /mkx0 exch mkset
+  { stop } if
 } bind def
 
 % tex opts -> dict
@@ -3703,7 +3705,7 @@
 %   } def
 %   gsave 1.3 0.9 scale 7 rotate
 %   [ (x = \\frac{-b \\pm \\sqrt[3]{b^2-4ac}}{2a})
-%     (\\left( \\sum_{i=1}^{n} x_i' \\right)^2 \\le \\binom{n}{k} \;\\vec{v})
+%     (\\left( \\sum_{i=1}^{n} x_i' \\right)^2 \\le \\binom{n}{k} \\;\\vec{v})
 %     (\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} \\boxed{x} \\overbrace{a+b}^{n} \\not= \\text{if})
 %   ] {
 %     /mkt-f exch def
@@ -3711,8 +3713,8 @@
 %       << /Size 28 /Slant 12 /Irregular 2 /Style /text >> ] {
 %       /mkt-o exch def
 %       newpath mkt-f 40 300 mkt-o mkpath mkt-dump /mkt-want exch def
-%       newpath mkt-f 40 300 mkt-o mkatoms /mkt-r exch def
-%       { currentpoint } stopped { true } { pop pop false } ifelse
+%       newpath 7 9 moveto mkt-f 40 300 mkt-o mkatoms /mkt-r exch def
+%       [ { /m } { /l } { /c } { /h } pathforall ] length 3 eq
 %       (mkatoms leaves the current path alone) mustbe
 %       newpath (q^{2} \\sqrt{w}) 10 10 << /Size 50 /Seed 77 /Jitter 0.1 /Slant -10 >> mkpath
 %       newpath mkt-r { /Path get exec } forall mkt-dump
@@ -3796,7 +3798,7 @@
 %
 % (tex) x y opts mkatoms -> [record ...]
 % @kind: Procedure
-% @summary: Lays out a TeX math string exactly as mkpath does (same options, same seeds, same marks) and returns it cut into its atoms instead of drawing it, so a host can move a formula's parts separately. One record per TeX atom (its class as /Kind: /ord /op /bin /rel /open /close /punct /inner) and per part of one (/frac-num /frac-bar /frac-den, /rad-sign /radicand /rad-index, /sup /sub (limits too), /open /close (grown delimiters), /accent, /cell, /row), in a flat array in depth-first order: /Id (its index), /Parent (an /Id, -1 at the top), /Level (0 at the top), /Kind, /Path (a procedure appending only the marks this record owns, never its children's), /Box [llx lly urx ury] (the laid-out box of the record and everything under it, in the user space mkatoms was called in) and /Ink (the bounding box of that subtree's marks, or null). An atom read from the source has /Tex (its source, scripts included); a glyph or large operator has /Name; a cell has /Row and /Col. Every mark belongs to exactly one record: running every /Path in order appends the very path mkpath appends.
+% @summary: Lays out a TeX math string exactly as mkpath does (same options, same seeds, same marks) and returns it cut into its atoms instead of drawing it, so a host can move a formula's parts separately. One record per TeX atom (its class as /Kind: /ord /op /bin /rel /open /close /punct /inner) and per part of one (/frac-num /frac-bar /frac-den, /rad-sign /radicand /rad-index, /sup /sub (limits too), /open /close (grown delimiters), /accent, /cell, /row), in a flat array in depth-first order: /Id (its index), /Parent (an /Id, -1 at the top), /Level (0 at the top), /Kind, /Path (a procedure appending only the marks this record owns, never its children's), /Box [llx lly urx ury] (the laid-out box of the record and everything under it, in the user space mkatoms was called in) and /Ink (the bounding box of that subtree's marks, or null). An atom read from the source has /Tex (its source, scripts included; the atoms \\pmod, \\pod and \\mod expand into have none); a glyph, a large operator or a grown delimiter has /Name; a cell has /Row and /Col. Every mark belongs to exactly one record: running every /Path in order appends the very path mkpath appends.
 % @example: (lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/mathkit.ps) run (\\frac{a+b}{2} = c) 40 120 << /Size 30 /Seed 3 >> mkatoms { dup /Kind get /frac-bar eq { 0.8 0 0 } { 0 0 0 } ifelse setrgbcolor newpath /Path get exec 1.5 setlinewidth 1 setlinecap stroke } forall
 % @param: /Size [points] As for mkpath (default 36)
 % @param: /Style [name] As for mkpath (default /display)

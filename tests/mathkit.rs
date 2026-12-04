@@ -222,7 +222,7 @@ fn mkatoms_paints_the_same_pixels_as_mkpath() {
         r"\\overbrace{a+b}^{n} \\underbrace{c+d}_{m} \\overset{*}{=} \\underset{k}{\\max} \\stackrel{?}{=}",
         r"\\sum_{\\substack{i<m \\\\ j<n}} a_{ij} \\not= c \\not\\in D, f'' \\ne {a+b}^2 \\big[ x \\Big]",
         r"\\text{if } \\sin^2 \\theta + \\cos^2\\theta = 1 \\pmod{n}, a \\bmod b",
-        r"a\\,b\\:c\;d\\!e\\ f~g\\quad h\\qquad i \\left\\{ \\frac{1}{x} \\right. \\left| y \\right\\|",
+        r"a\\,b\\:c\\;d\\!e\\ f~g\\quad h\\qquad i \\left\\{ \\frac{1}{x} \\right. \\left| y \\right\\|",
         r"\\int_0^1 \\iint_D \\oint_C \\prod_{k=1}^{\\infty} \\lim\\limits_{n} \\sum\\nolimits_i",
         r"f(x) = \\begin{cases} 1 & x > 0 \\\\ 0 & x \\le 0 \\end{cases} \\begin{bmatrix} 1 & 0 \\\\ 0 & 1 \\end{bmatrix}",
     ];
@@ -264,7 +264,8 @@ fn mkatoms_paints_the_same_pixels_as_mkpath() {
             // Stroked one record at a time, the anti-aliased edges where two
             // records' inks touch composite twice: a handful of pixels differ
             // (0 to 12 per formula on this set, notes/1743-mathkit-atoms.md).
-            // More would mean a mark lost or drawn twice.
+            // Many more would mean a mark lost; the path-element comparison in
+            // the mkatoms selftest is what catches a small mark lost or doubled.
             let diff = whole
                 .chunks(4)
                 .zip(each.chunks(4))

@@ -24,8 +24,8 @@ seeds, slope and drift. It draws nothing and leaves the current path alone.
 | `/Path` | a procedure that appends the marks this record owns, never its children's |
 | `/Box` | `[llx lly urx ury]`: the laid-out box of the record and everything under it |
 | `/Ink` | the bounding box of the marks of that subtree, or null when it has none |
-| `/Tex` | an atom read from the source: its source text, scripts included (`x_i^2`, `\frac{a+b}{2}`) |
-| `/Name` | a glyph or large operator: its strokeglyphs glyph name (`/x.curly`, `/plus`, `/summation`) |
+| `/Tex` | an atom read from the source: its source text, scripts included (`x_i^2`, `\frac{a+b}{2}`). The atoms that `\pmod`, `\pod` and `\mod` expand into have none, since one command makes several atoms; a trailing `\limits` with no script is left out |
+| `/Name` | a glyph, a large operator or a grown delimiter (`/open`, `/close` parts): its strokeglyphs glyph name (`/x.curly`, `/plus`, `/summation`, `/parenleft`). `\not<` names the glyph it strikes (`/less`); `\big(` has none |
 | `/Row` `/Col` | a matrix cell (`/Row` alone for a `\substack` row) |
 | `/Accent` | an `/accent` part: `/vec /hat /bar /dot /ddot /tilde /overline /underline /boxed /overbrace /underbrace` |
 
