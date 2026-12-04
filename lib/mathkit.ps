@@ -32,6 +32,12 @@
 % `mk-bare-word-needs-a-backslash:...`; write \\text{max} for the
 % letters themselves. A formula stays on one line of PostScript source;
 % end a line with a backslash to continue the string.
+% A lone backslash before a character the string does not escape cannot
+% be caught, because the string is already without it: (a\;b) is the
+% three characters a;b and draws a semicolon (and (a\,b) a comma), not
+% TeX's thick space. Write (a\\;b). A tool that rewrites \\; to \; in a
+% heredoc (as in `find -exec ... \;`) does the same: when a ; appears
+% where a space was meant, check the file's bytes (issue #1742).
 %
 % --- The supported subset ----------------------------------------------
 %   x^2  x_i  x_i^2  x'           scripts, both on one base, primes
@@ -50,7 +56,9 @@
 %   \begin{matrix} pmatrix bmatrix Bmatrix vmatrix cases
 %   \vec \hat \bar \dot \ddot \tilde \overline \underline \boxed
 %   \text{...} \mathrm{...}
-%   \, \: \; \! \  \quad \qquad ~  spacing; plain spaces are ignored
+%   \, \: \; \! \  \quad \qquad ~  spacing, as in TeX: 3, 4, 5, -3, 6, 18, 36 and
+%                                 6 mu (18 mu = 1 em of the current style); they draw
+%                                 nothing. Plain spaces are ignored
 %   \$ \% \& \# \_ \{ \}       escaped literals: the character itself, as in TeX
 %                                 (in \text{} too). A bare _ & # in \text{} is refused,
 %                                 as in TeX
@@ -2859,6 +2867,89 @@
 %   (x^2+y^2) << /Size 100 /Seed 1 >> mkmetrics /Width get
 %   (x^2+y^2) << /Size 100 /Seed 2 >> mkmetrics /Width get ne
 %   (/Irregular 1 varies with the seed) mustbe
+%%EndSelfTest
+%
+%%SelfTest: the-radical-draws-its-bar-over-the-radicand
+%   % issue #1741: the sign's own stroke runs on from the hook's apex as the
+%   % vinculum. Read it off the path (a clean layout, no jitter, no slope):
+%   % subpath 0 is the radical, the rest is the radicand (and an index).
+%   /mkt-o << /Size 100 /Irregular 0 /Jitter 0 /Slope 0 >> def
+%   /mkt-pass {
+%     /mkt-vis exch def /mkt-n -1 def
+%     { /mkt-n mkt-n 1 add def mkt-vis } { mkt-vis }
+%     { 6 array astore /mkt-a exch def
+%       0 2 4 { /mkt-i exch def mkt-a mkt-i 2 getinterval aload pop mkt-vis } for }
+%     { } pathforall
+%   } def
+%   % tex opts -> -   sets mkt-ty (the radical's top), mkt-bl and mkt-br (the
+%   % ends of the ink at that height: the bar), mkt-cl mkt-cr mkt-ct (the
+%   % radicand's ink, right of the hook: an index is left of it)
+%   /mkt-vin {
+%     /mkt-o exch def newpath 0 0 mkt-o mkpath
+%     /mkt-ty -1e9 def /mkt-bl 1e9 def /mkt-br -1e9 def
+%     /mkt-cl 1e9 def /mkt-cr -1e9 def /mkt-ct -1e9 def
+%     { /mkt-y exch def pop mkt-n 0 eq { mkt-y mkt-ty max /mkt-ty exch def } if } mkt-pass
+%     { /mkt-y exch def /mkt-x exch def
+%       mkt-n 0 eq mkt-y mkt-ty sub abs 1e-6 lt and {
+%         mkt-x mkt-bl min /mkt-bl exch def mkt-x mkt-br max /mkt-br exch def
+%       } if } mkt-pass
+%     { /mkt-y exch def /mkt-x exch def
+%       mkt-n 0 gt mkt-x mkt-bl ge and {
+%         mkt-x mkt-cl min /mkt-cl exch def mkt-x mkt-cr max /mkt-cr exch def
+%         mkt-y mkt-ct max /mkt-ct exch def
+%       } if } mkt-pass
+%     newpath
+%   } def
+%   % tex opts clearance-min clearance-max -> -   the bar spans the radicand and
+%   % clears it as TeX's rule 11 does (psi: 0.1475 em in display, 0.05 em in text)
+%   /mkt-bar {
+%     /mkt-hi exch def /mkt-lo exch def mkt-vin
+%     mkt-bl mkt-cl le mkt-br mkt-cr ge and
+%     (the bar starts at the hook and runs past the radicand's right end) mustbe
+%     mkt-br mkt-bl sub mkt-cr mkt-cl sub gt (the bar is longer than the radicand) mustbe
+%     mkt-ty mkt-ct sub dup mkt-lo ge exch mkt-hi le and
+%     (the bar clears the radicand by TeX's clearance, and not by much more) mustbe
+%   } def
+%   (\\sqrt{x}) mkt-o 14.75 30 mkt-bar
+%   (\\sqrt{ab+c}) mkt-o 14.75 30 mkt-bar
+%   (\\sqrt{x^2+y^2}) mkt-o 14.75 40 mkt-bar
+%   (\\sqrt[3]{x}) mkt-o 14.75 30 mkt-bar
+%   (\\sqrt[n]{ab+c}) mkt-o 14.75 30 mkt-bar
+%   (\\sqrt{x}) << /Size 100 /Irregular 0 /Jitter 0 /Slope 0 /Style /text >> 5 30 mkt-bar
+%%EndSelfTest
+%
+%%SelfTest: the-math-spaces-are-tex-mu
+%   % issue #1742: \, \: \; \! \  ~ \quad \qquad are TeX's glue, 18 mu to the em,
+%   % and draw nothing. In a PostScript string a lone backslash is the
+%   % string's own escape, so (a\;b) is the three characters a;b and draws a
+%   % semicolon: write (a\\;b).
+%   /mkt-w { << /Size 100 /Irregular 0 >> mkmetrics /Width get } def
+%   /mks-n { 0 { pop pop 1 add } { pop pop 1 add } { 6 { pop } repeat 1 add } { } pathforall } def
+%   /mkt-ab (ab) mkt-w def
+%   /mkt-abn newpath (ab) 0 0 << /Size 100 /Irregular 0 /Jitter 0 >> mkpath mks-n def
+%   /mkt-sp {
+%     /mkt-mu exch def /mkt-t exch def
+%     mkt-t mkt-w mkt-ab sub mkt-mu 100 mul 18 div sub abs 1e-6 lt
+%     (the space is that many mu) mustbe
+%     newpath mkt-t 0 0 << /Size 100 /Irregular 0 /Jitter 0 >> mkpath mks-n mkt-abn eq
+%     (and it draws nothing) mustbe
+%     newpath
+%   } def
+%   (a\\,b) 3 mkt-sp       % \thinmuskip
+%   (a\\:b) 4 mkt-sp       % \medmuskip, at its natural size
+%   (a\\;b) 5 mkt-sp       % \thickmuskip
+%   (a\\!b) -3 mkt-sp      % a negative thin space
+%   (a\\ b) 6 mkt-sp       % the control space: an interword space
+%   (a~b) 6 mkt-sp
+%   (a\\quad b) 18 mkt-sp
+%   (a\\qquad b) 36 mkt-sp
+%   (a\\;\\;b) 10 mkt-sp
+%   % mu follows the style: a script's thick space is 5/18 of the script's em
+%   (a^{x\\;y}) mkt-w (a^{xy}) mkt-w sub 5 18 div 70 mul sub abs 1e-6 lt
+%   (a script-style \; is 5 mu of the script size) mustbe
+%   % the space is glue, not an atom: it never makes a binary operator an ordinary
+%   (a+\\;b) mkt-w (a+b) mkt-w sub 5 18 div 100 mul sub abs 1e-6 lt
+%   (glue next to a + leaves the + binary) mustbe
 %%EndSelfTest
 %
 %%SelfTest: board-math-symbols-lay-out
