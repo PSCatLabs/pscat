@@ -2,9 +2,9 @@
 
 Every encode filter was `undefined`. The first slice of #1685 (PR #1687) added the writable filter
 object and the deterministic encoders `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
-`RunLengthEncode` and `LZWEncode`. The second slice adds `CCITTFaxEncode` and `LZWEncode`'s
-predictors (`Predictor` 2 and 10 to 15). `FlateEncode` and `DCTEncode` are still `undefined`, and a
-procedure target is still a `typecheck` (the rest of #1685).
+`RunLengthEncode` and `LZWEncode`. The second slice added `CCITTFaxEncode` and `LZWEncode`'s
+predictors (`Predictor` 2 and 10 to 15). The third adds `FlateEncode` and `DCTEncode` (below,
+"FlateEncode" and "DCTEncode"). A procedure target is still a `typecheck` (#1703).
 
 Everything below was measured on gs 10.07.1 and read from its source (`base/sstring.c`,
 `base/sfilter2.c`, `base/srle.c`, `base/slzwe.c`, `base/stream.c`, `psi/zfilter.c`,
@@ -160,5 +160,98 @@ a filter whose target is the string being written does not write under the reade
 - pscat's `LZWDecode` and `CCITTFaxDecode` do not take `FirstBitLowOrder` or `DecodedByteAlign`
   yet: the round-trip tests undo those themselves. `LZWDecode` takes `Predictor` since #1704, and
   `predicted_lzw_decodes_back` checks it against these encoders too.
-- `FlateEncode` and `DCTEncode` (gs's bytes depend on its zlib and libjpeg builds) are the rest of
-  #1685.
+- `FlateEncode`'s bytes are miniz's, not zlib's (below), and neither it nor `DCTEncode` models gs's
+  buffer room: they take everything offered, and their output reaches the target as soon as the
+  target has room, so where it falls among `print`s can differ from gs. The bytes do not.
+
+### FlateEncode (third slice, 2026-12-03)
+
+The research for this slice (`git show e7fa5bc4:notes/1685-flate-dct-parity.md`, branch
+`research/provenance-parity-2026-12`) found gs's Flate bytes are those of the zlib it links (madler
+zlib 1.2.12 and 1.3.1 agree; zlib-ng, Chromium's or an accelerated libz would not), and that only a
+port of madler's `deflate.c` and `trees.c` reproduces them. The owner's standard instead: the output
+inflates back to exactly the input, and stays within about 2 % of gs's size on a representative
+corpus. `src/encode/flate.rs` does that with miniz_oxide (through flate2, already a dependency; no
+new crate):
+
+- **Structure as gs.** The deflate stream is raw and pscat writes gs's zlib header for the `Effort`
+  (`78 9C` for -1 and 6, `78 01` for 0 and 1, `78 5E` for 2 to 5, `78 DA` for 7
+  to 9) and the Adler-32 trailer, so the header matches gs's whatever level miniz runs at.
+  `flushfile` writes nothing new (gs calls `deflate` with `Z_NO_FLUSH`); `closefile` finishes.
+  `Effort` is an integer -1 to 9 (an integral real is taken, others `rangecheck`); `Predictor` puts
+  the same predictor filters above the Flate filter as above `LZWEncode`.
+- **Levels.** miniz's levels 1 and 2 are much weaker than zlib's (up to 20 % longer on rendered
+  rasters), so `Effort` 1 to 3 all run at miniz's 3; 4 to 9 run at the same level, -1 at 6, 0 is
+  stored blocks (gs's stored blocks are 32768 bytes, miniz's 65535: the size differs by bytes).
+- **Size, measured** (`tests/data/flate_cases.txt`: 119 cases over text, generated words, runs,
+  random and sparse bytes, gs's encodings file, a JSON file, a TrueType font, two synthetic rasters
+  and three crops of gallery renders as raw RGB, each at the default `Effort`, nine of them at every
+  `Effort`, the renders with `Predictor` 2, 11, 12 and 15): pscat's total over gs's, per `Effort`,
+  is 0.9993 at the default, 1.0000 at 0, 0.964 / 0.978 / 0.992 at 1 / 2 / 3, 0.994 / 1.000 / 1.000
+  at 4 / 5 / 6 and 1.0004 / 1.0018 / 1.0018 at 7 / 8 / 9. Per file at the default the worst are the
+  two synthetic rasters (1.0216 and 1.0207: their statistics change along the row, and zlib's
+  16K-symbol blocks follow them better than miniz's 64 KiB ones; zlib itself is 3 to 7 % longer on
+  such data with larger blocks) and the font (1.0085); the rendered rasters are 0.94 to 1.0006, with
+  every predictor. At `Effort` 9 the sparse bytes are 1.055 and the JSON 1.017. The test asserts
+  each case within 2 % (2.5 % for the two synthetic rasters, 6 % for sparse bytes at `Effort` 9) and
+  each `Effort`'s total within 2 %.
+- **Checked** by inflating with flate2's decoder (miniz's inflater, a separate code path from its
+  deflater) to the same bytes gs's stream inflates to, by pscat's own `FlateDecode` round trip, and
+  by four golden hashes of pscat's own output, so a miniz_oxide release or flate2's backend changing
+  the stream is seen (the hayro note in `Cargo.toml` already holds flate2 off zlib-rs).
+- **Limits.** The deflater (319 326 bytes in miniz_oxide 0.9.1, measured with a counting allocator,
+  no more while it runs) is asked of the memory cap before it is made (320 KiB). Its work is charged
+  as the other encoders' are: what each run took and made.
+
+### DCTEncode (third slice, 2026-12-03)
+
+`src/encode/dct.rs` ports libjpeg-turbo's baseline compressor (IJG code, licence in
+`THIRD_PARTY_NOTICES.md`) and sets it up as gs's `s_DCTE_put_params` does
+(`psi/zfdcte.c`, `base/sdeparam.c`, `base/sdcparam.c`, `base/sdcte.c` read at tag
+`ghostpdl-10.07.1`), so its bytes are gs's: all 323 cases in `tests/data/dct_cases.txt`
+(`scripts/gen_flate_dct_cases.py`; gs 10.07.1 on libjpeg-turbo 3.2.1) match byte for byte, random
+content included (the research note's off-the-shelf encoder diverged there). They cover every
+colour count at sizes around block and MCU edges, eleven sampling layouts with and without the
+colour transform, grey and CMYK sampling, `QFactor` from 0 to 1000, `QuantTables` as strings, arrays
+and reals, shared and per component, every `ColorTransform`, `Marker` and `NoMarker`, restart
+intervals, writes in pieces with `flushfile`, rows over 2048 bytes, extra data, too little data,
+`%stdout`, string and filter targets, what libjpeg refuses when it starts, and the parameter errors.
+
+What gs does, and so pscat:
+
+- The dictionary is required, with `Columns`, `Rows` (1 to 65535) and `Colors` (1, 3 or 4). gs's key
+  for the marker string is `Marker`, not `Markers`. Each key's type is checked first (an integer
+  takes no real), then the ranges. A name is read as a string where a string is taken. `HuffTables`
+  and `QuantTables` that are not arrays are ignored.
+- The defaults are Adobe's: no JFIF marker, gs's 14-byte Adobe marker (`ColorTransform` 1 for 3
+  colours, 0 otherwise), every sampling factor 1, and with no `QuantTables` the Annex K tables
+  scaled by `QFactor` x 100 % (the IJG "quality 50" tables at the default 1.0). `QFactor` is a C
+  `float`, which decides how `QuantTables` values round.
+- gs calls `jpeg_set_colorspace` after the tables, which resets each component's table numbers:
+  for CMYK every component uses table 0 (so `QuantTables` past the first are unused), for YCCK the
+  chroma components use slot 1, which is libjpeg's quality-75 default if the given tables were all
+  the same. Kept, as gs does it.
+- `HSamples` / `VSamples`: a string, an array of integers (each taken as a byte: 257 is 1) or of
+  numbers (0 to 255, rounded), anything else all 1; each 1 to 4, and at most 10 blocks in an MCU
+  unless `Relax`. Factors that do not divide (3 and 2), more than 10 blocks with `Relax`, or a side
+  over 65500 are refused by libjpeg when gs first runs the encoder: an `ioerror` then. So is ending
+  the data before `Rows` rows; data after them is taken and dropped.
+
+**Deliberate difference: `HuffTables`.** gs copies each table's 16 counts into libjpeg's `bits[0..15]`
+where libjpeg reads `bits[1..16]` (`s_DCT_put_huffman_tables`), so a table in the PLRM's layout (16
+counts of codes of lengths 1 to 16, then the symbols) is refused ("Bogus Huffman table definition",
+measured with the Annex K tables) or garbled, and a shifted table collides with the default table's
+leftover length-16 count. pscat takes the PLRM's layout: the Annex K tables given explicitly write
+the same bytes as the defaults, and custom tables decode to the same pixels. DC tables pair with
+even entries, AC with odd, as gs reads them; more than 2 tables of a kind needs `Relax` (and makes
+the frame SOF1). A symbol the table has no code for is an `ioerror`.
+
+Limits: the row buffers (up to about 9 MB for 65500 columns of four components at the widest
+sampling) are asked of the memory cap before the filter is made; each block through the DCT is
+charged (64 bytes of the decode budget, so a step per 16 blocks, the clock every 64 KiB), the
+padding at the end included; the output is held at most a few MCUs past 4 KiB before the encoder
+waits for the target.
+
+Round trips through pscat's `DCTDecode` keep a PSNR floor per mode (`tests/flate_dct_encode.rs`).
+pscat's `DCTDecode` cannot read a YCCK JPEG (`ColorTransform` 1 with 4 colours: `ioerror`), so that
+mode is checked against gs's bytes only.

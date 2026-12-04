@@ -259,7 +259,6 @@ struct Comp {
     h: usize,
     v: usize,
     width_in_blocks: usize,
-    height_in_blocks: usize,
     mcu_width: usize,
     mcu_height: usize,
     mcu_sample_width: usize,
@@ -278,7 +277,6 @@ struct Comp {
 /// `per_scan_setup`), and what libjpeg would refuse.
 struct Geometry {
     comps: Vec<Comp>,
-    max_h: usize,
     max_v: usize,
     mcus_per_row: usize,
     total_imcu_rows: usize,
@@ -316,7 +314,7 @@ impl Geometry {
                 Down::Full
             };
             let (mcu_width, mcu_height) = if single { (1, 1) } else { (s.h, s.v) };
-            let last = |n: usize, m: usize| if n % m == 0 { m } else { n % m };
+            let last = |n: usize, m: usize| if n.is_multiple_of(m) { m } else { n % m };
             let (last_col_width, last_row_height) = if single {
                 (1, last(height_in_blocks, s.v))
             } else {
@@ -329,7 +327,6 @@ impl Geometry {
                 h: s.h,
                 v: s.v,
                 width_in_blocks,
-                height_in_blocks,
                 mcu_width,
                 mcu_height,
                 mcu_sample_width: mcu_width * 8,
@@ -353,7 +350,6 @@ impl Geometry {
         };
         Geometry {
             comps,
-            max_h,
             max_v,
             mcus_per_row,
             total_imcu_rows: h.div_ceil(max_v * 8),
@@ -429,9 +425,9 @@ fn divisors(q: &[u16; 64]) -> Divisors {
         corr: [0; 64],
         shift: [0; 64],
     };
-    for i in 0..64 {
+    for (i, &qv) in q.iter().enumerate() {
         // The DCT's output is scaled up by 8.
-        let divisor = u32::from(q[i]) << 3;
+        let divisor = u32::from(qv) << 3;
         let b = 32 - divisor.leading_zeros() - 1;
         let mut r = 16 + b;
         let mut fq = (1u32 << r) / divisor;
@@ -697,6 +693,9 @@ impl DctEncodeState {
             }
             if self.next_scanline == self.p.rows {
                 if !self.done {
+                    if let Some(b) = budget {
+                        b.charge(std::mem::take(&mut self.uncharged))?;
+                    }
                     self.finish();
                     self.done = true;
                 }
@@ -721,7 +720,12 @@ impl DctEncodeState {
             }
         }
         if last {
-            // Fewer rows than `Rows`: gs's "premature EOD", an `ERRC`.
+            // Fewer rows than `Rows`: gs's "premature EOD", an `ERRC`. What
+            // was done is charged first (the driver charges only a run that
+            // returns).
+            if let Some(b) = budget {
+                b.charge(std::mem::take(&mut self.uncharged) + consumed)?;
+            }
             return Err(PsError::Io);
         }
         Ok(Step {
@@ -1020,13 +1024,11 @@ impl DctEncodeState {
             self.uncharged = 0;
         }
         // Restart marker.
-        if self.p.restart_interval != 0 {
-            if self.restarts_to_go == 0 {
-                flush_bits(&mut self.bits, &mut self.nbits, &mut self.pending);
-                self.pending
-                    .extend_from_slice(&[0xff, 0xd0 + self.next_restart_num]);
-                self.last_dc = [0; 4];
-            }
+        if self.p.restart_interval != 0 && self.restarts_to_go == 0 {
+            flush_bits(&mut self.bits, &mut self.nbits, &mut self.pending);
+            self.pending
+                .extend_from_slice(&[0xff, 0xd0 + self.next_restart_num]);
+            self.last_dc = [0; 4];
         }
         let mut blkn = 0;
         for ci in 0..self.g.comps.len() {
@@ -1105,7 +1107,7 @@ fn encode_block(
     dct: &Derived,
     act: &Derived,
 ) -> Result<(), PsError> {
-    let mut emit = |t: &Derived, sym: usize, w: &mut Bits| {
+    let emit = |t: &Derived, sym: usize, w: &mut Bits| {
         if t.size[sym] == 0 {
             return Err(PsError::Io);
         }

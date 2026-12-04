@@ -1,6 +1,7 @@
 //! Encode filters (#1685): `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
-//! `RunLengthEncode`, `LZWEncode` (with its predictors) and
-//! `CCITTFaxEncode`, as Ghostscript 10.07.1 writes them.
+//! `RunLengthEncode`, `LZWEncode` and `FlateEncode` (with their predictors),
+//! `CCITTFaxEncode` and `DCTEncode`, as Ghostscript 10.07.1 writes them
+//! (`FlateEncode` by miniz rather than zlib: [`flate`]).
 //!
 //! Each encoder is a port of gs's own stream procedure (`s_AXE_process`,
 //! `s_A85E_process`, `s_RLE_process`, `s_LZWE_process`, `s_Null_process`,

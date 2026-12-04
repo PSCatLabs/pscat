@@ -367,3 +367,126 @@ fn dct_output_is_gss_byte_for_byte() {
         failed.join("\n")
     );
 }
+
+/// The Annex K tables, in the PLRM's `HuffTables` layout (16 counts, then
+/// the symbols): DC luminance, AC luminance, DC chrominance, AC chrominance.
+const STD_HUFF: [&str; 4] = [
+    "<00010501010101010100000000000000000102030405060708090A0B>",
+    "<0002010303020403050504040000017D01020300041105122131410613516107 \
+     227114328191A1082342B1C11552D1F02433627282090A161718191A25262728 \
+     292A3435363738393A434445464748494A535455565758595A63646566676869 \
+     6A737475767778797A838485868788898A92939495969798999AA2A3A4A5A6A7 \
+     A8A9AAB2B3B4B5B6B7B8B9BAC2C3C4C5C6C7C8C9CAD2D3D4D5D6D7D8D9DAE1E2 \
+     E3E4E5E6E7E8E9EAF1F2F3F4F5F6F7F8F9FA>",
+    "<00030101010101010101010000000000000102030405060708090A0B>",
+    "<0002010204040304070504040001027700010203110405213106124151076171 \
+     1322328108144291A1B1C109233352F0156272D10A162434E125F11718191A26 \
+     2728292A35363738393A434445464748494A535455565758595A636465666768 \
+     696A737475767778797A82838485868788898A92939495969798999AA2A3A4A5 \
+     A6A7A8A9AAB2B3B4B5B6B7B8B9BAC2C3C4C5C6C7C8C9CAD2D3D4D5D6D7D8D9DA \
+     E2E3E4E5E6E7E8E9EAF2F3F4F5F6F7F8F9FA>",
+];
+
+/// `HuffTables` takes the PLRM's layout: the Annex K tables given
+/// explicitly write the same bytes as the defaults (gs copies the counts one
+/// byte off and refuses them: `notes/1685-encode-filters.md`).
+#[test]
+fn dct_huff_tables_take_the_plrm_layout() {
+    let scratch = Scratch::new("dct-huff");
+    let enc = |params: &str| {
+        scratch
+            .run(&format!(
+                "/d 40 24 3 1 img def /O (OUTFILE) (w) file def /F O << /Columns 40 /Rows 24 /Colors 3 \
+                 {params} >> /DCTEncode filter def F d writestring F closefile O closefile"
+            ))
+            .1
+    };
+    let plain = enc("");
+    assert!(plain.len() > 500);
+    let tables = format!(
+        "/HuffTables [ {0} {1} {2} {3} {2} {3} ]",
+        STD_HUFF[0], STD_HUFF[1], STD_HUFF[2], STD_HUFF[3]
+    );
+    assert_eq!(enc(&tables), plain);
+    // As arrays of integers too.
+    let arrays: Vec<String> = STD_HUFF
+        .iter()
+        .map(|h| {
+            let hex: String = h.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            let v: Vec<String> = (0..hex.len() / 2)
+                .map(|i| {
+                    u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+                        .unwrap()
+                        .to_string()
+                })
+                .collect();
+            format!("[{}]", v.join(" "))
+        })
+        .collect();
+    let tables = format!(
+        "/HuffTables [ {0} {1} {2} {3} {2} {3} ]",
+        arrays[0], arrays[1], arrays[2], arrays[3]
+    );
+    assert_eq!(enc(&tables), plain);
+}
+
+/// What `DCTEncode` wrote decodes with pscat's `DCTDecode` to close to the
+/// samples: a peak signal-to-noise ratio floor for each colour mode,
+/// sampling and quality, and custom Huffman tables decode to the same
+/// pixels as the standard ones.
+#[test]
+fn dct_round_trips_through_dctdecode() {
+    let scratch = Scratch::new("dct-rt");
+    let decode = |w: usize, h: usize, c: usize, kind: u32, params: &str| -> (Vec<u8>, Vec<u8>) {
+        let n = w * h * c;
+        let (out, _) = scratch.run(&format!(
+            "/d {w} {h} {c} {kind} img def /S {n} 4 mul 2000 add string def \
+             /F S << /Columns {w} /Rows {h} /Colors {c} {params} >> /DCTEncode filter def \
+             F d writestring F closefile /r {n} string def S /DCTDecode filter r readstring pop pop \
+             d print r print"
+        ));
+        assert_eq!(
+            out.len(),
+            2 * n,
+            "{params}: {}",
+            String::from_utf8_lossy(&out)
+        );
+        (out[..n].to_vec(), out[n..].to_vec())
+    };
+    let mse = |a: &[u8], b: &[u8]| {
+        a.iter()
+            .zip(b)
+            .map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2))
+            .sum::<f64>()
+            / a.len() as f64
+    };
+    // The floor as the mean squared error at that PSNR: 255^2 / 10^(dB/10)
+    // (40 dB 6.50, 35 dB 20.6, 33 dB 32.6, 25 dB 206, 20 dB 650).
+    for (c, kind, params, db, max_mse) in [
+        (1, 0, "", 40, 6.50),
+        (1, 3, "", 25, 206.0),
+        (3, 0, "", 35, 20.6),
+        (3, 3, "", 20, 650.0),
+        (3, 0, "/ColorTransform 0", 35, 20.6),
+        (3, 0, "/HSamples [2 1 1] /VSamples [2 1 1]", 33, 32.6),
+        (3, 0, "/QFactor 0.25", 40, 6.50),
+        (4, 0, "", 35, 20.6),
+        (1, 0, "/Resync 2", 40, 6.50),
+    ] {
+        let (d, r) = decode(64, 48, c, kind, params);
+        let e = mse(&d, &r);
+        assert!(
+            e <= max_mse,
+            "colors {c} kind {kind} {params}: mean squared error {e:.2}, under {db} dB"
+        );
+    }
+    // A DC table with every category at 4 bits, and the chrominance AC
+    // table for luminance: other codes, the same coefficients.
+    let custom = format!(
+        "/HuffTables [ <000000 0C000000000000000000000000 000102030405060708090A0B> {} ]",
+        STD_HUFF[3]
+    );
+    let (_, std) = decode(40, 24, 1, 1, "");
+    let (_, other) = decode(40, 24, 1, 1, &custom);
+    assert_eq!(std, other);
+}

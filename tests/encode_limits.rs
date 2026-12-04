@@ -277,3 +277,53 @@ fn a_long_flate_write_stops_inside_writestring() {
     assert!(it.steps_used() > 0);
     assert_eq!(it.captured_stdout(), b"", "stopped inside writestring");
 }
+
+#[test]
+fn a_dct_filter_is_asked_of_the_memory_cap_before_it_is_made() {
+    let _g = serial();
+    // 65500 columns of CMYK sampled 2:1 for C and K: about 3.7 MB of row
+    // buffers, refused under a 2 MB cap before any is made.
+    let mut its: Vec<Interp> = (0..20)
+        .map(|_| {
+            let mut it = Interp::new();
+            assert_eq!(it.run_str("/x 1 def"), Ok(()));
+            it
+        })
+        .collect();
+    let (peak, ()) = peak_growth(|| {
+        for it in &mut its {
+            it.set_limits(
+                Limits::none()
+                    .with_max_memory(2 << 20)
+                    .with_max_steps(1 << 40),
+            )
+            .expect("the allocator is installed");
+            let r = it.run_str(
+                "(%stdout) (w) file << /Columns 65500 /Rows 9 /Colors 4 \
+                 /HSamples [2 1 1 2] /VSamples [2 1 1 2] >> /DCTEncode filter",
+            );
+            assert_eq!(r, Err(PsError::MemoryExceeded));
+            assert!(it.steps_used() > 0);
+        }
+    });
+    assert!(peak < 2 << 20, "the heap grew {peak} bytes");
+}
+
+#[test]
+fn dct_blocks_are_charged_as_they_are_transformed() {
+    let _g = serial();
+    // One row of 65500 grey samples: libjpeg pads it to a row of blocks,
+    // 8 rows, about 512 KB of samples through the DCT for 64 KB taken. The
+    // blocks are charged as they go, the padding at `closefile` included.
+    let setup = "/S 4000000 string def /F S << /Columns 65500 /Rows 1 /Colors 1 \
+                 /VSamples [4] >> /DCTEncode filter def /d 65500 string def";
+    let base = steps_of(setup);
+    let full = steps_of(&format!("{setup} F d writestring F closefile"));
+    assert!(full - base > 450, "the encoding cost {} steps", full - base);
+    let mut it = limited(Limits::none().with_max_steps(base + 200));
+    assert_eq!(
+        it.run_str(&format!("{setup} F d writestring F closefile")),
+        Err(PsError::StepsExceeded)
+    );
+    assert!(it.steps_used() > 0);
+}

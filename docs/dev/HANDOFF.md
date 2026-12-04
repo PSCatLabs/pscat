@@ -667,7 +667,10 @@ renders eight examples in both and compares block-downsampled output).
   `notes/1685-encode-filters.md`): `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
   `RunLengthEncode`, `LZWEncode` with its predictors (`Predictor` 2 and 10 to 15) and
   `CCITTFaxEncode` (`src/encode.rs`, `src/encode/`, byte for byte gs 10.07.1, gs's buffers
-  modelled); `FlateEncode`, `DCTEncode` and procedure targets not yet.
+  modelled); `DCTEncode` (a port of libjpeg-turbo's baseline encoder, IJG licence, byte for byte
+  gs, except `HuffTables`, which gs reads one byte off); `FlateEncode` (miniz, not gs's zlib:
+  inflates to the input, within about 2 % of gs's size, gs's header). Procedure targets not yet
+  (#1703).
 - Images: nearest-neighbor unless the dict has `/Interpolate true` (#730:
   bilinear on a magnified axis, sample centres at i+0.5, edges clamped,
   colour images only; PDF key and SVG `image-rendering="auto"` follow;
@@ -1300,7 +1303,7 @@ exempt from the time limit).
    representation changes), consulting a user-installed errordict
    handler, error-time operand
    restoration, DSC-comment tolerance and more corpus files,
-   the rest of the encode filters (#1685: CCITTFax, Flate, DCT). (`rectfill`/`rectstroke`/`rectclip` landed 2026-07-18,
+   encode filters with a procedure target (#1703). (`rectfill`/`rectstroke`/`rectclip` landed 2026-07-18,
    found missing by `--interactive`'s first session.)
 3. Worth knowing before touching export: SVG (`src/svg.rs`) and PDF
    (`src/pdf.rs`) both mirror the paint pipeline at the same seams
