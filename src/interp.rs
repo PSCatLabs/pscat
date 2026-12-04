@@ -1306,16 +1306,19 @@ impl Interp {
         // do: a program that has run its last object is not stopped, so
         // the flag is not read after the last slice (#1736), and a slice
         // that ended on the last object finds the end in a pass that runs
-        // nothing.
+        // nothing. Before the first slice nothing has run, so a raised flag
+        // stops even an empty program.
+        let mut started = false;
         loop {
             let budget = if self.interrupted() {
-                if !self.nothing_left() {
+                if !started || !self.nothing_left() {
                     return Err(self.interrupt_run());
                 }
                 1
             } else {
                 slice
             };
+            started = true;
             if !self.step_n_unguarded(budget)? {
                 break;
             }
