@@ -122,9 +122,11 @@ fn realtime(it: &mut Interp) -> Result<(), PsError> {
 }
 
 /// The PostScript language level: what `languagelevel` and `systemdict
-/// /languagelevel get` give. Ghostscript reports 3. pscat stays at 2 until
-/// every Level 3 operator exists (#1280); the switch is this one number, and
-/// `version` follows it (the two Level 2 assertions in `tests/level2.rs` move with it).
+/// /languagelevel get` give. Ghostscript reports 3. pscat stays at 2 until every
+/// `missing` row of `tests/data/level3_features.txt` is closed (#1280; the operator
+/// list in `tests/plrm_operators.rs` is already complete): that test fails if this is
+/// 3 while one is left. The switch is this one number, and `version` follows it (the
+/// two Level 2 assertions in `tests/level2.rs` move with it).
 const LANGUAGE_LEVEL: i64 = 2;
 
 /// `version`: the interpreter's PostScript version as a string `cvr` parses,

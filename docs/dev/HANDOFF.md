@@ -1098,7 +1098,8 @@ exempt from the time limit).
   operators (#1573, #1574); `serialnumber` 0 is an operator, as in Ghostscript
   (#1048, `src/ops/level2.rs`). pscat's own release is `revision`; the exact
   string is `pscat --version`. The Level 3 switch (#1280) is the one constant
-  `LANGUAGE_LEVEL`, and `version` follows it (plus the two Level 2 assertions in `tests/level2.rs`). As PLRM names they are not in the
+  `LANGUAGE_LEVEL`, and `version` follows it (plus the two Level 2 assertions in `tests/level2.rs`);
+  it waits on the `missing` rows of `tests/data/level3_features.txt` (below). As PLRM names they are not in the
   capabilities catalog, which lists only pscat extensions.
 - `defineuserobject`, `execuserobject` and `undefineuserobject` (#1265,
   `src/ops/level2.rs`) keep objects in `userdict`'s `UserObjects` array,
@@ -1110,8 +1111,16 @@ exempt from the time limit).
   derived by `scripts/plrm_operator_index.py`) must be in `systemdict` or listed in
   `tests/data/plrm_operator_gaps.txt` (`missing`, each with its issue, or `omitted`, each
   with a reason). Define an operator on that list and the test fails until you delete its
-  line; a new gap fails it until it is listed. `languagelevel` stays 2 until no `missing`
-  line is left (`notes/1280-plrm-operator-coverage-test.md`).
+  line; a new gap fails it until it is listed. No `missing` operator is left (2026-12-04).
+  `languagelevel` stays 2 (`notes/1280-plrm-operator-coverage-test.md`).
+- **Level 3 feature table** (#1280, `tests/level3_features.rs`, `tests/data/level3_features.txt`):
+  PLRM Appendix A.1's Level 3 features that are not operator names (filters, colour space
+  families, image forms, resource categories and their instances), each a PostScript probe that
+  must run (`present`) or must still stop with a named error (`missing`, with its issue, or
+  `omitted`, with a reason). A feature that starts working fails the test until its row moves to
+  `present`; `languagelevel` 3 fails it while a `missing` row is left. Close the last `missing`
+  row, then flip `LANGUAGE_LEVEL` and say so in the release notes
+  (`notes/1280-level3-coverage.md` has the table, the flip experiment and the gs comparison).
 - **Corpus sweep** (#1280, `tests/corpus.rs`, `tests/data/corpus_sweep.tsv`,
   `scripts/corpus_sweep.sh`): real-world EPS and PS files from other projects, each pinned by
   sha256 and a commit URL and tagged with its licence, rendered by the pscat CLI and by gs

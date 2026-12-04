@@ -177,6 +177,10 @@ shading dictionary's `ColorSpace`, in its name or its array form.
 
 ### What is left for #1280
 
+**Superseded 2026-12-04:** every operator is now defined or omitted with a reason, and the live list of what still blocks
+`languagelevel` 3 is `notes/1280-level3-coverage.md` (and `tests/data/level3_features.txt`). The text below is the
+2026-12-01 state.
+
 **After #1275** (`DeviceN`; pscat at the #1275 branch, on top of #1603): 34 of 42 (81%), the rate #1603 left; no
 file moves (no sweep file uses DeviceN; the sweep matched the manifest at both bases the branch was measured on).
 
