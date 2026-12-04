@@ -307,7 +307,7 @@ pub fn filters(data: &[u8]) {
 /// (the seeds are the `selftest/drivers/image_*.ps` programs). Anything
 /// else is a recipe: the first bytes choose an operator form (`image`,
 /// `imagemask`, `colorimage` single and multi-source, the dictionary forms,
-/// `ImageType 3`), a colour space, sample depth (1 to 16 bits), dimensions,
+/// `ImageType 3` in all three interleavings, `ImageType 4`), a colour space, sample depth (1 to 16 bits), dimensions,
 /// a Decode array and how the samples arrive (a string, a procedure, an
 /// inline `currentfile`, or any decode filter), and the rest is sample data.
 pub fn image(data: &[u8]) {

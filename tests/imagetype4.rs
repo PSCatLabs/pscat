@@ -288,8 +288,9 @@ fn other_spaces_key_their_components() {
         8,
         3,
         "[0 1 0 1 0 1 0 1]",
-        "<ff000000 00ff0000 000000ff>",
-        "[0 0 255 255 0 0 0 0]",
+        // Cyan, yellow, black: the yellow cell is the key (a magenta one would paint as the page).
+        "<ff000000 0000ff00 000000ff>",
+        "[0 0 0 0 255 255 0 0]",
         "",
     ));
     assert_ne!(cell(&it, 0, 3), BG);
@@ -530,8 +531,8 @@ fn nulldevice_reads_the_data_and_paints_nothing() {
 }
 
 #[test]
-fn the_key_applies_under_alpha_and_a_clip() {
-    // A keyed cell leaves the page, a painted one blends under `setalpha`, a clip still cuts.
+fn the_key_applies_under_alpha() {
+    // A keyed cell leaves the page; a painted one blends under `setalpha`.
     let it = run(
         "1 0 1 setrgbcolor 0 0 100 100 rectfill 0.5 setalpha 0 setgray 10 40 translate 80 20 scale
          /DeviceGray setcolorspace
@@ -564,6 +565,24 @@ fn svg_and_pdf_carry_the_transparent_cells() {
     let pdf = it.gfx().pdf_document().expect("pdf");
     let text = String::from_utf8_lossy(&pdf);
     assert!(text.contains("/SMask "), "the PDF image has an alpha plane");
+    // The same picture with a key no cell matches paints every cell: the three outputs differ.
+    let mut open = page();
+    open.gfx_mut().enable_svg();
+    open.gfx_mut().enable_pdf();
+    open.run_str(&BACKEND.replace("[0 0 255 255 0 0]", "[1 1 1 1 1 1]"))
+        .expect("runs");
+    assert!(
+        open.gfx().pixmap.data() != it.gfx().pixmap.data(),
+        "the canvas shows the key"
+    );
+    assert!(
+        open.gfx().svg_pages().expect("svg")[0] != *svg,
+        "the SVG shows the key"
+    );
+    assert!(
+        open.gfx().pdf_document().expect("pdf") != pdf,
+        "the PDF shows the key"
+    );
     if !common::gs_available() {
         return;
     }
@@ -761,8 +780,9 @@ fn ghostscript_paints_the_same() {
                 "/DeviceCMYK",
                 8,
                 "[0 1 0 1 0 1 0 1]",
-                &pick(11, &["ff000000", "00ff0000", "0000ff00", "000000ff"], 36),
-                "[0 255 0 0]",
+                // No magenta cell: pscat paints it as the magenta page behind the image.
+                &pick(11, &["ff000000", "0000ff00", "000000ff", "00000000"], 36),
+                "[0 0 255 0]",
                 "",
             ),
             false,
@@ -847,4 +867,29 @@ fn keying_the_cells_is_charged_by_their_number() {
         .expect("limits");
     it.run_str(&src).expect("fits a large limit");
     assert!(it.steps_used() >= 4096, "steps_used {}", it.steps_used());
+}
+
+// ---- a hostile size ---------------------------------------------------------------------
+
+#[test]
+fn a_declared_size_far_past_the_data_is_no_trouble() {
+    // Width 2^61 with a few bytes of data: the stencil follows the data, and the recorders'
+    // composite, which cannot be that size, is `limitcheck`, not a panic or a wrapped size.
+    let src = row("/DeviceGray", 8, 1, "[0 1]", "<20 80>", "[128]", "")
+        .replace("/Width 1 ", "/Width 2305843009213693952 ")
+        .replace("[1 0 0 -1 0 1]", "[2305843009213693952 0 0 -1 0 1]");
+    assert!(src.contains("2305843009213693952 0 0"), "{src}");
+    let mut it = page();
+    it.run_str(&src).expect("the canvas takes it");
+    for (svg, pdf) in [(true, false), (false, true)] {
+        let mut it = page();
+        if svg {
+            it.gfx_mut().enable_svg();
+        }
+        if pdf {
+            it.gfx_mut().enable_pdf();
+        }
+        let r = it.run_str(&src);
+        assert!(r.is_ok() || r == Err(PsError::Limitcheck), "{r:?}");
+    }
 }

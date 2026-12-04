@@ -767,6 +767,16 @@ fn svg_and_pdf_carry_one_masked_image() {
     assert!(text.contains("/SMask "), "the PDF image has a soft mask");
 }
 
+/// `body` with the mask dictionary's ImageMatrix (the one with no data source after it) replaced.
+fn with_mask_matrix(body: &str, matrix: &str) -> String {
+    let moved = body.replace(
+        "/ImageMatrix [4 0 0 -4 0 4]  >>",
+        &format!("/ImageMatrix {matrix}  >>"),
+    );
+    assert_ne!(moved, body, "the mask's matrix was found");
+    moved
+}
+
 /// Pixels of `program` on a 100 x 100 page from gs (`ppmraw`, 72 dpi), top row first.
 fn gs_pixels(program: &str) -> Vec<u8> {
     use common::CommandDeadline;
@@ -844,9 +854,9 @@ fn ghostscript_paints_the_same() {
         ),
         (
             "type 2, mask matrix of its own".into(),
-            Picture::new(10, 8, 1, (4, 4), (4, 4)).as_type2().replace(
-                "/ImageMatrix [4 0 0 -4 0 4] >>",
-                "/ImageMatrix [4 0 0 4 1 0] >>",
+            with_mask_matrix(
+                &Picture::new(10, 8, 1, (4, 4), (4, 4)).as_type2(),
+                "[4 0 0 4 1 0]",
             ),
         ),
     ];
@@ -930,4 +940,76 @@ fn splitting_the_data_is_charged_by_its_size() {
             it.steps_used()
         );
     }
+}
+
+// ---- a hostile size and the mask's matrix --------------------------------------------------
+
+#[test]
+fn a_declared_size_far_past_the_data_is_no_trouble() {
+    // Width 2^61 with a few bytes of data: the buffers follow the data, and the recorders'
+    // composite, which cannot be that size, is `limitcheck`, not a panic or a wrapped size.
+    const W: &str = "2305843009213693952";
+    let progs = [
+        format!(
+            "/DeviceGray setcolorspace 50 50 scale << /ImageType 3 /InterleaveType 1 \
+             /DataDict << /ImageType 1 /Width {W} /Height 1 /BitsPerComponent 8 /Decode [0 1] \
+               /ImageMatrix [{W} 0 0 -1 0 1] /DataSource <01 20 00 80> >> \
+             /MaskDict << /ImageType 1 /Width {W} /Height 1 /BitsPerComponent 8 \
+               /ImageMatrix [{W} 0 0 -1 0 1] >> >> image"
+        ),
+        format!(
+            "/DeviceGray setcolorspace 50 50 scale << /ImageType 3 /InterleaveType 2 \
+             /DataDict << /ImageType 1 /Width 2 /Height 1 /BitsPerComponent 8 /Decode [0 1] \
+               /ImageMatrix [2 0 0 -1 0 1] /DataSource <80 20 80> >> \
+             /MaskDict << /ImageType 1 /Width {W} /Height 1 /BitsPerComponent 1 \
+               /ImageMatrix [{W} 0 0 -1 0 1] >> >> image"
+        ),
+        format!(
+            "/DeviceGray setcolorspace 50 50 scale << /ImageType 3 /InterleaveType 2 \
+             /DataDict << /ImageType 1 /Width {W} /Height 1 /BitsPerComponent 8 /Decode [0 1] \
+               /ImageMatrix [{W} 0 0 -1 0 1] /DataSource <80 20 80> >> \
+             /MaskDict << /ImageType 1 /Width 2 /Height 1 /BitsPerComponent 1 \
+               /ImageMatrix [2 0 0 -1 0 1] >> >> image"
+        ),
+    ];
+    for src in &progs {
+        run(src);
+        for (svg, pdf) in [(true, false), (false, true)] {
+            let mut it = page();
+            if svg {
+                it.gfx_mut().enable_svg();
+            }
+            if pdf {
+                it.gfx_mut().enable_pdf();
+            }
+            let r = it.run_str(src);
+            assert!(
+                r.is_ok() || r == Err(PsError::Limitcheck),
+                "{r:?} for {src}"
+            );
+        }
+    }
+}
+
+#[test]
+fn type_2_needs_a_mask_matrix_but_does_not_use_it() {
+    // gs: a 6-array is needed (typecheck without, rangecheck for a short one); a singular one is fine.
+    let pic = Picture::new(1, 8, 1, (4, 4), (4, 4));
+    let plain = pic.as_type2();
+    let singular = with_mask_matrix(&plain, "[0 0 0 0 0 0]");
+    same(&singular, &plain, "a singular mask matrix");
+    let missing = plain.replace("/ImageMatrix [4 0 0 -4 0 4]  >>", ">>");
+    assert_ne!(missing, plain);
+    assert_eq!(run_err(&missing), PsError::Typecheck);
+    assert_eq!(
+        run_err(&with_mask_matrix(&plain, "[1 2]")),
+        PsError::Rangecheck
+    );
+    // Type 1 reads it: it must be the image's own, so a singular one is `undefinedresult`.
+    let t1 = pic.as_type1().replace(
+        "/BitsPerComponent 8 /Decode [1 0] /ImageMatrix [4 0 0 -4 0 4]  >>",
+        "/BitsPerComponent 8 /Decode [1 0] /ImageMatrix [0 0 0 0 0 0]  >>",
+    );
+    assert_ne!(t1, pic.as_type1());
+    assert_eq!(run_err(&t1), PsError::UndefinedResult);
 }

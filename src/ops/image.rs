@@ -398,8 +398,10 @@ fn image_type3(
 ///   not 0 is a 1.
 /// - Type 2: each mask row (1 bit a sample) comes before its image rows;
 ///   the MaskDict's BitsPerComponent is 1, its Width is its own, and its
-///   Height divides the DataDict's or is divided by it. The MaskDict's
-///   ImageMatrix is not read: the mask lies over the image's footprint.
+///   Height divides the DataDict's or is divided by it. The MaskDict still
+///   needs an ImageMatrix (a 6-array, `typecheck` without; a singular one is
+///   fine), but its value is not used: the mask lies over the image's
+///   footprint.
 ///
 /// `/Interpolate` is not honoured on either (gs does not smooth them).
 fn image_type3_interleaved(
@@ -439,6 +441,7 @@ fn image_type3_interleaved(
     let mut stencil = image_ctx(it, mask_dict, 1, Some(true), None, Form::Sourceless)?;
     match how {
         Interleave::Cells => {
+            check_invertible(&stencil.matrix)?;
             if mb != db || (mw, mh) != (dw, dh) || stencil.matrix != image.matrix {
                 return Err(PsError::Rangecheck);
             }
@@ -554,7 +557,11 @@ fn image_ctx(
         return Err(PsError::Rangecheck);
     }
     let matrix = read_matrix6(&d.get("ImageMatrix").ok_or(PsError::Typecheck)?)?;
-    check_invertible(&matrix)?;
+    // The mask of `InterleaveType 2` has its matrix read for its shape only: gs takes a
+    // singular one there (it never reads it), so the image's own matrix is the one checked.
+    if form != Form::Sourceless {
+        check_invertible(&matrix)?;
+    }
     // `/MultipleDataSources true` (#781): DataSource is a literal array of
     // one source per component of the current colour space.
     let multi = mask.is_none()

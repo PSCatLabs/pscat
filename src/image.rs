@@ -212,6 +212,7 @@ fn split_cells(
             }
         }
     }
+    probe.check(scan_steps(data.len()))?;
     Ok((image, mask))
 }
 
@@ -808,7 +809,7 @@ impl ImageCtx {
     /// cap is asked for them before they are made; the work is held against
     /// the step limit and the clock a row at a time.
     fn deinterleave(&mut self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
-        let Some(how) = self.interleave.take() else {
+        let Some(how) = self.interleave else {
             return Ok(());
         };
         let row = self.row_bytes();
@@ -828,8 +829,10 @@ impl ImageCtx {
         };
         self.layer_work
             .set(self.layer_work.get().saturating_add(self.data.len() as u64));
+        // Only now: a refused split leaves the data as it was, to be split again.
         self.data = image;
         st.data = mask;
+        self.interleave = None;
         Ok(())
     }
 
@@ -843,7 +846,7 @@ impl ImageCtx {
     /// memory cap asked first and the limits looked at as it goes; painting,
     /// the SVG and the PDF read only the stencil.
     fn build_key_stencil(&mut self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
-        let Some(ranges) = self.key.take() else {
+        let Some(ranges) = self.key.clone() else {
             return Ok(());
         };
         let total = self.width.saturating_mul(self.height);
@@ -898,6 +901,8 @@ impl ImageCtx {
                 .get()
                 .saturating_add(reached.saturating_mul(comps) as u64),
         );
+        // Only now: a refused look leaves the key to be looked at again.
+        self.key = None;
         if let Some(st) = self.stencil.as_deref_mut() {
             st.data = mask;
             st.mask = Some(zero_keyed);
@@ -1084,7 +1089,7 @@ impl ImageCtx {
     /// How many cells, in row-major order, `bytes` of interleaved data with
     /// `comps` components a cell reach (a cell partly reached counts).
     fn cells_reached(&self, bytes: usize, comps: usize) -> usize {
-        let row = (self.width * comps * self.bits as usize).div_ceil(8);
+        let row = bytes_for(self.width, comps, self.bits as usize);
         if row == 0 {
             return 0;
         }
@@ -1293,7 +1298,7 @@ impl ImageCtx {
             want = want.max(4.0);
         }
         let k = expansion(self.width, self.height, want as usize);
-        let (w, h) = (self.width * k, self.height * k);
+        let (w, h) = (self.width.saturating_mul(k), self.height.saturating_mul(k));
         if w == 0 || h == 0 {
             return None;
         }
@@ -1320,7 +1325,14 @@ impl ImageCtx {
         let Some((w, h, k)) = self.composite_size(st) else {
             return Ok(None);
         };
-        let mut rgba = Vec::with_capacity(w * h * 4);
+        // A hostile size must not wrap: the buffer is asked of the cap, then of
+        // the allocator, and a refusal is `limitcheck`, not a panic.
+        let bytes = w.saturating_mul(h).saturating_mul(4);
+        probe.check_alloc(bytes)?;
+        let mut rgba = Vec::new();
+        // alloc-checked: `check_alloc` just above, with the saturated size.
+        rgba.try_reserve_exact(bytes)
+            .map_err(|_| PsError::Limitcheck)?;
         for cy in 0..h {
             probe.check(0)?;
             for cx in 0..w {
