@@ -60,6 +60,7 @@ interpreter  cidfont_resources.rs
 interpreter  cidfont_resources_memory.rs
 postscript   cli.rs
 interpreter  cli_panic_no_output_1582.rs
+interpreter  clip_coverage.rs
 interpreter  clippath_empty.rs
 interpreter  clipsave.rs
 interpreter  clock_source_1566.rs

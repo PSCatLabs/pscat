@@ -2283,6 +2283,121 @@ struct ClipState {
     /// The chain of clip paths whose intersection this mask is —
     /// `clippath` reads the newest link; SVG export walks them all.
     node: std::rc::Rc<ClipNode>,
+    /// What [`ClipShape::of`] found in `mask` (#1726), worked out the
+    /// first time a host asks and shared by every copy of this state, so a
+    /// clip read again (after a `gsave`, on the next call) is not scanned
+    /// again. Whoever changes `mask` in place resets it.
+    shape: std::rc::Rc<std::cell::OnceCell<ClipShape>>,
+}
+
+impl ClipState {
+    /// The only way a clip is made, so the shape cache always starts
+    /// empty beside a new mask.
+    fn new(mask: tiny_skia::Mask, node: std::rc::Rc<ClipNode>) -> Self {
+        ClipState {
+            mask: std::rc::Rc::new(mask),
+            node,
+            shape: std::rc::Rc::default(),
+        }
+    }
+}
+
+/// What a clip mask's pixels come to (#1726), in pixels of the mask:
+/// boxes are `[x0, y0, x1, y1]`, half-open, from the top-left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClipShape {
+    /// Every pixel is fully covered: nothing is clipped away.
+    Full,
+    /// Fully covered inside the box and not at all outside it. An empty box
+    /// (`[0, 0, 0, 0]`) when the clip leaves nothing.
+    Rect([u32; 4]),
+    /// Anything else; the box bounds the pixels with any coverage.
+    Partial([u32; 4]),
+}
+
+impl ClipShape {
+    /// Scan `mask` (#1726). Rows that are all zero, and the solid middle of
+    /// a row, are passed over eight bytes at a time, so a page-sized mask
+    /// costs about one pass over memory with little work per byte.
+    pub(crate) fn of(mask: &tiny_skia::Mask) -> ClipShape {
+        let (w, h) = (mask.width() as usize, mask.height() as usize);
+        let data = mask.data();
+        // The pixels with any coverage, whether every row so far fits one
+        // solid box (same span, all 255, no empty row between), the first
+        // covered row's span, and whether an empty row followed a covered one.
+        let mut bounds: Option<[usize; 4]> = None;
+        let mut rect = true;
+        let mut span: Option<(usize, usize)> = None;
+        let mut gap = false;
+        for y in 0..h {
+            let row = &data[y * w..(y + 1) * w];
+            let Some(first) = first_nonzero(row) else {
+                if bounds.is_some() {
+                    gap = true;
+                }
+                continue;
+            };
+            let last = last_nonzero(row).unwrap_or(first) + 1;
+            bounds = Some(match bounds {
+                None => [first, y, last, y + 1],
+                Some([x0, y0, x1, _]) => [x0.min(first), y0, x1.max(last), y + 1],
+            });
+            if rect {
+                rect =
+                    !gap && span.is_none_or(|s| s == (first, last)) && all_full(&row[first..last]);
+                span = Some((first, last));
+            }
+        }
+        let Some(b) = bounds else {
+            return ClipShape::Rect([0; 4]);
+        };
+        let b = b.map(|v| v as u32);
+        if !rect {
+            ClipShape::Partial(b)
+        } else if b == [0, 0, w as u32, h as u32] {
+            ClipShape::Full
+        } else {
+            ClipShape::Rect(b)
+        }
+    }
+}
+
+/// Eight bytes of `c` (a `chunks_exact(8)` chunk) as one word.
+fn word(c: &[u8]) -> u64 {
+    let mut b = [0u8; 8];
+    b.copy_from_slice(c);
+    u64::from_ne_bytes(b)
+}
+
+/// The index of the first nonzero byte of `row`, eight at a time.
+fn first_nonzero(row: &[u8]) -> Option<usize> {
+    let chunks = row.chunks_exact(8);
+    let start = row.len() - chunks.remainder().len();
+    for (i, c) in chunks.enumerate() {
+        if word(c) != 0 {
+            return c.iter().position(|&b| b != 0).map(|p| i * 8 + p);
+        }
+    }
+    row[start..].iter().position(|&b| b != 0).map(|p| start + p)
+}
+
+/// The index of the last nonzero byte of `row`, eight at a time.
+fn last_nonzero(row: &[u8]) -> Option<usize> {
+    let chunks = row.rchunks_exact(8);
+    let head = chunks.remainder().len();
+    for (i, c) in chunks.enumerate() {
+        if word(c) != 0 {
+            let start = row.len() - (i + 1) * 8;
+            return c.iter().rposition(|&b| b != 0).map(|p| start + p);
+        }
+    }
+    row[..head].iter().rposition(|&b| b != 0)
+}
+
+/// Whether every byte of `s` is 255, eight at a time.
+fn all_full(s: &[u8]) -> bool {
+    let chunks = s.chunks_exact(8);
+    chunks.remainder().iter().all(|&b| b == 255) && chunks.into_iter().all(|c| word(c) == u64::MAX)
 }
 
 /// One link in the clip chain (newest first).
@@ -3899,6 +4014,21 @@ impl Gfx {
 
     fn clip_mask(&self) -> Option<std::rc::Rc<tiny_skia::Mask>> {
         self.state.clip.as_ref().map(|c| c.mask.clone())
+    }
+
+    /// The clip's coverage for a host (#1726): what its pixels come to,
+    /// with the mask (shared, not copied) when the shape is
+    /// [`ClipShape::Partial`]; `None` with no clip. Under `nulldevice`
+    /// nothing paints: an empty box. No limit is consulted: the scan
+    /// allocates nothing and runs once per clip.
+    pub(crate) fn clip_shape(&self) -> Option<(ClipShape, Option<std::rc::Rc<tiny_skia::Mask>>)> {
+        if self.state.null_device {
+            return Some((ClipShape::Rect([0; 4]), None));
+        }
+        let clip = self.state.clip.as_ref()?;
+        let shape = *clip.shape.get_or_init(|| ClipShape::of(&clip.mask));
+        let mask = matches!(shape, ClipShape::Partial(_)).then(|| clip.mask.clone());
+        Some((shape, mask))
     }
 
     /// Every painting entry point calls this first: consume a pending
@@ -8418,12 +8548,12 @@ impl Gfx {
         if ix0 >= ix1 || iy0 >= iy1 {
             return;
         }
-        let Some(mask) = self
-            .state
-            .clip
-            .as_mut()
-            .and_then(|c| std::rc::Rc::get_mut(&mut c.mask))
-        else {
+        let Some(clip) = self.state.clip.as_mut() else {
+            return;
+        };
+        // The mask changes below: a shape worked out for it is stale.
+        clip.shape = std::rc::Rc::default();
+        let Some(mask) = std::rc::Rc::get_mut(&mut clip.mask) else {
             return;
         };
         let stride = w as usize;
@@ -9201,14 +9331,14 @@ impl Gfx {
             }
         }
         let parent = self.state.clip.as_ref().map(|c| c.node.clone());
-        self.state.clip = Some(ClipState {
-            mask: std::rc::Rc::new(mask),
-            node: std::rc::Rc::new(ClipNode {
+        self.state.clip = Some(ClipState::new(
+            mask,
+            std::rc::Rc::new(ClipNode {
                 path: self.state.path.clone(),
                 rule,
                 parent,
             }),
-        });
+        ));
         Ok(work)
     }
 
@@ -9383,14 +9513,14 @@ impl Gfx {
                 return Ok((None, 0));
             };
             return Ok((
-                Some(ClipState {
-                    mask: std::rc::Rc::new(one),
-                    node: std::rc::Rc::new(ClipNode {
+                Some(ClipState::new(
+                    one,
+                    std::rc::Rc::new(ClipNode {
                         path,
                         rule: FillRule::Winding,
                         parent: None,
                     }),
-                }),
+                )),
                 done,
             ));
         }
@@ -9423,13 +9553,7 @@ impl Gfx {
         // The whole chain's work against the step limit before a clip is
         // returned: a refusal must come before the caller assigns it.
         probe.check(work / 1024)?;
-        Ok((
-            Some(ClipState {
-                mask: std::rc::Rc::new(mask),
-                node,
-            }),
-            work,
-        ))
+        Ok((Some(ClipState::new(mask, node)), work))
     }
 
     /// [`clip_coverage`](Self::clip_coverage) for `fit_clip`: `None` when

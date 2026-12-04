@@ -4,7 +4,7 @@
 //! The rest of the supported API runs a program and reads its pages. This
 //! module is for a host that does more than that: an animation engine that
 //! calls one procedure per frame, an editor that feeds a program live input,
-//! a server that gives programs a few operators of its own. It has thirteen
+//! a server that gives programs a few operators of its own. It has fourteen
 //! parts, all methods on [`Interp`]:
 //!
 //! - **Operators.** [`Interp::register_operator`] adds an operator backed by
@@ -42,6 +42,12 @@
 //!   that composes its own layers with
 //!   [`swap_canvas`](crate::Interp::swap_canvas) can tell when the canvas is
 //!   not the page, and whether it is still the same group.
+//! - **The clip's coverage.** [`Interp::clip_coverage`] reads how much of
+//!   each device pixel the current clip leaves, without painting: `None`
+//!   with nothing clipped, a [`PixelBox`] for an upright clip on whole
+//!   pixels, or a [`ClipMask`] of per-pixel coverage, so a host that
+//!   composites its own layers can keep them inside the clip they were
+//!   drawn under.
 //! - **The `gsave` depth.** [`Interp::gsave_depth`] reads how many graphics
 //!   states are saved now, so a host that runs a caller's procedure can see
 //!   how many levels it left open (or closed), `endgroup`'s truncation
@@ -691,6 +697,103 @@ pub enum PathSegment {
     Close,
 }
 
+/// The current clip's coverage, from [`Interp::clip_coverage`]: how much of
+/// each device pixel painting would reach, as the clip leaves it.
+///
+/// Coordinates are device pixels of the raster being painted, from its
+/// top-left corner, in the layout of
+/// [`canvas_premultiplied_rgba8`](crate::Interp::canvas_premultiplied_rgba8):
+/// the canvas, or inside a pattern's `PaintProc` the pattern cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipCoverage {
+    /// Every pixel inside the box is fully covered and every pixel outside
+    /// it not at all: an upright clip on whole pixels. The box is empty
+    /// (`x0 == x1`, `y0 == y1`, all 0) when the clip leaves nothing.
+    Rect(PixelBox),
+    /// Any other clip (curved, rotated, with a fractional edge, or several
+    /// pieces): the coverage of every pixel.
+    Mask(ClipMask),
+}
+
+/// A box of device pixels: columns `x0..x1` and rows `y0..y1`, half-open,
+/// from the top-left corner. Empty when `x0 == x1` or `y0 == y1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PixelBox {
+    /// The first column inside the box.
+    pub x0: u32,
+    /// The first row inside the box.
+    pub y0: u32,
+    /// The column after the last one inside the box.
+    pub x1: u32,
+    /// The row after the last one inside the box.
+    pub y1: u32,
+}
+
+impl PixelBox {
+    /// Whether the box holds no pixel.
+    pub fn is_empty(&self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+}
+
+/// The per-pixel coverage of a clip ([`ClipCoverage::Mask`]): one byte a
+/// pixel, 0 (clipped away) to 255 (fully inside), row by row from the
+/// top-left. Painting an opaque colour through the clip gives each pixel
+/// exactly this alpha.
+///
+/// It shares the interpreter's own mask rather than copying it, so reading
+/// it allocates nothing, and it may be kept: it stays the clip as it was
+/// when read, whatever the program does next.
+#[derive(Clone)]
+pub struct ClipMask {
+    mask: std::rc::Rc<tiny_skia::Mask>,
+    bounds: PixelBox,
+}
+
+impl ClipMask {
+    /// Width in pixels: the width of the raster the clip was made for.
+    pub fn width(&self) -> u32 {
+        self.mask.width()
+    }
+
+    /// Height in pixels.
+    pub fn height(&self) -> u32 {
+        self.mask.height()
+    }
+
+    /// The coverage, `width * height` bytes, row by row from the top-left.
+    pub fn data(&self) -> &[u8] {
+        self.mask.data()
+    }
+
+    /// The smallest box holding every pixel with any coverage: outside it
+    /// every byte is 0, so a host can confine its work to it.
+    pub fn bounds(&self) -> PixelBox {
+        self.bounds
+    }
+}
+
+impl std::fmt::Debug for ClipMask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClipMask")
+            .field("width", &self.width())
+            .field("height", &self.height())
+            .field("bounds", &self.bounds)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for ClipMask {
+    fn eq(&self, other: &Self) -> bool {
+        self.bounds == other.bounds
+            && self.width() == other.width()
+            && self.height() == other.height()
+            && self.data() == other.data()
+    }
+}
+
+impl Eq for ClipMask {}
+
 /// What is known about an error, field by field: the data
 /// [`Interp::error_report`] formats into one line. From
 /// [`Interp::error_details`].
@@ -1257,6 +1360,55 @@ impl Interp {
             gfx.newpath();
         }
         built
+    }
+
+    /// The current clip's coverage, read from the graphics state without
+    /// painting: `None` when the clip leaves every pixel fully covered (no
+    /// clip, as after `initclip`, or one the size of the page or larger);
+    /// [`ClipCoverage::Rect`] for an upright clip on whole pixels;
+    /// [`ClipCoverage::Mask`] for any other. Under `nulldevice` nothing
+    /// paints, and the coverage is an empty box.
+    ///
+    /// It is the coverage painting uses, not a second rendering of the clip
+    /// path: what the pixels come to decides the variant, so a curved clip
+    /// whose soft edge happens to fall on whole pixels is a `Rect`, and a box
+    /// with one fractional edge is a `Mask`. Painting an opaque colour over
+    /// the whole page through the clip gives each pixel exactly the coverage
+    /// as its alpha.
+    ///
+    /// The first read of a clip scans its mask once (about one pass over the
+    /// canvas's pixels, a byte each) and remembers the answer, so reading the
+    /// same clip again, after a `gsave` or on a later call, costs nothing. No
+    /// limit is charged and nothing is allocated.
+    ///
+    /// ```
+    /// use pscat::host::{ClipCoverage, PixelBox};
+    /// let mut interp = pscat::Interp::with_page(100, 50).expect("valid page size");
+    /// assert_eq!(interp.clip_coverage(), None);
+    /// interp.run_str("10 10 30 20 rectclip")?;
+    /// // Device rows run down from the top: y 10..30 in user space is rows 20..40.
+    /// let b = PixelBox { x0: 10, y0: 20, x1: 40, y1: 40 };
+    /// assert_eq!(interp.clip_coverage(), Some(ClipCoverage::Rect(b)));
+    /// interp.run_str("initclip newpath 50 25 20 0 360 arc clip")?;
+    /// let Some(ClipCoverage::Mask(m)) = interp.clip_coverage() else { panic!("a circle") };
+    /// assert_eq!((m.width(), m.height()), interp.canvas_size());
+    /// assert_eq!(m.data()[25 * 100 + 50], 255); // the middle is inside
+    /// assert_eq!(m.data()[0], 0); // a corner is not
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn clip_coverage(&self) -> Option<ClipCoverage> {
+        use crate::gfx::ClipShape;
+        let pixel_box = |[x0, y0, x1, y1]: [u32; 4]| PixelBox { x0, y0, x1, y1 };
+        match self.gfx().clip_shape()? {
+            (ClipShape::Full, _) => None,
+            (ClipShape::Rect(b), _) => Some(ClipCoverage::Rect(pixel_box(b))),
+            (ClipShape::Partial(b), Some(mask)) => Some(ClipCoverage::Mask(ClipMask {
+                mask,
+                bounds: pixel_box(b),
+            })),
+            // `clip_shape` hands the mask with every partial shape.
+            (ClipShape::Partial(_), None) => None,
+        }
     }
 
     /// What is known about `err`, the error the last program run on this
