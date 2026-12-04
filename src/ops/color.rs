@@ -17,7 +17,7 @@
 //! typecheck errors; `CIEBasedDEF` and `CIEBasedDEFG` are undefined
 //! (`CIEBasedABC` and `CIEBasedA` are `crate::cie`, #1698, also as an Indexed
 //! base, and as a Separation or DeviceN alternate or a Pattern base, #1731,
-//! made ready by [`cie_ready`]); an Indexed space as a
+//! made ready by `cie_ready`); an Indexed space as a
 //! Pattern's base is `undefined`, and `setpattern` in a Separation or Indexed
 //! space paints with no base.
 
