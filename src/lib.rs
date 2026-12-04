@@ -201,6 +201,8 @@ pub mod cmap;
 #[doc(hidden)]
 pub mod contact_sheet;
 pub(crate) mod coverage;
+#[doc(hidden)]
+pub mod decode_predict;
 pub(crate) mod deep;
 pub(crate) mod encode;
 #[doc(hidden)]

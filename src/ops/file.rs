@@ -1092,8 +1092,9 @@ fn ccitt_params(dict: Option<&Dict>) -> Result<crate::ccitt::FaxParams, PsError>
 }
 
 /// source [dict] name filter → file. A decode filter's parameter dict is
-/// accepted and ignored by every filter but `SubFileDecode` and
-/// `CCITTFaxDecode` (the others take no parameters we honor yet); sources:
+/// accepted and ignored by every filter but `SubFileDecode`,
+/// `CCITTFaxDecode`, `LZWDecode` and `FlateDecode` (their `Predictor`:
+/// [`lzw_flate_decode`]; the others take no parameters we honor yet); sources:
 /// file or string. An encode filter (a name ending `Encode`) is
 /// [`encode_filter`]'s.
 ///
@@ -1129,8 +1130,7 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
         "ASCIIHexDecode" => (Some(Decoder::ascii_hex()), None),
         "ASCII85Decode" => (Some(Decoder::ascii85()), None),
         "RunLengthDecode" => (Some(Decoder::RunLength), None),
-        "FlateDecode" => (Some(Decoder::flate()), None),
-        "LZWDecode" => (Some(Decoder::lzw()), None),
+        "FlateDecode" | "LZWDecode" => return lzw_flate_decode(it, &name),
         "DCTDecode" => (Some(Decoder::dct()), None),
         _ => return Err(PsError::Undefined(name.to_string())),
     };
@@ -1165,6 +1165,114 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
     // is built, after the last look: look again before publishing.
     it.look_before_publish(made)?;
     let filtered = PsFile::filtered_limited(source, dec, it.decode_budget());
+    it.push(Object::lit(Value::File(filtered)));
+    Ok(())
+}
+
+/// A decode filter's source operand as a file: a file, or a string (a
+/// snapshot of its contents, charged as a copy); `typecheck` otherwise.
+fn decode_source(it: &mut Interp, src: &Object) -> Result<FileHandle, PsError> {
+    match &src.value {
+        Value::File(f) => Ok(f.clone()),
+        Value::String(s) => {
+            it.charge_copy(s.len())?;
+            Ok(PsFile::from_bytes(s.to_vec()))
+        }
+        _ => Err(PsError::Typecheck),
+    }
+}
+
+/// `source [dict] /LZWDecode filter` and `source [dict] /FlateDecode
+/// filter` (#1704). The dictionary is read as gs 10.07.1's `zLZWD`,
+/// `zFlateD` and `filter_read_predictor` read it, in their order:
+///
+/// - `LZWDecode` checks `EarlyChange` (0 or 1), `InitialCodeLength` (2 to
+///   11), `FirstBitLowOrder`, `BlockData`, `LowBitFirst` (booleans) and
+///   `UnitSize` (3 to 8). They are checked and not used yet: the decoder is
+///   always gs's default (EarlyChange 1, 8-bit codes, high bit first).
+/// - Then both read `Predictor` (0 to 15; 0 and 1 are none). 2 is
+///   `PixelDifferenceDecode`, with `Colors` (1 to 60), `BitsPerComponent`
+///   (1, 2, 4, 8, 16) and `Columns` (1 or more, an integral real taken);
+///   10 to 15 are `PNGPredictorDecode`, `Colors` up to 256 and `Columns` an
+///   integer only. Any other is a `rangecheck`.
+/// - A row too wide for gs (a `PixelDifferenceDecode` row past 2^31 bits,
+///   gs's `rangecheck`; a `PNGPredictorDecode` row past 7 x 2^32 bits,
+///   where gs says `dictfull`, which no PLRM operator raises) is a
+///   `rangecheck`.
+///
+/// With a predictor the result is two filters, as in gs: the predictor's,
+/// reading the decompressor's.
+fn lzw_flate_decode(it: &mut Interp, name: &str) -> Result<(), PsError> {
+    use crate::decode_predict::{PDIFF_MAX_COLORS, PNG_MAX_COLORS, PredictState};
+    let mut predictor = None;
+    if let Some(d) = top_dict(it) {
+        let d = d.borrow();
+        if name == "LZWDecode" {
+            dict_int(&d, "EarlyChange", 0, 1)?;
+            dict_int(&d, "InitialCodeLength", 2, 11)?;
+            dict_bool(&d, "FirstBitLowOrder")?;
+            dict_bool(&d, "BlockData")?;
+            dict_bool(&d, "LowBitFirst")?;
+            dict_int(&d, "UnitSize", 3, 8)?;
+        }
+        let bpc = |d: &Dict| -> Result<u32, PsError> {
+            let b = dict_int(d, "BitsPerComponent", 1, 16)?.unwrap_or(8);
+            if b & (b - 1) != 0 {
+                return Err(PsError::Rangecheck);
+            }
+            Ok(b as u32)
+        };
+        predictor = match dict_int(&d, "Predictor", 0, 15)?.unwrap_or(1) {
+            0 | 1 => None,
+            2 => {
+                let colors = dict_int(&d, "Colors", 1, PDIFF_MAX_COLORS)?.unwrap_or(1) as u32;
+                let bpc = bpc(&d)?;
+                let columns = dict_int(&d, "Columns", 1, i64::from(i32::MAX))?.unwrap_or(1) as u32;
+                Some(PredictState::pixel_difference(colors, bpc, columns))
+            }
+            10..=15 => {
+                let colors = dict_int(&d, "Colors", 1, PNG_MAX_COLORS)?.unwrap_or(1) as u32;
+                let bpc = bpc(&d)?;
+                // gs's `dict_uint_param`: an integer only, no real.
+                let columns = match d.get("Columns").map(|o| o.value) {
+                    None => 1,
+                    Some(Value::Integer(n)) if (1..=i64::from(u32::MAX)).contains(&n) => n as u32,
+                    Some(Value::Integer(_)) => return Err(PsError::Rangecheck),
+                    Some(_) => return Err(PsError::Typecheck),
+                };
+                Some(PredictState::png(colors, bpc, columns))
+            }
+            _ => return Err(PsError::Rangecheck),
+        };
+    }
+    let predictor = match predictor {
+        Some(p) => Some(p.ok_or(PsError::Rangecheck)?),
+        None => None,
+    };
+    // Every check is done: now take the operands.
+    let len = it.ostack.len();
+    let has_dict = top_dict(it).is_some();
+    let src_at = len.checked_sub(1 + usize::from(has_dict));
+    let Some(src) = src_at.map(|i| it.ostack[i].clone()) else {
+        return Err(PsError::StackUnderflow);
+    };
+    let source = decode_source(it, &src)?;
+    if let Some(p) = &predictor {
+        it.check_alloc(p.heap_bytes())?;
+    }
+    if has_dict {
+        it.pop()?;
+    }
+    it.pop()?;
+    let inner = if name == "LZWDecode" {
+        Decoder::lzw()
+    } else {
+        Decoder::flate()
+    };
+    let mut filtered = PsFile::filtered_limited(source, inner, it.decode_budget());
+    if let Some(p) = predictor {
+        filtered = PsFile::filtered_limited(filtered, Decoder::predict(p), it.decode_budget());
+    }
     it.push(Object::lit(Value::File(filtered)));
     Ok(())
 }

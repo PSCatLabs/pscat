@@ -948,6 +948,9 @@ pub enum Decoder {
     SubFile(Box<SubFileState>),
     /// `CCITTFaxDecode` (T.4 / T.6), one row a pull (#1277).
     CcittFax(Box<crate::ccitt::FaxState>),
+    /// The `Predictor` of an `LZWDecode` or `FlateDecode` filter, a filter
+    /// of its own over the decompressor's (#1704).
+    Predict(Box<crate::decode_predict::PredictState>),
 }
 
 /// The most source bytes one `SubFileDecode` pull looks at before it gives
@@ -1308,6 +1311,12 @@ impl Decoder {
         Decoder::CcittFax(Box::new(crate::ccitt::FaxState::new(params)))
     }
 
+    /// A predictor over an `LZWDecode` or `FlateDecode` filter. The caller
+    /// has put `state.heap_bytes()` to the memory cap.
+    pub(crate) fn predict(state: crate::decode_predict::PredictState) -> Self {
+        Decoder::Predict(Box::new(state))
+    }
+
     /// `SubFileDecode` with the given EODString and EODCount.
     pub fn subfile(eod: Vec<u8>, count: u64) -> Self {
         Decoder::SubFile(Box::new(SubFileState::new(eod, count)))
@@ -1485,6 +1494,7 @@ impl Decoder {
             Decoder::Flate(st) => st.pull(source, out, eod),
             Decoder::SubFile(st) => st.pull(source, out, eod, budget),
             Decoder::CcittFax(st) => st.pull(source, out, eod, budget),
+            Decoder::Predict(st) => st.pull(source, out, eod, budget),
             Decoder::Lzw(st) => loop {
                 // Refill the bit reservoir to one code's worth.
                 while st.nbits < st.code_width {
