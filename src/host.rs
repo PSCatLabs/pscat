@@ -1574,8 +1574,9 @@ impl Interp {
     /// the host simply runs it again next time. A recording is refused when
     /// the procedure, between the two calls:
     ///
-    /// - painted anything but fills and strokes: text, an image
-    ///   (`kernelimage` included), `shfill`, a pattern colour, a host raster;
+    /// - painted anything but fills and strokes: text (a Type 3 glyph's own
+    ///   fills included), an image (`kernelimage` included), `shfill`, a
+    ///   pattern colour, a host raster;
     /// - set the clip to anything but the base clip plus clips of its own:
     ///   `initclip`, a `cliprestore` of an entry saved before the recording,
     ///   or a `grestore`, `restore`, `setgstate` or `initgraphics` that put
@@ -1605,7 +1606,8 @@ impl Interp {
     /// blend mode, the transfer function (the same object), line width, cap,
     /// join, miter limit, dash, stroke adjustment, overprint, flatness,
     /// smoothness, the current path (usually none: `newpath` before both),
-    /// the current font (the same font dictionary and matrix), and the page
+    /// the current font if the procedure read it (`charpath`, `stringwidth`,
+    /// `currentfont`: then the very same font dictionary), and the page
     /// device (size and CMYK model); and SVG or PDF output must be off. The
     /// clip may differ: that is the point. Under `nulldevice` nothing is
     /// painted, as the procedure would paint nothing. The host answers for the procedure

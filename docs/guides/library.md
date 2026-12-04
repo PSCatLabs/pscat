@@ -559,7 +559,7 @@ A recording is exact only where the replay can reproduce the procedure, so the
 rules are strict, and a refusal is never a wrong picture:
 
 - `end_paint_recording` returns `PaintRecordError::Unrecordable(reason)` if the
-  procedure painted anything but fills and strokes (text, images, `kernelimage`,
+  procedure painted anything but fills and strokes (text, Type 3 glyphs included, images, `kernelimage`,
   `shfill`, a pattern colour), reset or read the clip (`initclip`, `clippath`, a
   `cliprestore` or a `grestore` back past where the recording began, `setgstate` of an
   older gstate), changed the page device, opened a transparency group, ran
@@ -568,8 +568,9 @@ rules are strict, and a refusal is never a wrong picture:
 - `replay_paint` returns `PaintRecordError::Mismatch(what)` and paints nothing
   unless the graphics state matches the one the recording began under, except the
   clip. That covers the CTM, colour, alpha, blend mode, transfer function, line
-  parameters, the current path (begin and replay after `newpath`), the current font
-  and the page device. Under `nulldevice` it paints nothing, as the procedure would.
+  parameters, the current path (begin and replay after `newpath`), the page device,
+  and the current font if the procedure read it (`charpath`, `stringwidth`): then the
+  same font dictionary, so select it once rather than on every frame. Under `nulldevice` it paints nothing, as the procedure would.
 - The host answers for the procedure painting the same marks each time: a recording
   cannot see that it read a clock or a frame number.
 

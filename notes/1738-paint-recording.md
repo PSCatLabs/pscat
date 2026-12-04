@@ -66,8 +66,8 @@ only), inside a pattern capture, or with a recording already open.
   CTM, colour (RGB, CMYK, the ink colour under the ink model, tint, DeviceN components),
   colour-space kind, alpha, blend mode, transfer (by identity: the same `settransfer`
   object), line width, cap, join, miter limit, dash, stroke adjust, overprint, flatness,
-  smoothness, the current path, the current font, and no pattern colour; SVG and PDF
-  output off. The ops carry the state the procedure painted with, so a procedure that
+  smoothness, the current path, the current font if the procedure read it, and no
+  pattern colour; SVG and PDF output off. The ops carry the state the procedure painted with, so a procedure that
   inherits its colour or CTM would paint differently with another; this rule makes that a
   refusal instead of a wrong picture. The clip is the one thing allowed to differ.
 
@@ -121,9 +121,20 @@ heap, which `max_memory` counts.
   recording are refused by name.
 - **Only what a fill or stroke paints with is compared.** Black generation,
   undercolor removal, the halftone and the colour rendering dictionary are not (they
-  never reach the raster); the font is, by a weak pointer, its id and its matrix
-  (`charpath` reads it), so a recording keeps no program object alive but the transfer
-  function a mark paints through.
+  never reach the raster). The font is compared only if the procedure read it (the show
+  machinery, `charpath`, `stringwidth`, `currentfont`, `rootfont`), and then by a weak
+  pointer to its dictionary, its id and its matrix: `selectfont` makes a new dictionary
+  each time, so a strict compare would have made every frame that selects a font a
+  mismatch. A recording keeps no program object alive but the transfer function a mark
+  paints through.
+- **Only clips made inside the recording count as the procedure's own.** Every clip
+  made while recording is noted by its node (`made_clips`, with its kept coverage), and
+  a mark's chain must reach the base through those nodes alone. This closes a hole the
+  base-is-no-clip case left: a clip saved before the recording and brought back by a
+  `cliprestore` one level down would otherwise have passed as local. The walk is charged
+  a step a link.
+- **A Type 3 glyph's own fills are refused** (`glyph_procs_open`): they reach
+  `fill_limited`, not `prepare_paint`'s net, and text is not recorded.
 - **The inherited current path must match.** A clip leaves its path current, so the
   host begins and replays after `newpath`; a procedure that read the inherited path
   would otherwise paint differently.
