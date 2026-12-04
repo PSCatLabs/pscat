@@ -913,7 +913,11 @@ fn sethsbcolor(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn currenthsbcolor(it: &mut Interp) -> Result<(), PsError> {
-    let (h, s, b) = it.gfx.hsb();
+    let (h, s, b) = if it.gfx.colorspace().reads_black() {
+        (0.0, 0.0, 0.0)
+    } else {
+        it.gfx.hsb()
+    };
     it.push(Object::real(f32_readback(h)));
     it.push(Object::real(f32_readback(s)));
     it.push(Object::real(f32_readback(b)));
@@ -931,7 +935,12 @@ fn setcmykcolor(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn currentcmykcolor(it: &mut Interp) -> Result<(), PsError> {
-    for v in it.gfx.cmyk() {
+    let cmyk = if it.gfx.colorspace().reads_black() {
+        [0.0, 0.0, 0.0, 1.0]
+    } else {
+        it.gfx.cmyk()
+    };
+    for v in cmyk {
         it.push(Object::real(f32_readback(v)));
     }
     Ok(())
@@ -941,7 +950,12 @@ fn currentrgbcolor(it: &mut Interp) -> Result<(), PsError> {
     // Rounded like `currentgray` (#515), so `0.3 0.6 0.9 setrgbcolor
     // currentrgbcolor` reads back `0.3 0.6 0.9` as gs prints it, not the
     // widened f32s.
-    let (r, g, b) = it.gfx.rgb();
+    // Black in a CIE-based space (#1698), as gs reads it back.
+    let (r, g, b) = if it.gfx.colorspace().reads_black() {
+        (0.0, 0.0, 0.0)
+    } else {
+        it.gfx.rgb()
+    };
     it.push(Object::real(f32_readback(r)));
     it.push(Object::real(f32_readback(g)));
     it.push(Object::real(f32_readback(b)));
@@ -949,7 +963,11 @@ fn currentrgbcolor(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn currentgray(it: &mut Interp) -> Result<(), PsError> {
-    let g = it.gfx.gray();
+    let g = if it.gfx.colorspace().reads_black() {
+        0.0
+    } else {
+        it.gfx.gray()
+    };
     it.push(Object::real(f32_readback(g)));
     Ok(())
 }

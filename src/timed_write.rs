@@ -15,7 +15,10 @@
 //!   with `pwritev2(RWF_NOWAIT)`, non-blocking for that call only (or, on a
 //!   kernel without it for pipes, `PIPE_BUF` bytes after `poll` reports a
 //!   free page slot); on macOS the free space `fstat` reports (`st_blksize - st_size`), which
-//!   also lets a full pipe grow from 16 to 64 KiB as a plain write would.
+//!   also lets a full pipe grow from 16 to 64 KiB as a plain write would. That
+//!   figure overstates a buffer under 16 KiB (out of pipe memory a pipe holds
+//!   512 bytes and reports 16 KiB), so past what the pipe is known to hold the
+//!   write first asks whether the kernel can grow a pipe (#1694).
 //! - A stream socket is written with `send(MSG_DONTWAIT)` on Linux, and on
 //!   macOS (which ignores that flag on a blocking socket) like a pipe, 512
 //!   bytes after `poll` reports it writable (it then has 2048 free).
@@ -67,7 +70,11 @@ pub(crate) fn classify(fd: libc::c_int) -> FdKind {
         // A macOS named FIFO lives on a file system (`st_dev` set, even once
         // unlinked); an anonymous pipe has `st_dev` 0.
         libc::S_IFIFO if cfg!(target_os = "macos") && st.st_dev != 0 => FdKind::Blocking,
-        libc::S_IFIFO => FdKind::Fifo,
+        libc::S_IFIFO => {
+            // Another run: what was seen of the pipe there may not hold.
+            forget_pipe(fd);
+            FdKind::Fifo
+        }
         libc::S_IFSOCK if socket_type(fd) == Some(libc::SOCK_STREAM) => FdKind::Socket,
         _ => FdKind::Blocking,
     }
@@ -187,12 +194,25 @@ pub(crate) fn write_all(
             continue;
         }
         let n = match kind {
-            FdKind::Fifo => match fifo_room(fd) {
-                Room::Free(free, _) => rest.len().min(free),
-                Room::Grows => rest.len().min(libc::PIPE_BUF),
+            FdKind::Fifo => match fifo_room(fd, rest.len()) {
+                Room::Take(n) => n,
+                // No room anyone can vouch for, and `poll` would say writable
+                // (it reads the figure `fstat` does): wait in the kernel until
+                // the pipe has drained to `lowat` by that figure. A reader
+                // that went away is told at once, by the write.
+                Room::Drain(lowat) => match wait_drained(fd, lowat) {
+                    Ready::Hangup => rest.len().min(libc::PIPE_BUF),
+                    Ready::Yes | Ready::NotYet | Ready::Unknown => {
+                        look().map_err(|e| stop(done, WriteStop::Limit(e)))?;
+                        since_look = 0;
+                        continue;
+                    }
+                },
                 Room::Unknown | Room::Full => match wait_writable(fd) {
                     // Linux: a writable pipe has a free page slot.
-                    Ready::Yes if fifo_room(fd) == Room::Unknown => rest.len().min(libc::PIPE_BUF),
+                    Ready::Yes if fifo_room(fd, 0) == Room::Unknown => {
+                        rest.len().min(libc::PIPE_BUF)
+                    }
                     // A reader that went away (or an error): the write that
                     // follows reports it, as a plain write would.
                     Ready::Hangup => rest.len().min(libc::PIPE_BUF),
@@ -292,53 +312,271 @@ const SEND_FLAGS: libc::c_int = 0;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(PartialEq, Eq, Debug)]
 enum Room {
-    /// This many bytes are free: a write of no more returns at once. The
-    /// flag: the pipe can still grow, so a bigger write does not block
-    /// either.
-    Free(usize, bool),
-    /// Full, but smaller than the most a pipe grows to: a small write makes
-    /// the kernel grow it, as a plain write would (macOS starts a pipe at
-    /// 16 KiB and grows it to 64 KiB on a write that does not fit; `poll`
-    /// calls a full 16 KiB pipe not writable, so without this an undrained
-    /// pipe would hold a quarter of what it did). The write blocks only if
-    /// the kernel cannot grow the pipe (out of pipe memory).
-    Grows,
-    /// Full at its largest: wait for the reader.
+    /// Write this many bytes (never more than asked): they go in at once.
+    Take(usize),
+    /// No room the system can vouch for, and `poll` would not say when (it
+    /// reads the same figure `fstat` does): wait until `st_blksize -
+    /// st_size` is at least this much ([`wait_drained`]), then look again.
+    Drain(i64),
+    /// Full at its largest: wait in `poll` for the reader.
     Full,
     /// The system does not say: trust `poll`.
     Unknown,
 }
 
+/// What a macOS pipe's `st_blksize` never goes below: XNU reports
+/// `MAX(PIPE_SIZE, buffer size)` (`MAX_PIPESIZE` in `sys_pipe.c`) to `fstat`,
+/// `poll` and `kqueue` alike, whatever the buffer really is (#1694).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MACOS_PIPE_SIZE: i64 = 16 << 10;
+
 /// The largest a macOS pipe grows to (`BIG_PIPE_SIZE` in XNU's
 /// `sys_pipe.c`).
-#[cfg(target_os = "macos")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const MACOS_BIG_PIPE: i64 = 64 << 10;
 
-/// A macOS pipe's room: `fstat` on either end gives the buffer's size as
-/// `st_blksize` and the bytes in it as `st_size`.
+/// The least a written macOS pipe holds: `PIPE_BUF`, the smallest of XNU's
+/// `pipesize_blocks`, which the kernel hands out even when the system is out
+/// of pipe memory (it then cannot grow the pipe, and a write that does not
+/// fit sleeps).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const MACOS_LEAST_PIPE: i64 = 512;
+
+/// The room in a macOS pipe for a write of `want` bytes, from `fstat`'s
+/// `st_blksize` (`size`) and `st_size` (`held`), the most this pipe was seen
+/// to hold (`seen`), and `can_grow`, asked only when needed: whether the
+/// kernel can grow a pipe right now ([`pipes_can_grow`]).
+///
+/// `size` overstates a buffer smaller than 16 KiB (see [`MACOS_PIPE_SIZE`]):
+/// out of pipe memory a pipe holds 512 bytes and reports 16 KiB, and a write
+/// of the "free" 15 KiB then sleeps past any deadline (#1694). So the room
+/// counted on is what the buffer is known to hold (512 bytes, what it holds
+/// now or was seen to hold, or `size` itself above 16 KiB), and more only
+/// when the kernel can grow the pipe to fit, as it does for a plain write.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn macos_room(
+    size: i64,
+    held: i64,
+    seen: i64,
+    want: usize,
+    can_grow: &mut dyn FnMut() -> bool,
+) -> Room {
+    if size <= 0 || held < 0 {
+        return Room::Unknown;
+    }
+    let free = size - held;
+    let known = if size > MACOS_PIPE_SIZE {
+        size
+    } else {
+        MACOS_LEAST_PIPE.max(seen).max(held)
+    };
+    let sure = (known - held).max(0);
+    let upto = |n: i64| Room::Take(want.min(usize::try_from(n).unwrap_or(0)));
+    if i64::try_from(want).is_ok_and(|w| w <= sure) {
+        return Room::Take(want);
+    }
+    if known >= size {
+        // `size` is the buffer's own.
+        return if free > 0 {
+            upto(free)
+        } else if size < MACOS_BIG_PIPE {
+            // Full below its largest: a small write grows it, as a plain
+            // write would, if the kernel has the memory. If not, `poll` is
+            // right about this pipe (it has no room at all): wait there.
+            if can_grow() {
+                upto(MACOS_LEAST_PIPE)
+            } else {
+                Room::Full
+            }
+        } else {
+            Room::Full
+        };
+    }
+    // The buffer may be as small as `known`: write past it only if the
+    // kernel can grow the pipe to fit.
+    if can_grow() {
+        upto(free)
+    } else if sure > 0 {
+        upto(sure)
+    } else {
+        // Wake once `MACOS_LEAST_PIPE` bytes of the known buffer are free
+        // (for a 512-byte pipe: once it is empty, which is also when XNU
+        // wakes a waiting writer).
+        Room::Drain(size - known + MACOS_LEAST_PIPE)
+    }
+}
+
+/// The most each recent macOS pipe was seen to hold, by descriptor and
+/// `st_ino` (unique to a live pipe): a pipe that held more than 512 bytes has
+/// a buffer at least that big (XNU does not shrink one). Forgotten when the
+/// descriptor is looked at again ([`forget_pipe`], once per run). A fixed
+/// table: stdout and stderr, and room to spare.
 #[cfg(target_os = "macos")]
-fn fifo_room(fd: libc::c_int) -> Room {
+static SEEN: Mutex<[(libc::c_int, u64, i64); 4]> = Mutex::new([(-1, 0, 0); 4]);
+
+/// Note that the pipe `fd` (`st_ino` `ino`) holds `held` bytes, and return
+/// the most it was seen to hold.
+#[cfg(target_os = "macos")]
+fn seen_held(fd: libc::c_int, ino: u64, held: i64) -> i64 {
+    let mut seen = SEEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = seen.iter_mut().find(|s| s.0 == fd && s.1 == ino) {
+        slot.2 = slot.2.max(held);
+        return slot.2;
+    }
+    if held > MACOS_LEAST_PIPE {
+        // A slot of this descriptor (an older pipe), else a free one, else
+        // the first.
+        let i = seen
+            .iter()
+            .position(|s| s.0 == fd)
+            .or_else(|| seen.iter().position(|s| s.0 < 0))
+            .unwrap_or(0);
+        seen[i] = (fd, ino, held);
+    }
+    held
+}
+
+/// Forget what was seen of the pipe on `fd` (it may be another pipe now).
+pub(crate) fn forget_pipe(fd: libc::c_int) {
+    #[cfg(target_os = "macos")]
+    {
+        let mut seen = SEEN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for slot in seen.iter_mut().filter(|s| s.0 == fd) {
+            *slot = (-1, 0, 0);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = fd;
+}
+
+/// What the probe pipe is offered: more than the 512 bytes a pipe gets when
+/// the system is out of pipe memory.
+#[cfg(target_os = "macos")]
+const PROBE: usize = 1024;
+
+/// Whether the kernel can grow a pipe now: a fresh pipe of our own (so
+/// `O_NONBLOCK` touches no one else's file) takes all of a [`PROBE`]-byte
+/// write only if the system has pipe memory to give; out of it, the pipe gets
+/// 512 bytes and the write stops there. About 2 µs. A probe that fails (no
+/// descriptor left) says no.
+#[cfg(target_os = "macos")]
+fn pipes_can_grow() -> bool {
+    use std::os::fd::AsRawFd as _;
+    #[cfg(test)]
+    if let Some(forced) = tests::GROW.with(std::cell::Cell::get) {
+        return forced;
+    }
+    let now = Instant::now();
+    let mut said_no = SAID_NO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if said_no.is_some_and(|at| now.duration_since(at) < NO_HOLDS_FOR) {
+        return false;
+    }
+    let grows = std::io::pipe().is_ok_and(|(_reader, writer)| {
+        let fd = writer.as_raw_fd();
+        let offer = [0u8; PROBE];
+        // SAFETY: flag change on a descriptor this closure alone owns, then
+        // a write of a live stack buffer.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            flags >= 0
+                && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+                && libc::write(fd, offer.as_ptr().cast(), PROBE) == PROBE as isize
+        }
+    });
+    *said_no = (!grows).then_some(now);
+    grows
+}
+
+/// When [`pipes_can_grow`] last said no. A no is trusted for
+/// [`NO_HOLDS_FOR`] (it only keeps writes small); a yes is never kept, since
+/// a write trusted on a stale yes could sleep past the deadline.
+#[cfg(target_os = "macos")]
+static SAID_NO: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// How long a no from [`pipes_can_grow`] is trusted: the polling interval.
+#[cfg(target_os = "macos")]
+const NO_HOLDS_FOR: Duration = Duration::from_millis(POLL_MS as u64);
+
+/// A macOS pipe's room for a write of `want` bytes: `fstat` on either end
+/// gives the buffer's size as `st_blksize` (but see [`macos_room`]) and the
+/// bytes in it as `st_size`.
+#[cfg(target_os = "macos")]
+fn fifo_room(fd: libc::c_int, want: usize) -> Room {
     // SAFETY: `fstat` fills the zeroed struct or fails; nothing else is read.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
     if unsafe { libc::fstat(fd, &mut st) } != 0 {
         return Room::Unknown;
     }
     let (size, held) = (i64::from(st.st_blksize), st.st_size);
-    if size <= 0 || held < 0 {
-        return Room::Unknown;
-    }
-    match size - held {
-        free if free > 0 => Room::Free(usize::try_from(free).unwrap_or(0), size < MACOS_BIG_PIPE),
-        _ if size < MACOS_BIG_PIPE => Room::Grows,
-        _ => Room::Full,
-    }
+    let seen = seen_held(fd, st.st_ino, held);
+    macos_room(size, held, seen, want, &mut pipes_can_grow)
 }
 
 /// Elsewhere `poll` is the measure (Linux: a writable pipe has a free page
 /// slot, so a write of `PIPE_BUF` returns at once).
 #[cfg(not(target_os = "macos"))]
-fn fifo_room(_fd: libc::c_int) -> Room {
+fn fifo_room(_fd: libc::c_int, _want: usize) -> Room {
     Room::Unknown
+}
+
+/// Wait up to [`POLL_MS`] for the macOS pipe `fd` to have `lowat` bytes
+/// free by the kernel's own count (`st_blksize - st_size`): `kqueue`'s
+/// `EVFILT_WRITE` with `NOTE_LOWAT` reports exactly that figure and wakes
+/// when the reader drains it, where `poll` wakes at 512 free by the same
+/// overstated figure. If `kqueue` fails, a plain sleep of the interval.
+#[cfg(target_os = "macos")]
+fn wait_drained(fd: libc::c_int, lowat: i64) -> Ready {
+    use std::os::fd::FromRawFd as _;
+    let nap = || {
+        std::thread::sleep(Duration::from_millis(POLL_MS as u64));
+        Ready::NotYet
+    };
+    // SAFETY: `kqueue` returns a new descriptor or -1.
+    let kq = unsafe { libc::kqueue() };
+    if kq < 0 {
+        return nap();
+    }
+    // SAFETY: `kq` is a fresh descriptor this function alone owns; the
+    // `OwnedFd` closes it.
+    let kq = unsafe { std::os::fd::OwnedFd::from_raw_fd(kq) };
+    let change = libc::kevent {
+        ident: fd as libc::uintptr_t,
+        filter: libc::EVFILT_WRITE,
+        flags: libc::EV_ADD | libc::EV_ONESHOT,
+        fflags: libc::NOTE_LOWAT,
+        data: lowat as libc::intptr_t,
+        udata: std::ptr::null_mut(),
+    };
+    // SAFETY: an all-zero `kevent` is a valid value for the kernel to fill.
+    let mut got: libc::kevent = unsafe { std::mem::zeroed() };
+    let wait = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: libc::c_long::from(POLL_MS) * 1_000_000,
+    };
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: one change and room for one event, both live; a valid timeout.
+    let r = unsafe { libc::kevent(kq.as_raw_fd(), &change, 1, &mut got, 1, &wait) };
+    match r {
+        0 => Ready::NotYet,
+        1.. if got.flags & libc::EV_ERROR != 0 => nap(),
+        1.. if got.flags & libc::EV_EOF != 0 => Ready::Hangup,
+        1.. => Ready::Yes,
+        _ if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) => Ready::NotYet,
+        _ => nap(),
+    }
+}
+
+/// Only macOS pipes ask for [`Room::Drain`].
+#[cfg(not(target_os = "macos"))]
+fn wait_drained(_fd: libc::c_int, _lowat: i64) -> Ready {
+    std::thread::sleep(Duration::from_millis(POLL_MS as u64));
+    Ready::NotYet
 }
 
 #[derive(PartialEq, Eq)]
@@ -1123,6 +1361,188 @@ mod tests {
             why.contains("PSCAT_REQUIRE_PIPE_TESTS") && why.contains("512"),
             "{why}"
         );
+    }
+
+    // `pipes_can_grow`'s answer for this thread, when a test forces it (set
+    // inside the guarded closure: the work runs on a thread of its own).
+    #[cfg(target_os = "macos")]
+    thread_local! {
+        pub(super) static GROW: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// The macOS room rule (#1694), as a table: what a pipe is known to
+    /// hold is written without asking; past it only if the kernel can grow
+    /// the pipe; else what is known, or a wait for the reader.
+    #[test]
+    fn the_macos_room_rule() {
+        const S: i64 = MACOS_PIPE_SIZE;
+        const BIG: i64 = MACOS_BIG_PIPE;
+        // (size, held, seen, want, can grow (None: must not be asked), room)
+        let rows: [(i64, i64, i64, usize, Option<bool>, Room); 19] = [
+            // Within the 512 bytes every written pipe has: no probe.
+            (S, 0, 0, 100, None, Room::Take(100)),
+            (S, 0, 0, 512, None, Room::Take(512)),
+            (S, 0, 0, 0, None, Room::Take(0)),
+            // More than that on an unproven pipe: the probe decides.
+            (S, 0, 0, 4096, Some(true), Room::Take(4096)),
+            (S, 0, 0, 1 << 20, Some(true), Room::Take(16384)),
+            (S, 0, 0, 4096, Some(false), Room::Take(512)),
+            (S, 100, 0, 4096, Some(false), Room::Take(412)),
+            // A 512-byte pipe that is full, as fstat cannot tell it from a
+            // 16 KiB one holding 512: wait until it is empty.
+            (S, 512, 512, 4096, Some(false), Room::Drain(S)),
+            (S, 512, 512, 4096, Some(true), Room::Take(4096)),
+            // Seen to hold more: that much is known.
+            (S, 3000, 4000, 2000, Some(false), Room::Take(1000)),
+            (
+                S,
+                4000,
+                4000,
+                2000,
+                Some(false),
+                Room::Drain(S - 4000 + 512),
+            ),
+            (S, 1000, S, 1 << 20, None, Room::Take(15384)),
+            // Held now proves the buffer as much as seen does.
+            (S, 3000, 0, 100, Some(false), Room::Drain(S - 3000 + 512)),
+            // Full at 16 KiB: grow it with a small write, or wait in poll.
+            (S, S, S, 4096, Some(true), Room::Take(512)),
+            (S, S, S, 4096, Some(false), Room::Full),
+            // Above 16 KiB the figure is the buffer's own.
+            (BIG, 1000, 0, 1 << 20, None, Room::Take(64536)),
+            (BIG, BIG, 0, 1, None, Room::Full),
+            // Nothing to go on.
+            (0, 0, 0, 1, None, Room::Unknown),
+            (S, -1, 0, 1, None, Room::Unknown),
+        ];
+        for (size, held, seen, want, grows, room) in rows {
+            let mut asked = false;
+            let got = macos_room(size, held, seen, want, &mut || {
+                asked = true;
+                grows.unwrap_or_else(|| panic!("asked the probe: {size} {held} {seen} {want}"))
+            });
+            assert_eq!(got, room, "{size} {held} {seen} {want} {grows:?}");
+            assert_eq!(asked, grows.is_some(), "{size} {held} {seen} {want}");
+        }
+    }
+
+    /// A pipe the kernel cannot grow (simulated: CI's pipes are normal), whose
+    /// reader stops: the write stops at the look with only the 512 bytes any
+    /// written pipe holds sent, where it used to send fstat's 16 KiB of
+    /// "room" and sleep in the kernel past the deadline (#1694).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pipe_that_cannot_grow_stops_at_the_look() {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let mut reader = Some(reader);
+        let r = guarded(
+            "a pipe that cannot grow",
+            || drop(reader.take()),
+            move || {
+                GROW.with(|g| g.set(Some(false)));
+                // A pipe of an earlier test may have had this descriptor and
+                // `st_ino`: start unproven.
+                forget_pipe(writer.as_raw_fd());
+                let data = vec![7u8; 1 << 20];
+                let mut looks = 0;
+                write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || {
+                    looks += 1;
+                    if looks >= 4 {
+                        Err(PsError::TimeExceeded)
+                    } else {
+                        Ok(())
+                    }
+                })
+            },
+        );
+        let Err(Stopped {
+            written,
+            why: WriteStop::Limit(PsError::TimeExceeded),
+        }) = r
+        else {
+            panic!("{r:?}");
+        };
+        assert_eq!(written, 512);
+        let mut held = Vec::new();
+        reader
+            .expect("the reader")
+            .read_to_end(&mut held)
+            .expect("read");
+        assert_eq!(held.len(), 512);
+    }
+
+    /// The same pipe with a reader that drains it gets every byte, in order:
+    /// the wait for it to empty wakes when it does.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pipe_that_cannot_grow_still_gets_everything() {
+        let (mut reader, writer) = std::io::pipe().expect("pipe");
+        let data: Vec<u8> = (0..(1u32 << 20)).map(|i| (i % 251) as u8).collect();
+        let expect = data.clone();
+        let t = std::thread::spawn(move || {
+            let mut all = Vec::new();
+            reader.read_to_end(&mut all).expect("read");
+            all
+        });
+        let r = guarded(
+            "a drained pipe that cannot grow",
+            || {},
+            move || {
+                GROW.with(|g| g.set(Some(false)));
+                // A pipe of an earlier test may have had this descriptor and
+                // `st_ino`: start unproven.
+                forget_pipe(writer.as_raw_fd());
+                write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || Ok(()))
+            },
+        );
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(t.join().expect("reader"), expect);
+    }
+
+    /// A reader that goes away while the write waits for a pipe that cannot
+    /// grow to drain: the write fails with `EPIPE`, as a plain one would, not
+    /// at the deadline.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pipe_that_cannot_grow_whose_reader_closes_is_epipe() {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(reader);
+        });
+        let r = guarded(
+            "a pipe that cannot grow, reader closing",
+            || {},
+            move || {
+                GROW.with(|g| g.set(Some(false)));
+                forget_pipe(writer.as_raw_fd());
+                let data = vec![7u8; 1 << 20];
+                write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || Ok(()))
+            },
+        );
+        closer.join().expect("closer");
+        match r {
+            Err(Stopped {
+                written: 512,
+                why: WriteStop::Io(e),
+            }) => assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The probe agrees with what a fresh pipe holds: more than 512 bytes
+    /// when the kernel can grow pipes, 512 when it is out of pipe memory.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_probe_agrees_with_a_fresh_pipe() {
+        // A Mac at the edge of its pipe memory can change state between the
+        // measures: judge only when a fresh pipe held as much before as after.
+        let before = pipe_capacity();
+        let grows = pipes_can_grow();
+        let after = pipe_capacity();
+        if (before > 512) == (after > 512) {
+            assert_eq!(grows, before > 512, "a fresh pipe holds {before}");
+        }
     }
 
     #[test]

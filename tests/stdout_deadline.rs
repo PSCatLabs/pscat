@@ -738,6 +738,26 @@ fn timed_run(limit: &str, program: &str, stdout: Stdio) -> (String, Option<i32>,
     )
 }
 
+/// A write far bigger than the pipe, stdout a pipe nobody reads: the run
+/// ends at its limit. Not gated on the pipe's size: a Mac out of pipe memory
+/// hands out pipes that hold 512 bytes while `fstat` says 16 KiB, and there
+/// this is the regression test for #1694 (the write of the "free" 16 KiB
+/// slept in the kernel past `--max-time`; reproduced on a Mac in that state).
+/// On a normal pipe it pins the same stop.
+#[test]
+fn a_big_write_to_an_undrained_pipe_of_any_size_stops_at_max_time() {
+    let capacity = common::pipe_capacity();
+    let (_reader, writer) = std::io::pipe().expect("a pipe for the child's stdout");
+    // The hang guard in `timed_run` fails a run that outlasts its limit; the
+    // stop itself is the time limit's report.
+    let (stderr, code, _) = timed_run("0.5", "100000 string =", writer.into());
+    assert_stopped_by_time(
+        &format!("a fresh pipe holding {capacity} bytes"),
+        &stderr,
+        code,
+    );
+}
+
 /// A finished run with a partial line buffered and stdout a stream socket
 /// filled to `EAGAIN`, blocking again, whose reader stays open and never
 /// reads: the run ends at its limit with `limitexceeded (time)` and the line

@@ -30,7 +30,11 @@ host may move the descriptors between runs):
   calls a full 16 KiB pipe not writable (the first version trusted it, and
   an undrained pipe then held a quarter of what a plain write leaves). A full
   pipe below 64 KiB gets a 512-byte write, which grows it as a plain write
-  would.
+  would. Below 16 KiB `st_blksize` overstates the buffer (out of pipe memory
+  a pipe holds 512 bytes and reports 16 KiB), so a write past what the pipe
+  is known to hold first asks a probe pipe whether the kernel can grow one,
+  and otherwise writes what is known and waits in `kqueue` for the reader
+  (#1694, `notes/1694-macos-small-pipe-room.md`).
 - A stream socket (`SO_TYPE` is `SOCK_STREAM`): on Linux
   `send(MSG_DONTWAIT | MSG_NOSIGNAL)` with a `poll` on `EAGAIN`; on macOS,
   which ignores `MSG_DONTWAIT` on a blocking socket (a test caught `sendto`
@@ -202,9 +206,12 @@ path's.
 
 - **One writer.** The room is read, then written; another process writing
   into the same pipe in between can fill it, and the write then blocks as it
-  always did. On macOS a full pipe below 64 KiB is grown by a blocking write,
-  which sleeps if the kernel cannot grow it (the system is out of pipe
-  memory).
+  always did. On macOS a write past what a pipe is known to hold trusts the
+  kernel to grow the pipe, which it can when a probe pipe just took more than
+  512 bytes (#1694); the system running out of pipe memory between that
+  probe and the write sleeps the write as before. A full 16 KiB pipe is
+  grown the same way: the probe is asked there too, but no test covers that
+  case under memory pressure (a 16 KiB pipe cannot be made then).
 - **The CLI's own writes after the run** (the error report on stderr,
   `--pstack-on-error`, `pscat: wrote FILE`) are plain blocking writes: a run
   stopped with stderr a full, undrained pipe ends its program, but the
@@ -232,7 +239,10 @@ path's.
   line and ends with `limitexceeded (time)`, where an unlimited run's exit
   flush would fit it. It is the timed path's rule mid-run too. A Linux pipe
   (`pwritev2(RWF_NOWAIT)`) and a macOS pipe (`fstat`) are exact
-  (`a_nearly_full_pipe_at_the_end_of_a_run_still_takes_the_line`).
+  (`a_nearly_full_pipe_at_the_end_of_a_run_still_takes_the_line`), except a
+  macOS pipe while the system is out of pipe memory: one holding 512 bytes
+  or more is then not known to have room, and the line can be dropped where
+  an exit flush would fit (#1694).
 - Bytes still buffered after a timed run are sent at the CLI's flush points
   and in a library owner's `Drop` within the recorded deadline. An owner
   that never ran under a time limit (an interrupt flag alone) sends them as

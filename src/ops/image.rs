@@ -427,13 +427,19 @@ fn image_ctx(
             ColorSpace::DeviceN { dn, .. } => {
                 ImageColor::DeviceN(dn.clone(), Vec::new(), (0.0, 0.0, 0.0))
             }
+            ColorSpace::Cie { space, .. } => {
+                ImageColor::Cie(space.clone(), Vec::new(), (0.0, 0.0, 0.0))
+            }
             // Samples cannot be patterns (#1038).
             ColorSpace::Pattern { .. } => return Err(PsError::Rangecheck),
-            _ => ImageColor::Direct,
+            ColorSpace::Gray | ColorSpace::Rgb | ColorSpace::Cmyk => ImageColor::Direct,
         }
     };
     let mut decode = if matches!(color, ImageColor::Indexed(_)) {
         vec![0.0, ((1u32 << bits) - 1) as f32]
+    } else if let ImageColor::Cie(space, ..) = &color {
+        // The PLRM's default for a CIE-based image: its components' ranges.
+        space.range().iter().map(|&v| v as f32).collect()
     } else {
         default_decode(ncomp)
     };

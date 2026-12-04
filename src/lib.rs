@@ -254,6 +254,7 @@ pub mod repl;
 pub(crate) mod srcpos;
 // Reads library files off disk to run their `%%SelfTest` blocks —
 // a developer/CI tool, not something the wasm playground can host.
+pub(crate) mod cie;
 pub(crate) mod colorrendering;
 pub(crate) mod mesh;
 pub(crate) mod screen;
