@@ -259,6 +259,34 @@ impl Lexer {
         file.bytes_from(file.pos()).map(f)
     }
 
+    /// Whether this scanner has no token left: its source is in memory and
+    /// what is unread of it is only whitespace and `%` comments (#1736).
+    /// The look before a slice asks it, so a program whose last object
+    /// ended the previous slice is known to be done without running
+    /// anything. `false` whenever that is not plain: a filter or a source
+    /// that can run dry, a comment cut short, an error queued for the end.
+    pub(crate) fn has_nothing_left(&self) -> bool {
+        if self.starves || self.resume_comment || self.fail_at_end.is_some() {
+            return false;
+        }
+        let file = self.file.borrow();
+        let Some(rest) = file.bytes_from(file.pos()) else {
+            return false;
+        };
+        let mut in_comment = false;
+        rest.iter().all(|&b| {
+            if in_comment {
+                in_comment = b != b'\n' && b != b'\r';
+                true
+            } else if b == b'%' {
+                in_comment = true;
+                true
+            } else {
+                is_whitespace(b)
+            }
+        })
+    }
+
     /// Bytes consumed so far — the `token` operator's remainder split.
     pub(crate) fn pos(&self) -> usize {
         self.file.borrow().pos()

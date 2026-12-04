@@ -25,6 +25,17 @@
 //! clock start again for the next program run on the same interpreter. A
 //! program cannot catch a limit error with `stopped`.
 //!
+//! The time limit stops work still to do: a program that has run its last
+//! object succeeds, even when its last object took it past the limit
+//! (when the end can be seen without running more; [`ErrorDetails::completed`](crate::host::ErrorDetails::completed)
+//! says when it cannot). The
+//! step and memory limits measure what the program used, so a program that
+//! finishes over one of them still fails, and
+//! [`ErrorDetails::completed`](crate::host::ErrorDetails::completed) says
+//! every object ran (#1736). A host's own checkpoints, which no limit
+//! should cut short, use [`Interp::host_save`](crate::Interp::host_save)
+//! and [`Interp::host_restore`](crate::Interp::host_restore).
+//!
 //! What a limit can and cannot stop is spelled out in `SECURITY.md`: steps
 //! are counted between objects, so a single long-running operator (one
 //! enormous fill) finishes before the time or step limit is looked at. The
