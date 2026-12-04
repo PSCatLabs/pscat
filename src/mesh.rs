@@ -71,6 +71,19 @@ fn spend(n: u64) {
     PENDING.with(|p| p.set(p.get().saturating_add(n)));
 }
 
+/// Count `n` units of other shading work into the same pool (#1273: a
+/// sampled function's table copied, a work unit a byte), so it is charged
+/// as mesh work is, whether the operator succeeds or fails.
+pub(crate) fn spend_units(n: u64) {
+    spend(n);
+}
+
+/// Count `n` whole steps of shading work (#1273: a calculator function's
+/// operations, a step each, and its compiling).
+pub(crate) fn spend_steps(n: u64) {
+    spend(n.saturating_mul(1024));
+}
+
 /// The mesh work not yet charged.
 fn pending() -> u64 {
     PENDING.with(std::cell::Cell::get)
@@ -175,6 +188,9 @@ pub(crate) struct MeshShading {
     /// With a `/Function`: its colour ramp as RGB stops over its Domain
     /// (`build_stops`, as an axial shading's), and that Domain.
     pub(crate) ramp: Option<Ramp>,
+    /// An Indexed space's table (#1273): a vertex carries one index, looked
+    /// up as it is read, and `cs` is the base the mesh blends in.
+    index: Option<Rc<crate::shading::Indexed>>,
     per_row: usize,
     source: Source,
     pub(crate) bbox: Option<(f64, f64, f64, f64)>,
@@ -191,7 +207,7 @@ impl MeshShading {
     /// Colour values a vertex carries: one `t` with a Function, else the
     /// colour space's components.
     fn nvals(&self) -> usize {
-        if self.ramp.is_some() {
+        if self.ramp.is_some() || self.index.is_some() {
             1
         } else {
             self.cs.ncomp()
@@ -373,13 +389,20 @@ pub(crate) fn parse(
     cs: CsKind,
     probe: &crate::limits::LimitProbe,
 ) -> Result<MeshShading, PsError> {
+    // An Indexed space (#1273): the mesh blends the entries' base-space
+    // components, as gs does.
+    let (cs, index) = match cs {
+        CsKind::Indexed(ix) => (ix.base.clone(), Some(ix)),
+        cs => (cs, None),
+    };
     let ramp = match d.get("Function") {
         None => None,
         Some(func_obj) => {
-            let function = crate::shading::parse_shading_function(&func_obj, &cs, 1)?;
+            let function = crate::shading::parse_shading_function(&func_obj, &cs, 1, probe)?;
             let range = crate::shading::parse_function_range(&func_obj, function.ncomp())?;
             let domain = function.domain1();
-            let stops = crate::shading::build_stops(&cs, &function, range.as_deref(), domain)?;
+            let stops =
+                crate::shading::build_stops(&cs, &function, range.as_deref(), domain, probe)?;
             Some(Ramp { stops, domain })
         }
     };
@@ -397,7 +420,11 @@ pub(crate) fn parse(
     } else {
         0
     };
-    let nvals = if ramp.is_some() { 1 } else { cs.ncomp() };
+    let nvals = if ramp.is_some() || index.is_some() {
+        1
+    } else {
+        cs.ncomp()
+    };
     let src = d.get("DataSource").ok_or(PsError::Rangecheck)?;
     let bytes = match &src.value {
         Value::Array(a) => {
@@ -421,6 +448,7 @@ pub(crate) fn parse(
                 ty,
                 cs,
                 ramp,
+                index,
                 per_row,
                 source: Source::Numbers(nums),
                 bbox: crate::shading::parse_bbox(d)?,
@@ -464,6 +492,7 @@ pub(crate) fn parse(
         ty,
         cs,
         ramp,
+        index,
         per_row,
         source: Source::Packed(Packed {
             data: bytes,
@@ -483,6 +512,8 @@ struct Reader<'a> {
     /// The next number, or the next bit.
     pos: usize,
     nvals: usize,
+    /// An Indexed space's table: the one value read is an index.
+    index: Option<&'a crate::shading::Indexed>,
 }
 
 impl Reader<'_> {
@@ -545,6 +576,10 @@ impl Reader<'_> {
     }
 
     fn colour(&mut self) -> Result<[f32; 4], PsError> {
+        if let Some(ix) = self.index {
+            let v = self.decoded(2, false)?;
+            return ix.entry(v);
+        }
         let mut c = [0.0f32; 4];
         for (k, v) in c.iter_mut().enumerate().take(self.nvals) {
             *v = self.decoded(2 + k, false)? as f32;
@@ -613,6 +648,7 @@ impl MeshShading {
             src: &self.source,
             pos: 0,
             nvals,
+            index: self.index.as_deref(),
         };
         // The most units (vertices, or patches) the data can hold, from the
         // smallest one: a continued patch gives 8 or 12 points and two colours.

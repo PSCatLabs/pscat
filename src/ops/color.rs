@@ -1411,7 +1411,7 @@ fn make_shading_pattern(
         let cmyk = it.gfx.cmyk_model();
         (
             crate::shading::parse_shading_dict(&sd, &probe, ready.as_ref(), cmyk)?,
-            crate::shading::parse_background(&sd, ready.as_ref(), cmyk)?,
+            crate::shading::parse_background(&sd, ready.as_ref(), cmyk, &probe)?,
         )
     };
     // A DeviceN space's calculator operations, run building the stops, a

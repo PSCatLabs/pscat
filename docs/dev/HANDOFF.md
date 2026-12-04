@@ -795,15 +795,26 @@ renders eight examples in both and compares block-downsampled output).
   `set_rgb`) and the Indexed index / Separation tint (`spot`), because the
   painting `rgb` cannot give them back. `setcolorspace` still does not
   reset the painting colour as gs does (`notes/513-readback-operators.md`).
-- `shfill` (issue #20): `FunctionType` restricted to 2 (exponential)
-  and 3 (stitching) — 0 (sampled) and 4 (calculator) unsupported,
-  since those would need the same `Frame::PostOp` reentrancy
-  `Separation`'s tint transform uses, which axial/radial gradients
-  don't otherwise need. `ColorSpace` restricted to `/DeviceGray`/
-  `/DeviceRGB`/`/DeviceCMYK`, DeviceN and Separation (#1275, #1654; no Indexed, no
-  array-of-functions form). `/Range` is honored only on the top-level
-  Function a shading dict names directly, not recursively per
-  stitching leg. `/Extend` is honoured per end in all three outputs
+- `shfill` (issue #20): `FunctionType` 0 (sampled, #1039), 2
+  (exponential), 3 (stitching) and 4 (calculator, #1273), and the
+  array-of-functions form (#1039). A calculator function is compiled to
+  `tint::Calc` and run in Rust, not through the machine; an operation is
+  a step, an evaluation that fails paints 0 (as gs), and one is given up
+  past 65536 operations (gs has no cap). Its axial/radial ramp is the 64
+  uniform samples refined where the colour leaves a straight blend by half
+  a level, to 1024 stops and gaps of 1/8192 (`refine_stops`), so a step is
+  a hard edge in PNG, SVG and PDF alike; a Type 1 shading evaluates it per
+  pixel. gs's `undefined` for an unknown name in the procedure is a
+  `rangecheck` here (no dictionary lookup). `ColorSpace`: `/DeviceGray`/
+  `/DeviceRGB`/`/DeviceCMYK`, DeviceN and Separation (#1275, #1654), and
+  Indexed over a device space on a mesh with no `/Function` (#1273; the
+  vertex's index floored and looked up, the mesh blended in the base, as gs;
+  gs typechecks Indexed everywhere else; an Indexed space over a DeviceN,
+  Separation or CIE base is still a typecheck). `/Range` is honoured on
+  every type 2 or 3 function, a stitching leg's included (#1273). gs
+  refuses a shading `/Domain` that reaches past a type 0 or 2 function's
+  own (rangecheck); pscat clamps it (a calculator function's is refused,
+  as in gs). `/Extend` is honoured per end in all three outputs
   (#1040; a missing key is `[false false]`, as in gs; before, always
   `[true true]`): the raster closes an unextended end of the ramp with a
   transparent stop, but only when the painted region (page, `/BBox`,

@@ -17,8 +17,16 @@
 //! or 4 (PostScript calculator), or `Separation`'s tint transform,
 //! which all need the `Frame::PostOp` continuation pattern
 //! (`ops/color.rs`) because they *do* execute program-supplied code.
-//! Staying inside 2/3 keeps this fully synchronous. Documented gaps:
-//! `FunctionType` 4 and Indexed as a shading's `ColorSpace`.
+//! Staying inside 2/3 keeps this fully synchronous. `FunctionType` 4 came
+//! with #1273 and stays synchronous too: its procedure is compiled to
+//! `tint::Calc` (the calculator operators, plus gs's `repeat`) and
+//! evaluated in Rust, never through the machine (`Calculator`; each
+//! operation is a step, `mesh::spend_steps`). Its ramp is refined where the
+//! uniform samples miss a step or a wave (`refine_stops`). Also with #1273:
+//! a type 2 or 3 function's own `/Range` at any level of stitching
+//! (`PsFunction::Ranged`), and an Indexed `ColorSpace` over a device space
+//! on a mesh with no `/Function`, the only place gs takes one
+//! (`notes/1273-calculator-functions-indexed-meshes.md`).
 //! A DeviceN or Separation `ColorSpace` (#1275, #1654) is taken: the operator makes its tint
 //! transform a function before parsing (`crate::tint`; a procedure that
 //! must be sampled is run by the machine first, and the operator again
@@ -89,6 +97,57 @@ pub(crate) enum PsFunction {
     /// one per colour component (#1039), which gs accepts for every
     /// shading type. Only at the top level, as the PLRM puts it.
     Components(Vec<PsFunction>),
+    /// `FunctionType` 4 (#1273): a PostScript calculator function.
+    Calculator(Box<Calculator>),
+    /// A type 2 or 3 function with its own `/Range` (#1273): each output
+    /// clamped to it, at whatever level of stitching the dictionary sits, as
+    /// gs clamps it.
+    Ranged(Box<PsFunction>, Vec<(f64, f64)>),
+}
+
+/// A `FunctionType` 4 dictionary (#1273, PLRM 3.10.5): `m` inputs clamped to
+/// `/Domain`, the procedure run on them by `tint::Calc`, its top `n` results
+/// clamped to `/Range`.
+#[derive(Clone)]
+pub(crate) struct Calculator {
+    domain: Vec<(f64, f64)>,
+    range: Vec<(f64, f64)>,
+    calc: std::rc::Rc<crate::tint::Calc>,
+}
+
+/// The most operations one evaluation of a calculator function may run
+/// (#1273). gs has no cap (a `repeat` gs allows can run for as long as it
+/// likes); past this many the evaluation fails, as one that errors does,
+/// and paints every output 0. Each operation run is a step against the
+/// limits ([`crate::mesh::spend_steps`]).
+const CALC_FUNCTION_BUDGET: usize = 1 << 16;
+
+impl Calculator {
+    /// Evaluates at `x` into `out` (one slot per output): as gs 10.07.1,
+    /// an evaluation that fails (an operand of the wrong type, too few
+    /// results, a non-number result, an undefined result) gives 0 for every
+    /// output, not clamped into the Range. The operations run are charged.
+    fn eval_into(&self, x: &[f64], out: &mut [f64]) {
+        let mut input = [0.0; 2];
+        let m = self.domain.len().min(2);
+        for (i, v) in input.iter_mut().enumerate().take(m) {
+            let (d0, d1) = self.domain[i];
+            let xi = x.get(i).copied().unwrap_or(0.0);
+            *v = if xi.is_nan() { d0 } else { xi.clamp(d0, d1) };
+        }
+        let n = self.range.len().min(out.len());
+        let (ok, ops) = self
+            .calc
+            .eval_function(&input[..m], &mut out[..n], CALC_FUNCTION_BUDGET);
+        crate::mesh::spend_steps(ops as u64);
+        for (o, &(r0, r1)) in out.iter_mut().zip(&self.range).take(n) {
+            *o = if ok && o.is_finite() {
+                o.clamp(r0, r1)
+            } else {
+                0.0
+            };
+        }
+    }
 }
 
 /// A `FunctionType` 0 dictionary (#1039, PLRM 3.10.2): `m` inputs, `n`
@@ -121,13 +180,38 @@ thread_local! {
 /// `SAMPLE_DATA`'s map: a string's identity to its bytes.
 type SampleCache = std::collections::HashMap<(usize, usize, usize), std::rc::Rc<[u8]>>;
 
-/// Clears `SAMPLE_DATA` when the shading parse that set it ends, however
-/// it ends.
+thread_local! {
+    /// The calculator functions already compiled during the shading being
+    /// parsed, by procedure identity (#1273), as `SAMPLE_DATA` holds sample
+    /// bytes: 4096 stitching legs naming one long procedure compile it once.
+    /// Also the elements compiled so far, which the whole shading may have
+    /// at most `tint::CALC_MAX_ELEMENTS` of, and the limits the parse runs
+    /// under. `Some` only while `parse_shading_function` runs.
+    static CALC_DATA: std::cell::RefCell<Option<CalcCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `CALC_DATA`'s contents.
+struct CalcCache {
+    compiled: std::collections::HashMap<(usize, usize, usize), std::rc::Rc<crate::tint::Calc>>,
+    walked: usize,
+    probe: crate::limits::LimitProbe,
+}
+
+/// Clears `SAMPLE_DATA` and `CALC_DATA` when the shading parse that set
+/// them ends, however it ends.
 struct SampleDataScope;
 
 impl SampleDataScope {
-    fn enter() -> Self {
+    fn enter(probe: &crate::limits::LimitProbe) -> Self {
         SAMPLE_DATA.with(|c| *c.borrow_mut() = Some(Default::default()));
+        CALC_DATA.with(|c| {
+            *c.borrow_mut() = Some(CalcCache {
+                compiled: Default::default(),
+                walked: 0,
+                probe: *probe,
+            })
+        });
         SampleDataScope
     }
 }
@@ -135,18 +219,79 @@ impl SampleDataScope {
 impl Drop for SampleDataScope {
     fn drop(&mut self) {
         SAMPLE_DATA.with(|c| *c.borrow_mut() = None);
+        CALC_DATA.with(|c| *c.borrow_mut() = None);
     }
 }
 
+/// The limits the shading being parsed runs under (none outside a parse).
+fn parse_probe() -> crate::limits::LimitProbe {
+    CALC_DATA.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map_or(crate::limits::LimitProbe::NONE, |cache| cache.probe)
+    })
+}
+
 /// `s`'s bytes, shared with an earlier reference to the same string in
-/// the shading being parsed.
-fn sample_bytes(s: &crate::object::PsString) -> std::rc::Rc<[u8]> {
-    SAMPLE_DATA.with(|c| match c.borrow_mut().as_mut() {
-        Some(seen) => seen
-            .entry(s.identity())
-            .or_insert_with(|| std::rc::Rc::from(&*s.borrow_bytes()))
-            .clone(),
-        None => std::rc::Rc::from(&*s.borrow_bytes()),
+/// the shading being parsed. A copy not made before is a work unit a byte
+/// and asked of the memory cap first (#1273).
+fn sample_bytes(s: &crate::object::PsString) -> Result<std::rc::Rc<[u8]>, PsError> {
+    let copy = || -> Result<std::rc::Rc<[u8]>, PsError> {
+        let len = s.len();
+        let probe = parse_probe();
+        crate::mesh::spend_units(len as u64);
+        crate::mesh::check(&probe, 0)?;
+        // alloc-checked: the sample table's copy, asked of the cap here.
+        probe.check_alloc(len)?;
+        Ok(std::rc::Rc::from(&*s.borrow_bytes()))
+    };
+    SAMPLE_DATA.with(|c| {
+        if let Some(seen) = c.borrow().as_ref()
+            && let Some(bytes) = seen.get(&s.identity())
+        {
+            return Ok(bytes.clone());
+        }
+        let bytes = copy()?;
+        if let Some(seen) = c.borrow_mut().as_mut() {
+            seen.insert(s.identity(), bytes.clone());
+        }
+        Ok(bytes)
+    })
+}
+
+/// `proc` compiled as a calculator function (#1273), shared with an earlier
+/// reference to the same procedure in the shading being parsed. Compiling
+/// is a step for every 64 elements and its list is asked of the memory cap
+/// first; the whole shading may hold at most `tint::CALC_MAX_ELEMENTS`
+/// elements of calculator procedures (`limitcheck` past them).
+fn compiled_calc(proc: &crate::object::Object) -> Result<std::rc::Rc<crate::tint::Calc>, PsError> {
+    let Value::Array(a) = &proc.value else {
+        return Err(PsError::Typecheck);
+    };
+    let key = a.identity();
+    CALC_DATA.with(|c| {
+        let mut cache = c.borrow_mut();
+        let walked_before = cache.as_ref().map_or(0, |k| k.walked);
+        if let Some(found) = cache.as_ref().and_then(|k| k.compiled.get(&key)) {
+            return Ok(found.clone());
+        }
+        let probe = cache
+            .as_ref()
+            .map_or(crate::limits::LimitProbe::NONE, |k| k.probe);
+        // What the compiled list can hold, asked of the cap before it is
+        // built: the elements, nested ones included, up to the cap.
+        let elements = crate::tint::Calc::elements(proc, crate::tint::CALC_MAX_ELEMENTS);
+        crate::mesh::spend_steps(elements as u64 / 64 + 1);
+        crate::mesh::check(&probe, 0)?;
+        // alloc-checked: the compiled list, an item per element.
+        probe.check_alloc(elements.saturating_mul(crate::tint::Calc::ITEM_BYTES))?;
+        let mut walked = walked_before;
+        let calc = std::rc::Rc::new(crate::tint::Calc::compile_function(proc, &mut walked)?);
+        if let Some(k) = cache.as_mut() {
+            k.walked = walked;
+            k.compiled.insert(key, calc.clone());
+        }
+        Ok(calc)
     })
 }
 
@@ -262,6 +407,20 @@ impl PsFunction {
             }
             PsFunction::Sampled(s) => s.range.len(),
             PsFunction::Components(parts) => parts.len(),
+            PsFunction::Calculator(c) => c.range.len(),
+            PsFunction::Ranged(f, _) => f.ncomp(),
+        }
+    }
+
+    /// A calculator function is in it, at any level (#1273).
+    fn has_calculator(&self) -> bool {
+        match self {
+            PsFunction::Calculator(_) => true,
+            PsFunction::Stitching { functions: f, .. } | PsFunction::Components(f) => {
+                f.iter().any(PsFunction::has_calculator)
+            }
+            PsFunction::Ranged(f, _) => f.has_calculator(),
+            PsFunction::Exponential { .. } | PsFunction::Sampled(_) => false,
         }
     }
 
@@ -271,6 +430,8 @@ impl PsFunction {
             PsFunction::Exponential { .. } | PsFunction::Stitching { .. } => 1,
             PsFunction::Sampled(s) => s.size.len(),
             PsFunction::Components(parts) => parts.first().map_or(0, PsFunction::nin),
+            PsFunction::Calculator(c) => c.domain.len(),
+            PsFunction::Ranged(f, _) => f.nin(),
         }
     }
 
@@ -282,6 +443,8 @@ impl PsFunction {
                 (domain.0.min(domain.1), domain.0.max(domain.1))
             }
             PsFunction::Sampled(s) => s.domain[0],
+            PsFunction::Calculator(c) => c.domain[0],
+            PsFunction::Ranged(f, _) => f.domain1(),
             PsFunction::Components(parts) => parts
                 .iter()
                 .map(PsFunction::domain1)
@@ -296,6 +459,7 @@ impl PsFunction {
     fn eval2(&self, x: f64, y: f64, out: &mut [f64; 4]) {
         match self {
             PsFunction::Sampled(s) => s.eval_into(&[x, y], out),
+            PsFunction::Calculator(c) => c.eval_into(&[x, y], out),
             PsFunction::Components(parts) => {
                 for (o, part) in out.iter_mut().zip(parts) {
                     let mut one = [0.0; 4];
@@ -303,7 +467,9 @@ impl PsFunction {
                     *o = one[0];
                 }
             }
-            PsFunction::Exponential { .. } | PsFunction::Stitching { .. } => {}
+            PsFunction::Exponential { .. }
+            | PsFunction::Stitching { .. }
+            | PsFunction::Ranged(..) => {}
         }
     }
 
@@ -318,6 +484,18 @@ impl PsFunction {
                 .iter()
                 .map(|p| p.eval(x).first().copied().unwrap_or(0.0))
                 .collect(),
+            PsFunction::Calculator(c) => {
+                let mut out = vec![0.0; c.range.len()];
+                c.eval_into(&[x], &mut out);
+                out
+            }
+            PsFunction::Ranged(f, range) => {
+                let mut out = f.eval(x);
+                for (o, &(r0, r1)) in out.iter_mut().zip(range) {
+                    *o = o.clamp(r0, r1);
+                }
+                out
+            }
             PsFunction::Exponential { domain, c0, c1, n } => {
                 let x = x.clamp(domain.0.min(domain.1), domain.0.max(domain.1));
                 let xn = crate::fmath::powf(x, *n);
@@ -370,7 +548,10 @@ impl PsFunction {
             PsFunction::Stitching { functions, .. } => functions.iter().all(
                 |f| matches!(f, PsFunction::Exponential { n, .. } if (*n - 1.0).abs() < 1e-12),
             ),
-            PsFunction::Sampled(_) | PsFunction::Components(_) => false,
+            PsFunction::Sampled(_)
+            | PsFunction::Components(_)
+            | PsFunction::Calculator(_)
+            | PsFunction::Ranged(..) => false,
         }
     }
 
@@ -413,6 +594,9 @@ impl PsFunction {
                 .flat_map(|p| p.interior_bound_positions(shading_domain))
                 .collect();
         }
+        if let PsFunction::Ranged(f, _) = self {
+            return f.interior_bound_positions(shading_domain);
+        }
         let PsFunction::Stitching { bounds, .. } = self else {
             return Vec::new();
         };
@@ -453,6 +637,8 @@ impl PsFunction {
                 *domain
             }
             PsFunction::Sampled(s) => s.domain.first().copied().unwrap_or((0.0, 1.0)),
+            PsFunction::Calculator(c) => c.domain.first().copied().unwrap_or((0.0, 1.0)),
+            PsFunction::Ranged(f, _) => f.own_domain(),
             PsFunction::Components(parts) => parts.first().map_or((0.0, 1.0), Self::own_domain),
         }
     }
@@ -563,6 +749,37 @@ pub(crate) enum CsKind {
     /// A CIE-based space (#1731), sampled: each colour converted, its
     /// components clamped into their ranges.
     Cie(std::rc::Rc<crate::cie::Space>),
+    /// An Indexed space over a device space (#1273). gs takes it only for a
+    /// mesh shading with no `/Function`, whose vertices give an index: the
+    /// mesh looks each one up ([`Indexed::entry`]) and blends in the base.
+    Indexed(std::rc::Rc<Indexed>),
+}
+
+/// An Indexed shading space's table (#1273).
+pub(crate) struct Indexed {
+    /// The base space: Gray, RGB or CMYK.
+    pub(crate) base: CsKind,
+    hival: u32,
+    /// `(hival + 1) * base.ncomp()` bytes.
+    lookup: Vec<u8>,
+}
+
+impl Indexed {
+    /// The base-space components of index `v`, as gs 10.07.1 reads a mesh
+    /// vertex's: `floor(v)`, a `rangecheck` past `0..=hival`.
+    pub(crate) fn entry(&self, v: f64) -> Result<[f32; 4], PsError> {
+        let i = v.floor();
+        if !(0.0..=f64::from(self.hival)).contains(&i) {
+            return Err(PsError::Rangecheck);
+        }
+        let n = self.base.ncomp();
+        let at = i as usize * n;
+        let mut out = [0.0f32; 4];
+        for (k, o) in out.iter_mut().enumerate().take(n) {
+            *o = f32::from(self.lookup.get(at + k).copied().unwrap_or(0)) / 255.0;
+        }
+        Ok(out)
+    }
 }
 
 impl CsKind {
@@ -579,6 +796,7 @@ impl CsKind {
             CsKind::Cmyk(_) => 4,
             CsKind::DeviceN(dn) => dn.n,
             CsKind::Cie(space) => space.n(),
+            CsKind::Indexed(_) => 1,
         }
     }
 
@@ -596,6 +814,14 @@ impl CsKind {
         match self {
             CsKind::DeviceN(dn) => dn.rgb(c),
             CsKind::Cie(space) => space.rgb(c),
+            // Only a `/Background` reads an index this way: clamped into
+            // the table.
+            CsKind::Indexed(ix) => {
+                let top = f64::from(ix.hival);
+                let e = ix.entry(c[0].clamp(0.0, top)).unwrap_or_default();
+                let v: Vec<f64> = e.iter().map(|&x| f64::from(x)).collect();
+                ix.base.to_rgb(&v[..ix.base.ncomp()])
+            }
             CsKind::Gray => (clamp(c[0]), clamp(c[0]), clamp(c[0])),
             CsKind::Rgb => (clamp(c[0]), clamp(c[1]), clamp(c[2])),
             CsKind::Cmyk(crate::cmyk::CmykModel::Ink) => {
@@ -797,6 +1023,12 @@ fn parse_function_at_depth(
     ) {
         return parse_sampled(&d).map(|s| PsFunction::Sampled(Box::new(s)));
     }
+    if matches!(
+        d.get("FunctionType").map(|o| o.value),
+        Some(Value::Integer(4))
+    ) {
+        return parse_calculator(&d).map(|c| PsFunction::Calculator(Box::new(c)));
+    }
     // /Domain is required on a function dict (confirmed against gs:
     // omitting it is a rangecheck) -- unlike a *shading*'s top-level
     // /Domain, which is optional and defaults to [0 1].
@@ -817,7 +1049,7 @@ fn parse_function_at_depth(
     if domain.0 > domain.1 {
         return Err(PsError::Rangecheck);
     }
-    match get_int(&d, "FunctionType")? {
+    let function = match get_int(&d, "FunctionType")? {
         2 => {
             // C0/C1 default to [0.0]/[1.0] per spec (confirmed against
             // gs: a Type 2 function dict with neither present is
@@ -844,7 +1076,7 @@ fn parse_function_at_depth(
             if n < 0.0 {
                 return Err(PsError::Rangecheck);
             }
-            Ok(PsFunction::Exponential { domain, c0, c1, n })
+            PsFunction::Exponential { domain, c0, c1, n }
         }
         3 => {
             let Value::Array(fa) = get(&d, "Functions")?.value else {
@@ -882,15 +1114,51 @@ fn parse_function_at_depth(
                 return Err(PsError::Rangecheck);
             }
             let encode = encode_flat.chunks(2).map(|c| (c[0], c[1])).collect();
-            Ok(PsFunction::Stitching {
+            PsFunction::Stitching {
                 domain,
                 functions,
                 bounds,
                 encode,
-            })
+            }
         }
-        _ => Err(PsError::Rangecheck),
-    }
+        _ => return Err(PsError::Rangecheck),
+    };
+    // Its own `/Range`, wherever the dictionary sits (#1273: a stitching
+    // leg's was ignored), checked as the top level's is.
+    let ncomp = function.ncomp();
+    drop(d);
+    Ok(match parse_function_range(obj, ncomp)? {
+        Some(range) => PsFunction::Ranged(Box::new(function), range),
+        None => function,
+    })
+}
+
+/// `FunctionType` 4 (#1273), checked as gs 10.07.1 checks it: `/Domain` (one
+/// non-decreasing pair per input), `/Range` (one per output) and
+/// `/Function` required, rangecheck when missing or malformed; the
+/// procedure compiled as `tint::Calc::compile_function` says.
+fn parse_calculator(d: &Dict) -> Result<Calculator, PsError> {
+    let pairs = |key: &str| -> Result<Vec<(f64, f64)>, PsError> {
+        let flat = get_farray(d, key)?;
+        let k = flat.len() / 2;
+        if flat.len() % 2 != 0 || k == 0 || k > MAX_SAMPLED_DIMS {
+            return Err(PsError::Rangecheck);
+        }
+        let out = get_pairs(d, key, k)?;
+        if out.iter().any(|&(a, b)| a > b) {
+            return Err(PsError::Rangecheck);
+        }
+        Ok(out)
+    };
+    let domain = pairs("Domain")?;
+    let range = pairs("Range")?;
+    let proc = get(d, "Function")?;
+    let calc = compiled_calc(&proc)?;
+    Ok(Calculator {
+        domain,
+        range,
+        calc,
+    })
 }
 
 /// `[a0 b0 a1 b1 ...]` as `count` non-decreasing pairs (rangecheck
@@ -976,7 +1244,7 @@ fn parse_sampled(d: &Dict) -> Result<Sampled, PsError> {
         None => range.clone(),
     };
     let data = match get(d, "DataSource")?.value {
-        Value::String(s) => sample_bytes(&s),
+        Value::String(s) => sample_bytes(&s)?,
         _ => return Err(PsError::Rangecheck),
     };
     Ok(Sampled {
@@ -1002,6 +1270,7 @@ fn parse_colorspace(
     obj: &crate::object::Object,
     ready: Option<&CsKind>,
     cmyk: crate::cmyk::CmykModel,
+    probe: &crate::limits::LimitProbe,
 ) -> Result<CsKind, PsError> {
     if crate::tint::is_devicen(obj)
         || crate::tint::is_separation(obj)
@@ -1009,16 +1278,28 @@ fn parse_colorspace(
     {
         return ready.cloned().ok_or(PsError::Rangecheck);
     }
-    let n = match &obj.value {
-        Value::Name(n) => n.clone(),
+    let n = device_family(obj)?;
+    if &*n == "Indexed" {
+        return parse_indexed(obj, cmyk, probe).map(|ix| CsKind::Indexed(std::rc::Rc::new(ix)));
+    }
+    device_space(&n, cmyk)
+}
+
+/// A space's family name: the name, or an array's first element.
+fn device_family(obj: &crate::object::Object) -> Result<crate::name::PsName, PsError> {
+    match &obj.value {
+        Value::Name(n) => Ok(n.clone()),
         Value::Array(a) => match a.get(0).as_ref().map(|o| &o.value) {
-            Some(Value::Name(n)) => n.clone(),
-            Some(_) => return Err(PsError::Typecheck),
-            None => return Err(PsError::Rangecheck),
+            Some(Value::Name(n)) => Ok(n.clone()),
+            Some(_) => Err(PsError::Typecheck),
+            None => Err(PsError::Rangecheck),
         },
-        _ => return Err(PsError::Typecheck),
-    };
-    match &*n {
+        _ => Err(PsError::Typecheck),
+    }
+}
+
+fn device_space(n: &str, cmyk: crate::cmyk::CmykModel) -> Result<CsKind, PsError> {
+    match n {
         "DeviceGray" => Ok(CsKind::Gray),
         "DeviceRGB" => Ok(CsKind::Rgb),
         "DeviceCMYK" => Ok(CsKind::Cmyk(cmyk)),
@@ -1026,11 +1307,54 @@ fn parse_colorspace(
     }
 }
 
+/// `[/Indexed base hival lookup]` over a device base (#1273), checked as
+/// `setcolorspace` checks it: four elements (rangecheck), an integer hival
+/// in `0..=4095` (typecheck, rangecheck), a string lookup (typecheck: a
+/// procedure is a documented gap there too) at least `(hival + 1)` entries
+/// long (rangecheck). Any other base (DeviceN, Separation, CIE-based) is a
+/// typecheck here, a documented gap.
+fn parse_indexed(
+    obj: &crate::object::Object,
+    cmyk: crate::cmyk::CmykModel,
+    probe: &crate::limits::LimitProbe,
+) -> Result<Indexed, PsError> {
+    let Value::Array(a) = &obj.value else {
+        return Err(PsError::Typecheck);
+    };
+    if a.len() != 4 {
+        return Err(PsError::Rangecheck);
+    }
+    let hival = match a.get(2).map(|o| o.value) {
+        Some(Value::Integer(n)) if (0..=4095).contains(&n) => n as u32,
+        Some(Value::Integer(_)) => return Err(PsError::Rangecheck),
+        _ => return Err(PsError::Typecheck),
+    };
+    let Some(Value::String(lookup)) = a.get(3).map(|o| o.value) else {
+        return Err(PsError::Typecheck);
+    };
+    let base_obj = a.get(1).ok_or(PsError::Rangecheck)?;
+    let base = device_space(&device_family(&base_obj)?, cmyk)?;
+    let need = (hival as usize + 1) * base.ncomp();
+    if lookup.len() < need {
+        return Err(PsError::Rangecheck);
+    }
+    crate::mesh::spend_units(need as u64);
+    // alloc-checked: the entries the table reads (at most 16 KiB).
+    probe.check_alloc(need)?;
+    let lookup = lookup.borrow_bytes()[..need].to_vec();
+    Ok(Indexed {
+        base,
+        hival,
+        lookup,
+    })
+}
+
 pub(crate) fn build_stops(
     cs: &CsKind,
     function: &PsFunction,
     range: Option<&[(f64, f64)]>,
     shading_domain: (f64, f64),
+    probe: &crate::limits::LimitProbe,
 ) -> Result<Vec<(f32, f32, f32, f32)>, PsError> {
     let (d0, d1) = shading_domain;
     let span = d1 - d0;
@@ -1041,8 +1365,7 @@ pub(crate) fn build_stops(
     // a knee partway through an otherwise-linear ramp. Either
     // disqualifies the exact 2-stop-per-leg fast path.
     let exact_ok = range.is_none() && matches!(cs, CsKind::Gray | CsKind::Rgb);
-    let mut out = Vec::new();
-    for pos in function.sample_positions(shading_domain, exact_ok) {
+    let stop_at = |pos: f64| -> Result<(f32, f32, f32, f32), PsError> {
         // pos is a geometric gradient position (0..1); the shading's
         // own /Domain — not the function's — maps that onto the
         // function's input t. (The function's own /Domain, handled
@@ -1053,12 +1376,9 @@ pub(crate) fn build_stops(
             return Err(PsError::Rangecheck);
         }
         // /Range clips each output component *after* evaluation,
-        // independent of /Domain (which clips the input) — optional,
-        // applied only at the top-level Function object a shading
-        // dict names directly, not recursively per Stitching leg (a
-        // documented simplification: real-world Range usage is
-        // overwhelmingly on a simple function used directly, not
-        // nested inside a stitching function's own /Functions array).
+        // independent of /Domain (which clips the input). This is the
+        // top-level Function's; a stitching leg's own is applied inside
+        // eval (#1273).
         if let Some(range) = range {
             for (c, &(lo, hi)) in comps.iter_mut().zip(range) {
                 *c = c.clamp(lo, hi);
@@ -1068,14 +1388,114 @@ pub(crate) fn build_stops(
         if !r.is_finite() || !g.is_finite() || !b.is_finite() {
             return Err(PsError::Rangecheck);
         }
-        out.push((
+        Ok((
             pos.clamp(0.0, 1.0) as f32,
             r.clamp(0.0, 1.0) as f32,
             g.clamp(0.0, 1.0) as f32,
             b.clamp(0.0, 1.0) as f32,
-        ));
+        ))
+    };
+    let mut out = Vec::new();
+    for (k, pos) in function
+        .sample_positions(shading_domain, exact_ok)
+        .into_iter()
+        .enumerate()
+    {
+        // A calculator function's operations are charged as they run
+        // (#1273): look at the limits now and then.
+        if k % 64 == 63 {
+            crate::mesh::check(probe, 0)?;
+        }
+        out.push(stop_at(pos)?);
     }
+    if function.has_calculator() {
+        refine_stops(&mut out, &stop_at, probe)?;
+    }
+    // Everything the samples ran, against the limits before anything is
+    // painted with them.
+    crate::mesh::check(probe, 0)?;
     Ok(out)
+}
+
+/// The most stops a calculator function's ramp is refined to (#1273): the
+/// raster's own most ([`MAX_RASTER_STOPS`]).
+const MAX_REFINED_STOPS: usize = MAX_RASTER_STOPS;
+
+/// The narrowest gap between stops refining splits (#1273): a hard edge
+/// ends up this wide, a twentieth of a pixel on an axis 400 pixels long.
+const MIN_REFINED_GAP: f64 = 1.0 / 8192.0;
+
+/// How far, in any of R, G and B, the colour at [`REFINE_PROBES`] between
+/// two stops may be from their blend before refining splits them: half an
+/// 8-bit level.
+const REFINE_TOLERANCE: f32 = 0.5 / 255.0;
+
+/// Where refining looks inside a gap, as fractions of it: the golden
+/// section, irrational, so a wave with a whole number of cycles over the
+/// uniform grid is never at its mean there (Codex rounds 2 and 3: at the
+/// midpoint, or at the thirds, 63 or 189 cycles of a sine read as flat
+/// gray).
+const REFINE_PROBES: [f64; 2] = [0.381_966_011_250_105_1, 0.618_033_988_749_894_9];
+
+/// A calculator function's ramp (#1273), refined where its uniform samples
+/// miss what it does: each gap whose colour at either of [`REFINE_PROBES`]
+/// is off the blend of its ends by more than [`REFINE_TOLERANCE`] is split
+/// there, again and again,
+/// down to [`MIN_REFINED_GAP`] and up to [`MAX_REFINED_STOPS`] stops in
+/// all. gs subdivides a shading until its colour is smooth to a tolerance
+/// in the same way, so a step function gets a hard edge and a fast wave
+/// its peaks. Gaps between equal positions (a stitching bound's straddle
+/// pair) are left alone. Positions are in order before and after.
+fn refine_stops(
+    stops: &mut Vec<(f32, f32, f32, f32)>,
+    stop_at: &dyn Fn(f64) -> Result<(f32, f32, f32, f32), PsError>,
+    probe: &crate::limits::LimitProbe,
+) -> Result<(), PsError> {
+    // Gaps still to look at, by the index of their left stop.
+    let mut open: Vec<bool> = vec![true; stops.len().saturating_sub(1)];
+    loop {
+        // alloc-checked: exempt, bounded: about MAX_REFINED_STOPS stops of
+        // 16 bytes and a flag a gap.
+        let mut next: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(stops.len() * 2);
+        let mut next_open: Vec<bool> = Vec::with_capacity(stops.len() * 2);
+        let mut count = stops.len();
+        let mut split = false;
+        for (i, &a) in stops.iter().enumerate() {
+            next.push(a);
+            let Some(&b) = stops.get(i + 1) else {
+                break;
+            };
+            let gap = f64::from(b.0) - f64::from(a.0);
+            if !open[i] || gap <= MIN_REFINED_GAP || count >= MAX_REFINED_STOPS {
+                next_open.push(false);
+                continue;
+            }
+            crate::mesh::check(probe, 0)?;
+            let (lo, hi) = (f64::from(a.0), f64::from(b.0));
+            let [w1, w2] = REFINE_PROBES;
+            let p1 = stop_at(lo + (hi - lo) * w1)?;
+            let p2 = stop_at(lo + (hi - lo) * w2)?;
+            let off = |m: (f32, f32, f32, f32), w: f32| {
+                let at = |x: f32, y: f32| x + (y - x) * w;
+                (at(a.1, b.1) - m.1).abs() > REFINE_TOLERANCE
+                    || (at(a.2, b.2) - m.2).abs() > REFINE_TOLERANCE
+                    || (at(a.3, b.3) - m.3).abs() > REFINE_TOLERANCE
+            };
+            if off(p1, w1 as f32) || off(p2, w2 as f32) {
+                next.extend([p1, p2]);
+                next_open.extend([true, true, true]);
+                count += 2;
+                split = true;
+            } else {
+                next_open.push(false);
+            }
+        }
+        *stops = next;
+        open = next_open;
+        if !split || count >= MAX_REFINED_STOPS {
+            return Ok(());
+        }
+    }
 }
 
 /// The top-level Function's own `/Range`, if present: `[min0 max0
@@ -1109,6 +1529,14 @@ pub(crate) fn parse_function_range(
         return Ok(None);
     };
     let d = dr.borrow();
+    // A calculator function clamps to its own Range, but not the 0s a
+    // failed evaluation gives (#1273, gs 10.07.1): nothing to clamp after.
+    if matches!(
+        d.get("FunctionType").map(|o| o.value),
+        Some(Value::Integer(4))
+    ) {
+        return Ok(None);
+    }
     match d.get("Range") {
         None => Ok(None),
         Some(_) => {
@@ -1148,8 +1576,9 @@ pub(crate) fn parse_shading_function(
     func_obj: &crate::object::Object,
     cs: &CsKind,
     nin: usize,
+    probe: &crate::limits::LimitProbe,
 ) -> Result<PsFunction, PsError> {
-    let _scope = SampleDataScope::enter();
+    let _scope = SampleDataScope::enter(probe);
     let function = match &func_obj.value {
         Value::Array(a) => {
             if a.len() != cs.ncomp() {
@@ -1202,7 +1631,15 @@ pub(crate) struct FunctionShading {
     /// with the same Size, Domain and Encode): `pdf_samples` puts the PDF's
     /// nodes on its table's own nodes.
     leaf: Option<Leaf>,
+    /// The PDF copy's samples, made under the limits before the shading is
+    /// painted when a calculator function drives it (#1273, Codex round 1:
+    /// made unlimited while the PDF was written, 4225 evaluations ran past
+    /// a step limit). Shared by the copies a shading pattern keeps.
+    pdf_cache: std::rc::Rc<std::cell::OnceCell<PdfSamples>>,
 }
+
+/// `FunctionShading::pdf_samples`'s result: Size, Encode and RGB bytes.
+type PdfSamples = ([usize; 2], [(f64, f64); 2], Vec<u8>);
 
 /// A sampled function's grid as the PDF copy needs it: per input, its
 /// Domain, Encode and Size.
@@ -1224,6 +1661,12 @@ struct PdfAxis {
 }
 
 impl FunctionShading {
+    /// A calculator function (#1273) drives it, whose cost a pixel is the
+    /// operations it runs, charged as they run.
+    pub(crate) fn has_calculator(&self) -> bool {
+        self.function.has_calculator()
+    }
+
     /// The colour at `(x, y)` of shading space, clamped to the Domain.
     pub(crate) fn rgb_at(&self, x: f64, y: f64) -> (f32, f32, f32) {
         let [x0, x1, y0, y1] = self.domain;
@@ -1317,32 +1760,57 @@ impl FunctionShading {
     /// component, the first input varying fastest. On the source table's
     /// nodes when there is one (`pdf_axis`, both axes), else 65 nodes a
     /// side, uniform over the Domain.
-    pub(crate) fn pdf_samples(&self) -> ([usize; 2], [(f64, f64); 2], Vec<u8>) {
+    pub(crate) fn pdf_samples(&self) -> PdfSamples {
+        if let Some(cached) = self.pdf_cache.get() {
+            return cached.clone();
+        }
+        self.make_pdf_samples(&crate::limits::LimitProbe::NONE)
+            .unwrap_or_default()
+    }
+
+    /// Makes the PDF copy's samples now, under `probe`, when a calculator
+    /// function drives the shading (#1273): its operations are charged as
+    /// they run and the limits are looked at every row of the grid, so a
+    /// PDF-recording `shfill` stops before it paints. Other functions cost
+    /// a few operations a sample and are made when the PDF is written.
+    pub(crate) fn prepare_pdf(&self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
+        if !self.has_calculator() || self.pdf_cache.get().is_some() {
+            return Ok(());
+        }
+        let samples = self.make_pdf_samples(probe)?;
+        let _ = self.pdf_cache.set(samples);
+        Ok(())
+    }
+
+    fn make_pdf_samples(&self, probe: &crate::limits::LimitProbe) -> Result<PdfSamples, PsError> {
         let to8 = |(r, g, b): (f32, f32, f32)| {
             [r, g, b].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
         };
         if let (Some(ax), Some(ay)) = (self.pdf_axis(0), self.pdf_axis(1)) {
             let mut out = Vec::with_capacity(ax.nodes * ay.nodes * 3);
             for j in 0..ay.nodes {
+                crate::mesh::check(probe, 0)?;
                 let v = ay.f0 + j as f64 / ay.k as f64;
                 for i in 0..ax.nodes {
                     let u = ax.f0 + i as f64 / ax.k as f64;
                     out.extend(to8(self.rgb_at_index([u, v])));
                 }
             }
-            return ([ax.nodes, ay.nodes], [ax.encode, ay.encode], out);
+            return Ok(([ax.nodes, ay.nodes], [ax.encode, ay.encode], out));
         }
         let (gx, gy) = (65, 65);
         let [x0, x1, y0, y1] = self.domain;
         let at = |i: usize, g: usize, a: f64, b: f64| a + (b - a) * i as f64 / (g - 1) as f64;
         let mut out = Vec::with_capacity(gx * gy * 3);
         for j in 0..gy {
+            crate::mesh::check(probe, 0)?;
             for i in 0..gx {
                 out.extend(to8(self.rgb_at(at(i, gx, x0, x1), at(j, gy, y0, y1))));
             }
         }
+        crate::mesh::check(probe, 0)?;
         let full = |g: usize| (0.0, (g - 1) as f64);
-        ([gx, gy], [full(gx), full(gy)], out)
+        Ok(([gx, gy], [full(gx), full(gy)], out))
     }
 }
 
@@ -1352,9 +1820,13 @@ impl FunctionShading {
 /// than six is a rangecheck, a non-number in it a typecheck, and a
 /// singular one `undefinedresult`. `/Coords` and `/Extend` mean nothing
 /// here and are not read, and `/Background` is ignored by `shfill`.
-fn parse_function_shading(d: &Dict, cs: CsKind) -> Result<FunctionShading, PsError> {
+fn parse_function_shading(
+    d: &Dict,
+    cs: CsKind,
+    probe: &crate::limits::LimitProbe,
+) -> Result<FunctionShading, PsError> {
     let func_obj = get_required(d, "Function")?;
-    let function = parse_shading_function(&func_obj, &cs, 2)?;
+    let function = parse_shading_function(&func_obj, &cs, 2, probe)?;
     let range = parse_function_range(&func_obj, function.ncomp())?;
     let domain = match d.get("Domain") {
         None => [0.0, 1.0, 0.0, 1.0],
@@ -1380,6 +1852,11 @@ fn parse_function_shading(d: &Dict, cs: CsKind) -> Result<FunctionShading, PsErr
     let inside = |f: &PsFunction| match f {
         PsFunction::Sampled(s) => {
             let ((a0, a1), (b0, b1)) = (s.domain[0], s.domain[1]);
+            domain[0] >= a0 && domain[1] <= a1 && domain[2] >= b0 && domain[3] <= b1
+        }
+        // The same for a calculator function (#1273, gs 10.07.1).
+        PsFunction::Calculator(c) => {
+            let ((a0, a1), (b0, b1)) = (c.domain[0], c.domain[1]);
             domain[0] >= a0 && domain[1] <= a1 && domain[2] >= b0 && domain[3] <= b1
         }
         _ => true,
@@ -1429,6 +1906,7 @@ fn parse_function_shading(d: &Dict, cs: CsKind) -> Result<FunctionShading, PsErr
         matrix,
         bbox: parse_bbox(d)?,
         leaf,
+        pdf_cache: Default::default(),
     })
 }
 
@@ -1452,8 +1930,9 @@ pub(crate) fn parse_background(
     d: &Dict,
     ready: Option<&CsKind>,
     cmyk: crate::cmyk::CmykModel,
+    probe: &crate::limits::LimitProbe,
 ) -> Result<Option<(f32, f32, f32)>, PsError> {
-    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, ready, cmyk)?;
+    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, ready, cmyk, probe)?;
     match d.get("Background") {
         Some(o) if matches!(o.value, Value::Array(_)) => {}
         _ => return Ok(None),
@@ -1477,26 +1956,49 @@ pub(crate) fn parse_shading_dict(
         Value::Integer(n) => n,
         _ => return Err(PsError::Typecheck),
     };
-    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, ready, cmyk)?;
+    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, ready, cmyk, probe)?;
+    // An Indexed space is taken only by a mesh with no `/Function`
+    // (#1273): a `typecheck` otherwise, as in gs 10.07.1.
+    if matches!(cs, CsKind::Indexed(_)) && (shading_type <= 3 || d.get("Function").is_some()) {
+        return Err(PsError::Typecheck);
+    }
     // A function-based or mesh shading holds at most four components a
     // colour; a DeviceN space with more is refused there (gs takes it).
     if cs.ncomp() > 4 && (shading_type == 1 || (4..=7).contains(&shading_type)) {
         return Err(PsError::Rangecheck);
     }
     if shading_type == 1 {
-        return parse_function_shading(d, cs).map(ParsedShading::Function);
+        return parse_function_shading(d, cs, probe).map(ParsedShading::Function);
     }
     if (4..=7).contains(&shading_type) {
         return crate::mesh::parse(d, shading_type as u8, cs, probe).map(ParsedShading::Mesh);
     }
     let coords = get_farray(d, "Coords")?;
     let func_obj = get_required(d, "Function")?;
-    let function = parse_shading_function(&func_obj, &cs, 1)?;
+    let function = parse_shading_function(&func_obj, &cs, 1, probe)?;
     let range = parse_function_range(&func_obj, function.ncomp())?;
     let shading_domain = match d.get("Domain") {
         None => (0.0, 1.0),
         Some(_) => get_domain(d)?,
     };
+    // gs 10.07.1 refuses a shading Domain that reaches past a calculator
+    // function's own (#1273). It refuses one past a type 0 or 2 function's
+    // too, which pscat still clamps (a documented difference).
+    let outside = |f: &PsFunction| match f {
+        PsFunction::Calculator(c) => {
+            let (lo, hi) = c.domain[0];
+            shading_domain.0.min(shading_domain.1) < lo
+                || shading_domain.0.max(shading_domain.1) > hi
+        }
+        _ => false,
+    };
+    let any_outside = match &function {
+        PsFunction::Components(parts) => parts.iter().any(outside),
+        f => outside(f),
+    };
+    if any_outside {
+        return Err(PsError::Rangecheck);
+    }
     // /Extend, if present, must have the PLRM shape. Length and
     // element-type mismatches get different errors (confirmed against
     // gs: a wrong-length array is a rangecheck, not a typecheck).
@@ -1544,7 +2046,7 @@ pub(crate) fn parse_shading_dict(
         _ => return Err(PsError::Rangecheck),
     };
     let bbox = parse_bbox(d)?;
-    let stops = build_stops(&cs, &function, range.as_deref(), shading_domain)?;
+    let stops = build_stops(&cs, &function, range.as_deref(), shading_domain, probe)?;
     Ok(ParsedShading::Gradient(Shading {
         kind,
         stops,
@@ -1571,7 +2073,8 @@ mod tests {
         )
         .expect("builds the function");
         let obj = it.pop().expect("the function dict");
-        let f = parse_shading_function(&obj, &CsKind::Gray, 1).expect("parses");
+        let f = parse_shading_function(&obj, &CsKind::Gray, 1, &crate::limits::LimitProbe::NONE)
+            .expect("parses");
         let PsFunction::Stitching { functions, .. } = &f else {
             panic!("a stitching function");
         };
@@ -1752,7 +2255,14 @@ mod tests {
             bounds: vec![0.5],
             encode: vec![(0.0, 1.0), (0.0, 1.0)],
         };
-        let stops = build_stops(&CsKind::Rgb, &f, None, (0.0, 1.0)).expect("valid");
+        let stops = build_stops(
+            &CsKind::Rgb,
+            &f,
+            None,
+            (0.0, 1.0),
+            &crate::limits::LimitProbe::NONE,
+        )
+        .expect("valid");
         // Every stop strictly left of the bound must still be pure
         // red; every stop strictly right must be pure blue.
         for &(pos, r, g, b) in &stops {
@@ -1794,6 +2304,7 @@ mod tests {
             &f,
             None,
             (0.0, 1.0),
+            &crate::limits::LimitProbe::NONE,
         )
         .expect("valid");
         assert!(
@@ -1823,7 +2334,14 @@ mod tests {
         };
         assert!(f.is_piecewise_linear());
         let range = [(0.0, 0.5)];
-        let stops = build_stops(&CsKind::Gray, &f, Some(&range), (0.0, 1.0)).expect("valid");
+        let stops = build_stops(
+            &CsKind::Gray,
+            &f,
+            Some(&range),
+            (0.0, 1.0),
+            &crate::limits::LimitProbe::NONE,
+        )
+        .expect("valid");
         assert!(
             stops.len() > 10,
             "Range must disable the 2-stop fast path: {} stops",

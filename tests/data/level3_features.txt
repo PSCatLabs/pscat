@@ -22,7 +22,7 @@
 # `glyphshow` operand, TrappingType, the Table A.4 page device and user parameters, and `bind` idiom recognition.
 #
 # Not here, by decision (PLRM, not a downstream need): FunctionType 4 (PostScript calculator, a PDF function type:
-# PLRM Table 3.12 defines types 0, 2 and 3; #1381 tracks it as a gs extension); JBIG2Decode and JPXDecode (PDF filters,
+# PLRM Table 3.12 defines types 0, 2 and 3; it runs in shadings as a gs extension since #1273); JBIG2Decode and JPXDecode (PDF filters,
 # not in the PLRM; #1278); reading PDF (#1279); CMYK/ICC output (#1276: an output-pipeline matter, not a language
 # feature).
 present	A.1 operators in systemdict	-	-	[/clipsave /cliprestore /setsmoothness /currentsmoothness /composefont /shfill /findcolorrendering] { systemdict exch known not { /absent_level3_operator load } if } forall	the seven LanguageLevel 3 operators PLRM A.1 puts in systemdict (every other PLRM operator is checked by tests/plrm_operators.rs)

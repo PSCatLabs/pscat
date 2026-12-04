@@ -4771,6 +4771,11 @@ impl Gfx {
             let (u, v) = (dx - t[4], dy - t[5]);
             (inv[0] * u + inv[2] * v, inv[1] * u + inv[3] * v)
         };
+        // The PDF copy's samples of a calculator function, under the limits
+        // before anything is painted (#1273).
+        if self.pdf.is_some() {
+            shading.prepare_pdf(probe)?;
+        }
         let local = |q: &[(f64, f64)]| q.iter().map(|&(x, y)| (x - bx0, y - by0)).collect();
         let mut layer = function_layer(
             &shading,
@@ -8900,6 +8905,13 @@ impl Gfx {
         } else {
             None
         };
+        // A calculator function's PDF samples, under the limits (#1273).
+        if self.pdf.is_some()
+            && !singular
+            && let ParsedShading::Function(f) = &shading
+        {
+            f.prepare_pdf(probe)?;
+        }
         let pdf_ctm = gradient.as_ref().map_or(matrix, |g| g.1);
         let to_default = self.pattern_default_space();
         let pdf_matrix = to_default.pre_concat(pdf_ctm);
@@ -10858,14 +10870,24 @@ fn function_layer(
         }
     }
     let rows = shfill_strip_rows(w, 64);
+    // A calculator function's operations are charged as they run (#1273),
+    // up to thousands a pixel: the limits are looked at every row then.
+    let calc = shading.has_calculator();
     let cov = cover.data();
     let px = layer.data_mut();
     for y in 0..h {
-        if y % rows == 0 {
+        if calc {
+            crate::mesh::check(probe, 0)?;
+        } else if y % rows == 0 {
             probe.check(0)?;
         }
         let dy = y0 + y as f64 + 0.5;
         for x in 0..w {
+            // Within a wide row too, every 64 pixels (Codex round 3 on
+            // #1273: 8000 pixels of a costly function ran far past a limit).
+            if calc && x % 64 == 63 {
+                crate::mesh::check(probe, 0)?;
+            }
             let k = y * w + x;
             let a = cov[k];
             if a == 0 {
@@ -10876,6 +10898,11 @@ fn function_layer(
             let pm = |c: f32| ((u16::from(to_u8(c)) * u16::from(a) + 127) / 255) as u8;
             px[k * 4..k * 4 + 4].copy_from_slice(&[pm(r), pm(g), pm(b), a]);
         }
+    }
+    // The last row's operations too, before the layer is painted (Codex
+    // round 1 on #1273).
+    if calc {
+        crate::mesh::check(probe, 0)?;
     }
     Ok(layer)
 }

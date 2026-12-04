@@ -258,6 +258,8 @@ postscript   selftest.rs
 interpreter  setbbox_builders.rs
 interpreter  setbbox_builders_limits.rs
 interpreter  sheet.rs
+interpreter  shading_functions.rs
+interpreter  shading_functions_memory.rs
 interpreter  shfill_extreme_bbox.rs
 postscript   shown_text_1563.rs
 interpreter  shown_text_memory_1563.rs
