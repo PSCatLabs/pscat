@@ -1233,7 +1233,14 @@ const BF_CASES: &[(&str, &str, &str)] = &[
 /// `show` reaches the descendant font (`a` is 0, `b` is 1) and the CID it
 /// draws (a tail too short to be a code is CID 0). The bf records decode to CID 0 here, where gs draws the
 /// glyph a name stands for (no case here uses one).
-const FONT_DECODES: &[(&str, &str, &str, &[(u8, u32)])] = &[
+type FontDecode = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [(u8, u32)],
+);
+
+const FONT_DECODES: &[FontDecode] = &[
     (
         "bfchar inside a cidrange",
         "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <45> 10 endcidrange 1 beginbfchar <43> <0041> endbfchar",
