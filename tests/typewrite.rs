@@ -61,7 +61,7 @@ fn ink(it: &Interp) -> Vec<u8> {
 /// The page `tw-type` types for `opts` and `text`.
 fn typed(opts: &str, text: &str) -> Vec<u8> {
     ink(&render(&format!(
-        "<< /Text ({text}) {OPTS} {opts} >> tw-type"
+        "<< {opts} /Text ({text}) {OPTS} >> tw-type"
     )))
 }
 

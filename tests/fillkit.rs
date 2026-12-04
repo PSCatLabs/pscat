@@ -48,7 +48,7 @@ fn paint(proc_name: &str, opts: &str) -> Vec<u8> {
     run(&mut it, "1 setgray clippath fill");
     run(
         &mut it,
-        &format!("0 0 60 40 << /Resolution 16 {opts} >> {proc_name}"),
+        &format!("0 0 60 40 << {opts} /Resolution 16 >> {proc_name}"),
     );
     assert!(it.operand_stack().is_empty());
     rgb(&it)

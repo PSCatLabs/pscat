@@ -1291,7 +1291,7 @@ fn dkstroke_every_documented_parameter_changes_the_render() {
             60,
             2.0,
             &format!(
-                "newpath 10 30 moveto 70 45 lineto 130 25 lineto << {BASE} {extra} >> dkstroke"
+                "newpath 10 30 moveto 70 45 lineto 130 25 lineto << {extra} {BASE} >> dkstroke"
             ),
         ))
     };
@@ -1333,8 +1333,8 @@ fn dkstroke_every_documented_parameter_changes_the_render() {
             60,
             2.0,
             &format!(
-                "{{ newpath 10 30 moveto 70 45 lineto 130 25 lineto << {BASE} {extra} >> dkstroke \
-                   newpath 20 10 moveto 120 50 lineto << {BASE} /Width 6 >> dkstroke }} dkbatch"
+                "{{ newpath 10 30 moveto 70 45 lineto 130 25 lineto << {extra} {BASE} >> dkstroke \
+                   newpath 20 10 moveto 120 50 lineto << /Width 6 {BASE} >> dkstroke }} dkbatch"
             ),
         ))
     };
@@ -1866,13 +1866,13 @@ const PW: u32 = 200;
 const PH: u32 = 60;
 
 /// A `PW` x `PH` greenboard at 2x with `path` stroked with `opts` (and a
-/// fixed /Width 3).
+/// default /Width 3).
 fn piece(path: &str, opts: &str) -> Interp {
     board(
         PW,
         PH,
         2.0,
-        &format!("{path} << /Width 3 {opts} >> dkstroke"),
+        &format!("{path} << {opts} /Width 3 >> dkstroke"),
     )
 }
 

@@ -105,7 +105,7 @@ fn dcchalk_every_documented_parameter_changes_the_render() {
             2.0,
             &format!(
                 "newpath 10 30 moveto 70 45 lineto 130 25 lineto 20 12 moveto 120 14 lineto \
-                 << {BASE} {extra} >> dcchalk"
+                 << {extra} {BASE} >> dcchalk"
             ),
         ))
     };
@@ -149,7 +149,7 @@ fn dcchalk_every_documented_parameter_changes_the_render() {
             2.0,
             &format!(
                 "newpath 10 10 moveto 130 10 lineto 130 50 lineto 10 50 lineto closepath \
-                 << {BASE} {extra} >> dcchalk"
+                 << {extra} {BASE} >> dcchalk"
             ),
         ))
     };
@@ -179,7 +179,7 @@ fn dcboard_every_documented_parameter_changes_the_render() {
             100,
             1.0,
             &format!(
-                "0 20 160 80 << /Seed 4 /Ghost {{ 20 60 moveto 140 64 lineto }} {extra} >> dcboard"
+                "0 20 160 80 << {extra} /Seed 4 /Ghost {{ 20 60 moveto 140 64 lineto }} >> dcboard"
             ),
         ))
     };

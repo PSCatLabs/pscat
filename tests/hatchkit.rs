@@ -902,7 +902,7 @@ fn mark_does_not_change_the_number_of_random_draws() {
     // (dropout, wobble, trim, ranged width) happens as before.
     let (base, _) = next_rand_after(&format!("<< {ALL_ROLLS} >> hatch"));
     // The control: a different option really does move the stream.
-    let (moved, _) = next_rand_after(&format!("<< {ALL_ROLLS} /Dropout 0.5 >> hatch"));
+    let (moved, _) = next_rand_after(&format!("<< /Dropout 0.5 {ALL_ROLLS} >> hatch"));
     assert_ne!(base, moved, "the control should change the next rand");
     for mark in ["{ stroke }", "{ newpath }", "{ hatchwidths pop stroke }"] {
         let (got, _) = next_rand_after(&format!("<< {ALL_ROLLS} /Mark {mark} >> hatch"));

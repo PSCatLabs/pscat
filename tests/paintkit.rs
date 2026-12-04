@@ -3870,7 +3870,7 @@ fn trowel_consumes_a_fixed_number_of_random_draws() {
         "/EdgeBuildup 0",
         "/Jitter 4",
     ] {
-        let got = downstream_mark(&format!("/Coverage 0.98 {opts}"));
+        let got = downstream_mark(&format!("{opts} /Coverage 0.98"));
         assert_eq!(
             got, baseline,
             "{opts} changed how much of the caller's random stream pktrowel consumed"
@@ -5007,7 +5007,7 @@ fn broad_every_documented_parameter_changes_the_render() {
         ("ColorJitter", "0.9"),
         ("Colors", "[[1 0 0] [0 0 1]]"),
     ] {
-        let varied = pixels(&broad(&format!("/Width 44 /{param} {value}")));
+        let varied = pixels(&broad(&format!("/{param} {value} /Width 44")));
         assert_ne!(
             varied, baseline,
             "/{param} {value} produced an identical render -- it is a no-op"
@@ -5915,7 +5915,7 @@ fn liner_every_documented_parameter_changes_the_render() {
         ("Pitch", "2.5"),
         ("ColorJitter", "0.9"),
     ] {
-        let varied = tinted(&format!("/Width 5 /{param} {value}"));
+        let varied = tinted(&format!("/{param} {value} /Width 5"));
         assert_ne!(
             varied, baseline,
             "/{param} {value} produced an identical render -- it is a no-op"
@@ -7141,7 +7141,7 @@ fn wet_direction_keys_do_not_change_random_consumption() {
         it.run_str(&format!(
             "0 0 0 setrgbcolor 11 srand \
              {{ newpath 60 140 moveto 340 140 lineto << /Width 24 >> pkribbon }} \
-             << /Layers 4 /Offset 10 {opts} >> pkwet \
+             << {opts} /Layers 4 /Offset 10 >> pkwet \
              0 0 0 setrgbcolor newpath 20 frnd 340 mul add 20 moveto 0 12 rlineto \
              6 setlinewidth stroke"
         ))
@@ -8644,9 +8644,9 @@ fn tall_stroke(preset: &str, opts: &str, wet: &str) -> Interp {
            closepath fill }} for \
          41 srand \
          {{ newpath 150 20 moveto 150 130 lineto \
-            << /Width 10 /Colors [[0.99 0.98 0.97]] {opts} >> {preset} }} \
-         << /Soft 1 /Offset 34 /Layers 6 /At [ 150 75 ] /Under {SKY_FN} /PerFill true \
-            {wet} >> pkwet"
+            << {opts} /Width 10 /Colors [[0.99 0.98 0.97]] >> {preset} }} \
+         << {wet} /Soft 1 /Offset 34 /Layers 6 /At [ 150 75 ] /Under {SKY_FN} /PerFill true \
+            >> pkwet"
     ))
     .unwrap_or_else(|e| panic!("{preset} {wet}: {}", it.error_report(&e)));
     it
@@ -11200,7 +11200,7 @@ fn light_flips_each_subpath_by_its_own_chord() {
             preset,
             "newpath 50 150 moveto 350 150 lineto 350 50 moveto 50 50 lineto",
             "0 0 0 setrgbcolor",
-            &format!("{base} /Width 30 /Colors [[1 0 0] [0 0 1]] /ColorMix 0 /Light 90"),
+            &format!("/Width 30 /Colors [[1 0 0] [0 0 1]] /ColorMix 0 /Light 90 {base}"),
         );
         // Stroke A is user y 135..165 (rows 35..65), B is y 35..65 (rows 135..165).
         for (name, top, bottom) in [("A", 38..48, 52..62), ("B", 138..148, 152..162)] {
@@ -11514,13 +11514,13 @@ fn crossing_strokes_catch_on_the_same_weave() {
     let knife = |seed: u32, extra: &str| {
         format!(
             "{seed} srand newpath 20 100 moveto 180 108 lineto \
-             << /Width 50 /Coverage 1 /Scrape 0 /EdgeBuildup 0 /ColorJitter 0 {extra} >> pktrowel"
+             << {extra} /Width 50 /Coverage 1 /Scrape 0 /EdgeBuildup 0 /ColorJitter 0 >> pktrowel"
         )
     };
     let brush = |seed: u32, extra: &str| {
         format!(
             "{seed} srand newpath 96 180 moveto 106 20 lineto \
-             << /Width 50 /Bristles 60 /Load 1 /Dropout 0 /ColorJitter 0 {extra} >> pkdry"
+             << {extra} /Width 50 /Bristles 60 /Load 1 /Dropout 0 /ColorJitter 0 >> pkdry"
         )
     };
     for seed in [3u32, 7, 11] {
@@ -12018,14 +12018,14 @@ fn a_uniform_load_under_pkwet_is_the_plain_brush_under_pkwet() {
             let path = "newpath 50 150 moveto 150 120 250 120 350 150 curveto";
             (
                 format!("{path} << {base} >> {preset}"),
-                format!("{path} << {base} {load} >> {preset}"),
+                format!("{path} << {load} {base} >> {preset}"),
             )
         })
         .chain(std::iter::once((
             // A touched knife: graded inside the catch.
             "newpath 50 150 moveto 350 140 lineto << /Width 40 /Touch 0.6 >> pktrowel".into(),
             format!(
-                "newpath 50 150 moveto 350 140 lineto << /Width 40 /Touch 0.6 {load} >> pktrowel"
+                "newpath 50 150 moveto 350 140 lineto << {load} /Width 40 /Touch 0.6 >> pktrowel"
             ),
         )))
         // ...and a touched fan and broad brush (issue #225).
@@ -12038,7 +12038,7 @@ fn a_uniform_load_under_pkwet_is_the_plain_brush_under_pkwet() {
                     let path = "newpath 50 150 moveto 350 140 lineto";
                     (
                         format!("{path} << {base} /Touch 0.6 >> {preset}"),
-                        format!("{path} << {base} /Touch 0.6 {load} >> {preset}"),
+                        format!("{path} << {load} /Touch 0.6 {base} >> {preset}"),
                     )
                 }),
         )
@@ -12463,7 +12463,7 @@ fn highlight_color_moves_the_hue() {
     // pkdab: highlight dabs are `mix3(grey, H, 0.6)`, shadow dabs
     // `mix3(grey, S, 0.55)`, at full /Highlight and /Shadow.
     let dab_opts = "/Size 6 /Scatter 20 /ColorJitter 0 /Highlight 1 /Shadow 1";
-    let grey = |extra: &str| dab_with("0.5 0.5 0.5", DAB_PATH, &format!("{dab_opts} {extra}"));
+    let grey = |extra: &str| dab_with("0.5 0.5 0.5", DAB_PATH, &format!("{extra} {dab_opts}"));
     let plain = grey("");
     assert_eq!(
         count_rgb(&plain, |r, g, b| is_red(r, g, b) || is_blue(r, g, b)),
