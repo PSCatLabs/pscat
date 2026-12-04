@@ -110,7 +110,10 @@ pub(crate) fn shading_space(
     // black, with no function: gs samples the procedure for both, pscat
     // never calls it.
     let (mut spec, kind) = if crate::tint::is_devicen(&cs) {
-        (super::color::parse_tint(it, &cs)?, crate::tint::SepKind::Spot)
+        (
+            super::color::parse_tint(it, &cs)?,
+            crate::tint::SepKind::Spot,
+        )
     } else {
         super::color::parse_separation(it, &cs)?
     };

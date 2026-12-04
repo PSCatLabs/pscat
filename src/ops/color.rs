@@ -290,10 +290,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                         return set_cie(it, &base_obj, spec, then);
                     }
                     let mut devn = if crate::tint::is_devicen(&base_obj) {
-                        Some((
-                            parse_tint(it, &base_obj)?,
-                            crate::tint::SepKind::Spot,
-                        ))
+                        Some((parse_tint(it, &base_obj)?, crate::tint::SepKind::Spot))
                     } else if crate::tint::is_separation(&base_obj) {
                         Some(parse_separation(it, &base_obj)?)
                     } else {
