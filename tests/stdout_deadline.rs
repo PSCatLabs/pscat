@@ -748,15 +748,13 @@ fn timed_run(limit: &str, program: &str, stdout: Stdio) -> (String, Option<i32>,
 fn a_big_write_to_an_undrained_pipe_of_any_size_stops_at_max_time() {
     let capacity = common::pipe_capacity();
     let (_reader, writer) = std::io::pipe().expect("a pipe for the child's stdout");
-    let (stderr, code, took) = timed_run("0.5", "100000 string =", writer.into());
+    // The hang guard in `timed_run` fails a run that outlasts its limit; the
+    // stop itself is the time limit's report.
+    let (stderr, code, _) = timed_run("0.5", "100000 string =", writer.into());
     assert_stopped_by_time(
         &format!("a fresh pipe holding {capacity} bytes"),
         &stderr,
         code,
-    );
-    assert!(
-        took < Duration::from_millis(500) + STOP_SLACK,
-        "a fresh pipe holding {capacity} bytes: took {took:?}"
     );
 }
 

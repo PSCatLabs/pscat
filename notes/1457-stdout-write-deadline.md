@@ -239,7 +239,10 @@ path's.
   line and ends with `limitexceeded (time)`, where an unlimited run's exit
   flush would fit it. It is the timed path's rule mid-run too. A Linux pipe
   (`pwritev2(RWF_NOWAIT)`) and a macOS pipe (`fstat`) are exact
-  (`a_nearly_full_pipe_at_the_end_of_a_run_still_takes_the_line`).
+  (`a_nearly_full_pipe_at_the_end_of_a_run_still_takes_the_line`), except a
+  macOS pipe while the system is out of pipe memory: one holding 512 bytes
+  or more is then not known to have room, and the line can be dropped where
+  an exit flush would fit (#1694).
 - Bytes still buffered after a timed run are sent at the CLI's flush points
   and in a library owner's `Drop` within the recorded deadline. An owner
   that never ran under a time limit (an interrupt flag alone) sends them as

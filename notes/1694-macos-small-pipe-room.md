@@ -5,7 +5,11 @@
 buffer size)` (`MAX_PIPESIZE` in `sys_pipe.c`), never below 16 KiB. When the
 system is out of pipe memory, the kernel gives a pipe the smallest buffer it
 has (`PIPE_BUF`, 512 bytes, the first of `pipesize_blocks`) and cannot grow
-it. Such a pipe reports 16 KiB with 512 held, so the timed write sent the
+it. In fact every pipe starts at 512 bytes (`pipepair_alloc` calls
+`choose_pipespace(0, 0)`), and a write that does not fit grows it only
+while `amountpipekva < maxpipekva` (16 MiB, `PIPE_KVAMAX`; the sysctls that
+would show either are compiled out of release kernels). Checked against
+`bsd/kern/sys_pipe.c` in apple-oss-distributions/xnu. Such a pipe reports 16 KiB with 512 held, so the timed write sent the
 "free" 15,872 bytes in one blocking `write`, which slept in the kernel past
 any deadline. `poll` and `kqueue` read the same overstated figure, and `poll`
 calls the full pipe writable. Reproduced on the dispatcher's Mac in that
@@ -21,14 +25,15 @@ what the pipe is known to hold, the write asks the kernel whether it can grow a 
   (`SEEN`, keyed by descriptor and `st_ino` and forgotten when the descriptor
   is classified again at the next run). Above 16 KiB, `st_blksize` is the
   buffer's own size. A write that fits in this known room goes ahead with no
-  probe. That covers every write of a line or less.
+  probe: most short writes while the reader keeps the pipe nearly empty.
 - **Past it**, `pipes_can_grow` probes. It makes a fresh pipe of its own,
   sets `O_NONBLOCK` on it (its own file description, which nobody else
   shares) and writes 1024 bytes. The probe takes all 1024 only if the system
   has pipe memory, and then a plain write would grow stdout's pipe too, so
   the write takes `fstat`'s room as before. Out of pipe memory the probe pipe
   takes 512 and the answer is no, as it is when the probe cannot get a
-  descriptor. A no is trusted for 10 ms, since it only keeps writes small. A
+  descriptor. (The kernel's own test is the same one: a write that does
+  not fit grows the pipe if `amountpipekva < maxpipekva`.) A no is trusted for 10 ms, since it only keeps writes small. A
   yes is never cached, because a stale yes is exactly the hang. The probe
   takes about 2 µs.
 - **No growth.** The write sends what is known to fit, or, with none,
@@ -45,11 +50,18 @@ what the pipe is known to hold, the write asks the kernel whether it can grow a 
   waits in `poll`, which is right about a pipe with no room at all. No test
   covers this branch under pressure.
 
-**Throughput.** On a normal pipe, a write larger than 512 bytes costs one
-probe (about 2 µs) per `write` of up to 16 KiB while the pipe has not been
-seen to hold more than 512, and nothing once it has. The machine was out of
-pipe memory for the whole session, so normal pipes could not be timed here.
-The cost is argued from the probe's measured price, not timed. Under memory
+**Throughput.** On a normal pipe, every `write` larger than what the pipe is
+known to have free (`max(512, seen) - held`) costs one probe: a pipe, two
+`fcntl`, a write, two closes, about 2 µs. To a reader that keeps up, that is
+every chunk of up to 16 KiB, for as long as the pipe is not seen to hold
+16 KiB. While an undrained pipe fills, it is also every write until the pipe
+has been seen full. Real normal pipes could not be timed: this machine was
+out of pipe memory for the whole session. The probe's own overhead was timed
+instead, with a throwaway build whose probe runs but always answers yes, so
+it writes what the base writes. Child CPU (user + sys), debug builds, stdout
+into `wc -c`, 5 interleaved runs each: `16777216 string =` base 0.21-0.25 s,
+probing 0.21-0.28 s; `1 1 200000 { = } for` base 0.64-0.74 s, probing
+0.66-0.75 s. No difference shows above the noise. Under memory
 pressure, with a reader that drains (`16777216 string =` into `wc -c`,
 debug build, load average about 42, 5 interleaved runs): base 0.76-0.87 s,
 now 1.11-1.68 s. The base sent 15 KiB blocking writes that the kernel copied
@@ -77,10 +89,15 @@ while the system is out of pipe memory.
   regression test (it ran in that state here). On a normal pipe it pins
   the same stop.
 
-**Limits.** This is still a one-writer rule. Also, the system can run out of
+**Limits.** Under memory pressure the deferred send of a finished run's
+last line (#1457) is no longer exact on macOS. A pipe that holds 512 bytes
+or more, with a buffer that is really bigger, now waits instead of writing,
+so a run whose reader reads only after the exit can drop that line with
+`limitexceeded (time)` where a plain exit flush would fit it. This is still a one-writer rule. Also, the system can run out of
 pipe memory between a yes from the probe and the write, and that write then
 sleeps as before (`notes/1457-stdout-write-deadline.md`, "Limits of the
 guarantee"). The rule that a pipe once seen holding N bytes keeps a buffer
-of at least N assumes XNU never shrinks a pipe's buffer, which matches its
-`sys_pipe.c` as far as I know. The pipe tests that need a 64 KiB pipe still
+of at least N holds because XNU never shrinks a buffer: `choose_pipespace`
+returns at least the current size, and both `pipespace` (when empty) and
+`expand_pipespace` reallocate only to that size. The pipe tests that need a 64 KiB pipe still
 skip in this state (#1646).

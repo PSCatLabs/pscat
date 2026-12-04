@@ -1440,6 +1440,9 @@ mod tests {
             || drop(reader.take()),
             move || {
                 GROW.with(|g| g.set(Some(false)));
+                // A pipe of an earlier test may have had this descriptor and
+                // `st_ino`: start unproven.
+                forget_pipe(writer.as_raw_fd());
                 let data = vec![7u8; 1 << 20];
                 let mut looks = 0;
                 write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || {
@@ -1486,6 +1489,9 @@ mod tests {
             || {},
             move || {
                 GROW.with(|g| g.set(Some(false)));
+                // A pipe of an earlier test may have had this descriptor and
+                // `st_ino`: start unproven.
+                forget_pipe(writer.as_raw_fd());
                 write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || Ok(()))
             },
         );
@@ -1493,17 +1499,50 @@ mod tests {
         assert_eq!(t.join().expect("reader"), expect);
     }
 
+    /// A reader that goes away while the write waits for a pipe that cannot
+    /// grow to drain: the write fails with `EPIPE`, as a plain one would, not
+    /// at the deadline.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pipe_that_cannot_grow_whose_reader_closes_is_epipe() {
+        let (reader, writer) = std::io::pipe().expect("pipe");
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(reader);
+        });
+        let r = guarded(
+            "a pipe that cannot grow, reader closing",
+            || {},
+            move || {
+                GROW.with(|g| g.set(Some(false)));
+                forget_pipe(writer.as_raw_fd());
+                let data = vec![7u8; 1 << 20];
+                write_all(writer.as_raw_fd(), FdKind::Fifo, &data, &mut || Ok(()))
+            },
+        );
+        closer.join().expect("closer");
+        match r {
+            Err(Stopped {
+                written: 512,
+                why: WriteStop::Io(e),
+            }) => assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe),
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// The probe agrees with what a fresh pipe holds: more than 512 bytes
     /// when the kernel can grow pipes, 512 when it is out of pipe memory.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_probe_agrees_with_a_fresh_pipe() {
-        let capacity = pipe_capacity();
-        assert_eq!(
-            pipes_can_grow(),
-            capacity > 512,
-            "a fresh pipe holds {capacity}"
-        );
+        // A Mac at the edge of its pipe memory can change state between the
+        // measures: judge only when a fresh pipe held as much before as after.
+        let before = pipe_capacity();
+        let grows = pipes_can_grow();
+        let after = pipe_capacity();
+        if (before > 512) == (after > 512) {
+            assert_eq!(grows, before > 512, "a fresh pipe holds {before}");
+        }
     }
 
     #[test]
