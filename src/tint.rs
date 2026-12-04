@@ -485,6 +485,38 @@ pub(crate) fn snapshot(obj: &Object, budget: &mut usize) -> Option<Object> {
     Some(Object::array(items))
 }
 
+/// What [`copy_deep`] would allocate for `o`, without copying: `false` when
+/// it would give `None`. Counts the elements out of `budget`, as it does, and
+/// adds the bytes of the strings it would copy to `bytes`, so a caller can
+/// ask the memory cap before the copy is made (#1698).
+pub(crate) fn copy_deep_size(
+    o: &Object,
+    budget: &mut usize,
+    depth: usize,
+    bytes: &mut usize,
+) -> bool {
+    if *budget == 0 || depth > CALC_MAX_DEPTH {
+        return false;
+    }
+    *budget -= 1;
+    match &o.value {
+        Value::Array(a) => {
+            if a.len() > *budget {
+                return false;
+            }
+            (0..a.len()).all(|i| {
+                a.get(i)
+                    .is_some_and(|e| copy_deep_size(&e, budget, depth + 1, bytes))
+            })
+        }
+        Value::String(st) => {
+            *bytes += st.len();
+            st.len() <= 1024
+        }
+        _ => true,
+    }
+}
+
 pub(crate) fn copy_deep(o: &Object, budget: &mut usize, depth: usize) -> Option<Object> {
     if *budget == 0 || depth > CALC_MAX_DEPTH {
         return None;
@@ -1600,6 +1632,32 @@ pub(crate) fn take_pending(gfx: &mut crate::gfx::Gfx, spec: &Spec) -> Option<Rc<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_deep_size_counts_what_copy_deep_copies() {
+        let s = || {
+            Object::lit(Value::String(crate::object::PsString::from_bytes(vec![
+                7;
+                100
+            ])))
+        };
+        let inner = Object::array(vec![s(), Object::int(1)]);
+        let proc = Object::procedure(vec![inner.clone(), s(), Object::int(2)]);
+        let (mut b1, mut b2, mut bytes) = (1000, 1000, 0);
+        assert!(copy_deep_size(&proc, &mut b1, 0, &mut bytes));
+        assert!(copy_deep(&proc, &mut b2, 0).is_some());
+        assert_eq!((b1, bytes), (b2, 200));
+        // Too big for the budget, or a string over 1 KiB: neither makes one.
+        let long = Object::lit(Value::String(crate::object::PsString::from_bytes(vec![
+            0;
+            1025
+        ])));
+        for (o, budget) in [(proc.clone(), 3), (long, 1000)] {
+            let (mut b1, mut b2, mut bytes) = (budget, budget, 0);
+            assert!(!copy_deep_size(&o, &mut b1, 0, &mut bytes));
+            assert!(copy_deep(&o, &mut b2, 0).is_none());
+        }
+    }
 
     #[test]
     fn the_grid_is_gss() {

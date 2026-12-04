@@ -495,6 +495,18 @@ impl Spec {
             .collect()
     }
 
+    /// What [`Spec::key`] would copy, without copying it: the procedure
+    /// elements (counted out of `budget`) and their strings' bytes, or `None`
+    /// when the key would not be made.
+    pub(crate) fn key_size(&self, budget: &mut usize) -> Option<usize> {
+        let mut bytes = 0;
+        self.decode
+            .iter()
+            .flatten()
+            .all(|p| crate::tint::copy_deep_size(p, budget, 0, &mut bytes))
+            .then_some(bytes)
+    }
+
     /// The cache key: a copy of the numbers and procedures. `None` when the
     /// procedures are too large to copy within `budget` elements (counted out
     /// of it).

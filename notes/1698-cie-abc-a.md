@@ -102,8 +102,10 @@ once the base is sampled; a lookup byte maps onto its component's range (PLRM).
 
 The procedure calls run through the machine, so the step and time limits charge and poll them like any
 procedure, and a stopped run installs nothing (`a_step_limit_stops_a_procedure_that_runs_long_and_charges_it`).
-Before the run, `setcolorspace` asks the memory cap for the space's six tables and the key's copy, and charges
-the copy a step per 64 elements. Looking a space up in the list is a content walk, charged the same way
+Before the run, `setcolorspace` counts the key's copy without making it (`tint::copy_deep_size`: the elements
+and the bytes of the strings, each copied in full), charges both walks a step per 64 elements, and asks the
+memory cap for the copy and the space's six tables. Only then is the copy made (Codex round 1 on #1724: it was
+made first, so a large key went past the cap and was then counted twice; `tests/cie_spaces_memory.rs`). Looking a space up in the list is a content walk, charged the same way
 (`finding_a_space_already_sampled_is_charged`; mutation-checked: without the charge the test fails). The key
 copy's charge comes before any call (`the_key_copy_is_charged_before_any_call`). An Indexed base's lookup
 copy and its entries (at most 4096) are charged, and their table asked for, before the base is sampled

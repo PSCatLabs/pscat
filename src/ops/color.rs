@@ -447,16 +447,21 @@ fn set_cie(
         return install_cie(it, space, then);
     }
     // The key copies the procedures (at most `KEY_BUDGET` elements), and the
-    // space holds a table per procedure: both asked of the memory cap first.
+    // space holds a table per procedure: their size is counted first, without
+    // copying, and both are asked of the memory cap, and the two walks
+    // charged, before the copy is made (Codex round 1 on #1724).
     let mut budget = crate::cie::KEY_BUDGET;
-    let key = spec.key(&mut budget);
-    let copied = crate::cie::KEY_BUDGET - budget;
-    it.check_alloc(
-        copied
+    let size = spec.key_size(&mut budget);
+    let elements = crate::cie::KEY_BUDGET - budget;
+    it.poll_limits(walk_steps(elements.saturating_mul(2)))?;
+    let key_bytes = size.map_or(0, |strings| {
+        elements
             .saturating_mul(std::mem::size_of::<Object>())
-            .saturating_add(crate::cie::Space::bytes()),
-    )?;
-    it.poll_limits(walk_steps(copied))?;
+            .saturating_add(strings)
+    });
+    it.check_alloc(key_bytes.saturating_add(crate::cie::Space::bytes()))?;
+    let mut budget = crate::cie::KEY_BUDGET;
+    let key = size.and_then(|_| spec.key(&mut budget));
     if let Some(space) = spec.build_plain() {
         let space = Rc::new(space);
         if let Some(key) = key {
