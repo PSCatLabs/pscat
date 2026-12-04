@@ -267,6 +267,12 @@ fn what_a_replay_cannot_reproduce_is_refused_with_a_reason() {
         ("gsave", "grestore gsave", "from before the recording"),
         ("", "0 0 5 5 rectclip", "left the graphics state"),
         ("", "/Times-Roman 9 selectfont", "left the graphics state"),
+        // A clipsave entry left behind: a later cliprestore would differ.
+        (
+            "",
+            "clipsave gsave 0 0 10 10 rectfill grestore",
+            "left the graphics state",
+        ),
         // A Type 3 glyph paints with fills of its own: still text.
         (
             "",
@@ -610,4 +616,31 @@ fn a_recorded_mark_is_charged_a_step_for_each_clip_link_it_walks() {
         recorded >= plain + 20 * 300,
         "recorded {recorded} steps, plain {plain}"
     );
+}
+
+#[test]
+fn a_replay_needs_the_same_colour_space_only_if_the_procedure_read_it() {
+    let red = "[/Indexed /DeviceRGB 1 <000000ff0000>] setcolorspace";
+    let green = "[/Indexed /DeviceRGB 1 <00000000ff00>] setcolorspace";
+    // `setcolor` takes its index in the inherited palette.
+    let mut i = interp(60, 60, red);
+    i.begin_paint_recording().expect("begin");
+    run(&mut i, "gsave 1 setcolor 0 0 30 30 rectfill grestore");
+    let rec = i.end_paint_recording().expect("recordable");
+    run(&mut i, green);
+    assert_eq!(
+        i.replay_paint(&rec),
+        Err(PaintRecordError::Mismatch("the colour space"))
+    );
+    // A procedure that sets its own colour does not care which palette is in
+    // force, only that the inherited colour is the same.
+    let mut j = interp(60, 60, red);
+    j.begin_paint_recording().expect("begin");
+    run(
+        &mut j,
+        "gsave 1 0 0 setrgbcolor 0 0 30 30 rectfill grestore",
+    );
+    let rec = j.end_paint_recording().expect("recordable");
+    run(&mut j, green);
+    assert_eq!(j.replay_paint(&rec), Ok(()));
 }

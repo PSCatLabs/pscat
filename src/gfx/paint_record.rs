@@ -236,6 +236,8 @@ pub(crate) struct Recording {
     base_font: Option<FontKey>,
     /// Whether the procedure read the font; if not, any font will do.
     font_read: bool,
+    /// Whether it read the colour space; if not, any of the same kind will.
+    space_read: bool,
     marks: Vec<RecMark>,
     /// The heap the marks hold, as charged when they were made.
     bytes: usize,
@@ -273,6 +275,12 @@ pub(crate) struct Recorder {
     /// The procedure read the current font (`show`'s machinery, `charpath`,
     /// `stringwidth`, `currentfont`): a replay then needs the same font.
     font_read: std::cell::Cell<bool>,
+    /// The procedure read the colour space (`setcolor`, `currentcolor`,
+    /// `currentcolorspace`): a replay then needs the very same space.
+    space_read: std::cell::Cell<bool>,
+    /// The `clipsave` entries of the recording's level when it began, by
+    /// identity: a procedure must leave them as they were.
+    base_clip_saves: Vec<Option<Rc<ClipNode>>>,
 }
 
 impl Recorder {
@@ -430,6 +438,46 @@ impl FontKey {
     }
 }
 
+/// The `clipsave` entries of `state`'s level, by chain identity (compared
+/// by node address, the nodes held alive).
+fn clip_saves(state: &GraphicsState) -> Vec<Option<Rc<ClipNode>>> {
+    // A short list of pointers, its length the program's own clipsaves.
+    state
+        .clip_stack
+        .iter()
+        .map(|c| c.as_ref().map(|c| c.node.clone()))
+        .collect()
+}
+
+/// Whether `state`'s level holds exactly the `clipsave` entries `saves`.
+fn same_clip_saves(state: &GraphicsState, saves: &[Option<Rc<ClipNode>>]) -> bool {
+    state.clip_stack.len() == saves.len()
+        && state
+            .clip_stack
+            .iter()
+            .zip(saves)
+            .all(|(c, s)| match (c, s) {
+                (None, None) => true,
+                (Some(c), Some(s)) => Rc::ptr_eq(&c.node, s),
+                _ => false,
+            })
+}
+
+/// Whether two colour spaces are the very same one: the device spaces by
+/// kind, the others by the shared tables and transforms they were made with
+/// (a new `setcolorspace` makes new ones). A Separation or a pattern space is
+/// never taken as the same: it is compared by objects a recording cannot hold.
+fn same_space(a: &super::ColorSpace, b: &super::ColorSpace) -> bool {
+    use super::ColorSpace as C;
+    match (a, b) {
+        (C::Gray, C::Gray) | (C::Rgb, C::Rgb) | (C::Cmyk, C::Cmyk) => true,
+        (C::Indexed { table: x, .. }, C::Indexed { table: y, .. }) => Rc::ptr_eq(x, y),
+        (C::DeviceN { dn: x, .. }, C::DeviceN { dn: y, .. }) => Rc::ptr_eq(x, y),
+        (C::Cie { space: x, .. }, C::Cie { space: y, .. }) => Rc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
 /// Both `None`, or the very same object.
 fn same_rc<T: ?Sized>(x: &Option<Rc<T>>, y: &Option<Rc<T>>) -> bool {
     match (x, y) {
@@ -538,6 +586,15 @@ impl Gfx {
         }
     }
 
+    /// The program read the colour space (`setcolor` takes its operands in
+    /// it, `currentcolor` and `currentcolorspace` hand it back): a
+    /// recording open now then needs the same space again to be replayed.
+    pub(crate) fn note_colour_space_read(&self) {
+        if let Some(r) = &self.recorder {
+            r.space_read.set(true);
+        }
+    }
+
     /// `.sameclip` while recording: comparing the clip with a gstate the
     /// recording did not make reads the clip the recording began under.
     pub(crate) fn recording_sameclip(&mut self, other: &GraphicsState) {
@@ -585,6 +642,8 @@ impl Gfx {
             refused: None,
             in_mark: false,
             font_read: std::cell::Cell::new(false),
+            space_read: std::cell::Cell::new(false),
+            base_clip_saves: clip_saves(&self.state),
         }));
         Ok(())
     }
@@ -608,7 +667,9 @@ impl Gfx {
         };
         if self.saved.len() != r.base_depth
             || !same_clip
+            || !same_clip_saves(&self.state, &r.base_clip_saves)
             || first_difference(&self.state, &r.base).is_some()
+            || !same_space(&self.state.colorspace, &r.base.colorspace)
             || !FontKey::matches(&r.base_font, &self.state)
         {
             return Err(PaintRecordError::Unrecordable(
@@ -619,6 +680,7 @@ impl Gfx {
             base: r.base,
             base_font: r.base_font,
             font_read: r.font_read.get(),
+            space_read: r.space_read.get(),
             marks: r.marks,
             bytes: r.bytes,
         })
@@ -706,6 +768,9 @@ impl Gfx {
         }
         if rec.font_read && !FontKey::matches(&rec.base_font, &self.state) {
             return Some("the current font");
+        }
+        if rec.space_read && !same_space(&self.state.colorspace, &rec.base.colorspace) {
+            return Some("the colour space");
         }
         first_difference(&self.state, &rec.base)
     }

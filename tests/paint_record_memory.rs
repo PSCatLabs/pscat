@@ -149,3 +149,23 @@ fn a_replay_asks_the_cap_before_each_clip_mask() {
         .expect("limits");
     it.replay_paint(&rec).expect("fits");
 }
+
+#[test]
+fn a_replay_between_runs_counts_its_masks_against_the_interpreters_own_cap() {
+    let _lock = serial();
+    // Three nested clips: a replay holds three 4 MB masks at once.
+    let mut it = Interp::with_page(2000, 2000).expect("page");
+    it.begin_paint_recording().expect("begin");
+    it.run_str(
+        "gsave 0.5 0.5 1999 1999 rectclip 1.5 1.5 1997 1997 rectclip \
+         2.5 2.5 1995 1995 rectclip 0 0 50 50 rectfill grestore",
+    )
+    .expect("draws");
+    let rec = it.end_paint_recording().expect("recordable");
+    it.set_limits(Limits::none().with_max_interp_memory(10 * MIB))
+        .expect("the allocator is installed");
+    assert_eq!(
+        it.replay_paint(&rec),
+        Err(PaintRecordError::Limit(PsError::MemoryExceeded))
+    );
+}

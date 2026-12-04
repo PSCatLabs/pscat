@@ -1561,8 +1561,13 @@ impl Interp {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn begin_paint_recording(&mut self) -> Result<(), PaintRecordError> {
-        let probe = self.paint_record_probe();
-        self.gfx_mut().begin_recording(&probe)
+        // Contained like a run, so this interpreter's own memory meter counts
+        // the copy (`max_interp_memory`) and a panic poisons only it.
+        let done = self.contained(|me| {
+            let probe = me.paint_record_probe();
+            Ok(me.gfx_mut().begin_recording(&probe))
+        });
+        done.unwrap_or_else(|e| Err(PaintRecordError::Limit(e)))
     }
 
     /// Close the recording [`begin_paint_recording`](Self::begin_paint_recording)
@@ -1619,6 +1624,14 @@ impl Interp {
     /// the interrupt flag are looked at before each; each clip mask is held
     /// to the memory limit before it is made.
     pub fn replay_paint(&mut self, recording: &PaintRecording) -> Result<(), PaintRecordError> {
+        // Contained like a run: between runs the interpreter's memory meter
+        // then counts every mask the replay makes, together.
+        let done = self.contained(|me| Ok(me.replay_paint_now(recording)));
+        done.unwrap_or_else(|e| Err(PaintRecordError::Limit(e)))
+    }
+
+    /// [`replay_paint`](Self::replay_paint) inside the containment.
+    fn replay_paint_now(&mut self, recording: &PaintRecording) -> Result<(), PaintRecordError> {
         if self.gfx().painting_off() {
             return Ok(());
         }
