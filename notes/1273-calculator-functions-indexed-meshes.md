@@ -22,6 +22,11 @@ array-of-functions form (#1039) and Separation (#1654) already ran. Three things
 - **Evaluation**: inputs clamped to the Domain; the top `n` results are the outputs, clamped to the Range. An
   evaluation that fails (too few results, a boolean result, `0 div`) gives 0 for every output, *not* clamped into the
   Range (`/Range [0.5 1 ...]` with `{ pop }` paints black). gs has no cap on operations: 2000 of them paint fine.
+  **Correction (after the merge):** that 0 is not a gs rule. gs leaves its colour buffer as it was when an evaluation
+  fails, so what it paints is undefined. gs 10.07.1 happened to give 0. gs 10.06.0 (CI's, Ubuntu 26.04) paints the
+  previous shading's colour (`28 56 112` after a shading of `0.11 0.22 0.44`), and a lone failing shading came out
+  different in 3 of 100 runs. That failed `ghostscript_paints_the_same` on PR #1749. pscat keeps 0, its own
+  deterministic choice, pinned by `a_failed_evaluation_paints_0` and not against gs.
 - **Domain**: a shading `/Domain` reaching past the function's own is `rangecheck` (types 0, 2 and 4 alike; a Type 1
   shading's too).
 - **Indexed mesh**: a vertex's value is floored and looked up (0.6 is entry 0, 3.99 entry 3); a floor past
@@ -77,7 +82,7 @@ array-of-functions form (#1039) and Separation (#1654) already ran. Three things
 | calculator ramp, 400 px | 3 levels | gs takes a pixel's colour a little off its centre, as for every axial |
 | calculator step, 400 px | 0 | hard edge at 200 in both |
 | ten-cycle sine, 400 px | 3 levels (last column 9) | gs reaches the end colour in the last column |
-| failed evaluation | 0 | black, not the Range floor |
+| failed evaluation | not compared | gs's colour is undefined there (above); pscat paints 0 |
 | per-leg Range | 2 levels | |
 | calculator leg, function array | 3 levels | |
 | sampled ramp (FunctionType 0) | 4 levels | as before #1273 |

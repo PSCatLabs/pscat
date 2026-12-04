@@ -123,10 +123,12 @@ pub(crate) struct Calculator {
 const CALC_FUNCTION_BUDGET: usize = 1 << 16;
 
 impl Calculator {
-    /// Evaluates at `x` into `out` (one slot per output): as gs 10.07.1,
-    /// an evaluation that fails (an operand of the wrong type, too few
-    /// results, a non-number result, an undefined result) gives 0 for every
-    /// output, not clamped into the Range. The operations run are charged.
+    /// Evaluates at `x` into `out` (one slot per output). An evaluation that
+    /// fails (an operand of the wrong type, too few results, a non-number
+    /// result, an undefined result) gives 0 for every output, not clamped
+    /// into the Range. That is pscat's own rule: gs leaves its colour buffer
+    /// as it was, so it paints the previous colour or whatever is there
+    /// (10.06.0), or 0 (as measured on 10.07.1). The operations run are charged.
     fn eval_into(&self, x: &[f64], out: &mut [f64]) {
         let mut input = [0.0; 2];
         let m = self.domain.len().min(2);
@@ -1530,7 +1532,7 @@ pub(crate) fn parse_function_range(
     };
     let d = dr.borrow();
     // A calculator function clamps to its own Range, but not the 0s a
-    // failed evaluation gives (#1273, gs 10.07.1): nothing to clamp after.
+    // failed evaluation gives (#1273): nothing to clamp after.
     if matches!(
         d.get("FunctionType").map(|o| o.value),
         Some(Value::Integer(4))
