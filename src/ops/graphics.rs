@@ -638,6 +638,9 @@ fn sameclip(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Typecheck);
     };
     let same = it.gfx.state().same_clip(&g.borrow());
+    // A paint recording (#1738) cannot replay a choice made by comparing
+    // its clip with a gstate from before it.
+    it.gfx.recording_sameclip(&g.borrow());
     it.push(Object::bool(same));
     Ok(())
 }
@@ -935,6 +938,10 @@ fn setcmykcolor(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn currentcmykcolor(it: &mut Interp) -> Result<(), PsError> {
+    // A paint recording (#1738): the answer goes through black generation
+    // and undercolor removal, and the space.
+    it.gfx.note_cmyk_read();
+    it.gfx.note_colour_space_read();
     let cmyk = if it.gfx.colorspace().reads_black() {
         [0.0, 0.0, 0.0, 1.0]
     } else {

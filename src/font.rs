@@ -2543,6 +2543,7 @@ pub(crate) enum ShowStep {
 /// closes, so kshow is the only way a font change persists into the
 /// next glyph of the same show.)
 fn current_unicode_mode(gfx: &Gfx) -> Result<bool, PsError> {
+    gfx.note_font_read();
     let fs = gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
     Ok(font_unicode_mode(fs))
 }
@@ -2868,6 +2869,7 @@ impl ShowCtx {
         // and `decode_one` re-reads the *raw bytes* against whichever
         // font is live right now rather than trusting a decision made
         // when the show began (issue #31).
+        gfx.note_font_read();
         let fs = gfx.state().font.clone().ok_or(PsError::InvalidFont)?;
         // `cid glyphshow` draws one CID of the current CIDFont (#1657).
         if let Some(cid) = self.cid_glyph {

@@ -719,6 +719,7 @@ fn set_device_space(it: &mut Interp, cs: ColorSpace) {
 /// for CMYK, and the index (an integer) or the tint for Indexed and
 /// Separation. Rounded to the `f32` they are held as, as gs prints them.
 fn currentcolor(it: &mut Interp) -> Result<(), PsError> {
+    it.gfx.note_colour_space_read();
     let out: Vec<Object> = match it.gfx.colorspace() {
         ColorSpace::Gray => vec![Object::real(f32_readback(it.gfx.rgb().0))],
         ColorSpace::Rgb => {
@@ -783,6 +784,7 @@ fn currentcolor(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn currentcolorspace(it: &mut Interp) -> Result<(), PsError> {
+    it.gfx.note_colour_space_read();
     let obj = match it.gfx.colorspace() {
         ColorSpace::Gray => Object::array(vec![Object::name("DeviceGray")]),
         ColorSpace::Rgb => Object::array(vec![Object::name("DeviceRGB")]),
@@ -800,6 +802,8 @@ fn currentcolorspace(it: &mut Interp) -> Result<(), PsError> {
 /// Component count of the current space's *setcolor operands* (for
 /// Indexed that's one index; for Separation one tint).
 fn setcolor(it: &mut Interp) -> Result<(), PsError> {
+    // A paint recording (#1738): the colour comes from the space in force.
+    it.gfx.note_colour_space_read();
     match it.gfx.colorspace().clone() {
         ColorSpace::Gray => {
             let g = it.pop_f64()?;

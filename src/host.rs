@@ -4,7 +4,7 @@
 //! The rest of the supported API runs a program and reads its pages. This
 //! module is for a host that does more than that: an animation engine that
 //! calls one procedure per frame, an editor that feeds a program live input,
-//! a server that gives programs a few operators of its own. It has fifteen
+//! a server that gives programs a few operators of its own. It has sixteen
 //! parts, all methods on [`Interp`]:
 //!
 //! - **Operators.** [`Interp::register_operator`] adds an operator backed by
@@ -54,6 +54,12 @@
 //!   pixels, or a [`ClipMask`] of per-pixel coverage, so a host that
 //!   composites its own layers can keep them inside the clip they were
 //!   drawn under.
+//! - **Paint recording.** [`Interp::begin_paint_recording`] and
+//!   [`Interp::end_paint_recording`] keep the fills, strokes and clips a
+//!   procedure makes as a [`PaintRecording`], and [`Interp::replay_paint`]
+//!   paints them again on a later frame under the clip in force then,
+//!   without running the procedure: the same pixels as running it again,
+//!   at the cost of rasterising alone.
 //! - **The `gsave` depth.** [`Interp::gsave_depth`] reads how many graphics
 //!   states are saved now, so a host that runs a caller's procedure can see
 //!   how many levels it left open (or closed), `endgroup`'s truncation
@@ -803,6 +809,81 @@ impl PartialEq for ClipMask {
 
 impl Eq for ClipMask {}
 
+/// The device-space marks a procedure made, from
+/// [`Interp::end_paint_recording`], for [`Interp::replay_paint`] to paint
+/// again (#1738).
+///
+/// It holds each fill and stroke the procedure made (its device-space path
+/// and the colour, alpha, blend and line parameters it was painted with)
+/// and the clips the procedure set around them, as paths: no pixels. It is
+/// the host's, not the program's: `restore` and a new page leave it alone,
+/// and it is replayed on any later frame whose graphics state matches the
+/// one it was recorded under ([`Interp::replay_paint`] says what must
+/// match). A clone shares the marks. Not `Send`, like the interpreter.
+#[derive(Clone)]
+pub struct PaintRecording {
+    rec: Rc<crate::gfx::paint_record::Recording>,
+}
+
+impl PaintRecording {
+    /// How many marks (fills and strokes) the recording replays.
+    pub fn mark_count(&self) -> usize {
+        self.rec.mark_count()
+    }
+
+    /// The heap the recording holds, in bytes (charged against the memory
+    /// limit when it was made).
+    pub fn bytes(&self) -> usize {
+        self.rec.bytes()
+    }
+}
+
+impl std::fmt::Debug for PaintRecording {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PaintRecording")
+            .field("marks", &self.mark_count())
+            .field("bytes", &self.bytes())
+            .finish()
+    }
+}
+
+/// Why a paint recording could not be made or replayed.
+#[derive(Clone, Debug, PartialEq, Error)]
+#[non_exhaustive]
+pub enum PaintRecordError {
+    /// [`Interp::begin_paint_recording`] with a recording already open.
+    #[error("a paint recording is already open")]
+    AlreadyRecording,
+    /// [`Interp::end_paint_recording`] with no recording open.
+    #[error("no paint recording is open")]
+    NotRecording,
+    /// The procedure did something a replay cannot reproduce, or the
+    /// recording could not begin; the reason says what. The procedure still
+    /// painted normally: run it again instead of replaying.
+    #[error("the paint cannot be recorded: {0}")]
+    Unrecordable(&'static str),
+    /// [`Interp::replay_paint`] found the graphics state differing from the
+    /// one the recording was made under, in what is named; nothing was
+    /// painted.
+    #[error("the paint recording cannot be replayed here: {0} differs")]
+    Mismatch(&'static str),
+    /// A limit (steps, time, memory) or the interrupt flag stopped it, as
+    /// for any operator.
+    #[error(transparent)]
+    Limit(PsError),
+}
+
+/// For a host operator that records or replays with `?`: a limit is that
+/// error, anything else `rangecheck` (the typed error has the reason).
+impl From<PaintRecordError> for PsError {
+    fn from(e: PaintRecordError) -> PsError {
+        match e {
+            PaintRecordError::Limit(e) => e,
+            _ => PsError::Rangecheck,
+        }
+    }
+}
+
 /// What is known about an error, field by field: the data
 /// [`Interp::error_report`] formats into one line. From
 /// [`Interp::error_details`].
@@ -1429,6 +1510,165 @@ impl Interp {
                 mask,
                 bounds: pixel_box(b),
             })),
+        }
+    }
+
+    /// Start recording the device-space paint the program makes from now
+    /// on (#1738): every `fill`, `eofill`, `rectfill`, `stroke` and
+    /// `rectstroke`, and the clips set around them, until
+    /// [`end_paint_recording`](Self::end_paint_recording). Painting goes on
+    /// as usual; the marks are also kept, so a later frame can
+    /// [`replay_paint`](Self::replay_paint) them instead of running the
+    /// procedure again.
+    ///
+    /// The graphics state in force now is the recording's *base*: a replay
+    /// needs the same state again, except the clip. Refused with a
+    /// recording already open, with SVG or PDF output on (the recording is
+    /// raster only), or inside a pattern's `PaintProc`. Its copy of the
+    /// state is held to the memory limit.
+    ///
+    /// A host usually gives a program the pair as two operators of its own
+    /// (the names are the host's to choose):
+    ///
+    /// ```
+    /// use std::cell::RefCell;
+    /// use std::rc::Rc;
+    /// use pscat::Interp;
+    /// use pscat::host::PaintRecording;
+    ///
+    /// let mut interp = Interp::with_page(100, 100).expect("valid page size");
+    /// let kept: Rc<RefCell<Option<PaintRecording>>> = Rc::default();
+    /// interp.register_operator("beginrec", |i| Ok(i.begin_paint_recording()?))?;
+    /// let k = kept.clone();
+    /// interp.register_operator("endrec", move |i| {
+    ///     *k.borrow_mut() = Some(i.end_paint_recording()?);
+    ///     Ok(())
+    /// })?;
+    /// let k = kept.clone();
+    /// interp.register_operator("replayrec", move |i| {
+    ///     let rec = k.borrow().clone().ok_or(pscat::PsError::Undefined("replayrec".into()))?;
+    ///     Ok(i.replay_paint(&rec)?)
+    /// })?;
+    /// interp.run_str("/mark { gsave 0.2 0.4 0.8 setrgbcolor 50 50 30 0 360 arc fill grestore } def")?;
+    /// // Frame 1: draw and record. Frame 2: replay under a narrower clip.
+    /// interp.run_str("beginrec mark endrec")?;
+    /// let erase = "gsave 1 setgray clippath fill grestore";
+    /// interp.run_str(&format!("{erase} gsave 0 0 50 100 rectclip newpath replayrec grestore"))?;
+    /// let replayed = interp.canvas_premultiplied_rgba8().to_vec();
+    /// interp.run_str(&format!("{erase} gsave 0 0 50 100 rectclip newpath mark grestore"))?;
+    /// assert_eq!(replayed, interp.canvas_premultiplied_rgba8());
+    /// assert_eq!(kept.borrow().as_ref().map(|r| r.mark_count()), Some(1));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn begin_paint_recording(&mut self) -> Result<(), PaintRecordError> {
+        // Contained like a run, so this interpreter's own memory meter counts
+        // the copy (`max_interp_memory`) and a panic poisons only it.
+        let done = self.contained(|me| {
+            let probe = me.paint_record_probe();
+            Ok(me.gfx_mut().begin_recording(&probe))
+        });
+        done.unwrap_or_else(|e| Err(PaintRecordError::Limit(e)))
+    }
+
+    /// Close the recording [`begin_paint_recording`](Self::begin_paint_recording)
+    /// opened and return what it holds. No recording is open afterwards,
+    /// whatever the result.
+    ///
+    /// [`PaintRecordError::Unrecordable`] says why the paint cannot be
+    /// replayed faithfully; the procedure painted normally all the same, so
+    /// the host simply runs it again next time. A recording is refused when
+    /// the procedure, between the two calls:
+    ///
+    /// - painted anything but fills and strokes: text (a Type 3 glyph's own
+    ///   fills included), an image (`kernelimage` included), `shfill`, a
+    ///   pattern colour, a host raster;
+    /// - set the clip to anything but the base clip plus clips of its own:
+    ///   `initclip`, a `cliprestore` of an entry saved before the recording,
+    ///   or a `grestore`, `restore`, `setgstate` or `initgraphics` that put
+    ///   back a graphics state from before it;
+    /// - read the clip (`clippath`, or `.sameclip` against an older gstate),
+    ///   so that its marks may depend on it;
+    /// - changed the page device, began or ended a transparency group, ran
+    ///   `showpage`, `copypage` or `erasepage`, or tagged a `hitregion`;
+    /// - left the graphics state other than it found it, its `clipsave`
+    ///   entries included (wrap the procedure in `gsave` ... `grestore`).
+    pub fn end_paint_recording(&mut self) -> Result<PaintRecording, PaintRecordError> {
+        let rec = self.gfx_mut().end_recording()?;
+        Ok(PaintRecording { rec: Rc::new(rec) })
+    }
+
+    /// Paint `recording` again under the clip in force now: the same pixels
+    /// as running the recorded procedure again here, under the same or any
+    /// other clip, without running it. Each mark goes through the
+    /// rasteriser the program's own `fill` and `stroke` use, with the
+    /// procedure's clips intersected onto the clip in force in the order it
+    /// set them; nothing else in the graphics state changes.
+    ///
+    /// The graphics state in force must match the recording's base in
+    /// everything a fill or stroke paints with (else
+    /// [`PaintRecordError::Mismatch`], naming the first difference, and
+    /// nothing is painted): the CTM, the colour, the colour space's kind (and,
+    /// if the procedure read it with `setcolor`, `currentcolor` or
+    /// `currentcolorspace`, the very same space), whether the colour marks at
+    /// all (a Separation `/None`), black generation and undercolor removal if
+    /// the procedure ran `currentcmykcolor`, alpha,
+    /// blend mode, the transfer function (the same object), line width, cap,
+    /// join, miter limit, dash, stroke adjustment, overprint, flatness,
+    /// smoothness, the current path (usually none: `newpath` before both),
+    /// the current font if the procedure read it (`charpath`, `stringwidth`,
+    /// `currentfont`: then the very same font dictionary), and the page
+    /// device (size and CMYK model); and SVG or PDF output must be off. The
+    /// clip may differ: that is the point. Under `nulldevice` nothing is
+    /// painted, as the procedure would paint nothing. The host answers for the procedure
+    /// painting the same marks every time it runs (a recording cannot see
+    /// it read a clock or a frame number).
+    ///
+    /// Each mark charges what the program's operator charged for it (the
+    /// rasteriser's work, a step per 1024) plus a step, and the limits and
+    /// the interrupt flag are looked at before each; each clip mask is held
+    /// to the memory limit before it is made.
+    pub fn replay_paint(&mut self, recording: &PaintRecording) -> Result<(), PaintRecordError> {
+        // Contained like a run: between runs the interpreter's memory meter
+        // then counts every mask the replay makes, together.
+        let done = self.contained(|me| Ok(me.replay_paint_now(recording)));
+        done.unwrap_or_else(|e| Err(PaintRecordError::Limit(e)))
+    }
+
+    /// [`replay_paint`](Self::replay_paint) inside the containment.
+    fn replay_paint_now(&mut self, recording: &PaintRecording) -> Result<(), PaintRecordError> {
+        if self.gfx().painting_off() {
+            return Ok(());
+        }
+        let rec = recording.rec.clone();
+        if let Some(what) = self.gfx().replay_mismatch(&rec) {
+            return Err(PaintRecordError::Mismatch(what));
+        }
+        let mut clips = crate::gfx::paint_record::ReplayClips::default();
+        for i in 0..rec.mark_count() {
+            self.host_poll(1).map_err(PaintRecordError::Limit)?;
+            let running = self.running();
+            let probe = self.paint_record_probe();
+            let work = self
+                .gfx_mut()
+                .replay_mark(&rec, i, &mut clips, &probe)
+                .map_err(PaintRecordError::Limit)?;
+            if running {
+                self.charge_probed_steps(work / 1024);
+            }
+        }
+        // The last mark's charge looked at, before a successful return.
+        self.host_poll(0).map_err(PaintRecordError::Limit)
+    }
+
+    /// The limits a recording or a replay looks at: all of them while a
+    /// program runs (from a host operator), and between runs the memory cap
+    /// alone, since the clock and the step count belong to the run that
+    /// ended.
+    fn paint_record_probe(&self) -> crate::limits::LimitProbe {
+        if self.running() {
+            self.limit_probe()
+        } else {
+            crate::limits::LimitProbe::memory_only(self.mem_budget())
         }
     }
 
