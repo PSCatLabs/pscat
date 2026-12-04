@@ -1,0 +1,40 @@
+%!PS
+% Issue #1743: one formula from mkatoms. Each top-level atom is inked in
+% its own colour with its /Box drawn round it; the parts under it (a
+% fraction's numerator, bar and denominator, a root's sign and radicand,
+% scripts) have thin dashed boxes, labelled with their /Kind.
+%%BoundingBox: 0 0 640 300
+<< /PageSize [640 300] >> setpagedevice
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/mathkit.ps) run
+1 setgray clippath fill
+/recs (x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a} + \\left( y_i^2 \\right)) 40 120
+  << /Size 44 /Seed 7 >> mkatoms def
+/cols [ [0.80 0.20 0.15] [0.10 0.45 0.80] [0.15 0.60 0.25] [0.65 0.30 0.75]
+        [0.90 0.55 0.05] [0.25 0.25 0.25] ] def
+/top -1 def
+/Helvetica findfont 7 scalefont setfont
+recs {
+  /r exch def
+  r /Parent get -1 eq { /top top 1 add def } if
+  cols top cols length mod get aload pop setrgbcolor
+  newpath r /Path get exec 1.8 setlinewidth 1 setlinecap 1 setlinejoin stroke
+  r /Box get aload pop /y1 exch def /x1 exch def /y0 exch def /x0 exch def
+  gsave
+  r /Parent get -1 eq {
+    0.8 setlinewidth [] 0 setdash
+    x0 y0 moveto x1 y0 lineto x1 y1 lineto x0 y1 lineto closepath stroke
+    x0 y0 9 sub moveto r /Kind get 20 string cvs show
+  } {
+    0.4 setlinewidth [2 2] 0 setdash
+    x0 y0 moveto x1 y0 lineto x1 y1 lineto x0 y1 lineto closepath stroke
+    r /Kind get dup /ord ne 1 index /bin ne and exch /rel ne and {
+      x0 1 add y1 2 add moveto r /Kind get 20 string cvs show
+    } if
+  } ifelse
+  grestore
+} forall
+0 setgray
+/Helvetica findfont 11 scalefont setfont
+40 270 moveto (mkatoms: one record per TeX atom and part; boxes are each record's /Box) show
+40 254 moveto (top-level atoms: solid boxes, their /Kind below; parts: dashed, labelled above) show
+showpage

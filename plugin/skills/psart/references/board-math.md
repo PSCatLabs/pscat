@@ -29,6 +29,15 @@ newpath (x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}) 60 500 << /Size 36 /Seed 1 >> 
 - **`(tex) opts mkmetrics`** returns `/Width /Height /Depth /Align` in
   points without drawing. It always agrees with `mkpath`, so measure,
   then place.
+- **`(tex) x y opts mkatoms`** lays the formula out exactly as `mkpath`
+  would and returns it cut into TeX's atoms instead of drawing it: a flat,
+  depth-first array of records `/Id /Parent /Level /Kind /Path /Box /Ink`
+  (`/Kind` is the atom's class, `/ord /op /bin /rel /open /close /punct
+  /inner`, or a part: `/frac-num /frac-bar /frac-den`, `/rad-sign /radicand
+  /rad-index`, `/sup /sub`, `/open /close`, `/accent`, `/cell`, `/row`).
+  `/Path` appends only the marks that record owns, so running every
+  `/Path` in order gives `mkpath`'s path. Use it to move or colour a
+  formula's parts separately (an animation's terms).
 - **`[ (line) ... ] x y opts mkalign`** writes a derivation, aligned at x
   on each line's `&` or before its first `=`. It returns one record per
   line: `/Origin /Angle /Width /Height /Depth /Align /BBox`.

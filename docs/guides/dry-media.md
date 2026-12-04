@@ -362,6 +362,19 @@ layout is written with a lecturer's irregularity: sizes and gaps vary,
 scripts sit a little high or low, fraction bars overshoot, and the
 baseline slopes and drifts (`/Irregular`, where 0 is clean TeX).
 - `mkpath` appends a formula's path and `mkmetrics` measures it.
+- `mkatoms` takes the same arguments as `mkpath` and returns the formula
+  cut into TeX's atoms instead of drawing it, for a host that moves or
+  inks the parts separately (an equation morph). Each record has `/Id`,
+  `/Parent` (-1 at the top), `/Level`, `/Kind` (the atom's class, `/ord`,
+  `/op`, `/bin`, `/rel`, `/open`, `/close`, `/punct` or `/inner`, or a
+  part: `/frac-num`, `/frac-bar`, `/frac-den`, `/rad-sign`, `/radicand`,
+  `/rad-index`, `/sup`, `/sub`, `/open`, `/close`, `/accent`, `/cell`,
+  `/row`), `/Path` (the marks that record owns, never its children's),
+  `/Box` (the laid-out box of the record and everything under it) and
+  `/Ink`. A parsed atom also has `/Tex`, its source. Every mark belongs to
+  one record, so running each `/Path` in order appends exactly what
+  `mkpath` appends. A root's bar is part of the `/rad-sign` record, because
+  the sign and the bar are one stroke.
 - `mkalign` writes a derivation aligned on `=`. It returns a record per
   line, which `mkframe` and `mkunderline` follow along its slope. With
   several `&` on a line it sets TeX align's columns (right, left, right,
