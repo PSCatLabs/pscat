@@ -4347,6 +4347,17 @@ impl Interp {
         self.push_frame(Frame::PostOp(PostOp::Tint(Box::new(run))))
     }
 
+    /// Queue `op` to run next, once the operator that is running returns
+    /// (`ReusableStreamDecode`, #1739: it reads a procedure source to the end
+    /// and needs the interpreter to run the procedure between its reads).
+    pub(crate) fn queue_operator(&mut self, op: crate::object::Operator) -> Result<(), PsError> {
+        // alloc-checked: one element, as `begin_tint`'s retry frame.
+        self.push_frame(Frame::Proc {
+            body: PsArray::from_vec(vec![Object::exec(Value::Operator(op))]),
+            pc: 0,
+        })
+    }
+
     /// Start sampling a CIE-based space's procedures (#1698), parked on the
     /// execution stack like a transfer run.
     pub(crate) fn begin_cie(&mut self, run: crate::cie::Run) -> Result<(), PsError> {

@@ -24,6 +24,7 @@ pub mod pagedevice;
 pub mod params;
 pub mod pdfmark;
 pub mod realsio;
+pub(crate) mod reusable;
 pub mod shading;
 pub mod stack;
 pub(crate) mod statusdict;

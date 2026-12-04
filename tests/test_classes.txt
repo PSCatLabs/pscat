@@ -253,6 +253,8 @@ interpreter  resource_categories_limits.rs
 interpreter  resource_categories_memory.rs
 postscript   resources.rs
 postscript   retro_fonts.rs
+interpreter  reusable_stream.rs
+interpreter  reusable_stream_limits.rs
 interpreter  reversepath.rs
 postscript   robustness.rs
 interpreter  scratch_paths.rs
