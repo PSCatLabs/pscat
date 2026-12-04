@@ -5,9 +5,20 @@
 //! By default every file says one thing, `pscat X.Y.Z` (the crate version),
 //! in the place each format keeps it:
 //!
-//! - **PNG**: a `tEXt` chunk, keyword `Software`.
-//! - **SVG**: a `<!-- Generator: ... -->` comment and a `<metadata>` element.
+//! - **PNG**: a `tEXt` chunk, keyword `Software`, and an XMP packet (below).
+//! - **SVG**: a `<!-- Generator: ... -->` comment and a `<metadata>` element,
+//!   which also holds the XMP packet.
 //! - **PDF**: the Info dictionary's `/Producer`.
+//!
+//! The XMP packet (#1708) says the same thing in the form that survives more
+//! re-encoding (Apple's ImageIO keeps it through a PNG to JPEG conversion,
+//! where it drops the `tEXt` chunk): `xmp:CreatorTool` is `pscat X.Y.Z` and
+//! the IPTC `Iptc4xmpExt:DigitalSourceType` is [`DIGITAL_SOURCE_TYPE`]
+//! (`algorithmicMedia`: made by software from a formula). `--meta
+//! DigitalSourceType=URI` changes the type, `--meta Software=...` changes the
+//! tool name there as it does everywhere, and `--meta
+//! 'XML:com.adobe.xmp=<packet>'` replaces the whole packet. It is switched
+//! off with the default entry (`--no-meta`).
 //!
 //! There is no timestamp, user name or host name, so the same program at the
 //! same version still gives byte-identical files. [`Metadata::set`] adds an
@@ -21,6 +32,14 @@ use std::fmt;
 
 /// `pscat X.Y.Z`: this build, what the default entry says.
 pub const SOFTWARE: &str = concat!("pscat ", env!("CARGO_PKG_VERSION"));
+
+/// The IPTC `DigitalSourceType` the XMP packet claims by default: media
+/// "created purely by an algorithm not based on any sampled training data".
+pub const DIGITAL_SOURCE_TYPE: &str =
+    "http://cv.iptc.org/newscodes/digitalsourcetype/algorithmicMedia";
+
+/// The PNG keyword an XMP packet lives under (Adobe's XMP specification, part 3).
+pub const XMP_KEY: &str = "XML:com.adobe.xmp";
 
 /// The most characters a key may have: the PNG keyword limit.
 pub const MAX_KEY_LEN: usize = 79;
@@ -184,8 +203,43 @@ impl Metadata {
         out
     }
 
-    /// The PNG chunks (`tEXt` for the default entry, `iTXt` for the host's)
-    /// to put before the first `IDAT`.
+    /// The XMP `x:xmpmeta` element for the default entry, or `None` when the
+    /// default is off or the host brought a packet of its own (its
+    /// [`XMP_KEY`] entry). The tool name follows a host `Software` key and
+    /// the type a host `DigitalSourceType` key. No timestamp and no
+    /// identifier, so the same program gives the same bytes.
+    fn xmp_element(&self) -> Option<String> {
+        if !self.software || self.entries.iter().any(|(k, _)| k == XMP_KEY) {
+            return None;
+        }
+        let value_of = |key: &str, default: &'static str| {
+            self.entries
+                .iter()
+                .find(|(k, _)| k == key)
+                .map_or(default, |(_, v)| v.as_str())
+        };
+        let mut out = String::with_capacity(640);
+        out.push_str(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
+             <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+             <rdf:Description rdf:about=\"\" \
+             xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" \
+             xmlns:Iptc4xmpExt=\"http://iptc.org/std/Iptc4xmpExt/2008-02-29/\">\
+             <xmp:CreatorTool>",
+        );
+        xml_escape(&mut out, value_of("Software", SOFTWARE), false);
+        out.push_str("</xmp:CreatorTool><Iptc4xmpExt:DigitalSourceType>");
+        xml_escape(
+            &mut out,
+            value_of("DigitalSourceType", DIGITAL_SOURCE_TYPE),
+            false,
+        );
+        out.push_str("</Iptc4xmpExt:DigitalSourceType></rdf:Description></rdf:RDF></x:xmpmeta>");
+        Some(out)
+    }
+
+    /// The PNG chunks (`tEXt` for the default entry, the XMP packet, then
+    /// `iTXt` for the host's) to put before the first `IDAT`.
     pub(crate) fn png_chunks(&self) -> Vec<u8> {
         let mut out = Vec::new();
         let overridden = self.entries.iter().any(|(k, _)| k == "Software");
@@ -194,15 +248,18 @@ impl Metadata {
             data.extend_from_slice(SOFTWARE.as_bytes());
             png_chunk(&mut out, b"tEXt", &data);
         }
+        if let Some(element) = self.xmp_element() {
+            // The packet in the shape Adobe's tools write: the wrapper
+            // processing instructions around the element, the byte order
+            // mark (U+FEFF) in `begin`, no padding.
+            let packet = format!(
+                "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+                 {element}\n<?xpacket end=\"w\"?>"
+            );
+            png_itxt(&mut out, XMP_KEY, &packet);
+        }
         for (key, value) in &self.entries {
-            // keyword, NUL, compression flag 0 (text is not compressed),
-            // method 0, language tag (empty) + NUL, translated keyword
-            // (empty) + NUL, then the UTF-8 text.
-            let mut data = Vec::with_capacity(key.len() + 5 + value.len());
-            data.extend_from_slice(key.as_bytes());
-            data.extend_from_slice(&[0, 0, 0, 0, 0]);
-            data.extend_from_slice(value.as_bytes());
-            png_chunk(&mut out, b"iTXt", &data);
+            png_itxt(&mut out, key, value);
         }
         out
     }
@@ -217,17 +274,25 @@ impl Metadata {
             out.push_str(SOFTWARE);
             out.push_str(" -->");
         }
+        let xmp = self.xmp_element();
         let entries = self.effective("Software");
-        if !entries.is_empty() {
-            out.push_str("<metadata><pscat:meta xmlns:pscat=\"urn:pscat:metadata\">");
-            for (key, value) in entries {
-                out.push_str("<pscat:entry key=\"");
-                xml_escape(&mut out, key, true);
-                out.push_str("\">");
-                xml_escape(&mut out, value, false);
-                out.push_str("</pscat:entry>");
+        if xmp.is_some() || !entries.is_empty() {
+            out.push_str("<metadata>");
+            if let Some(element) = xmp {
+                out.push_str(&element);
             }
-            out.push_str("</pscat:meta></metadata>");
+            if !entries.is_empty() {
+                out.push_str("<pscat:meta xmlns:pscat=\"urn:pscat:metadata\">");
+                for (key, value) in entries {
+                    out.push_str("<pscat:entry key=\"");
+                    xml_escape(&mut out, key, true);
+                    out.push_str("\">");
+                    xml_escape(&mut out, value, false);
+                    out.push_str("</pscat:entry>");
+                }
+                out.push_str("</pscat:meta>");
+            }
+            out.push_str("</metadata>");
         }
         out
     }
@@ -242,6 +307,18 @@ fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     crc.update(kind);
     crc.update(data);
     out.extend_from_slice(&crc.sum().to_be_bytes());
+}
+
+/// Append an uncompressed UTF-8 `iTXt` chunk.
+fn png_itxt(out: &mut Vec<u8>, key: &str, value: &str) {
+    // keyword, NUL, compression flag 0 (text is not compressed), method 0,
+    // language tag (empty) + NUL, translated keyword (empty) + NUL, then
+    // the UTF-8 text.
+    let mut data = Vec::with_capacity(key.len() + 5 + value.len());
+    data.extend_from_slice(key.as_bytes());
+    data.extend_from_slice(&[0, 0, 0, 0, 0]);
+    data.extend_from_slice(value.as_bytes());
+    png_chunk(out, b"iTXt", &data);
 }
 
 /// Escape `s` for XML text, or for a double-quoted attribute value when
@@ -341,11 +418,47 @@ mod tests {
             kinds[0].1,
             [&b"Software\0"[..], SOFTWARE.as_bytes()].concat()
         );
+        // The XMP packet comes next, then the host's entry.
         assert_eq!(kinds[1].0, b"iTXt");
+        assert!(kinds[1].1.starts_with(b"XML:com.adobe.xmp\0\0\0\0\0"));
+        assert_eq!(kinds[2].0, b"iTXt");
         assert_eq!(
-            kinds[1].1,
+            kinds[2].1,
             [&b"Model\0\0\0\0\0"[..], "caf\u{e9} \u{1f408}".as_bytes()].concat()
         );
+        assert_eq!(kinds.len(), 3);
+    }
+
+    #[test]
+    fn the_xmp_packet_names_the_tool_and_the_source_type() {
+        let packet = |m: &Metadata| {
+            let chunks = m.png_chunks();
+            let text = String::from_utf8_lossy(&chunks).into_owned();
+            text.split("<?xpacket begin").nth(1).map(str::to_string)
+        };
+        let dflt = packet(&Metadata::default()).expect("packet");
+        assert!(dflt.contains(&format!("<xmp:CreatorTool>{SOFTWARE}</xmp:CreatorTool>")));
+        assert!(dflt.contains(&format!(
+            "<Iptc4xmpExt:DigitalSourceType>{DIGITAL_SOURCE_TYPE}</Iptc4xmpExt:DigitalSourceType>"
+        )));
+        assert!(dflt.contains("<?xpacket end=\"w\"?>"));
+        // Nothing that varies from run to run.
+        assert_eq!(packet(&Metadata::default()), Some(dflt));
+        // Off with the default entry; replaced by a host packet.
+        assert!(packet(&Metadata::none()).is_none());
+        assert!(packet(&Metadata::default().without_software()).is_none());
+        let m = Metadata::default().with(XMP_KEY, "<mine/>").unwrap();
+        assert!(!String::from_utf8_lossy(&m.png_chunks()).contains("CreatorTool"));
+        assert!(!m.svg_fragment().contains("CreatorTool"));
+        // The type and the tool name follow the host's keys, escaped.
+        let m = Metadata::default()
+            .with("DigitalSourceType", "http://x/?a=1&b=<2>")
+            .unwrap()
+            .with("Software", "tool & co")
+            .unwrap();
+        let p = packet(&m).unwrap();
+        assert!(p.contains(">http://x/?a=1&amp;b=&lt;2&gt;<"), "{p}");
+        assert!(p.contains("<xmp:CreatorTool>tool &amp; co<"), "{p}");
     }
 
     #[test]
@@ -358,5 +471,8 @@ mod tests {
         assert!(s.contains("key=\"a&amp;b&quot;&lt;c&gt;\""));
         assert!(s.contains(">x &lt;y&gt; &amp; \"z\"&#13;\nw<"));
         assert!(!s.contains("<y>"));
+        // The XMP element comes first inside <metadata>.
+        assert!(s.contains("<metadata><x:xmpmeta "));
+        assert!(s.contains("</x:xmpmeta><pscat:meta "));
     }
 }

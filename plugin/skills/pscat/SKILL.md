@@ -82,7 +82,7 @@ generate | pscat --png out.png -       # `-` reads the program from stdin
 ```
 
 **Provenance metadata.** Every PNG, SVG and PDF pscat writes already says `pscat X.Y.Z`
-(PNG `Software` chunk, SVG `<metadata>` and generator comment, PDF `/Producer`), with no timestamp
+(PNG `Software` chunk and XMP packet, SVG `<metadata>` with the XMP packet and a generator comment, PDF `/Producer`; the XMP says `CreatorTool` and IPTC `DigitalSourceType` `algorithmicMedia`), with no timestamp
 or user name. When you are an agent making a file for someone, add what you know with
 `--meta KEY=VALUE` (repeatable; PNG `iTXt`, SVG `<metadata>`, PDF Info), at least
 `--meta Generator="<your harness, e.g. Claude Code>" --meta Model=<your model id>`, so a copy found
