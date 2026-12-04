@@ -78,5 +78,7 @@ prolog): 34 of 42 (81%) with #1576 and #1602, up from 29 of 42 (69%): `notes/128
   reads a `currentfile` filter to its end (every use in the corpus) is not affected.
 - A consumer that stops early: gs reads the source ahead in blocks, and since #1576 so does pscat (2048 bytes of
   output); the exact stopping point of a half-read filter is not pinned against gs.
-- A procedure as the source of a filter (`{ ... } cvx 0 () /SubFileDecode filter`, which `ps2write`'s
-  `MakeStreamDumper` uses, only under `PDFR_DEBUG`) is a `typecheck`: sources are files and strings.
+- A procedure as the source of a filter (`{ ... } cvx 0 () /SubFileDecode filter`) was a `typecheck`; it is accepted
+  since #1697 (`notes/1697-decode-procedure-source.md`). This note first said `ps2write` builds one only under
+  `PDFR_DEBUG`, which was wrong: `MakeStreamReader`, defined unconditionally in its prolog, makes one for every stream
+  it reads (a TrueType font's `sfnts`, a function's calculator program, an image's `/File`).

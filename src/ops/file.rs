@@ -464,11 +464,78 @@ fn read(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
+/// A read of `want` bytes from a filter whose data comes from a procedure
+/// (#1697) first has them ready: the filter is decoded far enough (calling the
+/// procedure as often as that takes, and no oftener, as gs does) before any
+/// byte is taken, so the read that follows cannot run dry half way. A read
+/// that cannot be ready yet is [`PsError::NeedInput`], with nothing taken;
+/// the interpreter runs the procedure and the operator again, and the bytes
+/// already decoded are where they were. Any other file is read as before.
+fn ready(it: &mut Interp, f: &FileHandle, want: usize) -> Result<(), PsError> {
+    if !f.borrow().starves() {
+        return Ok(());
+    }
+    // The decoded bytes wait in the filter's buffer until they are taken:
+    // what is asked of the cap is the growth still to come, since a retry
+    // finds the bytes of the earlier ones already there (and counted).
+    let have = f.borrow().buffered();
+    it.check_alloc(want.saturating_sub(have))?;
+    f.borrow_mut().bytes_ahead(want).map(|_| ())
+}
+
+/// What a line or hex-string read has taken from a filter whose data comes
+/// from a procedure (#1697), to give back when the read runs dry: it starts
+/// over once the procedure has run. `None` for any other file.
+type Taken = Option<(crate::file::ReadMark, Vec<u8>)>;
+
+fn taken_for(f: &FileHandle) -> Taken {
+    let file = f.borrow();
+    file.starves().then(|| (file.mark(), Vec::new()))
+}
+
+/// Read (or only look at) one byte, keeping it in `taken`; `NeedInput` gives
+/// back everything `taken` holds first, and the work of reading it again is
+/// counted.
+fn read_taken(
+    it: &mut Interp,
+    f: &FileHandle,
+    taken: &mut Taken,
+    peek: bool,
+) -> Result<Option<u8>, PsError> {
+    let got = if peek {
+        f.borrow_mut().peek_byte()
+    } else {
+        f.borrow_mut().read_byte()
+    };
+    match got {
+        Ok(Some(b)) if !peek => {
+            if let Some((_, bytes)) = taken {
+                if bytes.len() == bytes.capacity() {
+                    // The log grows with what the read has taken: asked of
+                    // the memory cap before it doubles.
+                    it.check_alloc(bytes.capacity().max(16))?;
+                }
+                bytes.push(b);
+            }
+            Ok(Some(b))
+        }
+        Err(PsError::NeedInput) => {
+            if let Some((mark, bytes)) = taken.take() {
+                it.charge_scan(bytes.len())?;
+                f.borrow_mut().put_back(&bytes, mark);
+            }
+            Err(PsError::NeedInput)
+        }
+        other => other,
+    }
+}
+
 /// file string readstring → substring filled — the workhorse of image
 /// data loops. The bool reports whether the string filled completely.
 fn readstring(it: &mut Interp) -> Result<(), PsError> {
     let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
+    ready(it, &f, s.len())?;
     let mut n = 0;
     while n < s.len() {
         match f.borrow_mut().read_byte()? {
@@ -497,13 +564,14 @@ fn readhexstring(it: &mut Interp) -> Result<(), PsError> {
     }
     let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
+    let mut taken = taken_for(&f);
     let mut n = 0;
     let mut hi: Option<u8> = None;
     loop {
         if n >= s.len() {
             break;
         }
-        let Some(b) = f.borrow_mut().read_byte()? else {
+        let Some(b) = read_taken(it, &f, &mut taken, false)? else {
             break;
         };
         if let Some(v) = (b as char).to_digit(16) {
@@ -531,16 +599,17 @@ fn readline(it: &mut Interp) -> Result<(), PsError> {
     }
     let s = pop_writable_string(it)?;
     let f = pop_file(it)?;
+    let mut taken = taken_for(&f);
     let mut n = 0;
     let found = loop {
-        let Some(b) = f.borrow_mut().read_byte()? else {
+        let Some(b) = read_taken(it, &f, &mut taken, false)? else {
             break false;
         };
         match b {
             b'\n' => break true,
             b'\r' => {
-                if f.borrow_mut().peek_byte()? == Some(b'\n') {
-                    f.borrow_mut().read_byte()?;
+                if read_taken(it, &f, &mut taken, true)? == Some(b'\n') {
+                    read_taken(it, &f, &mut taken, false)?;
                 }
                 break true;
             }
@@ -1139,15 +1208,7 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
         // A parameter dict between source and name: accept, ignore.
         src = it.pop()?;
     }
-    let source = match &src.value {
-        Value::File(f) => f.clone(),
-        // A string source is a snapshot of its current contents.
-        Value::String(s) => {
-            it.charge_copy(s.len())?;
-            PsFile::from_bytes(s.to_vec())
-        }
-        _ => return Err(PsError::Typecheck),
-    };
+    let source = decode_source(it, &src)?;
     let mut made = 0usize;
     let dec = match (plain, sub) {
         (Some(dec), _) => dec,
@@ -1169,8 +1230,11 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// A decode filter's source operand as a file: a file, or a string (a
-/// snapshot of its contents, charged as a copy); `typecheck` otherwise.
+/// A decode filter's source operand as a file: a file, a string (a
+/// snapshot of its contents, charged as a copy), or a procedure (PLRM
+/// 3.13.1, #1697: called each time the filter runs out of data, an empty
+/// string ending it, and nothing is called until a read needs it);
+/// `typecheck` otherwise.
 fn decode_source(it: &mut Interp, src: &Object) -> Result<FileHandle, PsError> {
     match &src.value {
         Value::File(f) => Ok(f.clone()),
@@ -1178,6 +1242,10 @@ fn decode_source(it: &mut Interp, src: &Object) -> Result<FileHandle, PsError> {
             it.charge_copy(s.len())?;
             Ok(PsFile::from_bytes(s.to_vec()))
         }
+        Value::Array(_) if src.executable => Ok(PsFile::proc_source(
+            crate::file::ProcFeed::new(src.clone()),
+            it.feed_slot(),
+        )),
         _ => Err(PsError::Typecheck),
     }
 }
@@ -2047,6 +2115,11 @@ fn eexec(it: &mut Interp) -> Result<(), PsError> {
         Value::String(s) => PsFile::from_bytes(s.to_vec()),
         _ => return Err(PsError::Typecheck),
     };
+    // The decrypter sniffs the form of the data from its first bytes and
+    // cannot start over when a procedure source runs dry (#1697).
+    if file.borrow().starves() {
+        return Err(PsError::Io);
+    }
     it.begin_eexec(file)
 }
 

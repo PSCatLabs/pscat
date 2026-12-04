@@ -383,10 +383,22 @@ pub(crate) enum PostOp {
     /// execution stack, making the next call each time it is reached, and
     /// does what the run is for when the last point is in.
     Tint(Box<crate::tint::Run>),
+    /// A decode filter's data-source procedure has run (#1697): its string is
+    /// the data, and the operator that asked for it runs again.
+    Feed(Box<FeedRun>),
     /// A CIE-based space's procedures being sampled (#1698): stays on the
     /// execution stack, making the next call each time it is reached; the
     /// space is installed when the last is in (`Interp::finish_cie`).
     Cie(Box<crate::cie::Run>),
+}
+
+/// A data-source procedure running for a decode filter that ran out of data.
+pub(crate) struct FeedRun {
+    feed: Rc<crate::file::ProcFeed>,
+    /// The operand stack's depth when the procedure was called: it must
+    /// leave exactly one object above it, a string (gs says `typecheck`
+    /// for anything else, an empty procedure included).
+    depth: usize,
 }
 
 /// A `PaintProc` running at a pattern's first use (#1341).
@@ -895,6 +907,10 @@ pub struct Interp {
     /// `filter` and `eexec` gets a handle; `sync_decode_budget` takes the
     /// bytes as steps and refreshes the probe wherever the limits are read.
     decode_budget: Rc<crate::limits::DecodeBudget>,
+    /// Where a decode filter whose data source is a procedure asks to have it
+    /// run (#1697): see [`crate::file::ProcFeed`]. Read only when a step
+    /// ended in [`PsError::NeedInput`].
+    feed_slot: crate::file::FeedSlot,
     /// Directories the program may write files in (issue #740); empty
     /// unless `set_write_roots` was called.
     write_roots: crate::write_roots::WriteRoots,
@@ -1190,6 +1206,7 @@ impl Interp {
             imeter: crate::limits::InterpMeter::Parked { used: 0 },
             poll_in: POLL_PERIOD,
             decode_budget: Rc::default(),
+            feed_slot: Rc::default(),
             write_roots: Default::default(),
             read_roots: None,
             virtual_files: Default::default(),
@@ -2691,6 +2708,14 @@ impl Interp {
     /// Otherwise propagate; the front end reports it.
     #[inline(always)]
     fn recover(&mut self, e: PsError) -> Result<(), PsError> {
+        // A frame's read (an executing filter, an image's data) ran dry on a
+        // procedure source (#1697): run it and step the frame again.
+        if matches!(e, PsError::NeedInput) {
+            return match self.begin_feed(None) {
+                Ok(()) => Ok(()),
+                Err(e) => self.recover(e),
+            };
+        }
         self.blame_image();
         let command = self.error_command.take();
         // A limit error is never catchable: `stopped` would otherwise let a
@@ -3218,6 +3243,9 @@ impl Interp {
             /// A marking glyph step found a current pattern whose
             /// `PaintProc` has not run (#1341): run it, then step again.
             RunPattern(Rc<crate::pattern::LazyPattern>, Object),
+            /// A data-source procedure returned its string (#1697): hand
+            /// it to the filter and carry on.
+            Feed(Rc<crate::file::ProcFeed>),
             /// A CIE-based space's last procedure returned (#1698).
             CieDone,
         }
@@ -3282,12 +3310,11 @@ impl Interp {
                                 main_name: main_file_name,
                                 lint: shadow_trace.is_some(),
                             };
-                            Action::Yield(Item::Obj(scan_procedure(
-                                lexer,
-                                0,
-                                dstack,
-                                Some(&positions),
-                            )?))
+                            let body = scan_procedure(lexer, 0, dstack, Some(&positions));
+                            // A body cut by a dry procedure source gives back
+                            // everything it took, its `{` too (#1697).
+                            lexer.end_scan(&body)?;
+                            Action::Yield(Item::Obj(body?))
                         }
                         Some(Token::ImmediateName(n)) => {
                             Action::Yield(Item::Obj(resolve_immediate(&n, dstack)?))
@@ -3447,11 +3474,23 @@ impl Interp {
                             Action::Pop
                         }
                     },
+                    Frame::PostOp(PostOp::Feed(run)) => {
+                        // Exactly one object above the operands, and a
+                        // string; anything else stays on the stack for the
+                        // error, as in gs.
+                        let string = ostack.len() == run.depth + 1
+                            && matches!(ostack.last().map(|o| &o.value), Some(Value::String(_)));
+                        if !string {
+                            return Err(PsError::Typecheck);
+                        }
+                        Action::Feed(run.feed.clone())
+                    }
                     Frame::PostOp(op) => {
                         match op {
                             PostOp::Transfer(_)
                             | PostOp::Screen(_)
                             | PostOp::Tint(_)
+                            | PostOp::Feed(_)
                             | PostOp::Cie(_) => {
                                 unreachable!("matched above")
                             }
@@ -3527,6 +3566,21 @@ impl Interp {
                     return Ok(Some(o));
                 }
                 Action::Pop => {
+                    self.estack.pop();
+                }
+                Action::Feed(feed) => {
+                    let obj = self.ostack.last().ok_or(PsError::StackUnderflow)?;
+                    obj.check_readable()?;
+                    let Value::String(s) = &obj.value else {
+                        return Err(PsError::Typecheck);
+                    };
+                    // The copy into the filter's buffer is asked of the heap
+                    // and counted as work (a step per KiB) before it is made.
+                    let len = s.len();
+                    let s = s.clone();
+                    self.charge_copy(len)?;
+                    feed.deliver(&s.borrow_bytes());
+                    self.ostack.pop();
                     self.estack.pop();
                 }
                 Action::PopThenPush(o) => {
@@ -4283,7 +4337,12 @@ impl Interp {
         file: crate::file::FileHandle,
     ) -> Result<Option<Object>, PsError> {
         let mut lexer = Lexer::from_file(file).with_limits(self.decode_budget.clone());
-        Ok(self.scan_one(&mut lexer)?.map(|(obj, _)| obj))
+        // A scan of a filter fed by a procedure that runs dry gives back what
+        // it took (#1697): the whole token, a `{ ... }` body included.
+        lexer.begin_scan();
+        let scanned = self.scan_one(&mut lexer);
+        lexer.end_scan(&scanned)?;
+        Ok(scanned?.map(|(obj, _)| obj))
     }
 
     /// The `token` operator: scan one token from raw bytes, returning the
@@ -5705,6 +5764,9 @@ impl Interp {
         self.op_low = self.ostack.len();
         let done = func(self);
         if let Err(e) = done {
+            if matches!(e, PsError::NeedInput) {
+                return self.op_needs_input(func, name, outer);
+            }
             return Err(self.op_failed(e, func, name, outer));
         }
         if self.op_saved != 0 {
@@ -5778,6 +5840,12 @@ impl Interp {
         name: &'static str,
         outer: usize,
     ) -> PsError {
+        self.restore_operands(outer);
+        self.blame_op(e, func, name)
+    }
+
+    /// Put the running operator's caller's operands back, as a failure does.
+    fn restore_operands(&mut self, outer: usize) {
         self.ostack.truncate(self.op_low);
         // The ledger is topmost first, so it goes back from its end, and
         // the copies come off the end of `op_objs`, which is in the same
@@ -5794,7 +5862,69 @@ impl Interp {
         self.op_objs.clear();
         self.op_saved = 0;
         self.op_low = outer.min(self.ostack.len());
-        self.blame_op(e, func, name)
+    }
+
+    /// The running operator read from a decode filter whose data source is a
+    /// procedure that has nothing ready (#1697): its operands go back, the
+    /// operator is queued to run again, and the procedure runs first. The
+    /// operands stay on the stack while it runs, as gs leaves them.
+    #[cold]
+    #[inline(never)]
+    fn op_needs_input(
+        &mut self,
+        func: crate::object::OpFn,
+        name: &'static str,
+        outer: usize,
+    ) -> Result<(), PsError> {
+        self.restore_operands(outer);
+        let op = crate::object::Operator {
+            name: if name.is_empty() {
+                self.operator_name(func).unwrap_or("")
+            } else {
+                name
+            },
+            func,
+        };
+        match self.begin_feed(Some(op)) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(self.blame_op(e, func, name)),
+        }
+    }
+
+    /// Run the data-source procedure a starved filter asked for (taken from
+    /// the slot), with `retry`, if any, queued to run again after it.
+    /// Nothing but the execution stack holds the state: each step of the
+    /// procedure is charged and polled by the ordinary machine, so a
+    /// procedure that never returns an empty string stops under the limits.
+    fn begin_feed(&mut self, retry: Option<crate::object::Operator>) -> Result<(), PsError> {
+        // A request nothing made (a swallowed one left behind) is an error
+        // in the read, not a hang.
+        let Some(feed) = self.feed_slot.borrow_mut().take() else {
+            return Err(PsError::Io);
+        };
+        if self.estack.len() + 3 > EXEC_STACK_LIMIT {
+            return Err(PsError::ExecStackOverflow);
+        }
+        if let Some(op) = retry {
+            // alloc-checked: one element, as `begin_tint`'s retry frame.
+            self.push_frame(Frame::Proc {
+                body: PsArray::from_vec(vec![Object::exec(Value::Operator(op))]),
+                pc: 0,
+            })?;
+        }
+        let depth = self.ostack.len();
+        let proc_ = feed.proc_.clone();
+        self.begin_postop(
+            PostOp::Feed(Box::new(FeedRun { feed, depth })),
+            Vec::new(),
+            &proc_,
+        )
+    }
+
+    /// The slot a filter made now asks in for its data-source procedure to
+    /// be run (#1697).
+    pub(crate) fn feed_slot(&self) -> crate::file::FeedSlot {
+        self.feed_slot.clone()
     }
 
     /// The running operator has set the operand stack as it is to be seen

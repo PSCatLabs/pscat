@@ -290,6 +290,14 @@ fn read_file(
     f: &crate::file::FileHandle,
     probe: &crate::limits::LimitProbe,
 ) -> Result<Vec<u8>, PsError> {
+    // A procedure source cannot be served half way through: `ioerror`.
+    read_file_whole(f, probe).map_err(PsError::without_feed)
+}
+
+fn read_file_whole(
+    f: &crate::file::FileHandle,
+    probe: &crate::limits::LimitProbe,
+) -> Result<Vec<u8>, PsError> {
     let mut out = Vec::new();
     {
         let mut top = f.borrow_mut();

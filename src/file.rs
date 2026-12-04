@@ -39,6 +39,11 @@ pub struct PsFile {
     /// `last_was_cr` is what keeps a CRLF pair from counting twice.
     line: usize,
     last_was_cr: bool,
+    /// This file's data comes from a procedure (#1697): it is a procedure
+    /// source itself or a filter over one that does. A read that has no data
+    /// ready can raise [`PsError::NeedInput`] so the interpreter runs the
+    /// procedure; see [`ProcFeed`].
+    starves: bool,
 }
 
 enum Kind {
@@ -59,6 +64,12 @@ enum Kind {
         /// before the damage are still handed out first.
         deferred: Option<PsError>,
     },
+    /// A procedure standing in for a file as a decode filter's data source
+    /// (#1697). Never seen by a program: only the filter over it reads it.
+    Proc {
+        feed: Rc<ProcFeed>,
+        slot: FeedSlot,
+    },
     /// A file opened for writing (issue #740). Reading one is an
     /// `ioerror`. `None` once closed (a disk file's handle is dropped).
     Output(Option<Sink>),
@@ -71,6 +82,59 @@ enum Kind {
         /// The interpreter's limits, which every run of the encoder charges.
         budget: Option<Rc<DecodeBudget>>,
     },
+}
+
+/// The data a procedure source has been given and not used yet (#1697).
+///
+/// A decode filter's source can be a procedure (PLRM 3.13.1): it is called
+/// each time the filter runs out of data, and an empty string is the end.
+/// The filter's read path cannot run PostScript, so a read that finds no
+/// data ready records the request in the interpreter's [`FeedSlot`] and
+/// raises [`PsError::NeedInput`]; the interpreter runs the procedure, hands
+/// its string to [`ProcFeed::deliver`] and runs the operator again. Every
+/// reader leaves its state restartable for that (`notes/1697-...`).
+pub(crate) struct ProcFeed {
+    /// The procedure, an executable array.
+    pub(crate) proc_: crate::object::Object,
+    state: RefCell<FeedState>,
+}
+
+#[derive(Default)]
+struct FeedState {
+    /// What the procedure has returned, from `pos` on unused.
+    data: Vec<u8>,
+    pos: usize,
+    /// The procedure returned an empty string: the end of the data, for good
+    /// (gs does not call it again).
+    finished: bool,
+}
+
+/// Where a starved procedure source asks the interpreter to run it.
+pub(crate) type FeedSlot = Rc<RefCell<Option<Rc<ProcFeed>>>>;
+
+impl ProcFeed {
+    pub(crate) fn new(proc_: crate::object::Object) -> Rc<Self> {
+        Rc::new(ProcFeed {
+            proc_,
+            state: RefCell::new(FeedState::default()),
+        })
+    }
+
+    /// The procedure returned `chunk`: an empty one ends the data. The caller
+    /// has asked the memory cap for it.
+    pub(crate) fn deliver(&self, chunk: &[u8]) {
+        let mut st = self.state.borrow_mut();
+        if chunk.is_empty() {
+            st.finished = true;
+            return;
+        }
+        let pos = st.pos;
+        // Compact: the bytes before `pos` have been taken.
+        st.data.drain(..pos);
+        st.pos = 0;
+        // alloc-checked: the interpreter's `charge_copy` of `chunk` before this call.
+        st.data.extend_from_slice(chunk);
+    }
 }
 
 /// Where an encode filter's output goes.
@@ -275,6 +339,7 @@ impl PsFile {
             consumed: 0,
             line: 1,
             last_was_cr: false,
+            starves: false,
         }))
     }
 
@@ -286,6 +351,7 @@ impl PsFile {
             consumed: 0,
             line: 1,
             last_was_cr: false,
+            starves: false,
         }))
     }
 
@@ -320,6 +386,7 @@ impl PsFile {
             consumed: 0,
             line: 1,
             last_was_cr: false,
+            starves: false,
         }))
     }
 
@@ -370,6 +437,7 @@ impl PsFile {
         dec: Decoder,
         budget: Option<Rc<DecodeBudget>>,
     ) -> FileHandle {
+        let starves = source.borrow().starves;
         Rc::new(RefCell::new(PsFile {
             kind: Kind::Filter {
                 source,
@@ -383,7 +451,63 @@ impl PsFile {
             consumed: 0,
             line: 1,
             last_was_cr: false,
+            starves,
         }))
+    }
+
+    /// A procedure as a decode filter's data source (#1697).
+    pub(crate) fn proc_source(feed: Rc<ProcFeed>, slot: FeedSlot) -> FileHandle {
+        Rc::new(RefCell::new(PsFile {
+            kind: Kind::Proc { feed, slot },
+            closed: false,
+            consumed: 0,
+            line: 1,
+            last_was_cr: false,
+            starves: true,
+        }))
+    }
+
+    /// Whether a read can raise [`PsError::NeedInput`]: this file's data
+    /// comes from a procedure (#1697).
+    pub(crate) fn starves(&self) -> bool {
+        self.starves
+    }
+
+    /// How many decoded bytes a filter holds that nobody has taken yet (0 for
+    /// any other file): what a read made ready by [`Self::bytes_ahead`]
+    /// already has in its buffer.
+    pub(crate) fn buffered(&self) -> usize {
+        match &self.kind {
+            Kind::Filter { out, .. } => out.len(),
+            _ => 0,
+        }
+    }
+
+    /// The read position's counters, to take before reading bytes that may
+    /// have to be given back ([`Self::put_back`]).
+    pub(crate) fn mark(&self) -> ReadMark {
+        ReadMark {
+            consumed: self.consumed,
+            line: self.line,
+            last_was_cr: self.last_was_cr,
+        }
+    }
+
+    /// Give back `bytes`, the ones just read from this filter since `mark`,
+    /// so the next read sees them again: a reader that met
+    /// [`PsError::NeedInput`] part way (a token, a line) starts over once the
+    /// procedure has run. They come off the front of the filter's own
+    /// output, so they cost no more heap than they did.
+    pub(crate) fn put_back(&mut self, bytes: &[u8], mark: ReadMark) {
+        if let Kind::Filter { out, .. } = &mut self.kind {
+            for &b in bytes.iter().rev() {
+                // alloc-checked: these bytes left `out` a moment ago.
+                out.push_front(b);
+            }
+            self.consumed = mark.consumed;
+            self.line = mark.line;
+            self.last_was_cr = mark.last_was_cr;
+        }
     }
 
     pub fn read_byte(&mut self) -> Result<Option<u8>, PsError> {
@@ -409,6 +533,7 @@ impl PsFile {
                 Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref())?;
                 out.pop_front()
             }
+            Kind::Proc { feed, slot } => proc_next(feed, slot, true)?,
             Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
         };
         if let Some(byte) = b {
@@ -514,6 +639,17 @@ impl PsFile {
                     result = Self::refill_when_empty(source, dec, out, eod, deferred, budget);
                 }
             }
+            Kind::Proc { feed, slot } => {
+                let mut st = feed.state.borrow_mut();
+                let take = max.min(st.data.len() - st.pos);
+                buf.extend_from_slice(&st.data[st.pos..st.pos + take]);
+                st.pos += take;
+                if take < max && !st.finished {
+                    drop(st);
+                    *slot.borrow_mut() = Some(feed.clone());
+                    result = Err(PsError::NeedInput);
+                }
+            }
             Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
         }
         self.count_read(&buf[start..]);
@@ -540,6 +676,9 @@ impl PsFile {
                 *deferred = Some(PsError::Io);
                 Ok(())
             }
+            // The refill is a nicety: a procedure source with nothing ready
+            // is called when the next read finds the buffer empty (#1697).
+            Err(PsError::NeedInput) => Ok(()),
             r => r,
         }
     }
@@ -576,6 +715,16 @@ impl PsFile {
                     }
                 }
                 Ok(out.len().min(want))
+            }
+            Kind::Proc { feed, slot } => {
+                let st = feed.state.borrow();
+                let avail = st.data.len() - st.pos;
+                if avail >= want || st.finished {
+                    return Ok(avail.min(want));
+                }
+                drop(st);
+                *slot.borrow_mut() = Some(feed.clone());
+                Err(PsError::NeedInput)
             }
             Kind::Output(_) | Kind::Encode { .. } => Ok(0),
         }
@@ -649,6 +798,19 @@ impl PsFile {
                 out.drain(..n);
                 (n, r, lines, last_cr)
             }
+            Kind::Proc { feed, slot } => {
+                let mut st = feed.state.borrow_mut();
+                if st.pos >= st.data.len() && !st.finished {
+                    drop(st);
+                    *slot.borrow_mut() = Some(feed.clone());
+                    return Err(PsError::NeedInput);
+                }
+                let (n, r) = f(&st.data[st.pos..]);
+                let n = n.min(st.data.len() - st.pos);
+                let (lines, last_cr) = count_lines(&st.data[st.pos..st.pos + n], self.last_was_cr);
+                st.pos += n;
+                (n, r, lines, last_cr)
+            }
             Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
         };
         self.consumed += n;
@@ -674,6 +836,7 @@ impl PsFile {
                 Self::ensure_output(source, dec, out, eod, deferred, budget.as_deref())?;
                 out.front().copied()
             }
+            Kind::Proc { feed, slot } => proc_next(feed, slot, false)?,
             Kind::Output(_) | Kind::Encode { .. } => return Err(PsError::Io),
         })
     }
@@ -711,6 +874,17 @@ impl PsFile {
         while out.len() < want && !*eod {
             let before = out.len();
             if let Err(e) = dec.pull(source, out, eod, budget) {
+                // A procedure source with nothing ready (#1697). Ghostscript
+                // calls the procedure only when a read has no bytes to hand
+                // over (a read of 2048 bytes from chunks of 100 calls it 21
+                // times, not as many as a read-ahead would): with bytes in
+                // the buffer, hand them over and stop filling; with none,
+                // the interpreter runs the procedure and the read starts
+                // again. (A pull that starves has made no output: every
+                // decoder says what it has made only when it returns.)
+                if e == PsError::NeedInput {
+                    return if out.is_empty() { Err(e) } else { Ok(()) };
+                }
                 // A decode error (`ioerror`) waits behind the bytes decoded
                 // before it: it comes with the next read, as it would have
                 // without the read-ahead. A limit, from this filter or one
@@ -732,6 +906,11 @@ impl PsFile {
             && want > 1
             && let Err(e) = dec.take_marker(source, out, eod, budget)
         {
+            // A procedure source with nothing ready is not asked for the
+            // marker: the next read finds it (#1697).
+            if e == PsError::NeedInput {
+                return Ok(());
+            }
             if e != PsError::Io {
                 return Err(e);
             }
@@ -766,7 +945,9 @@ impl PsFile {
         match &mut self.kind {
             Kind::Bytes { pos, .. } => Ok(*pos as u64),
             Kind::Output(Some(Sink::Disk(d))) => d.position(),
-            Kind::Filter { .. } | Kind::Output(_) | Kind::Encode { .. } => Err(PsError::Io),
+            Kind::Filter { .. } | Kind::Proc { .. } | Kind::Output(_) | Kind::Encode { .. } => {
+                Err(PsError::Io)
+            }
         }
     }
 
@@ -803,7 +984,9 @@ impl PsFile {
             Kind::Output(Some(Sink::Disk(d))) => {
                 d.seek(u64::try_from(to).map_err(|_| PsError::Rangecheck)?)
             }
-            Kind::Filter { .. } | Kind::Output(_) | Kind::Encode { .. } => Err(PsError::Io),
+            Kind::Filter { .. } | Kind::Proc { .. } | Kind::Output(_) | Kind::Encode { .. } => {
+                Err(PsError::Io)
+            }
         }
     }
 
@@ -838,7 +1021,7 @@ impl PsFile {
         }
         match &self.kind {
             Kind::Bytes { data, pos } => Some(data.len() - pos),
-            Kind::Filter { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
+            Kind::Filter { .. } | Kind::Proc { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
         }
     }
 
@@ -852,7 +1035,7 @@ impl PsFile {
     pub(crate) fn bytes_from(&self, at: usize) -> Option<&[u8]> {
         match &self.kind {
             Kind::Bytes { data, .. } => data.get(at..),
-            Kind::Filter { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
+            Kind::Filter { .. } | Kind::Proc { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
         }
     }
 
@@ -875,7 +1058,7 @@ impl PsFile {
     pub fn filter_source(&self) -> Option<FileHandle> {
         match &self.kind {
             Kind::Filter { source, .. } => Some(source.clone()),
-            Kind::Bytes { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
+            Kind::Bytes { .. } | Kind::Proc { .. } | Kind::Output(_) | Kind::Encode { .. } => None,
         }
     }
 
@@ -899,6 +1082,33 @@ impl PsFile {
 /// the previous read included: `prev_cr` says the byte before was a CR),
 /// and whether its last byte is a CR. One pass without branches, since it
 /// runs over every sample of an image (#896).
+/// A file's read counters at a moment ([`PsFile::mark`]).
+#[derive(Clone, Copy)]
+pub(crate) struct ReadMark {
+    consumed: usize,
+    line: usize,
+    last_was_cr: bool,
+}
+
+/// The next byte of a procedure source (taken, or only looked at), `None` at
+/// its end, and the request for the interpreter to run the procedure when it
+/// has none ready.
+fn proc_next(feed: &Rc<ProcFeed>, slot: &FeedSlot, take: bool) -> Result<Option<u8>, PsError> {
+    let mut st = feed.state.borrow_mut();
+    if let Some(&b) = st.data.get(st.pos) {
+        if take {
+            st.pos += 1;
+        }
+        return Ok(Some(b));
+    }
+    if st.finished {
+        return Ok(None);
+    }
+    drop(st);
+    *slot.borrow_mut() = Some(feed.clone());
+    Err(PsError::NeedInput)
+}
+
 fn count_lines(bytes: &[u8], prev_cr: bool) -> (usize, bool) {
     let mut prev_cr = prev_cr;
     let mut lines = 0;
@@ -939,9 +1149,12 @@ pub enum Decoder {
     /// JPEG needs whole-stream context (Huffman tables, progressive
     /// scans), so the first pull reads one complete JPEG — marker-aware,
     /// stopping exactly at the EOI — and decodes it all at once. The
-    /// flag records that the image has been consumed.
+    /// flag records that the image has been consumed. The scan for its end
+    /// ([`JpegScan`]) keeps its place when a procedure source runs dry
+    /// (#1697).
     Dct {
         done: bool,
+        scan: Box<JpegScan>,
     },
     /// PLRM `SubFileDecode`: the source up to a byte count or an
     /// end-of-data string; see [`SubFileState`].
@@ -1302,7 +1515,10 @@ impl Decoder {
     }
 
     pub fn dct() -> Self {
-        Decoder::Dct { done: false }
+        Decoder::Dct {
+            done: false,
+            scan: Box::default(),
+        }
     }
 
     /// `CCITTFaxDecode` with the given parameters. The caller has put
@@ -1379,6 +1595,10 @@ impl Decoder {
                     source.borrow_mut().read_byte()?;
                 }
                 Some(b) if b == marker => {
+                    if marker == b'~' && source.borrow().starves() {
+                        // The `>` is made ready before the `~` is taken.
+                        source.borrow_mut().bytes_ahead(2)?;
+                    }
                     source.borrow_mut().read_byte()?;
                     if marker == b'~' {
                         // The '>' of the '~>' (EOF after '~' is tolerated).
@@ -1400,6 +1620,8 @@ impl Decoder {
         budget: Option<&DecodeBudget>,
     ) -> Result<(), PsError> {
         let next = || source.borrow_mut().read_byte();
+        // (Looked at only by the decoders that make a unit of input ready first.)
+        let starves = || source.borrow().starves();
         match self {
             Decoder::AsciiHex { hi } => loop {
                 let Some(b) = next()? else {
@@ -1432,6 +1654,12 @@ impl Decoder {
                 }
             },
             Decoder::Ascii85 { group, n } => loop {
+                // A procedure source: the `>` that follows a `~` is made
+                // ready before the `~` is taken, so a refill between them
+                // loses nothing (#1697).
+                if starves() && source.borrow_mut().peek_byte()? == Some(b'~') {
+                    source.borrow_mut().bytes_ahead(2)?;
+                }
                 let Some(b) = next()? else {
                     *eod = true;
                     return flush_a85(group, *n, out);
@@ -1464,6 +1692,22 @@ impl Decoder {
                 }
             },
             Decoder::RunLength => {
+                // A procedure source: the control byte and the data it
+                // counts are made ready before any is taken, so a refill
+                // in between loses nothing (#1697).
+                let first = if starves() {
+                    source.borrow_mut().peek_byte()?
+                } else {
+                    None
+                };
+                if let Some(len) = first {
+                    let need = match len {
+                        0..=127 => usize::from(len) + 2,
+                        128 => 1,
+                        _ => 2,
+                    };
+                    source.borrow_mut().bytes_ahead(need)?;
+                }
                 let Some(len) = next()? else {
                     *eod = true;
                     return Ok(());
@@ -1554,13 +1798,18 @@ impl Decoder {
                     }
                 }
             },
-            Decoder::Dct { done } => {
+            Decoder::Dct { done, scan } => {
                 if *done {
                     *eod = true;
                     return Ok(());
                 }
-                *done = true;
-                let data = buffer_jpeg(source)?;
+                // A source that runs dry keeps the scan where it is: the
+                // image is read on once the procedure has run (#1697);
+                // anything else ends it.
+                let read = scan.run(source, budget);
+                *done = !matches!(read, Err(PsError::NeedInput));
+                read?;
+                let data = std::mem::take(&mut scan.buf);
                 // zune-jpeg is third-party code on untrusted bytes, and a
                 // crafted progressive JPEG can trip an `assert!` in its NEON
                 // upsampler (aarch64; found by the `filters` fuzz target,
@@ -1639,60 +1888,85 @@ fn decode_jpeg(data: Vec<u8>, budget: Option<&DecodeBudget>) -> Result<Vec<u8>, 
     dec.decode().map_err(|_| PsError::Io)
 }
 
-/// Read one complete JPEG from `source`, consuming exactly through its
-/// EOI marker so bytes after the image stay unread (the shared-cursor
-/// contract every other decoder keeps). Marker-aware: segment lengths
-/// are honored (an EXIF thumbnail's embedded EOI is skipped, not
-/// mistaken for the end) and entropy-coded data is scanned respecting
-/// FF00 byte stuffing and RST0–7 restart markers. Premature EOF just
-/// ends the buffer — zune-jpeg reports the damage.
-fn buffer_jpeg(source: &FileHandle) -> Result<Vec<u8>, PsError> {
-    let mut buf = Vec::new();
-    macro_rules! byte {
-        // The inner block scopes the RefCell borrow — two byte!()s can
-        // share a statement.
-        () => {
-            match {
-                let b = source.borrow_mut().read_byte();
-                b
-            }? {
-                Some(b) => {
-                    buf.push(b);
-                    b
+/// The scan for the end of one JPEG in a source: it takes the bytes of one
+/// complete JPEG (marker-aware, stopping exactly at the EOI) and keeps its
+/// place between calls, so a read that finds a procedure source with nothing
+/// ready (#1697) goes on from the byte it stopped at.
+///
+/// Segment lengths are honored (an EXIF thumbnail's embedded EOI is skipped,
+/// not mistaken for the end) and entropy-coded data is scanned respecting
+/// FF00 byte stuffing and RST0-7 restart markers. Premature EOF just ends the
+/// buffer: zune-jpeg reports the damage.
+#[derive(Default)]
+pub struct JpegScan {
+    buf: Vec<u8>,
+    phase: JpegPhase,
+}
+
+#[derive(Default, Clone, Copy)]
+enum JpegPhase {
+    /// Looking for an FF (entropy-coded data, fill bytes).
+    #[default]
+    Scan,
+    /// After an FF: the marker code, skipping further FFs.
+    Code,
+    /// A segment's length: its high byte, then its low byte.
+    LenHigh,
+    LenLow(u8),
+    /// This many bytes of a segment's payload are left.
+    Skip(usize),
+}
+
+impl JpegScan {
+    /// Take bytes from `source` until the EOI or the end of the data
+    /// (`Ok`; the bytes are in `buf`), or until the source has nothing ready
+    /// (`NeedInput`; call again).
+    fn run(&mut self, source: &FileHandle, budget: Option<&DecodeBudget>) -> Result<(), PsError> {
+        use JpegPhase::{Code, LenHigh, LenLow, Scan, Skip};
+        loop {
+            let got = source.borrow_mut().read_byte()?;
+            let Some(b) = got else {
+                return Ok(());
+            };
+            if self.buf.len() == self.buf.capacity()
+                && let Some(budget) = budget
+            {
+                // The buffer doubles: asked of the memory cap first, so a
+                // source that expands far (a decompression bomb) cannot
+                // pass it by the buffer's size. (The bytes are work already
+                // counted: by the filter below, which charges what it
+                // decodes, or by the interpreter, which counts each string a
+                // procedure hands over.)
+                budget.check_alloc(self.buf.capacity().max(4096))?;
+            }
+            self.buf.push(b);
+            self.phase = match self.phase {
+                Scan if b == 0xFF => Code,
+                Scan => Scan,
+                Code => match b {
+                    0xFF => Code,
+                    // Stuffing and restart markers are data.
+                    0x00 | 0xD0..=0xD7 => Scan,
+                    // EOI.
+                    0xD9 => return Ok(()),
+                    // SOI, TEM: no payload.
+                    0xD8 | 0x01 => Scan,
+                    // Every other marker carries a 16-bit length that counts
+                    // itself; SOS's header is followed by entropy data,
+                    // which the scan walks through.
+                    _ => LenHigh,
+                },
+                LenHigh => LenLow(b),
+                LenLow(hi) => {
+                    let len = usize::from(hi) << 8 | usize::from(b);
+                    match len.saturating_sub(2) {
+                        0 => Scan,
+                        n => Skip(n),
+                    }
                 }
-                None => return Ok(buf),
-            }
-        };
-    }
-    loop {
-        // Find the next marker: skip to an FF (entropy data or fill
-        // bytes), take the code, and treat FF00 stuffing and restart
-        // markers as data.
-        let marker = loop {
-            if byte!() != 0xFF {
-                continue;
-            }
-            let mut code = byte!();
-            while code == 0xFF {
-                code = byte!();
-            }
-            match code {
-                0x00 | 0xD0..=0xD7 => {}
-                _ => break code,
-            }
-        };
-        match marker {
-            0xD9 => return Ok(buf), // EOI
-            0xD8 | 0x01 => {}       // SOI, TEM: no payload
-            _ => {
-                // Every other marker carries a 16-bit length that
-                // counts itself; SOS's header is followed by entropy
-                // data, which the scan above walks through.
-                let len = usize::from(byte!()) << 8 | usize::from(byte!());
-                for _ in 2..len {
-                    byte!();
-                }
-            }
+                Skip(1) => Scan,
+                Skip(n) => Skip(n - 1),
+            };
         }
     }
 }

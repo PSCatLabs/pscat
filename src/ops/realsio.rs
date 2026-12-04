@@ -355,6 +355,7 @@ fn read_file(
     let obj = std::mem::size_of::<Object>();
     // A closed file or an output file is an `ioerror`, whatever was asked.
     f.borrow_mut().read_into(&mut Vec::new(), 0)?;
+    // A procedure source cannot be served half way: `ioerror` (#1697).
     // `None` for a filter, which cannot say how much is left.
     let left = f.borrow().bytes_available().map(|b| b / w);
     let want = match (want, left) {
@@ -382,7 +383,10 @@ fn read_file(
             it.check_alloc((items.len() + k) * obj + items.len() * obj)?;
         }
         buf.clear();
-        let got = f.borrow_mut().read_into(&mut buf, k * w)?;
+        let got = f
+            .borrow_mut()
+            .read_into(&mut buf, k * w)
+            .map_err(PsError::without_feed)?;
         poll(it, got)?;
         decode(fmt, &buf[..got / w * w], &mut items);
         checked_count(items.len() as i64)?;

@@ -228,7 +228,13 @@ fn apply_kind(
                         let mut file = f.borrow_mut();
                         while data.len() <= room {
                             let want = (room + 1 - data.len()).min(64 * 1024);
-                            if file.read_into(&mut data, want)? == 0 {
+                            // A procedure source cannot be served half way:
+                            // `ioerror` (#1697).
+                            if file
+                                .read_into(&mut data, want)
+                                .map_err(PsError::without_feed)?
+                                == 0
+                            {
                                 break;
                             }
                         }

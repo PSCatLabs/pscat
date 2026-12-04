@@ -89,6 +89,27 @@ pub struct FaxState {
     k_left: i32,
     /// The first pull has put the line buffers to the memory cap.
     sized: bool,
+    /// A source that is a procedure can run dry in the middle of a row
+    /// (#1697). The row is then decoded again from its start once the
+    /// procedure has run: `taken` is every byte the row has taken from the
+    /// source (kept only for such a source) and `at` how many of them this
+    /// attempt has used, so a failed attempt is started over with `at` at 0
+    /// and reads `taken` before the source again.
+    recording: bool,
+    taken: Vec<u8>,
+    at: usize,
+}
+
+/// The bit reader and row state a pull may change before it knows it has a
+/// whole row (what a source that ran dry gives back).
+#[derive(Clone, Copy)]
+struct Snapshot {
+    byte: u8,
+    left: u32,
+    pre: u32,
+    pre_len: u32,
+    src_end: bool,
+    k_left: i32,
 }
 
 /// What a pull reads: the source and the limits.
@@ -421,6 +442,9 @@ impl FaxState {
             done: false,
             k_left: 0,
             sized: false,
+            recording: false,
+            taken: Vec::new(),
+            at: 0,
         }
     }
 
@@ -443,7 +467,27 @@ impl FaxState {
         if self.src_end {
             return Ok(false);
         }
-        match c.source.borrow_mut().read_byte()? {
+        let next = if self.at < self.taken.len() {
+            self.at += 1;
+            Some(self.taken[self.at - 1])
+        } else {
+            let b = c.source.borrow_mut().read_byte()?;
+            if let Some(b) = b
+                && self.recording
+            {
+                if self.taken.len() == self.taken.capacity()
+                    && let Some(budget) = c.budget
+                {
+                    // The row's bytes grow without end for a run of zero
+                    // bits: asked of the cap before the buffer doubles.
+                    budget.check_alloc(self.taken.capacity().max(4096))?;
+                }
+                self.taken.push(b);
+                self.at += 1;
+            }
+            b
+        };
+        match next {
             Some(b) => {
                 self.byte = b;
                 self.left = 8;
@@ -473,7 +517,12 @@ impl FaxState {
             return Ok(true);
         }
         let bytes = ((n - have) as usize).div_ceil(8);
-        Ok(c.source.borrow_mut().bytes_ahead(bytes)? >= bytes)
+        // The bytes a failed attempt took come first (#1697).
+        let rest = bytes.saturating_sub(self.taken.len() - self.at);
+        if rest == 0 {
+            return Ok(true);
+        }
+        Ok(c.source.borrow_mut().bytes_ahead(rest)? >= rest)
     }
 
     /// Read zeros up to a one, at the start of a row.
@@ -787,7 +836,38 @@ impl FaxState {
             }
             self.sized = true;
         }
-        if !self.decode_row(&c)? {
+        let snap = Snapshot {
+            byte: self.byte,
+            left: self.left,
+            pre: self.pre,
+            pre_len: self.pre_len,
+            src_end: self.src_end,
+            k_left: self.k_left,
+        };
+        self.recording = source.borrow().starves();
+        self.at = 0;
+        let row = match self.decode_row(&c) {
+            Err(PsError::NeedInput) => {
+                // The row starts over: what this attempt took is read again
+                // before the rest of what an earlier one left.
+                self.byte = snap.byte;
+                self.left = snap.left;
+                self.pre = snap.pre;
+                self.pre_len = snap.pre_len;
+                self.src_end = snap.src_end;
+                // (`fetched` is not given back: the bytes this attempt took
+                // are work done, and counted again when they are replayed.)
+                self.k_left = snap.k_left;
+                // (`at` starts at 0 again with the next pull.)
+                return Err(PsError::NeedInput);
+            }
+            r => r?,
+        };
+        // Whatever a failed attempt took and this one did not use stays for
+        // the next row.
+        self.taken.drain(..self.at);
+        self.at = 0;
+        if !row {
             self.done = true;
             *eod = true;
             return Ok(());

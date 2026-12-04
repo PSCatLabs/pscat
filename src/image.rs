@@ -553,6 +553,12 @@ impl ImageCtx {
     /// (`executing`): that is the program itself, never encoded data.
     fn drain_filters(&self, executing: &[crate::file::FileHandle]) -> Result<(), PsError> {
         if let ImageSource::File(f) = &self.source {
+            // A chain over a procedure has no program under it to leave
+            // positioned: gs reads only the samples, and calls the procedure
+            // no oftener (an endless one would never return) (#1697).
+            if f.borrow().starves() {
+                return Ok(());
+            }
             let mut layer = f.clone();
             while layer.borrow().is_filter()
                 && !executing.iter().any(|e| std::rc::Rc::ptr_eq(e, &layer))
