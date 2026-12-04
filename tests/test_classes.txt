@@ -214,6 +214,8 @@ postscript   pktrowelplane.rs
 postscript   pkwash_caller_alpha.rs
 interpreter  plrm_operators.rs
 interpreter  png_phys.rs
+interpreter  predictor_decode.rs
+interpreter  predictor_decode_limits.rs
 interpreter  print_gs_parity.rs
 interpreter  print_only.rs
 postscript   printkit.rs
