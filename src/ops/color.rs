@@ -227,9 +227,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
             Ok(())
         }
         // gs: a CIE-based family alone, with no dictionary, is a `typecheck`.
-        Value::Name(n) if &**n == "CIEBasedABC" || &**n == "CIEBasedA" => {
-            Err(PsError::Typecheck)
-        }
+        Value::Name(n) if &**n == "CIEBasedABC" || &**n == "CIEBasedA" => Err(PsError::Typecheck),
         Value::Name(n) => {
             let cs = device_space(n).ok_or_else(|| PsError::Undefined(n.to_string()))?;
             set_device_space(it, cs);
@@ -486,11 +484,19 @@ pub(crate) fn install_cie(
         }
         crate::cie::Then::Indexed { hival, lookup, src } => {
             let n = space.n();
+            // alloc-checked: (hival + 1) * 3 floats were asked of the memory
+            // cap before the base was sampled (the Indexed arm above).
             let mut alt = Vec::new();
             alt.try_reserve_exact((hival as usize + 1) * 3)
                 .map_err(|_| PsError::Limitcheck)?;
+            // alloc-checked: at most three components.
             let lo_hi: Vec<(f64, f64)> = (0..n)
-                .map(|k| (space.clamp(k, f64::NEG_INFINITY), space.clamp(k, f64::INFINITY)))
+                .map(|k| {
+                    (
+                        space.clamp(k, f64::NEG_INFINITY),
+                        space.clamp(k, f64::INFINITY),
+                    )
+                })
                 .collect();
             for entry in lookup.chunks_exact(n) {
                 let mut c = [0.0; 3];

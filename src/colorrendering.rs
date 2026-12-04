@@ -1,9 +1,10 @@
 //! Colour rendering dictionaries: `setcolorrendering`, `currentcolorrendering`
 //! and `findcolorrendering` (#1269).
 //!
-//! A CIE-based colour is rendered to the device through a CRD. pscat has no
-//! CIE colour spaces yet (#1274), so there is nothing to render with one:
-//! the operators accept a CRD, validate it as Ghostscript 10.07.1 does, keep
+//! The PLRM renders a CIE-based colour to the device through a CRD;
+//! Ghostscript does not (it paints CIE colour through ICC profiles, the same
+//! under any CRD), and neither does pscat (`crate::cie`, #1698). So nothing
+//! renders with one: the operators accept a CRD, validate it as Ghostscript 10.07.1 does, keep
 //! the program's own dictionary in the graphics state and read it back
 //! (`currentcolorrendering` gives back the very dictionary, `eq`), and nothing
 //! paints through it. With none set, `currentcolorrendering` is the default

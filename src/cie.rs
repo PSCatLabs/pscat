@@ -326,7 +326,7 @@ fn encode(v: f64) -> f64 {
     if v <= 0.003_130_8 {
         12.92 * v
     } else {
-        1.055 * v.powf(1.0 / 2.4) - 0.055
+        1.055 * crate::fmath::powf(v, 1.0 / 2.4) - 0.055
     }
 }
 
@@ -371,7 +371,11 @@ fn range(
     len: usize,
     out: &mut [f64],
 ) -> Result<(), PsError> {
-    if numbers(dict, key, len, out)? && out[..len].chunks(2).any(|p| !(p[0] <= p[1])) {
+    if numbers(dict, key, len, out)?
+        && out[..len]
+            .chunks(2)
+            .any(|p| !p[0].partial_cmp(&p[1]).is_some_and(|o| o.is_le()))
+    {
         return Err(PsError::Rangecheck);
     }
     Ok(())
@@ -468,7 +472,11 @@ pub(crate) fn parse(obj: &Object) -> Result<Spec, PsError> {
     numbers(&dict, "MatrixLMN", 9, &mut spec.matrix_lmn)?;
     let mut black = [0.0; 3];
     // pdftops writes `-0.000000`: not below 0.
-    if numbers(&dict, "BlackPoint", 3, &mut black)? && black.iter().any(|v| !(*v >= 0.0)) {
+    if numbers(&dict, "BlackPoint", 3, &mut black)?
+        && black
+            .iter()
+            .any(|v| !v.partial_cmp(&0.0).is_some_and(|o| o.is_ge()))
+    {
         return Err(PsError::Rangecheck);
     }
     Ok(spec)
@@ -627,18 +635,18 @@ impl Run {
             };
             if self.k > 0 {
                 let len = ostack.len();
+                // gs: a call that leaves less than it was given is a
+                // `stackunderflow`, whatever lies under its operand.
                 if len <= self.base {
-                    return Err(if len == 0 {
-                        PsError::StackUnderflow
-                    } else {
-                        PsError::Typecheck
-                    });
+                    return Err(PsError::StackUnderflow);
                 }
                 let v = ostack[len - 1].num().ok_or(PsError::Typecheck)?.to_f64();
                 self.current.push(if v.is_nan() { 0.0 } else { v as f32 });
                 ostack.truncate(self.base);
             } else {
                 self.base = ostack.len();
+                // alloc-checked: `Space::bytes()` (every table) was asked of
+                // the memory cap before the run began (`set_cie`).
                 self.current = Vec::with_capacity(SAMPLES);
             }
             if self.k == SAMPLES {
@@ -693,7 +701,9 @@ mod tests {
             ],
         );
         let (r, g, b) = s.rgb(&[0.5, 0.5, 0.5]);
-        assert_eq!((to8(r), to8(g), to8(b)), (187, 188, 188));
+        for (got, want) in [to8(r), to8(g), to8(b)].into_iter().zip([187, 188, 188]) {
+            assert!((got - want).abs() <= 1, "{got} against {want}");
+        }
         let (r, g, b) = s.rgb(&[1.0, 1.0, 1.0]);
         assert_eq!((to8(r), to8(g), to8(b)), (255, 255, 255));
     }
@@ -720,7 +730,11 @@ mod tests {
         let v: Box<[f32]> = (0..SAMPLES)
             .map(|k| (k as f32 / (SAMPLES - 1) as f32).powi(2))
             .collect();
-        let c = Curve::Table { lo: 0.0, hi: 1.0, v };
+        let c = Curve::Table {
+            lo: 0.0,
+            hi: 1.0,
+            v,
+        };
         assert!((c.eval(0.5) - 0.25).abs() < 1e-5);
         assert_eq!(c.eval(-3.0), 0.0);
         assert_eq!(c.eval(9.0), 1.0);
