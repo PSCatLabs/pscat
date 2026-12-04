@@ -25,7 +25,8 @@ psanim worked around it in `Movie::unbudgeted` (PSCatLabs/psanim#278).
 - **Where `nothing_left()` answers `false`.** It says false, so the old
   behaviour holds, whenever it can't tell without running something: a loop
   frame, a `stopped` context, a `run` file, a filter. That makes it
-  sufficient, not necessary.
+  sufficient, not necessary: `completed == true` is a promise, while `false`
+  means "not known to have finished".
 - **Step and memory limits still fail a finished run.** The step count is
   exact however the program is sliced (#1213): a program over the cap is
   reported whether or not it finished, and the memory it holds is still held.
@@ -46,8 +47,9 @@ psanim worked around it in `Movie::unbudgeted` (PSCatLabs/psanim#278).
 **(2) Host save and restore.**
 
 - **The calls.** `Interp::host_save() -> Result<Value, PsError>`,
-  `Interp::host_restore(&Value) -> Result<(), PsError>` and
-  `Interp::clear_dict_stack()`. They are built on the same
+  `Interp::host_restore(&Value) -> Result<(), PsError>`,
+  `Interp::clear_dict_stack()` and `Interp::grestore_all()`. The last is for
+  psanim's tick checkpoint, `cleardictstack grestoreall save`. They are built on the same
   `save_with_mode`/`restore_with_mode` that `redraw` uses, inside `contained`.
 - **What exempts them from the caps and the flag.**
   - They charge no step and read neither the clock nor the flag.
