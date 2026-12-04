@@ -196,6 +196,13 @@ ps rsd-source-hex	(6162>) << >> /ReusableStreamDecode filter dup << /Filter /ASC
 ps rsd-source async	(hello) << >> /ReusableStreamDecode filter /a exch def a << /AsyncRead true >> /ReusableStreamDecode filter dup 100 string readstring pop pop a fileposition a status	| -file- 0 true |c=0
 ps rsd-source async-closesource	(hello) << >> /ReusableStreamDecode filter /a exch def a << /AsyncRead true /CloseSource true >> /ReusableStreamDecode filter dup closefile pop a status	| true |c=0
 ps rsd-source async-partial	(hello) << >> /ReusableStreamDecode filter /a exch def a read pop pop a << /AsyncRead true >> /ReusableStreamDecode filter dup 100 string readstring pop pop a fileposition	| -file- 1 |c=0
+ps filter-source nested-then-hex	(6869>trailer) 0 () /SubFileDecode filter /t exch def t << /Filter [ /ReusableStreamDecode /ASCIIHexDecode ] >> /ReusableStreamDecode filter dup 100 string readstring pop pop t 100 string readstring	| -file- <> false |c=0
+ps filter-source hex-trailer	(6869>trailer) 0 () /SubFileDecode filter /t exch def t << /Filter [ /ASCIIHexDecode ] >> /ReusableStreamDecode filter dup 100 string readstring pop pop t 100 string readstring	| -file- <747261696c6572> false |c=0
+ps filter-source nested-last	(6869>trailer) 0 () /SubFileDecode filter /t exch def t << /Filter [ /ASCIIHexDecode /ReusableStreamDecode ] >> /ReusableStreamDecode filter dup 100 string readstring pop pop t 100 string readstring	| -file- <747261696c6572> false |c=0
+ps filter-source nested-nested	(6869>trailer) 0 () /SubFileDecode filter /t exch def t << /Filter [ /ReusableStreamDecode /ASCIIHexDecode ] /DecodeParms [ << /Filter [ /ReusableStreamDecode ] >> null ] >> /ReusableStreamDecode filter dup 100 string readstring pop pop t 100 string readstring	| -file- <> false |c=0
+err noaccess string	(abc) noaccess << >> /ReusableStreamDecode filter	invalidaccess|c=0
+err noaccess string chain	(616263>) noaccess << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter	invalidaccess|c=0
+err noaccess string plain-filter	(616263>) noaccess /ASCIIHexDecode filter	invalidaccess|c=0
 ps rsd-source-reuse	(6162>) << >> /ReusableStreamDecode filter /a exch def a << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter pop a fileposition a 0 setfileposition a << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter 100 string readstring	| 5 <6162> false |c=0
 ps proc plain 1	/szs [ 1 ] def /src (hello world) def { P } << >> /ReusableStreamDecode filter dup 100 string readstring	| -file- <68656c6c6f20776f726c64> false |c=12
 ps proc plain-after 1	/szs [ 1 ] def /src (hello world) def { P } << >> /ReusableStreamDecode filter dup 100 string readstring pop pop dup 0 setfileposition dup 5 string readstring	| -file- <68656c6c6f> true |c=12

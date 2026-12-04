@@ -22,7 +22,8 @@ gs implements it in PostScript (`Resource/Init/gs_frsd.ps`) over `.rsdparams` (C
   entry a dictionary or null (`typecheck`). Then `Intent` (any number; a non-number is `typecheck`, a number outside 0 to
   2 is swallowed) and `AsyncRead` (a boolean, else `typecheck`). Whether a filter exists (`undefined`) is for the stage.
 - **Each stage is `src parms /Name filter`**, null parms an empty dictionary, so each filter's own parameter checks
-  apply. A nested `/ReusableStreamDecode` stage runs its own `Filter` chain from its entry in `DecodeParms`.
+  apply. A nested `/ReusableStreamDecode` stage runs its own `Filter` chain from its entry in `DecodeParms`, and reads
+  what it is given whole before the next stage runs (so a later stage that stops early leaves its source read to the end).
 - **`CloseSource` is not looked at when there is a filter** (not even for its type). With no filter it must be a
   boolean (`typecheck`, after the source has been read). It matters only with `AsyncRead true`, below.
 - **Without `AsyncRead`** the source is read to its end (a string is copied, a procedure is called until it returns an
@@ -70,6 +71,9 @@ so it was taken out rather than kept unproven.
 | more than 1000 stages in the whole chain, nested ones included: `limitcheck` (also bounds the stage list) | `params`, `chain` | same |
 | a procedure that never ends | the step loop | `a_procedure_source_that_never_ends_is_stopped` |
 
+A `noaccess` string source is `invalidaccess`, for this filter and (a fix to `decode_source`) for every decode filter,
+as in gs.
+
 A chain is limited to 1000 stages in all (`limitcheck`; gs has no limit): a chain is read through recursively, and one a
 few thousand deep overflows the native stack, as it does built by hand with `filter` (about 20 000 deep; see below).
 
@@ -83,6 +87,8 @@ unaffected (it is an `ioerror` first).
 - **After an error from a procedure source's result** (not a string, or an error in the procedure itself) the stack also
   holds the filter being read (`src dict F`, plus whatever the procedure left); gs leaves `src dict`. Pinned as the
   error's name only. A decode error (`ioerror`) in what the procedure supplied leaves `src dict`, as gs does.
+- A nested stream whose source is a procedure is read lazily, not whole before the next stage (gs's call counts
+  differ there); the same nested stream over any other source is read whole.
 - `AsyncRead true` over a plain file: gs's view is lazy and its positions are odd (`setfileposition` past the end
   is allowed, `bytesavailable` goes negative). pscat's is a copy of the rest, and behaves as the stream does.
 - `CloseSource` that is not a boolean with no filter and a procedure source: gs calls the procedure first, pscat

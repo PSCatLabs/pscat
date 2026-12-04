@@ -213,6 +213,7 @@ fn stream(
         match &src.value {
             // A string is its own data, copied once.
             Value::String(s) => {
+                src.check_readable()?;
                 it.charge_copy(s.len())?;
                 return Ok(Made::Stream(s.to_vec(), None));
             }
@@ -273,7 +274,7 @@ fn chain(
     depth: usize,
     total: &mut usize,
 ) -> Result<FileHandle, PsError> {
-    for (name, parm) in stages {
+    for (i, (name, parm)) in stages.iter().enumerate() {
         // Every stage of the whole chain counts, nested ones included.
         *total += 1;
         if *total > MAX_STAGES {
@@ -291,6 +292,14 @@ fn chain(
                 None => params(&Dict::new())?,
             };
             top = chain(it, top, &nested.stages, depth + 1, total)?;
+            // gs reads a nested stream whole before the next stage, so a stage
+            // after it that stops early leaves its source read to the end. (A
+            // procedure source cannot be read from here: it stays lazy.)
+            if i + 1 < stages.len() && !top.borrow().starves() {
+                let data = drain(it, &top)?;
+                it.look_before_publish(data.len())?;
+                top = PsFile::reusable_stream(data, None);
+            }
             continue;
         }
         let dict = parm

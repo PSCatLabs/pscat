@@ -1254,6 +1254,8 @@ pub(super) fn decode_source(it: &mut Interp, src: &Object) -> Result<FileHandle,
     match &src.value {
         Value::File(f) => Ok(f.clone()),
         Value::String(s) => {
+            // A `noaccess` string cannot be read (gs: `invalidaccess`).
+            src.check_readable()?;
             it.charge_copy(s.len())?;
             Ok(PsFile::from_bytes(s.to_vec()))
         }

@@ -350,6 +350,13 @@ case("rsd-source-hex", f"{rsd('(6162>)')} dup << /Filter /ASCIIHexDecode >> /Reu
 case("rsd-source async", f"{rsd('(hello)')} /a exch def a << /AsyncRead true >> /ReusableStreamDecode filter dup 100 string readstring pop pop a fileposition a status")
 case("rsd-source async-closesource", f"{rsd('(hello)')} /a exch def a << /AsyncRead true /CloseSource true >> /ReusableStreamDecode filter dup closefile pop a status")
 case("rsd-source async-partial", f"{rsd('(hello)')} /a exch def a read pop pop a << /AsyncRead true >> /ReusableStreamDecode filter dup 100 string readstring pop pop a fileposition")
+case("filter-source nested-then-hex", "(6869>trailer) 0 () /SubFileDecode filter /t exch def t << /Filter [ /ReusableStreamDecode /ASCIIHexDecode ] >> /ReusableStreamDecode filter dup 100 string readstring pop pop t 100 string readstring")
+case("filter-source hex-trailer", "(6869>trailer) 0 () /SubFileDecode filter /t exch def t << /Filter [ /ASCIIHexDecode ] >> /ReusableStreamDecode filter dup 100 string readstring pop pop t 100 string readstring")
+case("filter-source nested-last", "(6869>trailer) 0 () /SubFileDecode filter /t exch def t << /Filter [ /ASCIIHexDecode /ReusableStreamDecode ] >> /ReusableStreamDecode filter dup 100 string readstring pop pop t 100 string readstring")
+case("filter-source nested-nested", "(6869>trailer) 0 () /SubFileDecode filter /t exch def t << /Filter [ /ReusableStreamDecode /ASCIIHexDecode ] /DecodeParms [ << /Filter [ /ReusableStreamDecode ] >> null ] >> /ReusableStreamDecode filter dup 100 string readstring pop pop t 100 string readstring")
+case("noaccess string", "(abc) noaccess << >> /ReusableStreamDecode filter", "err")
+case("noaccess string chain", "(616263>) noaccess << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter", "err")
+case("noaccess string plain-filter", "(616263>) noaccess /ASCIIHexDecode filter", "err")
 case("rsd-source-reuse", f"{rsd('(6162>)')} /a exch def a << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter pop a fileposition a 0 setfileposition a << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter 100 string readstring")
 
 # ---- a procedure as the source --------------------------------------------------------
