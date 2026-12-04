@@ -8,14 +8,16 @@
 //! machine as a `Frame::PostOp` continuation (`interp.rs`), never by
 //! recursing into the interpreter.
 //!
-//! An Indexed space takes a device, DeviceN or Separation base, and a
-//! Pattern space a device, DeviceN or Separation one (#1639).
+//! An Indexed space takes a device, DeviceN, Separation or CIE-based base, and
+//! a Pattern space a device, DeviceN, Separation (#1639) or CIE-based (#1731)
+//! one.
 //!
 //! Documented gaps: Indexed lookup *procedures* (strings are what
 //! Photoshop-era EPS emits) and Indexed bases of an Indexed space are
 //! typecheck errors; `CIEBasedDEF` and `CIEBasedDEFG` are undefined
 //! (`CIEBasedABC` and `CIEBasedA` are `crate::cie`, #1698, also as an Indexed
-//! base, not yet as an alternate or a Pattern base); an Indexed space as a
+//! base, and as a Separation or DeviceN alternate or a Pattern base, #1731,
+//! made ready by [`cie_ready`]); an Indexed space as a
 //! Pattern's base is `undefined`, and `setpattern` in a Separation or Indexed
 //! space paints with no base.
 
@@ -1136,7 +1138,11 @@ fn base_components(it: &Interp, base: &ColorSpace) -> Vec<Object> {
         ColorSpace::Cie { space, .. } => {
             let comps = it.gfx.devn();
             (0..space.n())
-                .map(|k| real(f64::from(comps.and_then(|c| c.get(k)).copied().unwrap_or(0.0))))
+                .map(|k| {
+                    real(f64::from(
+                        comps.and_then(|c| c.get(k)).copied().unwrap_or(0.0),
+                    ))
+                })
                 .collect()
         }
         _ => vec![real(it.gfx.rgb().0)],

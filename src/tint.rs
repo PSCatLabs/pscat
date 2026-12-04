@@ -34,6 +34,11 @@
 //! ([`separation_spec`], #1638). So do an Indexed space's entries over a
 //! Separation base and the components of an uncoloured pattern in a Pattern
 //! space over a DeviceN or Separation one ([`parse_separation`], #1639).
+//!
+//! The alternate may be a CIE-based space (#1731): [`Spec::cie`] holds it once
+//! the operator has sampled it, and every conversion above goes through it,
+//! the tint transform's output clamped into its ranges (gs) rather than 0..1;
+//! a sampled function keeps each output as a fraction of its range.
 
 use std::rc::Rc;
 
@@ -114,7 +119,11 @@ impl Spec {
     /// Components an Indexed space's entry keeps: RGB through a CIE-based
     /// alternate, else the alternate's own.
     pub(crate) fn entry_ncomp(&self) -> usize {
-        if self.cie.is_some() { 3 } else { self.alt_ncomp }
+        if self.cie.is_some() {
+            3
+        } else {
+            self.alt_ncomp
+        }
     }
 }
 
@@ -160,7 +169,11 @@ pub(crate) enum TintFn {
 impl DeviceN {
     /// Components an Indexed space's entry keeps ([`Spec::entry_ncomp`]).
     pub(crate) fn entry_ncomp(&self) -> usize {
-        if self.cie.is_some() { 3 } else { self.alt_ncomp }
+        if self.cie.is_some() {
+            3
+        } else {
+            self.alt_ncomp
+        }
     }
 
     /// The colour `x` paints, as RGB.
@@ -403,10 +416,10 @@ fn cie_alt(o: &Object) -> Option<Object> {
 /// else `typecheck`.
 fn check_named_space(o: &Object, depth: usize, walked: &mut usize) -> Result<(), PsError> {
     walk(walked, 1)?;
-    // gs takes a CIE-based space here unchecked, and its name alone is a
-    // `typecheck` (#1731).
+    // A CIE-based space, checked as `setcolorspace` checks one; its name
+    // alone is a `typecheck` (gs, #1731).
     if crate::cie::family(o).is_some() {
-        return Ok(());
+        return crate::cie::parse(o).map(|_| ());
     }
     let (name, arr) = match &o.value {
         Value::Name(n) if is_cie_name(n) => return Err(PsError::Typecheck),

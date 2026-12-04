@@ -1983,7 +1983,9 @@ impl ColorSpace {
             ColorSpace::Indexed { src, .. } => crate::cie::indexed_over_cie(src),
             ColorSpace::Separation { cie, .. } => cie.is_some(),
             ColorSpace::DeviceN { dn, .. } => dn.cie.is_some(),
-            ColorSpace::Pattern { base: Some(base), .. } => base.reads_black(),
+            ColorSpace::Pattern {
+                base: Some(base), ..
+            } => base.reads_black(),
             _ => false,
         }
     }

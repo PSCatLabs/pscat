@@ -2544,9 +2544,12 @@ exempt from the time limit).
   D50 sRGB matrix and curve, with no CRD and `BlackPoint` ignored. The decode procedures are sampled at
   `setcolorspace` (512 calls each, order N M L C B A) by a `PostOp::Cie` run. `Interp::cie_cache` keeps the
   last 8 spaces by content so a space is sampled once, as gs samples it. Fills, images (`ImageColor::Cie`)
-  and an Indexed base are covered; as an alternate, a Pattern base or a shading space a CIE space is still
-  undefined, as are DEF and DEFG. The colour readbacks give black there (gs).
-  `notes/1698-cie-abc-a.md` has the deviations; `tests/cie_spaces.rs` pins them against gs.
+  and an Indexed base are covered, and (#1731) a CIE space as a Separation or DeviceN alternate, a
+  Pattern base and a shading's space: the operator samples it first (`ops::color::cie_ready`, retrying
+  itself; `Interp::pending_cie` carries the space to the retry), and a tint transform's output goes through
+  it clamped into its ranges. DEF and DEFG are still undefined. The colour readbacks give black there (gs).
+  `notes/1698-cie-abc-a.md` and `notes/1731-cie-alternates-patterns-shadings.md` have the deviations;
+  `tests/cie_spaces.rs` pins them against gs.
 - **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs
   10.07.1 shows the same constructs (`frame_shape` / `frame_entries` at the end of `src/interp.rs`:
   a procedure as its read-only unexecuted rest, a loop as its control values, body and the loop

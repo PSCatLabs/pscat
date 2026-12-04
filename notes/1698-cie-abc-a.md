@@ -115,6 +115,6 @@ An image's cells go through the DeviceN path's checks. `setcolor` reads at most 
 
 ### Proposed follow-ups
 
-- A CIE-based space as a Separation or DeviceN alternate, a Pattern base and a shading's space (gs takes all
-  four; a pdftops file of a PDF with a spot colour over an ICC alternate, or an ICC shading, would need them).
+- A CIE-based space as a Separation or DeviceN alternate, a Pattern base and a shading's space: done in
+  #1731 (`notes/1731-cie-alternates-patterns-shadings.md`).
 - `CIEBasedDEF` and `CIEBasedDEFG` (the rest of #1274).
