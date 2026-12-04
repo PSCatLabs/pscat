@@ -17,7 +17,8 @@ state as it was just before the mark (device-space path, CTM, colour as the devi
 driven with it, alpha, blend, transfer, line width, cap, join, miter, dash, ...), and the
 **local clip links**: the clip-chain nodes the procedure added on top of the clip in force
 when the recording began (the *base* clip), oldest first. The copy's own clip is dropped,
-so a recording holds paths, not page-sized masks.
+so a recording holds paths and each local clip's own coverage (below), not page-sized
+masks.
 
 The recording is of marks, not of coverage: replaying sets the graphics state to the op's
 copy, puts in place of its clip `current clip + the local links` (each link intersected
@@ -43,11 +44,14 @@ the host just runs the procedure again next time):
   `copypage`. Caught centrally: every painting entry point calls `Gfx::prepare_paint`
   first, and a call that is not inside a recorded fill or stroke refuses the recording;
 - anything that makes the clip something other than "the base clip plus the procedure's
-  own clips": `initclip`, `setgstate`, a `cliprestore` of an entry saved before the
-  recording (or of the level's starting clip), a `grestore`/`grestoreall`/`restore` out of
-  the level the recording began at. Each op's clip is also checked: walking its chain from
+  own clips": `initclip`, a `cliprestore` of an entry saved before the recording (or of
+  the level's starting clip), and any graphics state put back from before the recording
+  (`setgstate` of an older gstate, a `grestore`/`grestoreall`/`restore` out of the level
+  the recording began at, `initgraphics`; found by the stamp, below). Each op's clip is also checked: walking its chain from
   the newest link must reach the base node (or the chain's end, with no base clip);
-- reading the clip, which would let the paint depend on it: `clippath`, `.sameclip`;
+- reading the clip, which would let the paint depend on it: `clippath`, `.sameclip`
+  against a gstate from before the recording;
+- a `hitregion` (page state a replay would not reproduce);
 - a page-device change inside the recording (each op's device must equal the base's);
 - a replay inside a recording.
 
@@ -60,10 +64,10 @@ only), inside a pattern capture, or with a recording already open.
   pixels, origin, CMYK model #1717), and painting is on (not `nulldevice`);
 - the inherited graphics state matches the one the recording began with, field by field:
   CTM, colour (RGB, CMYK, the ink colour under the ink model, tint, DeviceN components),
-  colour-space kind, alpha, blend mode, transfer, black generation, undercolor removal and
-  halftone (by identity: the same `settransfer` object), line width, cap, join, miter
-  limit, dash, stroke adjust, overprint, flatness, smoothness, the current path, and no
-  pattern colour. The ops carry the state the procedure painted with, so a procedure that
+  colour-space kind, alpha, blend mode, transfer (by identity: the same `settransfer`
+  object), line width, cap, join, miter limit, dash, stroke adjust, overprint, flatness,
+  smoothness, the current path, the current font, and no pattern colour; SVG and PDF
+  output off. The ops carry the state the procedure painted with, so a procedure that
   inherits its colour or CTM would paint differently with another; this rule makes that a
   refusal instead of a wrong picture. The clip is the one thing allowed to differ.
 
@@ -77,14 +81,15 @@ run (no clock, frame number or unseeded `rand` deciding the marks), since a reco
 see what the procedure read. Operand-stack and dictionary effects are not replayed.
 
 **Where the API lives.** Host methods on `Interp` (`src/host.rs`), with the Gfx half in
-`src/paint_record.rs`:
+`src/gfx/paint_record.rs` (a child module of `gfx`, so it reaches the private state):
 
 - `begin_paint_recording()`, `end_paint_recording() -> PaintRecording`,
   `replay_paint(&PaintRecording)`;
 - `PaintRecording` is a cheap `Clone` (`Rc`), held by the host across frames; it survives a
-  host `save`/`restore` because it is not in VM. `op_count()` and `bytes()` describe it.
-- Errors: `PaintRecordError` (`Refused(reason)`, `AlreadyRecording`, `NotRecording`,
-  `Ps(PsError)`), with `From<PaintRecordError> for PsError` so a host operator can use `?`.
+  host `save`/`restore` because it is not in VM. `mark_count()` and `bytes()` describe it.
+- Errors: `PaintRecordError` (`AlreadyRecording`, `NotRecording`, `Unrecordable(reason)`,
+  `Mismatch(what)`, `Limit(PsError)`), with `From<PaintRecordError> for PsError` (a limit is
+  itself, the rest `rangecheck`) so a host operator can use `?`.
 
 No PostScript operator is added: a host wires begin/end/replay to operators of its own
 naming (the guide shows `beginrec`/`endrec`/`replayrec`), as psanim does for everything else.
@@ -151,12 +156,16 @@ byte after every frame):
 mark's copy and each replay clip mask are asked of the cap before they are made.
 
 `src/gfx/paint_record.rs` unit tests: a kept coverage multiplied onto a clip equals
-`clip`'s own mask, and the product is not associative on the anti-aliased clips the
-pixel tests use (the negative control for the order).
+`clip`'s own mask, and the `/255` product does not commute (179, 128, 77 give 26 one way
+and 27 the other). A finding on the way: tiny-skia's 4x4 sampler gives coverage in
+multiples of 16 (and 255), for which the product happens to commute, so the order only
+shows on clips big enough for the polled rasteriser. The replay keeps the order anyway.
 
-Mutation-checked: the per-mark step, the work charge, the three `check_alloc`s, the
-"other painting" and `initclip` refusals, the stamp check, and the `/255` in the kept
-coverage's product (changed to `/256`) each fail a test when removed.
+Mutation-checked: the per-mark step, the work charge, the three `check_alloc`s (base
+copy, mark copy, replay clip mask), the "other painting" and `initclip` refusals, the
+end-of-recording stamp check, and the `/255` in the kept coverage's product (changed to
+`/256`) each fail a test when removed. `PSCAT_TEST_BUDGET_SCALE=0.001` fails the speed-up
+test.
 
 ### Numbers
 
