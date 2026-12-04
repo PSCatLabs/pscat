@@ -159,25 +159,23 @@ fn a_read_asks_the_memory_cap_before_it_buffers() {
 #[test]
 fn bytes_taken_again_after_the_source_ran_dry_are_charged() {
     let _one = serial();
-    let setup = |len: usize, text: &str, read: &str, piece: usize| {
+    let setup = |len: usize, read: &str, piece: usize| {
         format!(
-            "{PIECES} /szs [ {piece} ] def /src {len} 2 add string def src 0 {open} put \
-             1 1 {len} {{ src exch 97 put }} for src {len} 1 add {close} put {text} \
-             {{ P }} 0 () /SubFileDecode filter {read}",
-            open = if text.is_empty() { 40 } else { 40 },
-            close = 41,
+            "{PIECES} /szs [ {piece} ] def /src {len} 2 add string def src 0 40 put \
+             1 1 {len} {{ src exch 97 put }} for src {len} 1 add 41 put \
+             {{ P }} 0 () /SubFileDecode filter {read}"
         )
     };
     // A string token: `(aaa...a)` run as a program.
-    let whole = steps(&setup(200_000, "", "cvx exec", 1 << 20));
-    let pieces = steps(&setup(200_000, "", "cvx exec", 1024));
+    let whole = steps(&setup(200_000, "cvx exec", 1 << 20));
+    let pieces = steps(&setup(200_000, "cvx exec", 1024));
     assert!(
         pieces > whole + 15_000,
         "tokens scanned again were not charged: {pieces} against {whole}"
     );
     // `token` on the file the same.
-    let whole = steps(&setup(200_000, "", "token pop pop", 1 << 20));
-    let pieces = steps(&setup(200_000, "", "token pop pop", 1024));
+    let whole = steps(&setup(200_000, "token pop pop", 1 << 20));
+    let pieces = steps(&setup(200_000, "token pop pop", 1024));
     assert!(
         pieces > whole + 15_000,
         "tokens scanned again were not charged: {pieces} against {whole}"
