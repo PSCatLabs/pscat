@@ -688,7 +688,6 @@ impl PsFile {
     /// fewer than `want` means the data ends there. A decoder that has to
     /// look ahead of what it takes (CCITTFaxDecode, #1277) asks its source.
     /// A decoding error waits behind the bytes before it, as in a read.
-    #[cfg(not(feature = "slim"))]
     pub(crate) fn bytes_ahead(&mut self, want: usize) -> Result<usize, PsError> {
         if self.closed {
             return Ok(0);
