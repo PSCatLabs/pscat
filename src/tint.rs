@@ -1905,9 +1905,26 @@ mod tests {
             m: 1,
             s,
             data,
+            range: [(0.0, 1.0); 4],
         };
         let v = f.eval(&[0.3, 0.7])[0];
         assert!((v - 0.21).abs() < 1e-4, "{v}");
+    }
+
+    #[test]
+    fn a_ranged_result_is_kept_as_a_fraction_of_its_range() {
+        // #1731: a CIE-based alternate's 0..2 range keeps 1.5, not 1.
+        let range = [(0.0, 2.0), (0.0, 1.0), (0.0, 1.0), (0.0, 1.0)];
+        let f = Sampled {
+            n: 1,
+            m: 1,
+            s: 2,
+            data: vec![quantize_in(1.5, range[0]), quantize_in(9.0, range[0])],
+            range,
+        };
+        assert!((f.eval(&[0.0])[0] - 1.5).abs() < 1e-4);
+        assert!((f.eval(&[1.0])[0] - 2.0).abs() < 1e-4);
+        assert_eq!(quantize_in(0.25, (0.0, 1.0)), quantize(0.25));
     }
 
     #[test]
@@ -1925,7 +1942,13 @@ mod tests {
             }
             data.push(quantize(sum / n as f64));
         }
-        let f = Sampled { n, m: 1, s, data };
+        let f = Sampled {
+            n,
+            m: 1,
+            s,
+            data,
+            range: [(0.0, 1.0); 4],
+        };
         let x = [0.1, 0.9, 0.5, 0.3, 0.7, 0.2, 0.0, 1.0, 0.4];
         let want: f64 = x.iter().sum::<f64>() / n as f64;
         let v = f.eval(&x)[0];

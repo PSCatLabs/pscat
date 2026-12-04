@@ -1301,9 +1301,12 @@ fn ghostscript_paints_the_same() {
     }
 }
 
+/// The worst pixel: the difference, where, and pscat's and gs's colours.
+type Worst = (u8, u32, u32, [u8; 3], [u8; 3]);
+
 /// The most any channel of pscat's page of `program` (`w` x `h`) is off gs's,
 /// with where and the two pixels; and the mean of that per pixel.
-fn off_gs(what: &str, program: &str, w: u32, h: u32) -> ((u8, u32, u32, [u8; 3], [u8; 3]), f64) {
+fn off_gs(what: &str, program: &str, w: u32, h: u32) -> (Worst, f64) {
     let gs = gs_pixels(&format!("{program} showpage"), w, h);
     let mut it = Interp::with_page(w, h).expect("page");
     it.run_str(program)
@@ -1532,7 +1535,7 @@ fn icc_profile() -> Vec<u8> {
     let mut data = Vec::new();
     let start = 128 + 4 + 12 * tags.len();
     for (sig, body) in &tags {
-        while (start + data.len()) % 4 != 0 {
+        while !(start + data.len()).is_multiple_of(4) {
             data.push(0);
         }
         table.extend(*sig);

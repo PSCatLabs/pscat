@@ -459,7 +459,7 @@ enum Found {
     /// The space, sampled before (or with no procedures to sample).
     Space(Rc<crate::cie::Space>),
     /// Its procedures must be sampled: the spec and its cache key.
-    Sample(crate::cie::Spec, Option<crate::cie::Key>),
+    Sample(Box<(crate::cie::Spec, Option<crate::cie::Key>)>),
 }
 
 /// The CIE-based space `obj`, read into `spec` (#1698), if it needs no
@@ -509,7 +509,7 @@ fn find_cie(it: &mut Interp, obj: &Object, spec: crate::cie::Spec) -> Result<Fou
         }
         return Ok(Found::Space(space));
     }
-    Ok(Found::Sample(spec, key))
+    Ok(Found::Sample(Box::new((spec, key))))
 }
 
 /// `setcolorspace` of a CIE-based space `obj`, read into `spec` (#1698), or
@@ -524,7 +524,10 @@ fn set_cie(
 ) -> Result<(), PsError> {
     match find_cie(it, obj, spec)? {
         Found::Space(space) => install_cie(it, space, then),
-        Found::Sample(spec, key) => it.begin_cie(crate::cie::Run::new(spec, key, then)),
+        Found::Sample(sample) => {
+            let (spec, key) = *sample;
+            it.begin_cie(crate::cie::Run::new(spec, key, then))
+        }
     }
 }
 
@@ -549,7 +552,8 @@ pub(crate) fn cie_ready(
     }
     match find_cie(it, obj, spec)? {
         Found::Space(space) => Ok(Some(space)),
-        Found::Sample(spec, key) => {
+        Found::Sample(sample) => {
+            let (spec, key) = *sample;
             let then = crate::cie::Then::Pending { src: obj.clone() };
             it.begin_cie_then(crate::cie::Run::new(spec, key, then), retry())?;
             Ok(None)
