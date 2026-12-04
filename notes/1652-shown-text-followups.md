@@ -78,6 +78,15 @@ recording on/off byte identity and the limits checks of #1563 hold for each part
   is `with_capacity`), and the recording-off per-page lists are asked of the cap too
   (`the_empty_lists_of_a_recording_off_document_are_asked_of_the_cap`).
 
+### Codex rounds 2 and 3 (fixed, no further round)
+
+- `shown_text_json` asks for everything that exists at once as one sum before making any of it
+  (`Gfx::shown_text_json_bytes`: every page's copy, the live copy, the document twice over for a
+  `String`'s doubling, worst-cased), and counts the page in progress twice when it is a trailing
+  page (it is in `pages` and again as `strings`). The estimate is deliberately dear (about 960 bytes
+  a one-character string against some 250 real): a host that wants the text of a page under a tight
+  cap reads `shown_text()` per page instead. `the_json_asks_for_its_parts_together`.
+
 ### Limits (first-pass checklist)
 
 1. `check_alloc` before allocating: the entry grew two fields (the table doubles at the same

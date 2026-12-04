@@ -6869,20 +6869,25 @@ impl Gfx {
     /// What `Interp::shown_text_json` holds at once, asked of the memory
     /// limit as it is counted (so a document past the cap stops the count at
     /// the first page that passes it): the copy of every page, the copy of the
-    /// live page, and the document, each string worst-cased at six bytes a
-    /// character and its keys and numbers.
+    /// live page, and the document. A string costs its copy once and its JSON
+    /// twice (a `String` grows by doubling, so its peak is up to twice what
+    /// it ends at), worst-cased at six bytes a character and its keys and
+    /// numbers. The page in progress is in `pages` and again as the top-level
+    /// `strings`, so with a trailing page it counts twice.
     pub(crate) fn shown_text_json_bytes(
         &self,
         probe: &crate::limits::LimitProbe,
     ) -> Result<usize, PsError> {
         let per = |entries: &mut dyn Iterator<Item = &ShownTextEntry>| {
             entries.fold(0usize, |n, e| {
+                let text = e.text.len().saturating_add(e.font.len());
                 n.saturating_add(std::mem::size_of::<crate::host::ShownText>())
-                    .saturating_add(e.text.len().saturating_mul(7))
-                    .saturating_add(e.font.len().saturating_mul(7))
-                    .saturating_add(256)
+                    .saturating_add(text)
+                    .saturating_add(text.saturating_mul(12))
+                    .saturating_add(700)
             })
         };
+        let trailing = self.completed.is_empty() || self.painted_since_page;
         let n = self.completed.len() + 1;
         let mut bytes = std::mem::size_of::<Vec<crate::host::ShownText>>().saturating_mul(n);
         if let Some(log) = &self.shown_text {
@@ -6892,9 +6897,11 @@ impl Gfx {
                 bytes = bytes.saturating_add(per(&mut page)).saturating_add(96);
                 probe.check_alloc(bytes)?;
             }
-            bytes = bytes
-                .saturating_add(per(&mut log.live()))
-                .saturating_add(96);
+            let live = per(&mut log.live()).saturating_add(96);
+            bytes = bytes.saturating_add(live);
+            if trailing {
+                bytes = bytes.saturating_add(live);
+            }
         }
         probe.check_alloc(bytes)?;
         Ok(bytes)
