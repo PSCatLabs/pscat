@@ -70,9 +70,10 @@ remaining dropped pair is a default that an override meant to beat.
 appending an override must now put it first, which is also what makes the
 program mean the same under Ghostscript.
 
-## Not changed here
+## The key object
 
-gs turns a whole-number real key into an integer (`<< 1.0 /real >> { pop == } forall`
-prints `1`); pscat keeps the real key object it was given and prints `1.0`
-(`tests/dict_order.rs` pins that). The lookup is the same either way, so only a
-program that reads keys back with `forall` can see it.
+When a repeat is `1` and `1.0` (the same key), gs keeps the first value under the
+LAST repeat's key object: `<< 1 /int 1.0 /real >> { pop == } forall` prints `1.0`
+and the reverse order prints `1`. pscat does the same (the value of the first pair
+is stored again under the last repeat's key). A real key is otherwise kept as a
+real in both (`<< 1.0 /real >>` reads back `1.0`).

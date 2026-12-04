@@ -31,9 +31,12 @@ const CASES: &str = "\
 << /k << /a 1 /a 2 >> /k 5 >> /k get /a get =\n\
 mark /k 1 /k 2 >> /k get =\n\
 2 dict dup /k 1 put dup /k 2 put /k get =\n\
-<< /k 1 /x 5 /k 2 >> dup /k 7 put /k get =\n";
+<< /k 1 /x 5 /k 2 >> dup /k 7 put /k get =\n\
+<< 1 /int 1.0 /real >> {pop ==} forall\n\
+<< 1.0 /real 1 /int >> {pop ==} forall\n";
 
-const EXPECTED: &str = "1\n1\n1\n1\n11\nint\nint\n1\nreal\n1\nname\n1\nstr\n1\n1\n1\n2\n7\n";
+const EXPECTED: &str =
+    "1\n1\n1\n1\n11\nint\nint\n1\nreal\n1\nname\n1\nstr\n1\n1\n1\n2\n7\n1.0\n1\n";
 
 /// 500 name pairs over 50 keys, then 30 integer pairs over 7 keys.
 fn many_pairs() -> (String, &'static str) {

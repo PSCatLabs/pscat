@@ -208,8 +208,9 @@ fn maxlength(it: &mut Interp) -> Result<(), PsError> {
 /// repeat pop currentdict end`) pops the pairs from the top of the stack,
 /// so it defines the last pair first and the first pair last, and Ghostscript
 /// agrees (#1727). Keys that compare equal count as repeats (`1` and `1.0`,
-/// `/n` and `(n)`), as in `known`. Only this constructor works this way:
-/// `put` and `def` still replace.
+/// `/n` and `(n)`), as in `known`; the key object read back by `forall` is
+/// the last repeat's, with the first value, as in gs. Only this constructor
+/// works this way: `put` and `def` still replace.
 fn dict_from_mark(it: &mut Interp) -> Result<(), PsError> {
     let mut items = Vec::new();
     loop {
@@ -226,8 +227,11 @@ fn dict_from_mark(it: &mut Interp) -> Result<(), PsError> {
     // `items` holds the operands top-of-stack-first, so popping walks
     // them in original order: key, value, key, value, ...
     while let (Some(key), Some(value)) = (items.pop(), items.pop()) {
-        if !d.known(&key)? {
-            d.put_obj(&key, value)?;
+        match d.get_obj(&key)? {
+            None => d.put_obj(&key, value)?,
+            // Keep the first value under the LAST repeat's key object, as gs
+            // does (`<< 1 /a 1.0 /b >>` reads back the key `1.0`).
+            Some(first) => d.put_obj(&key, first)?,
         }
     }
     it.push(Object::lit(Value::Dict(Rc::new(RefCell::new(d)))));
