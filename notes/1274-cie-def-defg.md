@@ -118,4 +118,3 @@ The slim wasm build (`scripts/build_wasm.sh`): 14,236,036 bytes before, 14,235,4
 ### Proposed follow-ups
 
 - A Separation space's tint transform sampled at `setcolorspace`, as gs does (from #1731, still open).
-- `usefont` in the CIDInit procedure set (#1680), which every `pdftops` file needs.
