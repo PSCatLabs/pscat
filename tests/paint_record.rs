@@ -11,9 +11,8 @@
 //! psanim's persistent films, so a replay that rounded one level differently
 //! would also change what every later frame blends with. The clips are
 //! anti-aliased where it matters (a fractional rect, circles, a stroked
-//! path): with only whole-pixel rects, intersecting the procedure's clips in
-//! the wrong order would pass unnoticed (see `src/gfx/paint_record.rs`'s
-//! unit tests for that control).
+//! path). Why the order of the procedure's clips is kept is shown in
+//! `src/gfx/paint_record.rs`'s unit tests.
 
 mod common;
 
@@ -264,6 +263,8 @@ fn what_a_replay_cannot_reproduce_is_refused_with_a_reason() {
             "left the graphics state",
         ),
         ("", "gsave", "left the graphics state"),
+        // A state from before the recording, put back with nothing painted.
+        ("gsave", "grestore gsave", "from before the recording"),
         ("", "0 0 5 5 rectclip", "left the graphics state"),
         ("", "/Times-Roman 9 selectfont", "left the graphics state"),
     ];

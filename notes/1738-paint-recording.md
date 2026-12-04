@@ -97,6 +97,87 @@ cost when the program painted them (the rasteriser's work, a step per 1024, as t
 looks at the limits before it is made. A recording held by the host stays in the process
 heap, which `max_memory` counts.
 
-### Tests and numbers
+### What changed from the first plan (advisor review)
 
-See the sections below (filled in as the work lands).
+- **The clip's own coverage is kept.** Sampling a replay showed 90% of it in tiny-skia
+  rasterising the catch's clip (thousands of ellipses). A link's coverage does not
+  depend on the clip below it, so `clip` keeps it (`LinkCoverage`: each row from its
+  first to its last covered pixel) while a recording is open, and the replay multiplies
+  it onto the clip in force with `clip`'s own `/255` product. Same bytes as rasterising
+  again; the replay went from 8.8x to about 110x cheaper than drawing. It is held to the
+  memory cap; refused, the replay rasterises the path instead.
+- **A stamp, not a list of operators, finds a state from before the recording.**
+  `GraphicsState::rec_stamp` is set when a recording begins and copied with the state,
+  so `gsave`, `gstate`, `save` and their restores inside the procedure keep it, and a
+  state put back from before (a `grestore` past the recording's level, `setgstate` of
+  an older gstate, `restore`, `initgraphics`) arrives without it. drykit's own
+  `gstate`/`setgstate` and `.sameclip` use stays inside the recording and is accepted.
+  `initclip` (which keeps the stamp) and a `cliprestore` of an entry from before the
+  recording are refused by name.
+- **Only what a fill or stroke paints with is compared.** Black generation,
+  undercolor removal, the halftone and the colour rendering dictionary are not (they
+  never reach the raster); the font is, by a weak pointer, its id and its matrix
+  (`charpath` reads it), so a recording keeps no program object alive but the transfer
+  function a mark paints through.
+- **The inherited current path must match.** A clip leaves its path current, so the
+  host begins and replays after `newpath`; a procedure that read the inherited path
+  would otherwise paint differently.
+- `end_paint_recording` requires the state to come back as it began (same clip chain,
+  same `gsave` depth, same painting state): a replay changes nothing but pixels.
+
+### Tests
+
+`tests/paint_record.rs` (the procedure recorded on one interpreter and run on another,
+then replayed and re-run frame after frame on persistent canvases, compared byte for
+byte after every frame):
+
+- a drychalk stroke (`dcchalk`, `dkcatch`'s clips and fills, 16 marks), recorded with no
+  clip and replayed unclipped, under whole-pixel and fractional slice rects, a circle and
+  a `strokepath` reveal; and recorded under a slice clip and replayed under others and
+  under none;
+- a paintkit `pkwash` (translucent and Multiply layers through the 16-bit shadow);
+- a procedure with its own clips: nested `eoclip` ring, `rectclip`, `clipsave` /
+  `cliprestore`, a `gstate` taken and put back, alpha, Multiply, a dashed stroke and
+  `rectstroke`, recorded unclipped and under a circle;
+- every refusal by its reason, each also checked to paint exactly what the procedure
+  paints with no recording; what stays inside the recording is accepted;
+- every replay mismatch by name, the clip and the unpainted fields allowed to differ,
+  `nulldevice` painting nothing;
+- steps charged per mark and for the rasteriser's work, a step limit and the interrupt
+  flag stopping a replay; a recording outliving `restore` and `showpage`;
+- the speed-up, both sides timed in the same run (CPU, best of 5), asserted at 5x.
+
+`tests/paint_record_memory.rs` (its own binary, `TrackingAllocator`): the base copy, each
+mark's copy and each replay clip mask are asked of the cap before they are made.
+
+`src/gfx/paint_record.rs` unit tests: a kept coverage multiplied onto a clip equals
+`clip`'s own mask, and the product is not associative on the anti-aliased clips the
+pixel tests use (the negative control for the order).
+
+Mutation-checked: the per-mark step, the work charge, the three `check_alloc`s, the
+"other painting" and `initclip` refusals, the stamp check, and the `/255` in the kept
+coverage's product (changed to `/256`) each fail a test when removed.
+
+### Numbers
+
+Release-optimised `ci` profile, Apple M4, one 400 pt `dcchalk` stroke on a 720x480
+greenboard under a 120-px slice clip (`replaying_a_chalk_stroke_is_much_cheaper_than_drawing_it`):
+
+| | CPU |
+|---|---|
+| drawing it (`dcchalk`) | 70-71 ms |
+| replaying it, before the kept coverage | 10.5 ms (8.8x) |
+| replaying it, with the kept coverage | 0.63-0.65 ms (about 110x) |
+
+The recording holds 16 marks in 360 KB (the paths and the kept coverage). psanim's
+chalk-proof draws each of its 149 strokes on every frame it spans, so with a recording
+per stroke its chalk costs about one drawing per stroke plus a replay per frame: the
+floor psanim#171 measured at 9-10x below today's film.
+
+### What is not done
+
+- Glyphs, images, `kernelimage`, `shfill`, pattern colours and transparency groups are
+  refused, not recorded. A text reveal or a board with images is run again as before.
+- SVG and PDF output are refused (the recording replays raster marks only).
+- There is no PostScript operator pair: a host names its own (the guide shows how), so
+  nothing is added to systemdict for programs pscat runs on its own.

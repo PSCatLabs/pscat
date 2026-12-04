@@ -540,6 +540,67 @@ match interp.clip_coverage() {
 }
 ```
 
+**Record a procedure's paint and replay it.** An animation that redraws the same
+mark on every frame (a chalk stroke revealed a little more each frame, a wash, a
+clipped reveal) can draw it once and replay it after that.
+`begin_paint_recording()` and `end_paint_recording()` keep every `fill`, `eofill`,
+`rectfill`, `stroke` and `rectstroke` the program makes between them, with the
+clips it sets around them, as a `PaintRecording`. `replay_paint(&recording)` paints
+those marks again, on any later frame, under the clip in force then. The pixels are
+exactly those of running the procedure again under that clip. The replay uses the
+rasteriser the operators use, and it intersects the procedure's own clips onto the
+current clip in the order the procedure set them. It does not run the procedure, so
+a chalk stroke, 94% of whose cost is building its catch in PostScript, replays about
+100 times faster (`notes/1738-paint-recording.md`). A recording is
+the host's: it survives `restore`, new pages and later runs, and holds paths (plus the
+coverage of each clip the procedure made), never the canvas.
+
+A recording is exact only where the replay can reproduce the procedure, so the
+rules are strict, and a refusal is never a wrong picture:
+
+- `end_paint_recording` returns `PaintRecordError::Unrecordable(reason)` if the
+  procedure painted anything but fills and strokes (text, images, `kernelimage`,
+  `shfill`, a pattern colour), reset or read the clip (`initclip`, `clippath`, a
+  `cliprestore` or a `grestore` back past where the recording began, `setgstate` of an
+  older gstate), changed the page device, opened a transparency group, ran
+  `showpage`, or left the graphics state changed (wrap the procedure in `gsave` ...
+  `grestore`). It painted normally all the same: run it again next time instead.
+- `replay_paint` returns `PaintRecordError::Mismatch(what)` and paints nothing
+  unless the graphics state matches the one the recording began under, except the
+  clip. That covers the CTM, colour, alpha, blend mode, transfer function, line
+  parameters, the current path (begin and replay after `newpath`), the current font
+  and the page device. Under `nulldevice` it paints nothing, as the procedure would.
+- The host answers for the procedure painting the same marks each time: a recording
+  cannot see that it read a clock or a frame number.
+
+Each recorded mark is held to the memory limit before it is copied. A replay is
+charged a step per mark plus the rasteriser's work, as the operators are, and it
+looks at the limits and the interrupt flag before each mark. A host
+normally gives programs the three calls as operators of its own:
+
+```rust
+use std::cell::RefCell;
+use std::rc::Rc;
+use pscat::host::PaintRecording;
+
+let mut interp = pscat::Interp::with_page(200, 100).expect("valid page size");
+let kept: Rc<RefCell<Option<PaintRecording>>> = Rc::default();
+interp.register_operator("beginrec", |i| Ok(i.begin_paint_recording()?))?;
+let k = kept.clone();
+interp.register_operator("endrec", move |i| {
+    *k.borrow_mut() = Some(i.end_paint_recording()?);
+    Ok(())
+})?;
+let k = kept.clone();
+interp.register_operator("replayrec", move |i| {
+    let rec = k.borrow().clone().ok_or(pscat::PsError::Rangecheck)?;
+    Ok(i.replay_paint(&rec)?)
+})?;
+// Frame 1 draws the stroke and records it; frame 2 reveals part of it.
+interp.run_str("newpath beginrec gsave 4 setlinewidth 20 20 moveto 180 80 lineto stroke grestore endrec")?;
+interp.run_str("gsave 0 0 100.5 100 rectclip newpath replayrec grestore")?;
+```
+
 **Files from memory.** `add_virtual_file(name, bytes)` serves a named source to
 the program, so `(components/foo.ps) run`, `(components/foo.ps) (r) file`,
 `readreals` and `status` work with no disk: for WebAssembly, a sandboxed

@@ -205,6 +205,8 @@ interpreter  operator_output_bounds.rs
 interpreter  pagedevice.rs
 postscript   pagekit.rs
 interpreter  pages.rs
+postscript   paint_record.rs
+interpreter  paint_record_memory.rs
 postscript   paintkit.rs
 interpreter  params.rs
 interpreter  params_limits.rs

@@ -71,7 +71,10 @@ fn a_recorded_mark_is_asked_of_the_cap_before_it_is_copied() {
     let (plain_peak, r) = peak_growth(|| plain.run_str(fills));
     r.expect("fills");
     drop(plain);
-    assert!(plain_peak < 4 * MIB, "a plain fill copies nothing: {plain_peak}");
+    assert!(
+        plain_peak < 4 * MIB,
+        "a plain fill copies nothing: {plain_peak}"
+    );
 
     // Room for a few copies, not forty (320 MB).
     let cap = 40 * MIB;
@@ -79,10 +82,17 @@ fn a_recorded_mark_is_asked_of_the_cap_before_it_is_copied() {
     it.run_str(setup).expect("setup");
     it.set_limits(Limits::none().with_max_memory(cap))
         .expect("the allocator is installed");
-    it.begin_paint_recording().expect("begin");
-    let (peak, result) = peak_growth(|| it.run_str(fills));
+    // Measured from before the recording begins: its base copy (the dash
+    // again) counts against the cap too.
+    let (peak, result) = peak_growth(|| {
+        it.begin_paint_recording().expect("begin");
+        it.run_str(fills)
+    });
     assert_eq!(result, Err(PsError::MemoryExceeded));
-    assert!(peak <= cap, "a copy passed the cap: grew {peak} bytes, cap {cap}");
+    assert!(
+        peak <= cap,
+        "a copy passed the cap: grew {peak} bytes, cap {cap}"
+    );
     let _ = it.end_paint_recording();
 }
 
@@ -115,7 +125,7 @@ fn the_recording_base_is_asked_of_the_cap_before_it_is_copied() {
 #[test]
 fn a_replay_asks_the_cap_before_each_clip_mask() {
     let _lock = serial();
-    // A 2000x2000 page: each clip mask is 4 MB.
+    // A 2000x2000 page: each clip mask is 4,000,000 bytes.
     let mut it = Interp::with_page(2000, 2000).expect("page");
     it.begin_paint_recording().expect("begin");
     // A clip over the whole page with a soft edge: making its mask under
@@ -131,7 +141,8 @@ fn a_replay_asks_the_cap_before_each_clip_mask() {
         result,
         Err(PaintRecordError::Limit(PsError::MemoryExceeded))
     );
-    assert!(peak < 4 * MIB, "refused before the mask: grew {peak} bytes");
+    // The mask is 4,000,000 bytes.
+    assert!(peak < 3 * MIB, "refused before the mask: grew {peak} bytes");
     assert!(before == it.canvas_premultiplied_rgba8(), "nothing painted");
     // With room, it paints.
     it.set_limits(Limits::none().with_max_memory(64 * MIB))

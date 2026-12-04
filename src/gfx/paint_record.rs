@@ -751,3 +751,83 @@ impl Gfx {
         Ok((clip, work))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::PsPath;
+
+    const SIZE: (u32, u32) = (120, 90);
+
+    fn circle(x: f64, y: f64, r: f64) -> PsPath {
+        let mut g = Gfx::new(SIZE.0, SIZE.1).expect("canvas");
+        g.newpath();
+        g.arc(x, y, r, 0.0, 360.0, true).expect("arc");
+        g.state.path.clone()
+    }
+
+    fn coverage(path: &PsPath) -> tiny_skia::Mask {
+        let none = crate::limits::LimitProbe::NONE;
+        Gfx::clip_coverage(path, FillRule::Winding, SIZE, &none)
+            .expect("coverage")
+            .0
+    }
+
+    fn clip_of(mask: tiny_skia::Mask, path: PsPath) -> ClipState {
+        ClipState::new(
+            mask,
+            Rc::new(ClipNode {
+                path,
+                rule: FillRule::Winding,
+                parent: None,
+            }),
+        )
+    }
+
+    /// A kept coverage multiplied onto a clip is the mask `clip` makes there,
+    /// byte for byte, with no clip below and with an anti-aliased one.
+    #[test]
+    fn a_kept_coverage_makes_clips_own_mask() {
+        let none = crate::limits::LimitProbe::NONE;
+        let link = circle(50.3, 40.7, 31.2);
+        let below = circle(70.0, 50.0, 28.4);
+        let below = clip_of(coverage(&below), below);
+        let kept = LinkCoverage::of(&coverage(&link), &none).expect("kept");
+        for prev in [None, Some(&below)] {
+            let (made, _) = kept.mask_onto(prev).expect("mask");
+            let (clip, _) =
+                Gfx::clip_onto(prev, &link, FillRule::Winding, SIZE, &none).expect("clip");
+            assert_eq!(made.data(), clip.data());
+        }
+        // An empty coverage keeps nothing and makes an empty mask.
+        let blank = tiny_skia::Mask::new(SIZE.0, SIZE.1).expect("mask");
+        let empty = LinkCoverage::of(&blank, &none).expect("kept");
+        assert_eq!(empty.bytes(), 0);
+        let (made, _) = empty.mask_onto(None).expect("mask");
+        assert!(made.data().iter().all(|&b| b == 0));
+    }
+
+    /// Why a replay keeps the procedure's order of clips: the `/255` product
+    /// does not commute in general. Coverage from tiny-skia's 4x4 sampler
+    /// comes in levels for which it happens to (multiples of 16, and 255), but
+    /// a clip big enough for the polled rasteriser (`crate::coverage`, exact
+    /// area) has any level, as here.
+    #[test]
+    fn the_clip_product_depends_on_its_order() {
+        let level = |v: u8| {
+            let mut m = tiny_skia::Mask::new(SIZE.0, SIZE.1).expect("mask");
+            m.data_mut().fill(v);
+            m
+        };
+        let base = clip_of(level(179), PsPath::default());
+        let mut ab = level(128);
+        Gfx::multiply_clip(&mut ab, Some(&base));
+        let mut ab_then = level(77);
+        Gfx::multiply_clip(&mut ab_then, Some(&clip_of(ab, PsPath::default())));
+        let mut ba = level(77);
+        Gfx::multiply_clip(&mut ba, Some(&base));
+        let mut ba_then = level(128);
+        Gfx::multiply_clip(&mut ba_then, Some(&clip_of(ba, PsPath::default())));
+        assert_eq!((ab_then.data()[0], ba_then.data()[0]), (26, 27));
+    }
+}
