@@ -490,3 +490,25 @@ fn dct_round_trips_through_dctdecode() {
     let (_, other) = decode(40, 24, 1, 1, &custom);
     assert_eq!(std, other);
 }
+
+/// `FlateEncode` with a predictor reads back through `FlateDecode` with the
+/// same parameters (#1704 made `FlateDecode` undo them).
+#[test]
+fn predicted_flate_round_trips_through_flatedecode() {
+    let scratch = Scratch::new("flate-pred");
+    for params in [
+        "/Predictor 2 /Colors 3 /Columns 320",
+        "/Predictor 11 /Colors 3 /Columns 320",
+        "/Predictor 12 /Colors 3 /Columns 320",
+        "/Predictor 15 /Colors 3 /Columns 320",
+        "/Predictor 14 /Colors 1 /Columns 960 /BitsPerComponent 8",
+    ] {
+        let (out, _) = scratch.run(&format!(
+            "/d (FIXTURE(chalk)) 230400 rd def /S 300000 string def \
+             /F S << {params} >> /FlateEncode filter def F d writestring F closefile \
+             /G S << {params} >> /FlateDecode filter def /r 230401 string def \
+             G r readstring pop d eq {{ (ok) }} {{ (BAD) }} ifelse print"
+        ));
+        assert_eq!(out, b"ok", "{params}: {}", String::from_utf8_lossy(&out));
+    }
+}
