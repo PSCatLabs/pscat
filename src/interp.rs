@@ -369,7 +369,11 @@ pub(crate) enum PostOp {
     /// A Separation tint transform finished: pop the alt-space
     /// components it produced and make them the current color (the
     /// color space itself stays Separation).
-    SeparationColor { alt_ncomp: u32 },
+    /// With a CIE-based alternate (#1731) the components go through it.
+    SeparationColor {
+        alt_ncomp: u32,
+        cie: Option<Rc<crate::cie::Space>>,
+    },
     /// `settransfer`/`setcolortransfer` sampling their procedures (#1267):
     /// stays on the execution stack, calling the next procedure each time it
     /// is reached, until every table is made. Holds no external state: the
@@ -818,6 +822,12 @@ pub struct Interp {
     /// most `cie::CACHE_SIZE`: a space equal by content to one of them is not
     /// sampled again (gs keeps the profiles it makes from them).
     pub(crate) cie_cache: Vec<(crate::cie::Key, Rc<crate::cie::Space>)>,
+    /// A CIE-based space sampled for an operator that runs again next
+    /// (#1731: an alternate, a Pattern base, a shading's space), with the
+    /// array it was set from; the operator finds it by that array
+    /// (`ops::color::cie_ready`) and empties the slot when it goes on. An
+    /// error or `stop` empties it too (`unwind_all`, `do_stop`).
+    pub(crate) pending_cie: Option<(Object, Rc<crate::cie::Space>)>,
     /// The initial black-generation and undercolor-removal procedure
     /// (`{pop 0}`), one object for both, built when first read back (#1269).
     pub(crate) default_bg_ucr: Option<Object>,
@@ -1180,6 +1190,7 @@ impl Interp {
             builtin_resources: Default::default(),
             default_crd: None,
             cie_cache: Vec::new(),
+            pending_cie: None,
             default_bg_ucr: None,
             patterns: Default::default(),
             form_depth: 0,
@@ -2310,6 +2321,8 @@ impl Interp {
     /// catch (`PsError::is_uncatchable`), so the frames that keep operands
     /// for an error hand them back.
     fn unwind_all(&mut self, limit: bool) {
+        // A CIE-based space sampled for an operator that did not go on.
+        self.pending_cie = None;
         while let Some(frame) = self.estack.pop() {
             self.cleanup_unwound_frame(frame, limit);
         }
@@ -3494,7 +3507,7 @@ impl Interp {
                             | PostOp::Cie(_) => {
                                 unreachable!("matched above")
                             }
-                            PostOp::SeparationColor { alt_ncomp } => {
+                            PostOp::SeparationColor { alt_ncomp, cie } => {
                                 let n = *alt_ncomp as usize;
                                 // Checked before anything is popped: a bad
                                 // result stays on the stack (#1047).
@@ -3514,9 +3527,15 @@ impl Interp {
                                         _ => return Err(PsError::Typecheck),
                                     };
                                 }
-                                match n {
-                                    1 => gfx.set_rgb(comps[0], comps[0], comps[0]),
-                                    3 => gfx.set_rgb(comps[0], comps[1], comps[2]),
+                                match (cie, n) {
+                                    // Clamped into its ranges, not to 0..1
+                                    // (gs, #1731).
+                                    (Some(space), _) => {
+                                        let (r, g, b) = space.rgb(&comps[..n]);
+                                        gfx.set_rgb(r, g, b);
+                                    }
+                                    (None, 1) => gfx.set_rgb(comps[0], comps[0], comps[0]),
+                                    (None, 3) => gfx.set_rgb(comps[0], comps[1], comps[2]),
                                     _ => gfx.set_cmyk(comps[0], comps[1], comps[2], comps[3]),
                                 }
                             }
@@ -4266,6 +4285,25 @@ impl Interp {
         self.push_frame(Frame::PostOp(PostOp::Cie(Box::new(run))))
     }
 
+    /// Start sampling a CIE-based space for an operator (#1731), which runs
+    /// again when the run is done: `retry` (the operator, after any operands
+    /// it took) is parked under the run. Both frames are checked for room
+    /// first, so neither is pushed without the other.
+    pub(crate) fn begin_cie_then(
+        &mut self,
+        run: crate::cie::Run,
+        retry: Vec<Object>,
+    ) -> Result<(), PsError> {
+        if self.estack.len() + 2 > EXEC_STACK_LIMIT {
+            return Err(PsError::ExecStackOverflow);
+        }
+        self.push_frame(Frame::Proc {
+            body: PsArray::from_vec(retry),
+            pc: 0,
+        })?;
+        self.begin_cie(run)
+    }
+
     /// A CIE-based space's sampling run is done: keep the space for reuse and
     /// install it (or the Indexed space over it).
     fn finish_cie(&mut self, run: crate::cie::Run) -> Result<(), PsError> {
@@ -4533,6 +4571,9 @@ impl Interp {
     pub(crate) fn do_stop(&mut self) -> bool {
         // Frames leave here unrecorded (`TailCall`).
         self.tail = None;
+        // A CIE-based space sampled for an operator that did not go on
+        // (#1731): not taken for a later operator's.
+        self.pending_cie = None;
         let mut left_run_file = false;
         while let Some(frame) = self.estack.pop() {
             if matches!(frame, Frame::StopMark) {

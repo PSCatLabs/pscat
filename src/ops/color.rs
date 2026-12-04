@@ -8,14 +8,16 @@
 //! machine as a `Frame::PostOp` continuation (`interp.rs`), never by
 //! recursing into the interpreter.
 //!
-//! An Indexed space takes a device, DeviceN or Separation base, and a
-//! Pattern space a device, DeviceN or Separation one (#1639).
+//! An Indexed space takes a device, DeviceN, Separation or CIE-based base, and
+//! a Pattern space a device, DeviceN, Separation (#1639) or CIE-based (#1731)
+//! one.
 //!
 //! Documented gaps: Indexed lookup *procedures* (strings are what
 //! Photoshop-era EPS emits) and Indexed bases of an Indexed space are
 //! typecheck errors; `CIEBasedDEF` and `CIEBasedDEFG` are undefined
 //! (`CIEBasedABC` and `CIEBasedA` are `crate::cie`, #1698, also as an Indexed
-//! base, not yet as an alternate or a Pattern base); an Indexed space as a
+//! base, and as a Separation or DeviceN alternate or a Pattern base, #1731,
+//! made ready by `cie_ready`); an Indexed space as a
 //! Pattern's base is `undefined`, and `setpattern` in a Separation or Indexed
 //! space paints with no base.
 
@@ -286,7 +288,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                         };
                         return set_cie(it, &base_obj, spec, then);
                     }
-                    let devn = if crate::tint::is_devicen(&base_obj) {
+                    let mut devn = if crate::tint::is_devicen(&base_obj) {
                         Some((
                             crate::tint::parse(&base_obj, 0)?,
                             crate::tint::SepKind::Spot,
@@ -303,6 +305,14 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     let need = ((hival + 1) * base) as usize;
                     if lookup.len() < need {
                         return Err(PsError::Rangecheck);
+                    }
+                    // A base with a CIE-based alternate (#1731): sampled
+                    // first, then `setcolorspace` runs again.
+                    if let Some((spec, _)) = &mut devn {
+                        if !ready_alternate(it, spec, || again(&obj))? {
+                            return Ok(());
+                        }
+                        it.pending_cie = None;
                     }
                     // The entries the table reads, no more (at most 4096
                     // entries of 64 bytes), asked of the memory cap first.
@@ -355,7 +365,25 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                             if crate::tint::is_devicen(&b) || crate::tint::is_separation(&b) {
                                 return set_pattern_over(it, b, obj);
                             }
+                            // A CIE-based base (#1731): sampled first, then
+                            // `setcolorspace` runs again.
+                            if crate::cie::family(&b).is_some() {
+                                let Some(space) = cie_ready(it, &b, || again(&obj))? else {
+                                    return Ok(());
+                                };
+                                it.pending_cie = None;
+                                let base = ColorSpace::Cie { space, src: b };
+                                it.gfx.set_colorspace(ColorSpace::Pattern {
+                                    base: Some(Box::new(base)),
+                                    src: obj,
+                                });
+                                return Ok(());
+                            }
                             let name = match &b.value {
+                                // gs: a CIE-based family's name alone.
+                                Value::Name(n) if &**n == "CIEBasedABC" || &**n == "CIEBasedA" => {
+                                    return Err(PsError::Typecheck);
+                                }
                                 Value::Name(n) => n.clone(),
                                 Value::Array(inner) if !inner.is_empty() => {
                                     match inner.get(0).map(|o| o.value) {
@@ -388,13 +416,20 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     // alternate. `/All` and `/None` paint without the tint
                     // transform (#1638); otherwise the colorant is kept only
                     // inside `src`.
-                    let (spec, kind) = crate::tint::parse_separation(&obj)?;
-                    let (alt, proc) = (spec.alt_ncomp as u32, spec.tint);
+                    let (mut spec, kind) = crate::tint::parse_separation(&obj)?;
+                    // A CIE-based alternate is sampled first, `/All` and
+                    // `/None` too (gs, #1731); `setcolorspace` runs again then.
+                    if !ready_alternate(it, &mut spec, || again(&obj))? {
+                        return Ok(());
+                    }
+                    it.pending_cie = None;
+                    let (alt, proc, cie) = (spec.alt_ncomp as u32, spec.tint, spec.cie);
                     it.gfx.set_colorspace(ColorSpace::Separation {
                         alt_ncomp: alt,
                         tint_proc: proc.clone(),
                         src: obj.clone(),
                         kind,
+                        cie: cie.clone(),
                     });
                     // Initial color is tint 1.0 (full colorant), per the
                     // PLRM — run the transform like any setcolor.
@@ -404,7 +439,10 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                         return Ok(());
                     }
                     it.begin_postop(
-                        PostOp::SeparationColor { alt_ncomp: alt },
+                        PostOp::SeparationColor {
+                            alt_ncomp: alt,
+                            cie,
+                        },
                         vec![Object::real(1.0)],
                         &proc,
                     )
@@ -416,24 +454,25 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
     }
 }
 
-/// `setcolorspace` of a CIE-based space `obj`, read into `spec` (#1698), or
-/// of an Indexed space over one (`then`). The space in force, when `obj` is
-/// the very array it was set from, is not looked at again (gs: even if the
-/// array has changed since); one equal by content to a space already sampled
-/// is taken from `Interp::cie_cache`; any other has its procedures sampled,
-/// through the machine, and is installed when the last call is in.
-fn set_cie(
-    it: &mut Interp,
-    obj: &Object,
-    spec: crate::cie::Spec,
-    then: crate::cie::Then,
-) -> Result<(), PsError> {
+/// What [`find_cie`] found for a CIE-based space.
+enum Found {
+    /// The space, sampled before (or with no procedures to sample).
+    Space(Rc<crate::cie::Space>),
+    /// Its procedures must be sampled: the spec and its cache key.
+    Sample(Box<(crate::cie::Spec, Option<crate::cie::Key>)>),
+}
+
+/// The CIE-based space `obj`, read into `spec` (#1698), if it needs no
+/// sampling. The space in force, when `obj` is the very array it was set from,
+/// is not looked at again (gs: even if the array has changed since); one equal
+/// by content to a space already sampled is taken from `Interp::cie_cache`;
+/// any other has its procedures sampled.
+fn find_cie(it: &mut Interp, obj: &Object, spec: crate::cie::Spec) -> Result<Found, PsError> {
     if let (ColorSpace::Cie { space, src }, Value::Array(a)) = (it.gfx.colorspace(), &obj.value)
         && let Value::Array(b) = &src.value
         && a.same_object(b)
     {
-        let space = space.clone();
-        return install_cie(it, space, then);
+        return Ok(Found::Space(space.clone()));
     }
     let mut budget = crate::cie::KEY_BUDGET;
     let found = it
@@ -445,7 +484,7 @@ fn set_cie(
         let entry = it.cie_cache.remove(i);
         let space = entry.1.clone();
         it.cie_cache.push(entry);
-        return install_cie(it, space, then);
+        return Ok(Found::Space(space));
     }
     // The key copies the procedures (at most `KEY_BUDGET` elements), and the
     // space holds a table per procedure: their size is counted first, without
@@ -468,9 +507,90 @@ fn set_cie(
         if let Some(key) = key {
             it.remember_cie(key, space.clone());
         }
-        return install_cie(it, space, then);
+        return Ok(Found::Space(space));
     }
-    it.begin_cie(crate::cie::Run::new(spec, key, then))
+    Ok(Found::Sample(Box::new((spec, key))))
+}
+
+/// `setcolorspace` of a CIE-based space `obj`, read into `spec` (#1698), or
+/// of an Indexed space over one (`then`): installed at once when
+/// [`find_cie`] has the space, else when its procedures are sampled, through
+/// the machine.
+fn set_cie(
+    it: &mut Interp,
+    obj: &Object,
+    spec: crate::cie::Spec,
+    then: crate::cie::Then,
+) -> Result<(), PsError> {
+    match find_cie(it, obj, spec)? {
+        Found::Space(space) => install_cie(it, space, then),
+        Found::Sample(sample) => {
+            let (spec, key) = *sample;
+            it.begin_cie(crate::cie::Run::new(spec, key, then))
+        }
+    }
+}
+
+/// The sampled space of `obj`, a CIE-based array that another space or an
+/// operator uses (#1731): a Separation or DeviceN alternate, a Pattern base,
+/// a shading's space. Found as `setcolorspace` finds one ([`find_cie`]), or
+/// the one just sampled for this operator (`Interp::pending_cie`, by the
+/// array). `None` when its procedures are being sampled now: `retry` (the
+/// operator, after any operands it took off the stack) runs when they are
+/// done. Checks the array first.
+pub(crate) fn cie_ready(
+    it: &mut Interp,
+    obj: &Object,
+    retry: impl FnOnce() -> Vec<Object>,
+) -> Result<Option<Rc<crate::cie::Space>>, PsError> {
+    let spec = crate::cie::parse(obj)?;
+    if let Some((src, space)) = &it.pending_cie
+        && let (Value::Array(a), Value::Array(b)) = (&src.value, &obj.value)
+        && a.same_object(b)
+    {
+        return Ok(Some(space.clone()));
+    }
+    match find_cie(it, obj, spec)? {
+        Found::Space(space) => Ok(Some(space)),
+        Found::Sample(sample) => {
+            let (spec, key) = *sample;
+            let then = crate::cie::Then::Pending { src: obj.clone() };
+            it.begin_cie_then(crate::cie::Run::new(spec, key, then), retry())?;
+            Ok(None)
+        }
+    }
+}
+
+/// Make a Separation or DeviceN space's CIE-based alternate ready (#1731), as
+/// [`cie_ready`] does: `false` when it is being sampled now and `retry` runs
+/// after. A device alternate needs nothing.
+pub(crate) fn ready_alternate(
+    it: &mut Interp,
+    spec: &mut crate::tint::Spec,
+    retry: impl FnOnce() -> Vec<Object>,
+) -> Result<bool, PsError> {
+    let Some(alt) = spec.cie_alt.clone() else {
+        return Ok(true);
+    };
+    match cie_ready(it, &alt, retry)? {
+        Some(space) => {
+            spec.cie = Some(space);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+/// The body that runs `setcolorspace` again on `obj` once a CIE-based space
+/// it holds is sampled (#1731): the operand goes back on the stack first.
+fn again(obj: &Object) -> Vec<Object> {
+    vec![
+        obj.clone(),
+        Object::exec(Value::Operator(crate::object::Operator {
+            name: "setcolorspace",
+            func: setcolorspace,
+        })),
+    ]
 }
 
 /// Install a sampled CIE-based space, with its initial colour (each
@@ -488,6 +608,8 @@ pub(crate) fn install_cie(
             set_cie_color(it, &space, &initial);
             it.gfx.set_colorspace(ColorSpace::Cie { space, src });
         }
+        // An operator's space: found again when the operator runs again.
+        crate::cie::Then::Pending { src } => it.pending_cie = Some((src, space)),
         crate::cie::Then::Indexed { hival, lookup, src } => {
             let n = space.n();
             // alloc-checked: (hival + 1) * 3 floats were asked of the memory
@@ -665,6 +787,7 @@ fn setcolor(it: &mut Interp) -> Result<(), PsError> {
             alt_ncomp,
             tint_proc,
             kind,
+            cie,
             ..
         } => {
             let tint = it.pop_f64()?.clamp(0.0, 1.0);
@@ -674,7 +797,7 @@ fn setcolor(it: &mut Interp) -> Result<(), PsError> {
                 return Ok(());
             }
             it.begin_postop(
-                PostOp::SeparationColor { alt_ncomp },
+                PostOp::SeparationColor { alt_ncomp, cie },
                 vec![Object::real(tint)],
                 &tint_proc,
             )
@@ -745,8 +868,14 @@ pub(super) fn compile_tint(
 /// force reuses its samples, as gs does (it does not call the procedure
 /// again); the colour is still reset to its initial value.
 fn set_devicen(it: &mut Interp, obj: Object) -> Result<(), PsError> {
-    let spec = crate::tint::parse(&obj, 0)?;
+    let mut spec = crate::tint::parse(&obj, 0)?;
     it.poll_limits(walk_steps(spec.walked))?;
+    // A CIE-based alternate is sampled first (#1731): `setcolorspace` runs
+    // again then.
+    if !ready_alternate(it, &mut spec, || again(&obj))? {
+        return Ok(());
+    }
+    it.pending_cie = None;
     if let Some(calc) = compile_tint(it, &spec)? {
         let dn = crate::tint::device_n(
             spec,
@@ -817,7 +946,10 @@ fn begin_sampling(
     let (n, m) = (spec.n, spec.alt_ncomp);
     it.check_alloc(crate::tint::Run::table_bytes(n, m))?;
     let proc = spec.tint.clone();
-    let run = crate::tint::Run::new(proc, n, m, then(spec, obj.clone())).keeping_operand();
+    let range = spec.out_range();
+    let run = crate::tint::Run::new(proc, n, m, then(spec, obj.clone()))
+        .ranged(range)
+        .keeping_operand();
     it.push(obj);
     if let Err(e) = it.begin_tint(run, None) {
         it.pop()?;
@@ -845,7 +977,7 @@ fn set_indexed_devicen(
         );
         it.check_alloc(
             (hival as usize + 1)
-                .saturating_mul(dn.alt_ncomp)
+                .saturating_mul(dn.entry_ncomp())
                 .saturating_mul(std::mem::size_of::<f32>()),
         )?;
         let table = crate::tint::indexed_table(&dn, hival, lookup, &mut |steps| {
@@ -866,7 +998,7 @@ fn set_indexed_devicen(
     )?;
     it.check_alloc(
         (hival as usize + 1)
-            .saturating_mul(spec.alt_ncomp)
+            .saturating_mul(spec.entry_ncomp())
             .saturating_mul(std::mem::size_of::<f32>()),
     )?;
     begin_sampling(it, spec, obj, |spec, src| crate::tint::Then::Indexed {
@@ -908,6 +1040,7 @@ fn set_devicen_color(it: &mut Interp, dn: Rc<crate::tint::DeviceN>) -> Result<()
     it.begin_postop(
         PostOp::SeparationColor {
             alt_ncomp: dn.alt_ncomp as u32,
+            cie: dn.cie.clone(),
         },
         operands,
         &dn.tint,
@@ -923,12 +1056,18 @@ fn set_devicen_color(it: &mut Interp, dn: Rc<crate::tint::DeviceN>) -> Result<()
 /// Separation base paints `1 - tint` gray and `/None` black (gs raises
 /// `unregistered` at the first mark in a `/None` one), with no call.
 fn set_pattern_over(it: &mut Interp, base: Object, obj: Object) -> Result<(), PsError> {
-    let (spec, kind) = if crate::tint::is_devicen(&base) {
+    let (mut spec, kind) = if crate::tint::is_devicen(&base) {
         (crate::tint::parse(&base, 0)?, crate::tint::SepKind::Spot)
     } else {
         crate::tint::parse_separation(&base)?
     };
     it.poll_limits(walk_steps(spec.walked))?;
+    // A CIE-based alternate (#1731): sampled first, then `setcolorspace` runs
+    // again.
+    if !ready_alternate(it, &mut spec, || again(&obj))? {
+        return Ok(());
+    }
+    it.pending_cie = None;
     match kind {
         crate::tint::SepKind::None => {
             it.gfx.set_colorspace(ColorSpace::Pattern {
@@ -937,6 +1076,7 @@ fn set_pattern_over(it: &mut Interp, base: Object, obj: Object) -> Result<(), Ps
                     tint_proc: spec.tint,
                     src: base,
                     kind,
+                    cie: spec.cie,
                 })),
                 src: obj,
             });
@@ -998,6 +1138,17 @@ fn base_components(it: &Interp, base: &ColorSpace) -> Vec<Object> {
             vec![real(r), real(g), real(b)]
         }
         ColorSpace::Cmyk => it.gfx.cmyk().into_iter().map(real).collect(),
+        // As set, clamped into their ranges (#1731).
+        ColorSpace::Cie { space, .. } => {
+            let comps = it.gfx.devn();
+            (0..space.n())
+                .map(|k| {
+                    real(f64::from(
+                        comps.and_then(|c| c.get(k)).copied().unwrap_or(0.0),
+                    ))
+                })
+                .collect()
+        }
         _ => vec![real(it.gfx.rgb().0)],
     }
 }
@@ -1048,6 +1199,14 @@ fn set_pattern_color(it: &mut Interp, base: Option<&ColorSpace>) -> Result<(), P
             it.poll_limits(ops as u64)?;
             Some(painted)
         }
+        // A CIE-based base (#1731): each component clamped into its range.
+        Some(ColorSpace::Cie { space, .. }) if n > 0 => {
+            for (k, v) in comps[..n].iter_mut().enumerate() {
+                *v = space.clamp(k, *v);
+            }
+            let (r, g, b) = space.rgb(&comps[..n]);
+            Some(crate::tint::Painted::Rgb(r, g, b))
+        }
         _ => None,
     };
     it.ostack.truncate(len - 1 - n);
@@ -1093,7 +1252,8 @@ fn setpattern(it: &mut Interp) -> Result<(), PsError> {
             cs @ (ColorSpace::Gray
             | ColorSpace::Rgb
             | ColorSpace::Cmyk
-            | ColorSpace::DeviceN { .. }) => Some(Box::new(cs.clone())),
+            | ColorSpace::DeviceN { .. }
+            | ColorSpace::Cie { .. }) => Some(Box::new(cs.clone())),
             _ => None,
         };
         currentcolorspace(it)?;
@@ -1221,18 +1381,19 @@ fn make_shading_pattern(
     d: &Rc<std::cell::RefCell<Dict>>,
     matrix: tiny_skia::Transform,
 ) -> Result<(), PsError> {
-    // A DeviceN `/ColorSpace` (#1275) is made ready first: sampling its tint
-    // transform runs `makepattern` again after, its operands as they were.
+    // A DeviceN, Separation or CIE-based `/ColorSpace` (#1275, #1731) is made
+    // ready first: sampling its procedures runs `makepattern` again after,
+    // its operands as they were.
     let shading = d.borrow().get("Shading");
-    let devn = match shading.as_ref().map(|o| &o.value) {
+    let ready = match shading.as_ref().map(|o| &o.value) {
         Some(Value::Dict(sd)) => {
             let retry = crate::object::Operator {
                 name: "makepattern",
                 func: makepattern,
             };
-            match super::shading::shading_devicen(it, sd, retry)? {
+            match super::shading::shading_space(it, sd, retry)? {
                 None => return Ok(()),
-                Some(devn) => devn,
+                Some(ready) => ready,
             }
         }
         _ => None,
@@ -1249,13 +1410,13 @@ fn make_shading_pattern(
         let sd = sd.borrow();
         let cmyk = it.gfx.cmyk_model();
         (
-            crate::shading::parse_shading_dict(&sd, &probe, devn.as_ref(), cmyk)?,
-            crate::shading::parse_background(&sd, devn.as_ref(), cmyk)?,
+            crate::shading::parse_shading_dict(&sd, &probe, ready.as_ref(), cmyk)?,
+            crate::shading::parse_background(&sd, ready.as_ref(), cmyk)?,
         )
     };
     // A DeviceN space's calculator operations, run building the stops, a
     // step each (Codex round 2 on #1618).
-    if let Some(dn) = &devn {
+    if let Some(crate::shading::CsKind::DeviceN(dn)) = &ready {
         it.poll_limits(dn.spent.take())?;
     }
     let probe = it.limit_probe();

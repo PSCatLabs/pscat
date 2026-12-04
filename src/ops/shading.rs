@@ -14,7 +14,7 @@
 
 use crate::error::PsError;
 use crate::interp::Interp;
-use crate::object::{Dict, Value};
+use crate::object::{Dict, Object, Value};
 
 pub fn install(dict: &mut Dict) {
     use super::op;
@@ -22,22 +22,24 @@ pub fn install(dict: &mut Dict) {
 }
 
 fn shfill(it: &mut Interp) -> Result<(), PsError> {
-    // A DeviceN space is made ready first, the dictionary still on the
-    // stack: sampling its tint transform runs `shfill` again after.
-    let devn = match it.ostack.last().map(|o| &o.value) {
+    // A DeviceN, Separation or CIE-based space is made ready first, the
+    // dictionary still on the stack: sampling its procedures runs `shfill`
+    // again after.
+    let ready = match it.ostack.last().map(|o| &o.value) {
         Some(Value::Dict(d)) => {
             let d = d.clone();
             let retry = crate::object::Operator {
                 name: "shfill",
                 func: shfill,
             };
-            match shading_devicen(it, &d, retry)? {
+            match shading_space(it, &d, retry)? {
                 None => return Ok(()),
-                Some(devn) => devn,
+                Some(ready) => ready,
             }
         }
         _ => {
             it.gfx.pending_tint = None;
+            it.pending_cie = None;
             None
         }
     };
@@ -49,12 +51,12 @@ fn shfill(it: &mut Interp) -> Result<(), PsError> {
     let spec = crate::shading::parse_shading_dict(
         &d.borrow(),
         &probe,
-        devn.as_ref(),
+        ready.as_ref(),
         it.gfx.cmyk_model(),
     )?;
     // A DeviceN space's calculator operations, run building the stops, a
     // step each, before anything is painted.
-    if let Some(dn) = &devn {
+    if let Some(crate::shading::CsKind::DeviceN(dn)) = &ready {
         it.poll_limits(dn.spent.take())?;
     }
     let probe = it.limit_probe();
@@ -69,45 +71,60 @@ fn shfill(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// A shading dictionary's DeviceN or Separation `/ColorSpace` (#1275,
-/// #1654), made ready for parsing: `Some(None)` when the space is neither,
-/// `Some(Some(space))`
-/// when it is and its tint transform has a function (a calculator function,
-/// or one sampled for this operator), and `None` when the tint transform is
+/// A shading dictionary's DeviceN, Separation or CIE-based `/ColorSpace`
+/// (#1275, #1654, #1731), made ready for parsing: `Some(None)` when the space
+/// is none of these, `Some(Some(space))` when it is ready (a tint transform
+/// with a function, a calculator function or one sampled for this operator;
+/// a CIE-based space or alternate sampled), and `None` when procedures are
 /// being sampled now: `retry` runs again when that is done (the operands are
 /// left as they are), and the operator returns at once. The space is checked
-/// as `setcolorspace` checks it.
-pub(crate) fn shading_devicen(
+/// as `setcolorspace` checks it. A CIE-based alternate is sampled before the
+/// tint transform, as gs does; the space sampled for this operator stays in
+/// `Interp::pending_cie` until the space is ready, so the run for the tint
+/// transform, after it, finds it again.
+pub(crate) fn shading_space(
     it: &mut Interp,
     d: &std::rc::Rc<std::cell::RefCell<Dict>>,
     retry: crate::object::Operator,
-) -> Result<Option<Option<std::rc::Rc<crate::tint::DeviceN>>>, PsError> {
+) -> Result<Option<Option<crate::shading::CsKind>>, PsError> {
+    let again = || vec![Object::exec(Value::Operator(retry))];
     let cs = d.borrow().get("ColorSpace");
+    if let Some(cs) = cs.as_ref().filter(|c| crate::cie::family(c).is_some()) {
+        it.gfx.pending_tint = None;
+        let Some(space) = super::color::cie_ready(it, cs, again)? else {
+            return Ok(None);
+        };
+        it.pending_cie = None;
+        return Ok(Some(Some(crate::shading::CsKind::Cie(space))));
+    }
     let Some(cs) = cs.filter(|c| crate::tint::is_devicen(c) || crate::tint::is_separation(c))
     else {
         // A function left by a run whose operator then failed before it
         // got here is not for this one.
         it.gfx.pending_tint = None;
+        it.pending_cie = None;
         return Ok(Some(None));
     };
     // A Separation space (#1654) is a one-input DeviceN one, checked as gs
     // checks a Separation base. `/All` shades `1 - tint` gray and `/None`
     // black, with no function: gs samples the procedure for both, pscat
     // never calls it.
-    let (spec, kind) = if crate::tint::is_devicen(&cs) {
+    let (mut spec, kind) = if crate::tint::is_devicen(&cs) {
         (crate::tint::parse(&cs, 0)?, crate::tint::SepKind::Spot)
     } else {
         crate::tint::parse_separation(&cs)?
     };
     it.poll_limits((spec.walked / 64 + 1) as u64)?;
+    if !super::color::ready_alternate(it, &mut spec, again)? {
+        return Ok(None);
+    }
+    type Ready = Result<Option<Option<crate::shading::CsKind>>, PsError>;
+    let devn = |dn| -> Ready { Ok(Some(Some(crate::shading::CsKind::DeviceN(dn)))) };
     if kind != crate::tint::SepKind::Spot {
         it.gfx.pending_tint = None;
+        it.pending_cie = None;
         let func = crate::tint::TintFn::Calc(std::rc::Rc::new(crate::tint::Calc::empty()));
-        return Ok(Some(Some(crate::tint::device_n(
-            spec,
-            func,
-            it.gfx.cmyk_model(),
-        ))));
+        return devn(crate::tint::device_n(spec, func, it.gfx.cmyk_model()));
     }
     if let Some(calc) = super::color::compile_tint(it, &spec)? {
         // A shading that colours each device pixel (types 1 and 4 to 7)
@@ -120,37 +137,37 @@ pub(crate) fn shading_devicen(
         );
         let func = if per_pixel && spec.n <= 4 {
             it.check_alloc(crate::tint::Run::table_bytes(spec.n, spec.alt_ncomp))?;
-            let sampled = crate::tint::Sampled::of_calc(&calc, spec.n, spec.alt_ncomp, &mut |k| {
-                it.poll_limits(k as u64)
-            })?;
+            let sampled = crate::tint::Sampled::of_calc(
+                &calc,
+                spec.n,
+                spec.alt_ncomp,
+                spec.out_range(),
+                &mut |k| it.poll_limits(k as u64),
+            )?;
             crate::tint::TintFn::Sampled(std::rc::Rc::new(sampled))
         } else {
             crate::tint::TintFn::Calc(std::rc::Rc::new(calc))
         };
-        return Ok(Some(Some(crate::tint::device_n(
-            spec,
-            func,
-            it.gfx.cmyk_model(),
-        ))));
+        it.pending_cie = None;
+        return devn(crate::tint::device_n(spec, func, it.gfx.cmyk_model()));
     }
     if spec.n > crate::tint::MAX_SAMPLED_INPUTS {
         return Err(PsError::Rangecheck);
     }
     if let Some(sampled) = crate::tint::take_pending(&mut it.gfx, &spec) {
+        it.pending_cie = None;
         let func = crate::tint::TintFn::Sampled(sampled);
-        return Ok(Some(Some(crate::tint::device_n(
-            spec,
-            func,
-            it.gfx.cmyk_model(),
-        ))));
+        return devn(crate::tint::device_n(spec, func, it.gfx.cmyk_model()));
     }
     it.check_alloc(crate::tint::Run::table_bytes(spec.n, spec.alt_ncomp))?;
+    let range = spec.out_range();
     let run = crate::tint::Run::new(
         spec.tint.clone(),
         spec.n,
         spec.alt_ncomp,
         crate::tint::Then::Pending,
-    );
+    )
+    .ranged(range);
     it.begin_tint(run, Some(retry))?;
     Ok(None)
 }

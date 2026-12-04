@@ -1,5 +1,6 @@
 //! CIE-based colour spaces: `CIEBasedABC` and `CIEBasedA` (#1698, the first
-//! slice of #1274; `CIEBasedDEF` and `CIEBasedDEFG` are still `undefined`).
+//! slice of #1274, and #1731; `CIEBasedDEF` and `CIEBasedDEFG` are still
+//! `undefined`).
 //!
 //! poppler's `pdftops` writes a PDF's ICCBased colour as one of these, so a
 //! converted PDF with ICC colour needs them. Ghostscript 10.07.1 is the
@@ -25,6 +26,10 @@
 //!   all when the operand is the space in force (the same array, even if it
 //!   was changed since). pscat keeps the last [`CACHE_SIZE`] spaces, keyed
 //!   by a copy of their numbers and procedures made when they were sampled.
+//! - **The same space serves as a Separation or DeviceN alternate, a Pattern
+//!   base and a shading's space** (#1731). The operator that needs it samples
+//!   it first, then runs again (`ops::color::cie_ready`); a tint transform's
+//!   output is converted through it, clamped into its ranges, not to 0..1.
 
 use std::rc::Rc;
 
@@ -584,6 +589,11 @@ pub(crate) enum Then {
         lookup: Vec<u8>,
         src: Object,
     },
+    /// The space alone, for an operator that runs again once it is sampled
+    /// (#1731): the alternate of a Separation or DeviceN space, a Pattern
+    /// base, a shading's space. `src` is the space's array; the operator finds
+    /// the space by it (`Interp::pending_cie`).
+    Pending { src: Object },
 }
 
 /// What a sampling run asks of the machine next.
