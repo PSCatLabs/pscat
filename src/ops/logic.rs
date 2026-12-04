@@ -25,7 +25,7 @@ pub fn install(dict: &mut Dict) {
 /// strings by content, names and strings with the same text are equal,
 /// composites by identity. The literal/executable attribute never
 /// matters.
-fn objects_equal(a: &Object, b: &Object) -> bool {
+pub(crate) fn objects_equal(a: &Object, b: &Object) -> bool {
     use Value::*;
     match (&a.value, &b.value) {
         (Integer(x), Integer(y)) => x == y,

@@ -1696,16 +1696,9 @@ fn a_pdftops_file_with_a_spot_colour_over_an_icc_alternate_paints_as_gs_paints_i
         eprintln!("pdftops wrote no CIEBasedABC alternate: skipped");
         return;
     }
-    // The prolog's CMaps call `usefont`, which pscat does not have yet (#1680);
-    // its argument is the default.
-    let program: String = text
-        .lines()
-        .filter(|l| l.trim() != "0 usefont")
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let gs = gs_pixels(&program, 200, 200);
+    let gs = gs_pixels(&text, 200, 200);
     let mut it = Interp::with_page(200, 200).expect("page");
-    it.run_str(&program)
+    it.run_str(&text)
         .unwrap_or_else(|e| panic!("{}", it.error_report(&e)));
     for (x, y, what) in [
         (50, 175, "tint 1"),

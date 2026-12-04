@@ -22,6 +22,14 @@
 //!   partial match (gs's own rule, odd as it is) or else from the shortest
 //!   mapping; a tail shorter than that is no glyph at all.
 //!
+//! - `beginbfchar` and `beginbfrange` (#1680) make records of their own,
+//!   shaped as `.addbfrange` in `gs_cmap.ps` shapes them: a single code is a
+//!   prefix of the whole code with no key; a range keeps all but the last
+//!   byte of its low end as the prefix and takes its *whole* length as the
+//!   key size, so a two-byte range only matches three-byte codes and a
+//!   longer one is refused at `defineresource`. A match decodes to CID 0
+//!   (gs draws the glyph a name stands for, or notdef; pscat draws CID 0).
+//!
 //! A range is stored as its two ends, never expanded, so `<00000000>
 //! <ffffffff>` costs what `<00> <01>` does. Decoding walks every record and
 //! reports that walk in [`Decoded::work`] for the caller to charge.
@@ -39,6 +47,68 @@ pub enum ValueKind {
     Cid,
     /// The record's value for every code of its range (`CODE_VALUE_NOTDEF`).
     Notdef,
+    /// A glyph name or a string of characters (`CODE_VALUE_GLYPH`,
+    /// `CODE_VALUE_CHARS`: `beginbfchar`, `beginbfrange`). pscat keeps no
+    /// value: a match decodes to CID 0.
+    Text,
+}
+
+/// Why `defineresource` refuses a code map that `end...` calls accepted.
+/// gs's `.buildcmap` raises `typecheck` for a field of the wrong type and
+/// `rangecheck` for one out of range, and within one record the type error
+/// wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Defect {
+    Range,
+    Type,
+}
+
+impl Defect {
+    /// What gs says of a record with both: `typecheck` wins.
+    pub fn and(a: Option<Defect>, b: Option<Defect>) -> Option<Defect> {
+        match (a, b) {
+            (Some(Defect::Type), _) | (_, Some(Defect::Type)) => Some(Defect::Type),
+            (Some(Defect::Range), _) | (_, Some(Defect::Range)) => Some(Defect::Range),
+            _ => None,
+        }
+    }
+
+    /// The error `defineresource` raises.
+    pub fn error(self) -> PsError {
+        match self {
+            Defect::Range => PsError::Rangecheck,
+            Defect::Type => PsError::Typecheck,
+        }
+    }
+}
+
+/// The descendant font a record's codes select (`usefont`): an index of 0
+/// to 255, or what `usefont` was given that `.buildcmap` refuses (an
+/// integer out of range is `rangecheck`, anything else `typecheck`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Font {
+    Index(u8),
+    Bad(Defect),
+}
+
+impl Font {
+    /// `usefont`'s default, what `begincmap` sets.
+    pub const DEFAULT: Font = Font::Index(0);
+
+    /// The index, 0 for one `defineresource` will refuse.
+    fn index(self) -> u8 {
+        match self {
+            Font::Index(i) => i,
+            Font::Bad(_) => 0,
+        }
+    }
+
+    fn defect(self) -> Option<Defect> {
+        match self {
+            Font::Index(_) => None,
+            Font::Bad(d) => Some(d),
+        }
+    }
 }
 
 /// One entry of a record: the low and high key (equal for a `...char`
@@ -98,13 +168,23 @@ struct Maps {
     codespace: Vec<CodeRange>,
     def: Vec<Lookup>,
     notdef: Vec<Lookup>,
-    /// Something `.buildcmap` rejects (a code space range that is not two
-    /// strings of one length from 1 to 4 bytes in order, an odd item left
-    /// over, a code longer than 4 bytes, a range whose ends differ in length).
-    defect: bool,
+    /// What `.buildcmap` rejects, the first of each map, in the order it
+    /// walks them (code space ranges, mappings, notdef mappings): a code
+    /// space range that is not two strings of one length from 1 to 4 bytes
+    /// in order, an odd item left over, a code longer than 4 bytes, a range
+    /// whose ends differ in length, a value or font of the wrong type.
+    defects: [Option<Defect>; 3],
 }
 
 impl Maps {
+    /// Note a defect of map `map` (0 code space, 1 mappings, 2 notdef
+    /// mappings); the first one noted stays.
+    fn note(&mut self, map: usize, defect: Option<Defect>) {
+        if self.defects[map].is_none() {
+            self.defects[map] = defect;
+        }
+    }
+
     fn slots(&self) -> usize {
         self.codespace.len()
             + self.def.iter().map(|l| 1 + l.entries.len()).sum::<usize>()
@@ -150,7 +230,7 @@ pub struct Decoded {
     /// The CID, or `None` for a tail too short to be a code (gs's
     /// `GS_NO_GLYPH`; its `show` draws CID 0 for it).
     pub cid: Option<u32>,
-    /// The descendant font (`usefont`; always 0 for now).
+    /// The descendant font the code selects (`usefont`; 0 by default).
     pub font_index: u8,
     /// Bytes of the string the code took: at least 1, at most what is left.
     pub consumed: usize,
@@ -200,6 +280,7 @@ fn range_record(
     hi: Item<'_>,
     cid: Item<'_>,
     kind: ValueKind,
+    font: Font,
 ) -> Result<Made, PsError> {
     let hi = code(hi)?;
     let lo = code(lo)?;
@@ -241,7 +322,7 @@ fn range_record(
         key_size: key_size as u8,
         is_range: true,
         kind,
-        font_index: 0,
+        font_index: font.index(),
         entries: vec![Entry {
             lo: array4(&lo[prefix_len..]),
             hi: array4(&hi[prefix_len..]),
@@ -251,7 +332,7 @@ fn range_record(
 }
 
 /// gs's `.endmapchars` for one `code cid` pair.
-fn char_record(c: Item<'_>, cid: Item<'_>, kind: ValueKind) -> Result<Made, PsError> {
+fn char_record(c: Item<'_>, cid: Item<'_>, kind: ValueKind, font: Font) -> Result<Made, PsError> {
     let c = code(c)?;
     if c.is_empty() {
         return Err(PsError::Rangecheck);
@@ -274,7 +355,7 @@ fn char_record(c: Item<'_>, cid: Item<'_>, kind: ValueKind) -> Result<Made, PsEr
         key_size: (c.len() - prefix_len) as u8,
         is_range: false,
         kind,
-        font_index: 0,
+        font_index: font.index(),
         entries: vec![Entry {
             lo: key,
             hi: key,
@@ -284,39 +365,256 @@ fn char_record(c: Item<'_>, cid: Item<'_>, kind: ValueKind) -> Result<Made, PsEr
 }
 
 /// The records one `end...` call makes of its items, merged as gs merges
-/// consecutive records of one shape, and whether a record gs would refuse
-/// at `defineresource` was among them. gs refuses a code that is not a
+/// consecutive records of one shape, and the first defect gs would refuse
+/// at `defineresource` among them. gs refuses a code that is not a
 /// string or a CID that is not an integer (`typecheck`), an empty code, a CID
 /// outside 0 to 65535 or a key over 255 bytes (`rangecheck`) there and then.
-/// `tick` is called once a group, for the caller to poll its limits.
+/// `font` is what `usefont` last set: every record carries it, and a bad one
+/// is a defect of every group. `tick` is called once a group, for the caller
+/// to poll its limits.
 pub fn records(
     items: &[Item<'_>],
     ranges: bool,
     kind: ValueKind,
+    font: Font,
     tick: &mut dyn FnMut() -> Result<(), PsError>,
-) -> Result<(Vec<Lookup>, bool), PsError> {
+) -> Result<(Vec<Lookup>, Option<Defect>), PsError> {
     let group = if ranges { 3 } else { 2 };
     let mut out: Vec<Lookup> = Vec::new();
-    let mut defect = !items.len().is_multiple_of(group);
+    // An item left over is refused before any record is looked at.
+    let mut defect = (!items.len().is_multiple_of(group)).then_some(Defect::Range);
+    let first = |d: Option<Defect>, defect: &mut Option<Defect>| {
+        if defect.is_none() {
+            *defect = d;
+        }
+    };
     for g in items.chunks_exact(group) {
         tick()?;
         let made = if ranges {
-            range_record(g[0], g[1], g[2], kind)?
+            range_record(g[0], g[1], g[2], kind, font)?
         } else {
-            char_record(g[0], g[1], kind)?
+            char_record(g[0], g[1], kind, font)?
         };
         let Some(rec) = made else {
-            defect = true;
+            first(Defect::and(font.defect(), Some(Defect::Range)), &mut defect);
             continue;
         };
         match out.last_mut() {
             Some(last) if last.same_shape(&rec) => {
                 // Two one-byte chars of one code merge into a record with no
                 // key bytes and two values, which `.buildcmap` refuses.
-                defect |= rec.key_size == 0;
+                let merged = (rec.key_size == 0).then_some(Defect::Range);
+                first(Defect::and(font.defect(), merged), &mut defect);
                 last.entries.extend(rec.entries);
             }
-            _ => out.push(rec),
+            _ => {
+                first(font.defect(), &mut defect);
+                out.push(rec);
+            }
+        }
+    }
+    Ok((out, defect))
+}
+
+/// A code operand of `endbfchar` or `endbfrange`, as gs's PostScript reads it.
+#[derive(Clone, Copy, Debug)]
+pub enum Code<'a> {
+    /// A readable string.
+    Str(&'a [u8]),
+    /// A `noaccess` string (or array): reading it is `invalidaccess`.
+    Denied,
+    /// Anything else.
+    Other,
+}
+
+/// What a bf group maps its codes to: gs's `.addbfrange` tells a name (a
+/// glyph) from anything with a `length`, and `put`s that length (at most 255)
+/// into the record's parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dst {
+    Name,
+    /// A string of this many bytes.
+    Chars(usize),
+    /// An array of this many elements.
+    Array(usize),
+    /// A dictionary of this many entries.
+    Dict(usize),
+    Denied,
+    Other,
+}
+
+/// The value operand of a bf group: one destination, or (in a
+/// `beginbfrange`) the array that gives each code its own.
+#[derive(Clone, Copy, Debug)]
+pub enum BfValue<'a> {
+    One(Dst),
+    List(&'a [Dst]),
+}
+
+/// One `code value` pair (a `bfchar`: `hi` is `lo` and `eq` is true) or
+/// `lo hi value` triple of an `end...` call.
+#[derive(Clone, Copy, Debug)]
+pub struct BfGroup<'a> {
+    pub lo: Code<'a>,
+    pub hi: Code<'a>,
+    /// gs's `eq` of `lo` and `hi`: the group is a single code.
+    pub eq: bool,
+    pub value: BfValue<'a>,
+}
+
+/// gs's checks of a destination: `put` of a length over 255 is `rangecheck`
+/// there and then; an empty string, an array or a dictionary is built and
+/// refused later, by `defineresource`.
+fn dst_defect(d: Dst) -> Result<Option<Defect>, PsError> {
+    match d {
+        Dst::Name => Ok(None),
+        Dst::Chars(n) if n > 255 => Err(PsError::Rangecheck),
+        Dst::Chars(0) => Ok(Some(Defect::Range)),
+        Dst::Chars(_) => Ok(None),
+        Dst::Array(n) | Dst::Dict(n) if n > 255 => Err(PsError::Rangecheck),
+        Dst::Array(_) => Ok(Some(Defect::Range)),
+        Dst::Dict(_) => Ok(Some(Defect::Type)),
+        Dst::Denied => Err(PsError::InvalidAccess),
+        Dst::Other => Err(PsError::Typecheck),
+    }
+}
+
+/// A single code's record: the whole code is the prefix and there is no key.
+/// An empty code is refused (deviation: gs accepts it and then loops forever
+/// in `show`, which takes no bytes of the string); one over 4 bytes, or not
+/// a string, makes no record and is left to `defineresource`.
+fn single(code: &[u8], font: Font) -> Result<Made, PsError> {
+    if code.is_empty() {
+        return Err(PsError::Rangecheck);
+    }
+    if code.len() > MAX_CODE_SIZE {
+        return Ok(None);
+    }
+    Ok(Some(Lookup {
+        prefix: array4(code),
+        prefix_len: code.len() as u8,
+        key_size: 0,
+        is_range: false,
+        kind: ValueKind::Text,
+        font_index: font.index(),
+        entries: vec![Entry {
+            lo: [0; MAX_CODE_SIZE],
+            hi: [0; MAX_CODE_SIZE],
+            value: 0,
+        }],
+    }))
+}
+
+/// A range's record, as `.addbfrange` makes it: the prefix is all but the last
+/// byte of the low end, and the key size is the *whole* length of the high
+/// end (gs's own quirk: a two-byte range matches three-byte codes). A record
+/// longer than 4 bytes, or with ends of different lengths, is left to
+/// `defineresource`.
+fn bf_range(lo: Code<'_>, hi: Code<'_>, font: Font) -> Result<Made, PsError> {
+    let (Code::Str(lo), Code::Str(hi)) = (lo, hi) else {
+        return Err(if matches!(lo, Code::Other) || matches!(hi, Code::Other) {
+            PsError::Typecheck
+        } else {
+            PsError::InvalidAccess
+        });
+    };
+    if hi.len() > 255 || lo.is_empty() {
+        return Err(PsError::Rangecheck);
+    }
+    let n = hi.len();
+    if lo.len() != n || 2 * n - 1 > MAX_CODE_SIZE {
+        return Ok(None);
+    }
+    Ok(Some(Lookup {
+        prefix: array4(&lo[..n - 1]),
+        prefix_len: (n - 1) as u8,
+        key_size: n as u8,
+        is_range: true,
+        kind: ValueKind::Text,
+        font_index: font.index(),
+        entries: vec![Entry {
+            lo: array4(lo),
+            hi: array4(hi),
+            value: 0,
+        }],
+    }))
+}
+
+/// The records of one `endbfchar` or `endbfrange` call, as gs's
+/// `.addbfrange` makes them (never merged), with the first defect
+/// `defineresource` will refuse. `stray` says an item was left over. A
+/// `beginbfrange` array gives one record a code, the low end counted up by
+/// the last byte (without a carry) as many times as it has elements.
+/// `tick` is called once a record.
+pub fn bf_records(
+    groups: &[BfGroup<'_>],
+    stray: bool,
+    font: Font,
+    tick: &mut dyn FnMut() -> Result<(), PsError>,
+) -> Result<(Vec<Lookup>, Option<Defect>), PsError> {
+    let mut out: Vec<Lookup> = Vec::new();
+    let mut defect = stray.then_some(Defect::Range);
+    let note = |d: Option<Defect>, defect: &mut Option<Defect>| {
+        if defect.is_none() {
+            *defect = d;
+        }
+    };
+    for g in groups {
+        match g.value {
+            BfValue::List(dsts) => {
+                for (i, &d) in dsts.iter().enumerate() {
+                    tick()?;
+                    let dd = dst_defect(d)?;
+                    // The code, counted up from the low end; the count
+                    // fails (after this element's record) unless the low end
+                    // is a string with a last byte.
+                    let code = match g.lo {
+                        Code::Str(b) if !b.is_empty() => b,
+                        Code::Str(_) => return Err(PsError::Rangecheck),
+                        Code::Denied => return Err(PsError::InvalidAccess),
+                        Code::Other => return Err(PsError::Typecheck),
+                    };
+                    // A code over 4 bytes makes no record: it is not copied
+                    // (one copy a destination of a long code is work no
+                    // step limit would see).
+                    let made = if code.len() > MAX_CODE_SIZE {
+                        None
+                    } else {
+                        let mut bytes = array4(code);
+                        bytes[code.len() - 1] = code[code.len() - 1].wrapping_add(i as u8);
+                        single(&bytes[..code.len()], font)?
+                    };
+                    let shape = made.is_none().then_some(Defect::Range);
+                    note(
+                        Defect::and(font.defect(), Defect::and(dd, shape)),
+                        &mut defect,
+                    );
+                    out.extend(made);
+                }
+            }
+            BfValue::One(d) => {
+                tick()?;
+                let dd = dst_defect(d)?;
+                let (made, code) = if g.eq {
+                    match g.lo {
+                        Code::Str(b) => (single(b, font)?, None),
+                        Code::Denied => return Err(PsError::InvalidAccess),
+                        // A prefix that is not a string.
+                        Code::Other => (None, Some(Defect::Type)),
+                    }
+                } else {
+                    (bf_range(g.lo, g.hi, font)?, None)
+                };
+                let shape = match (&made, code) {
+                    (None, None) => Some(Defect::Range),
+                    (_, c) => c,
+                };
+                note(
+                    Defect::and(font.defect(), Defect::and(dd, shape)),
+                    &mut defect,
+                );
+                out.extend(made);
+            }
         }
     }
     Ok((out, defect))
@@ -324,9 +622,9 @@ pub fn records(
 
 /// The code space ranges of one `endcodespacerange` call. gs checks them at
 /// `defineresource` only, so a bad one is a defect, not an error.
-pub fn codespace(items: &[Item<'_>]) -> (Vec<CodeRangeOut>, bool) {
+pub fn codespace(items: &[Item<'_>]) -> (Vec<CodeRangeOut>, Option<Defect>) {
     let mut out = Vec::new();
-    let mut defect = !items.len().is_multiple_of(2);
+    let mut defect = (!items.len().is_multiple_of(2)).then_some(Defect::Range);
     for &[lo, hi] in items.as_chunks::<2>().0 {
         match (lo, hi) {
             (Item::Code(lo), Item::Code(hi))
@@ -341,7 +639,7 @@ pub fn codespace(items: &[Item<'_>]) -> (Vec<CodeRangeOut>, bool) {
                     len: lo.len() as u8,
                 }));
             }
-            _ => defect = true,
+            _ => defect = Some(Defect::Range),
         }
     }
     (out, defect)
@@ -353,7 +651,7 @@ pub struct CodeRangeOut(CodeRange);
 
 /// Why `defineresource` refuses a CMap's code map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BuildError;
+pub struct BuildError(pub Defect);
 
 impl CMap {
     /// The map `begincmap` starts: empty and open for blocks.
@@ -387,23 +685,26 @@ impl CMap {
     }
 
     /// `endcodespacerange`: the ranges go into the open blocks.
-    pub fn add_codespace(&mut self, ranges: Vec<CodeRangeOut>, defect: bool) {
+    pub fn add_codespace(&mut self, ranges: Vec<CodeRangeOut>, defect: Option<Defect>) {
         if let Some(open) = &mut self.open {
             open.maps.codespace.extend(ranges.into_iter().map(|r| r.0));
-            open.maps.defect |= defect;
+            open.maps.note(0, defect);
         }
     }
 
     /// `endcidrange` and the rest: the call's records go into the open
     /// blocks, as one block.
-    pub fn add_records(&mut self, target: Target, records: Vec<Lookup>, defect: bool) {
+    pub fn add_records(&mut self, target: Target, records: Vec<Lookup>, defect: Option<Defect>) {
         let Some(open) = &mut self.open else {
             return;
         };
-        open.maps.defect |= defect;
         match target {
-            Target::Cid => open.maps.def.extend(records),
+            Target::Cid => {
+                open.maps.note(1, defect);
+                open.maps.def.extend(records);
+            }
             Target::Notdef => {
+                open.maps.note(2, defect);
                 if open.notdef_calls == 0 {
                     open.first_notdef_records = records.len();
                 }
@@ -433,17 +734,22 @@ impl CMap {
         self.maps.codespace.append(&mut open.maps.codespace);
         self.maps.def.append(&mut open.maps.def);
         self.maps.notdef.append(&mut open.maps.notdef);
-        self.maps.defect |= open.maps.defect;
+        for (i, d) in open.maps.defects.into_iter().enumerate() {
+            self.maps.note(i, d);
+        }
         true
     }
 
     /// `.buildcmap`'s checks of the maps: at least one code space range and
     /// nothing refused (`rangecheck` in gs).
     pub fn check(&self) -> Result<(), BuildError> {
-        if self.maps.codespace.is_empty() || self.maps.defect {
-            return Err(BuildError);
+        if self.maps.codespace.is_empty() {
+            return Err(BuildError(Defect::Range));
         }
-        Ok(())
+        match self.maps.defects.into_iter().flatten().next() {
+            Some(d) => Err(BuildError(d)),
+            None => Ok(()),
+        }
     }
 
     /// Mark the map built, once [`check`](Self::check) passed.
@@ -587,6 +893,9 @@ fn scan(map: &[Lookup], s: &[u8], work: &mut usize) -> Scan {
             if l == ks {
                 let cid = match rec.kind {
                     ValueKind::Notdef => u32::from(e.value),
+                    // gs draws the glyph a name or a string stands for; pscat
+                    // draws CID 0.
+                    ValueKind::Text => 0,
                     // gs adds in a C `int`: wraps at 32 bits.
                     ValueKind::Cid => u32::from(e.value).wrapping_add(offset(key, e)),
                 };
@@ -616,7 +925,7 @@ fn offset(key: &[u8], e: &Entry) -> u32 {
 pub fn identity() -> CMap {
     let mut cmap = CMap::begin();
     let (ranges, _) = codespace(&[Item::Code(&[0, 0]), Item::Code(&[0xff, 0xff])]);
-    cmap.add_codespace(ranges, false);
+    cmap.add_codespace(ranges, None);
     for block in [0..100u16, 100..200, 200..256] {
         let mut ends = Vec::new();
         for hi in block {
@@ -627,8 +936,8 @@ pub fn identity() -> CMap {
             .iter()
             .flat_map(|(lo, hi, cid)| [Item::Code(lo), Item::Code(hi), Item::Int(*cid)])
             .collect();
-        let (recs, defect) =
-            records(&items, true, ValueKind::Cid, &mut || Ok(())).expect("fixed ranges");
+        let (recs, defect) = records(&items, true, ValueKind::Cid, Font::DEFAULT, &mut || Ok(()))
+            .expect("fixed ranges");
         cmap.add_records(Target::Cid, recs, defect);
     }
     cmap.end();
@@ -646,7 +955,8 @@ mod tests {
         m.add_codespace(r, d);
         for (target, ranges, items) in blocks {
             let kind = ValueKind::Cid;
-            let (recs, defect) = records(items, *ranges, kind, &mut || Ok(())).unwrap();
+            let (recs, defect) =
+                records(items, *ranges, kind, Font::DEFAULT, &mut || Ok(())).unwrap();
             m.add_records(*target, recs, defect);
         }
         assert!(m.end());
@@ -726,9 +1036,47 @@ mod tests {
                     }
                     items.push(Item::Int(*cid));
                 }
-                if let Ok((recs, defect)) = records(&items, ranges, ValueKind::Cid, &mut || Ok(()))
-                {
+                if let Ok((recs, defect)) = records(
+                    &items,
+                    ranges,
+                    ValueKind::Cid,
+                    Font::DEFAULT,
+                    &mut || Ok(()),
+                ) {
                     m.add_records(target, recs, defect);
+                }
+            }
+            // bf records too, with codes of up to 5 bytes: an empty one is
+            // refused, so decoding never takes no bytes.
+            let bf: Vec<Vec<u8>> = (0..1 + next(6))
+                .map(|_| (0..next(6)).map(|_| next(256) as u8).collect())
+                .collect();
+            let lists: Vec<Vec<Dst>> = (0..bf.len())
+                .map(|_| vec![Dst::Name; next(4) as usize])
+                .collect();
+            let groups: Vec<BfGroup<'_>> = bf
+                .iter()
+                .zip(&lists)
+                .enumerate()
+                .map(|(i, (c, l))| BfGroup {
+                    lo: Code::Str(c),
+                    hi: Code::Str(&bf[(i + next(2) as usize) % bf.len()]),
+                    eq: next(3) == 0,
+                    value: if next(3) == 0 {
+                        BfValue::List(l)
+                    } else {
+                        BfValue::One(Dst::Name)
+                    },
+                })
+                .collect();
+            for g in &groups {
+                if let Ok((recs, defect)) = bf_records(
+                    std::slice::from_ref(g),
+                    false,
+                    Font::Index(next(3) as u8),
+                    &mut || Ok(()),
+                ) {
+                    m.add_records(Target::Cid, recs, defect);
                 }
             }
             m.end();
@@ -737,6 +1085,131 @@ mod tests {
                 cids(&m, &s);
             }
         }
+    }
+
+    fn bf(groups: &[BfGroup<'_>], font: Font) -> (CMap, Option<Defect>) {
+        let mut m = CMap::begin();
+        let (r, d) = codespace(&[Item::Code(&[0]), Item::Code(&[0xff])]);
+        m.add_codespace(r, d);
+        // Underneath, every byte maps to 100 and up: a bf record that matches
+        // shows as CID 0.
+        let under = [Item::Code(&[0]), Item::Code(&[0xff]), Item::Int(100)];
+        let (recs, d) =
+            records(&under, true, ValueKind::Cid, Font::DEFAULT, &mut || Ok(())).unwrap();
+        m.add_records(Target::Cid, recs, d);
+        let (recs, defect) = bf_records(groups, false, font, &mut || Ok(())).unwrap();
+        m.add_records(Target::Cid, recs, defect);
+        assert!(m.end());
+        (m, defect)
+    }
+
+    fn group<'a>(lo: &'a [u8], hi: &'a [u8], value: BfValue<'a>) -> BfGroup<'a> {
+        BfGroup {
+            lo: Code::Str(lo),
+            hi: Code::Str(hi),
+            eq: lo == hi,
+            value,
+        }
+    }
+
+    #[test]
+    fn a_bf_range_takes_its_whole_length_as_the_key_size() {
+        // One byte: prefix none, key one byte. Two bytes: a one-byte prefix
+        // and a two-byte key, so only three-byte codes match; three bytes
+        // make a record of five, which `defineresource` refuses.
+        let one = group(b"B", b"D", BfValue::One(Dst::Name));
+        let (m, d) = bf(&[one], Font::DEFAULT);
+        assert_eq!(d, None);
+        assert_eq!(
+            cids(&m, b"ABCDE"),
+            vec![Some(165), Some(0), Some(0), Some(0), Some(169)]
+        );
+        let two = group(b"\0A", b"\0C", BfValue::One(Dst::Name));
+        let (m, d) = bf(&[two], Font::DEFAULT);
+        assert_eq!(d, None);
+        let d = m.decode_next(b"\0\0B");
+        assert_eq!((d.cid, d.consumed), (Some(0), 3));
+        let d = m.decode_next(b"\0B");
+        assert_eq!((d.cid, d.consumed), (Some(100), 1));
+        let three = group(b"\0\0A", b"\0\0C", BfValue::One(Dst::Name));
+        assert_eq!(bf(&[three], Font::DEFAULT).1, Some(Defect::Range));
+        let mixed = group(b"A", b"\0C", BfValue::One(Dst::Name));
+        assert_eq!(bf(&[mixed], Font::DEFAULT).1, Some(Defect::Range));
+    }
+
+    #[test]
+    fn a_bf_array_counts_the_last_byte_up_with_no_carry() {
+        let names = [Dst::Name; 3];
+        let g = group(b"\xfe", b"\xff", BfValue::List(&names));
+        let (m, d) = bf(&[g], Font::DEFAULT);
+        assert_eq!(d, None);
+        let hit = |c: u8| m.decode_next(&[c]).cid == Some(0);
+        assert!(hit(0xfe) && hit(0xff) && hit(0x00));
+        assert!(!hit(0xfd) && !hit(0x01));
+    }
+
+    #[test]
+    fn a_bf_group_makes_gs_s_errors_and_defects() {
+        let run = |g: BfGroup<'_>| bf_records(&[g], false, Font::DEFAULT, &mut || Ok(()));
+        let v = |d| BfValue::One(d);
+        assert_eq!(
+            run(group(b"A", b"A", v(Dst::Other))).unwrap_err(),
+            PsError::Typecheck
+        );
+        assert_eq!(
+            run(group(b"A", b"A", v(Dst::Denied))).unwrap_err(),
+            PsError::InvalidAccess
+        );
+        assert_eq!(
+            run(group(b"A", b"A", v(Dst::Chars(256)))).unwrap_err(),
+            PsError::Rangecheck
+        );
+        assert_eq!(
+            run(group(b"", b"", v(Dst::Name))).unwrap_err(),
+            PsError::Rangecheck
+        );
+        let defect = |g| run(g).unwrap().1;
+        assert_eq!(
+            defect(group(b"A", b"A", v(Dst::Chars(0)))),
+            Some(Defect::Range)
+        );
+        assert_eq!(
+            defect(group(b"A", b"A", v(Dst::Array(2)))),
+            Some(Defect::Range)
+        );
+        assert_eq!(
+            defect(group(b"A", b"A", v(Dst::Dict(0)))),
+            Some(Defect::Type)
+        );
+        assert_eq!(
+            defect(group(b"ABCDE", b"ABCDE", v(Dst::Name))),
+            Some(Defect::Range)
+        );
+        // A non-string code that is `eq` to its twin is a prefix of the wrong type.
+        let g = BfGroup {
+            lo: Code::Other,
+            hi: Code::Other,
+            eq: true,
+            value: v(Dst::Name),
+        };
+        assert_eq!(defect(g), Some(Defect::Type));
+        // `typecheck` wins over `rangecheck` in one record, and a bad font is
+        // a defect of every record.
+        let g = group(b"ABCDE", b"ABCDE", v(Dst::Name));
+        let bad = Font::Bad(Defect::Type);
+        let (_, d) = bf_records(&[g], false, bad, &mut || Ok(())).unwrap();
+        assert_eq!(d, Some(Defect::Type));
+    }
+
+    #[test]
+    fn a_record_carries_its_font() {
+        let g = group(b"B", b"B", BfValue::One(Dst::Name));
+        let (m, _) = bf(&[g], Font::Index(3));
+        assert_eq!(m.decode_next(b"B").font_index, 3);
+        // A bad font makes record 0 and a defect.
+        let (m, d) = bf(&[g], Font::Bad(Defect::Range));
+        assert_eq!(d, Some(Defect::Range));
+        assert_eq!(m.decode_next(b"B").font_index, 0);
     }
 
     #[test]
@@ -749,7 +1222,8 @@ mod tests {
             Item::Code(&[0xff; 4]),
             Item::Int(65535),
         ];
-        let (recs, defect) = records(&items, true, ValueKind::Cid, &mut || Ok(())).unwrap();
+        let (recs, defect) =
+            records(&items, true, ValueKind::Cid, Font::DEFAULT, &mut || Ok(())).unwrap();
         m.add_records(Target::Cid, recs, defect);
         m.end();
         assert_eq!(cids(&m, &[0xff; 4]), vec![Some(65534)]);

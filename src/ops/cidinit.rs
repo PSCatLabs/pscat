@@ -6,13 +6,15 @@
 //! answers the dictionary of these operators; they are not in systemdict.
 //!
 //! `begincmap` puts an open code map (`crate::cmap::CMap`) in the current
-//! dictionary as `CodeMap`, with `FontMatrices []`; each `end...` call adds
+//! dictionary as `CodeMap`, with `FontMatrices []` and `.FontIndex 0`; each `end...` call adds
 //! its block to the `CodeMap` found on the dictionary stack; `endcmap`
 //! closes it. gs keeps the blocks in `.TempMaps` and `.CodeMapData` and sets
 //! `CodeMap` from `null` at `defineresource`; pscat keeps them inside the one
-//! opaque `CodeMap` (deviation: the dictionary has no `.CodeMapData`,
-//! `.FontIndex` or `.TempMaps`, and `CodeMap` is not `null` before the
-//! resource is defined).
+//! opaque `CodeMap` (deviation: the dictionary has no `.CodeMapData` or
+//! `.TempMaps`, and `CodeMap` is not `null` before the resource is defined).
+//! `usefont` does what gs's does, `/.FontIndex exch def`; each `end...` call
+//! reads `.FontIndex` through the dictionary stack, and its records carry
+//! that font (#1680).
 //!
 //! Limits: an `end...` call copies its operands' codes (charged first),
 //! polls the clock as it makes the records, and asks for every copy of the
@@ -47,6 +49,11 @@ pub(crate) fn procset() -> Dict {
         ("endnotdefrange", endnotdefrange),
         ("beginnotdefchar", begin_block),
         ("endnotdefchar", endnotdefchar),
+        ("beginbfchar", begin_block),
+        ("endbfchar", endbfchar),
+        ("beginbfrange", begin_block),
+        ("endbfrange", endbfrange),
+        ("usefont", usefont),
     ];
     for &(name, func) in ops {
         super::op(&mut d, name, func);
@@ -85,6 +92,7 @@ pub(crate) fn identity_cmap(vertical: bool) -> Object {
     );
     d.put("WMode".into(), Object::int(i64::from(vertical)));
     d.put("FontMatrices".into(), Object::array(Vec::new()));
+    d.put(".FontIndex".into(), Object::int(0));
     d.put(
         "CodeMap".into(),
         Object::lit(Value::CMap(Rc::new(cmap::identity()))),
@@ -212,6 +220,7 @@ fn begincmap(it: &mut Interp) -> Result<(), PsError> {
         vec![
             ("CodeMap", Object::lit(Value::CMap(Rc::new(CMap::begin())))),
             ("FontMatrices", Object::array(Vec::new())),
+            (".FontIndex", Object::int(0)),
         ],
     );
     Ok(())
@@ -291,6 +300,33 @@ fn usecmap(it: &mut Interp) -> Result<(), PsError> {
         }
     }
     Ok(())
+}
+
+/// `font usefont -`: the records the next `end...` calls make select
+/// descendant `font` of the Type 0 font (gs: `/.FontIndex exch def`). The
+/// operand is anything; `defineresource` refuses a bad one if a record
+/// carries it.
+fn usefont(it: &mut Interp) -> Result<(), PsError> {
+    if it.operand_stack().is_empty() {
+        return Err(PsError::StackUnderflow);
+    }
+    let top = definable(it)?;
+    let font = it.pop()?;
+    put_entries(it, &top, vec![(".FontIndex", font)]);
+    Ok(())
+}
+
+/// The font the next record carries: `.FontIndex` as the dictionary stack
+/// has it (`undefined` if nothing does, as gs's `load`).
+fn current_font(it: &Interp) -> Result<cmap::Font, PsError> {
+    let Some(o) = it.load(".FontIndex") else {
+        return Err(PsError::Undefined(".FontIndex".to_string()));
+    };
+    Ok(match o.value {
+        Value::Integer(i) if (0..=255).contains(&i) => cmap::Font::Index(i as u8),
+        Value::Integer(_) => cmap::Font::Bad(cmap::Defect::Range),
+        _ => cmap::Font::Bad(cmap::Defect::Type),
+    })
 }
 
 /// count begin...range -: the count is ignored, as in gs; a mark opens the
@@ -392,12 +428,18 @@ fn end_mapping(it: &mut Interp, target: Target, ranges: bool) -> Result<(), PsEr
     if stack[stack.len() - depth..].iter().any(|o| o.noaccess) {
         return Err(PsError::InvalidAccess);
     }
+    // A record carries `.FontIndex`: looked up when there is one to make.
+    let font = if depth >= if ranges { 3 } else { 2 } {
+        current_font(it)?
+    } else {
+        cmap::Font::DEFAULT
+    };
     let owned = block_items(it, depth)?;
     let items: Vec<Item<'_>> = owned.iter().map(Owned::item).collect();
     // The groups were charged with the walk to the mark: the loop reads the
     // clock every 1024.
     let mut groups = 0u64;
-    let (records, defect) = cmap::records(&items, ranges, ValueKind::Cid, &mut || {
+    let (records, defect) = cmap::records(&items, ranges, ValueKind::Cid, font, &mut || {
         groups += 1;
         if groups.is_multiple_of(1024) {
             it.poll_limits(0)
@@ -409,6 +451,166 @@ fn end_mapping(it: &mut Interp, target: Target, ranges: bool) -> Result<(), PsEr
     edit_code_map(it, &d, |m| m.add_records(target, records, defect));
     drop_block(it, depth);
     Ok(())
+}
+
+/// How an operand of a bf call is read.
+enum BfCode {
+    Str(Vec<u8>),
+    Denied,
+    Other,
+}
+
+enum BfVal {
+    One(cmap::Dst),
+    List(Vec<cmap::Dst>),
+}
+
+/// One group of a bf call, copied off the stack.
+struct BfOwned {
+    lo: BfCode,
+    hi: BfCode,
+    eq: bool,
+    value: BfVal,
+}
+
+fn bf_code(o: &Object) -> BfCode {
+    match &o.value {
+        Value::String(_) if o.noaccess => BfCode::Denied,
+        // alloc-checked: `end_bf` charged the code strings' bytes (`charge_copy`) first.
+        Value::String(s) => BfCode::Str(s.to_vec()),
+        _ => BfCode::Other,
+    }
+}
+
+fn bf_view(c: &BfCode) -> cmap::Code<'_> {
+    match c {
+        BfCode::Str(b) => cmap::Code::Str(b),
+        BfCode::Denied => cmap::Code::Denied,
+        BfCode::Other => cmap::Code::Other,
+    }
+}
+
+fn bf_dst(o: &Object) -> cmap::Dst {
+    use cmap::Dst;
+    match &o.value {
+        Value::Name(_) => Dst::Name,
+        Value::String(_) if o.noaccess => Dst::Denied,
+        Value::String(s) => Dst::Chars(s.len()),
+        Value::Array(a) => Dst::Array(a.len()),
+        Value::Dict(d) => Dst::Dict(d.borrow().len()),
+        _ => Dst::Other,
+    }
+}
+
+/// The body of `endbfchar` (`ranges` false: `code value` pairs) and
+/// `endbfrange` (`lo hi value` triples; an array value gives each code
+/// its own destination, so one operand can make many records).
+fn end_bf(it: &mut Interp, ranges: bool) -> Result<(), PsError> {
+    let depth = mark_depth(it)?;
+    let d = open_code_map(it)?;
+    let width = if ranges { 3 } else { 2 };
+    let stack = it.operand_stack();
+    let items = &stack[stack.len() - depth..];
+    // Records to make: a group a record, an array value a record an element.
+    let mut records = 0usize;
+    let mut code_bytes = 0usize;
+    for g in items.chunks_exact(width) {
+        let (codes, value) = g.split_at(width - 1);
+        records += match &value[0].value {
+            Value::Array(a) if ranges => a.len(),
+            _ => 1,
+        };
+        for c in codes {
+            if let Value::String(s) = &c.value {
+                code_bytes += s.len();
+            }
+        }
+    }
+    // A record carries `.FontIndex`: looked up when there is one to make.
+    let font = if records > 0 {
+        current_font(it)?
+    } else {
+        cmap::Font::DEFAULT
+    };
+    // The walk to the mark and one copy of a group, and a record (a lookup
+    // and its entry) for each of the records made.
+    it.poll_limits(1 + (depth as u64 + records as u64) / 64)?;
+    it.check_alloc(
+        depth
+            .saturating_mul(std::mem::size_of::<BfOwned>())
+            .saturating_add(records.saturating_mul(
+                std::mem::size_of::<cmap::Dst>()
+                    + std::mem::size_of::<cmap::Lookup>()
+                    + 2 * cmap::MAX_CODE_SIZE
+                    + 2,
+            )),
+    )?;
+    it.charge_copy(code_bytes)?;
+    let stack = it.operand_stack();
+    let items = &stack[stack.len() - depth..];
+    let owned: Vec<BfOwned> = items
+        .chunks_exact(width)
+        .map(|g| {
+            let (lo, hi, value) = if ranges {
+                (&g[0], &g[1], &g[2])
+            } else {
+                (&g[0], &g[0], &g[1])
+            };
+            let value = match &value.value {
+                Value::Array(a) if ranges => BfVal::List(
+                    (0..a.len())
+                        .filter_map(|i| a.get(i))
+                        .map(|e| bf_dst(&e))
+                        .collect(),
+                ),
+                _ => BfVal::One(bf_dst(value)),
+            };
+            BfOwned {
+                lo: bf_code(lo),
+                hi: bf_code(hi),
+                eq: !ranges || crate::ops::logic::objects_equal(lo, hi),
+                value,
+            }
+        })
+        .collect();
+    it.look_before_publish(depth + records)?;
+    let groups: Vec<cmap::BfGroup<'_>> = owned
+        .iter()
+        .map(|g| cmap::BfGroup {
+            lo: bf_view(&g.lo),
+            hi: bf_view(&g.hi),
+            eq: g.eq,
+            value: match &g.value {
+                BfVal::One(d) => cmap::BfValue::One(*d),
+                BfVal::List(l) => cmap::BfValue::List(l),
+            },
+        })
+        .collect();
+    // The records were charged with the walk to the mark: the loop reads the
+    // clock every 1024.
+    let mut made = 0u64;
+    let (recs, defect) = cmap::bf_records(&groups, depth % width != 0, font, &mut || {
+        made += 1;
+        if made.is_multiple_of(1024) {
+            it.poll_limits(0)
+        } else {
+            Ok(())
+        }
+    })?;
+    charge_edit(it, &d, 0)?;
+    edit_code_map(it, &d, |m| m.add_records(Target::Cid, recs, defect));
+    drop_block(it, depth);
+    Ok(())
+}
+
+/// mark code string_or_name ... endbfchar -
+fn endbfchar(it: &mut Interp) -> Result<(), PsError> {
+    end_bf(it, false)
+}
+
+/// mark lo hi string_or_name_or_array ... endbfrange -
+fn endbfrange(it: &mut Interp) -> Result<(), PsError> {
+    end_bf(it, true)
 }
 
 /// mark code_lo code_hi cid ... endcidrange -
@@ -564,7 +766,7 @@ pub(crate) fn prepare_cmap(
     let (name, info, build) = {
         let b = d.borrow();
         let build = match b.get("CodeMap").map(|o| o.value) {
-            Some(Value::CMap(m)) if !m.is_built() => Some(m.check().is_ok()),
+            Some(Value::CMap(m)) if !m.is_built() => Some(m.check()),
             // A `null` `CodeMap` is built from a `.CodeMapData` pscat does
             // not keep: gs refuses one that has none.
             Some(Value::Null) => return Err(PsError::Rangecheck),
@@ -576,13 +778,13 @@ pub(crate) fn prepare_cmap(
     let fill_info = info.is_none();
     let name = name.unwrap_or_else(|| key.clone());
     let info = info.unwrap_or_else(|| Object::array(vec![Object::lit(Value::Null)]));
-    if let Some(maps_ok) = build {
+    if let Some(maps) = build {
         // Read in place: the checks charge the interpreter, never touch `d`.
         let b = d.borrow();
         check_build(it, &b, &name, &info)?;
         drop(b);
-        if !maps_ok {
-            return Err(PsError::Rangecheck);
+        if let Err(cmap::BuildError(defect)) = maps {
+            return Err(defect.error());
         }
     }
     if !fill_name && !fill_info && build.is_none() {

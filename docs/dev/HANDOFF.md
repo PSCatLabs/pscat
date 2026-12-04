@@ -628,7 +628,9 @@ renders eight examples in both and compares block-downsampled output).
   `notes/1658-encoding-resources.md`).
   CMap resources and the CIDInit procedure set exist (#1655): `Identity-H`/`-V`
   built in, a CMap's `CodeMap` an opaque `Value::CMap` that decodes as gs does
-  (`src/cmap.rs`, `notes/1655-cmap-resources.md`). CIDFont resources over the
+  (`src/cmap.rs`, `notes/1655-cmap-resources.md`); `usefont` and the bf operators
+  too (#1680, `notes/1680-usefont-bf-operators.md`: pdftops files now run whole).
+  CIDFont resources over the
   catalog's Noto KR/JP faces exist (#1656, first slice: `CIDFallBack` and one
   per face, Identity ordering, `src/font/cidfont.rs`,
   `notes/1656-cidfont-resources.md`); program-defined CIDFonts and
