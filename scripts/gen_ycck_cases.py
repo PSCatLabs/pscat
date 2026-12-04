@@ -31,7 +31,15 @@ OUT = os.path.join(ROOT, "tests", "data", "ycck_cases.txt")
 W, H = 20, 10
 
 
-def image(c):
+def image(c, edgy=False):
+    if edgy:
+        # Steep sawtooth ramps: hard edges, where the decoders' upsampling differs most.
+        return bytes(
+            (x * 9 + y * 5 + k * 37) * 3 % 200 + 20
+            for y in range(H)
+            for x in range(W)
+            for k in range(c)
+        )
     return bytes(
         (30 + k * 40 + x * 4 + y * 3 + ((x * y) % 7) * 2) % 256
         for y in range(H)
@@ -53,8 +61,8 @@ def gs_run(gs, prog, tmp):
     return r.stdout
 
 
-def encode(gs, tmp, c, params):
-    raw = image(c).hex()
+def encode(gs, tmp, c, params, edgy=False):
+    raw = image(c, edgy).hex()
     out = os.path.join(tmp, "e.jpg")
     gs_run(
         gs,
@@ -113,6 +121,33 @@ def build(gs):
                     "/ColorTransform 1 /HSamples [2 1 1 2] /VSamples [2 1 1 2]",
                 ),
                 3,
+                False,
+            ),
+            # Hard edges and chroma at half resolution: zune-jpeg's upsampling is not
+            # libjpeg's "fancy" upsampling, so these are off by far more (the same as
+            # for every JPEG pscat decodes with subsampled chroma).
+            (
+                "ycck-edgy",
+                encode(gs, tmp, 4, "/ColorTransform 1", True),
+                3,
+                False,
+            ),
+            (
+                "ycck-edgy-subsampled",
+                encode(
+                    gs, tmp, 4,
+                    "/ColorTransform 1 /HSamples [2 1 1 2] /VSamples [2 1 1 2]", True,
+                ),
+                25,
+                False,
+            ),
+            (
+                "ycc-edgy-subsampled",
+                encode(
+                    gs, tmp, 3,
+                    "/ColorTransform 1 /HSamples [2 1 1] /VSamples [2 1 1]", True,
+                ),
+                25,
                 False,
             ),
             ("ycc", ycc, 3, True),

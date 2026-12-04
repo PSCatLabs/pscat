@@ -4,9 +4,12 @@
 //!
 //! `tests/data/ycck_cases.txt` pins gs's decode of JPEGs gs wrote (and a few
 //! with their Adobe marker's transform byte rewritten). pscat's decoder is
-//! zune-jpeg, whose IDCT and chroma upsampling differ from libjpeg's by a
-//! level or two (the same as for every JPEG pscat decodes), so each case has
-//! an allowed difference; the colour conversion itself is exact, and its unit
+//! zune-jpeg, whose IDCT and chroma upsampling differ from libjpeg's (a level
+//! or two on smooth images, the same as for every JPEG pscat decodes), so each
+//! case has an allowed difference (3 for most, 25 for hard-edged images with
+//! chroma at half resolution: zune-jpeg's upsampling is not libjpeg's, and that
+//! gap is the same for every subsampled JPEG pscat decodes, 3 components
+//! included); the colour conversion itself is exact, and its unit
 //! test (`src/jpeg_color.rs`) checks it to the byte against gs's own
 //! unconverted samples. `scripts/gen_ycck_cases.py` regenerates the file.
 
@@ -88,7 +91,7 @@ fn diff(a: &[u8], b: &[u8]) -> (u8, f64) {
 #[test]
 fn decodes_what_gs_decodes() {
     let cases = cases();
-    assert_eq!(cases.len(), 33);
+    assert_eq!(cases.len(), 42);
     for c in &cases {
         let got = decode(&c.jpeg, c.ct)
             .unwrap_or_else(|e| panic!("{} ColorTransform {}: {e}", c.name, c.ct));
@@ -101,8 +104,10 @@ fn decodes_what_gs_decodes() {
             c.ct,
             c.tol
         );
+        // The subsampled hard-edged images are the zune-jpeg upsampling gap.
+        let mean_cap = if c.tol <= 3 { 0.5 } else { 1.5 };
         assert!(
-            mean < 0.5,
+            mean < mean_cap,
             "{} ColorTransform {}: mean {mean}",
             c.name,
             c.ct

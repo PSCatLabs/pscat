@@ -38,18 +38,42 @@ arithmetic: `ycck_to_cmyk`, and `ycc_to_rgb` for the ids case. `want` (the sampl
 for) is now the component count's, because zune calls a 3-component JPEG with a transform byte of
 0 "CMYK" until it has counted the components, which made such a JPEG an `ioerror` as well.
 
-### Parity
+### Parity (what is and is not equal to gs)
 
-`tests/data/ycck_cases.txt` pins gs's decode of 11 JPEGs (YCCK with marker 2 and 1, CMYK with and
-without a marker, YCCK with no marker, chroma-subsampled YCCK, YCbCr with marker 1 and 3, RGB with
-marker 0, the ids `RGB`, YCbCr with no marker) with the parameter unset, 0 and 1 (33 cases;
-`scripts/gen_ycck_cases.py`). pscat's samples are within 3 of gs's (mean under 0.5, in practice
-1 and a mean of 0.01): the difference is zune-jpeg's IDCT and chroma upsampling, which every JPEG
-pscat decodes has against libjpeg, not the colour conversion. The conversion is exact: gs's decode
-of a JPEG with the transform byte set to 0 (libjpeg's unconverted samples), run through pscat's
-`ycck_to_cmyk` / `ycc_to_rgb`, is gs's decode with it on, byte for byte (unit test in
-`src/jpeg_color.rs`). Bit-exact decoding of every JPEG would need libjpeg's IDCT and upsampling
-ported (the encoder side is, `src/encode/dct.rs`); not done here.
+**The samples are not bit-for-bit gs's, and cannot be while the IDCT and the chroma upsampling are
+zune-jpeg's.** What is exact is the colour decision and the colour conversion: gs's decode of a
+JPEG with its transform byte set to 0 (libjpeg's unconverted samples), run through pscat's
+`ycck_to_cmyk` / `ycc_to_rgb`, is gs's decode with the transform on, byte for byte (unit test in
+`src/jpeg_color.rs`, on the data below).
+
+`tests/data/ycck_cases.txt` pins gs's decode of 14 JPEGs (YCCK with marker 2 and 1, CMYK with and
+without a marker, YCCK with no marker, YCCK with chroma at half resolution, YCbCr with marker 1 and
+3, RGB with marker 0, the ids `RGB`, YCbCr with no marker, and three hard-edged images) with the
+parameter unset, 0 and 1 (42 cases; `scripts/gen_ycck_cases.py`). Measured:
+
+- Smooth images, subsampled or not: within 1 of gs (mean 0.01); the test allows 3.
+- Hard-edged images (steep sawtooth ramps) with chroma at half resolution: up to 21 off (4:2:0 YCCK;
+  3 components similar, mean under 1). zune's chroma upsampling is not libjpeg's "fancy"
+  triangle filter. This gap was there before this change and is the same for every subsampled JPEG
+  pscat decodes: the 3-component edgy case decodes byte-identically on the base binary. The test
+  allows 25 there.
+
+Bit-exact decoding of every JPEG would need libjpeg's IDCT and upsampling ported (the encoder side
+is, `src/encode/dct.rs`); not done here.
+
+### What else changed for 3-component JPEGs
+
+Measured against the base binary over the 14 pinned JPEGs x parameter unset/0/1 (and the 9 tracked
+`.ps` files that use `DCTDecode`, which render identically: `identity_check.sh`):
+
+- Same as before: YCbCr with an Adobe marker of 1 or with no marker, RGB with marker 0, CMYK with or
+  without a marker.
+- Now gs's, differing from before: a 3-component JPEG with the ids `R`, `G`, `B` and no marker
+  (libjpeg's RGB mode; jpegli) decodes as YCbCr unless `/ColorTransform 0` is given (it was RGB,
+  zune's guess); a 3-component JPEG with no marker and `/ColorTransform 0` is RGB (it was YCbCr:
+  the parameter was ignored); a transform byte of 3 or more (it was an `ioerror`); 4-component
+  JPEGs with a marker of 1, or no marker and `/ColorTransform 1/2`, are converted (they came back
+  as the unconverted Y, Cb, Cr, K).
 
 ### Limits
 

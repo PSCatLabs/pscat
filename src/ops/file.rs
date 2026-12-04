@@ -1164,7 +1164,8 @@ fn ccitt_params(dict: Option<&Dict>) -> Result<crate::ccitt::FaxParams, PsError>
 /// source [dict] name filter → file. A decode filter's parameter dict is
 /// accepted and ignored by every filter but `SubFileDecode`,
 /// `CCITTFaxDecode`, `LZWDecode` and `FlateDecode` (their `Predictor`:
-/// [`lzw_flate_decode`]; the others take no parameters we honor yet); sources:
+/// [`lzw_flate_decode`]) and `DCTDecode` (`ColorTransform`,
+/// [`dct_decode_color_transform`]; the others take no parameters we honor yet); sources:
 /// file or string. An encode filter (a name ending `Encode`) is
 /// [`encode_filter`]'s.
 ///
