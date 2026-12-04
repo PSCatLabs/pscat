@@ -199,7 +199,10 @@ impl DeviceN {
             },
             TintFn::Sampled(s) => (s.eval(x), s.cost()),
         };
-        (alt_color(self.alt_ncomp, self.cie.as_deref(), &mut c, self.cmyk), ops)
+        (
+            alt_color(self.alt_ncomp, self.cie.as_deref(), &mut c, self.cmyk),
+            ops,
+        )
     }
 }
 
