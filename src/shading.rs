@@ -1782,7 +1782,13 @@ mod tests {
             n: 1.0,
         };
         assert!(f.is_piecewise_linear());
-        let stops = build_stops(&CsKind::Cmyk(crate::cmyk::CmykModel::Formula), &f, None, (0.0, 1.0)).expect("valid");
+        let stops = build_stops(
+            &CsKind::Cmyk(crate::cmyk::CmykModel::Formula),
+            &f,
+            None,
+            (0.0, 1.0),
+        )
+        .expect("valid");
         assert!(
             stops.len() > 10,
             "CMYK must use dense sampling, not the 2-stop fast path: {} stops",

@@ -148,3 +148,94 @@ study):
 
 The largest errors sit where sRGB's red channel clips in deep cyans and teals: a few levels in one
 channel, under 2.5 ΔE. Nine points keep the table small for the wasm build.
+
+### The switch
+
+- **CLI:** `--cmyk formula` (the default) or `--cmyk ink`. It holds for every interpreter a run
+  makes (plain, sweep frames, bands); `--spool` refuses it, since a spooled job's interpreter is
+  made by the window (a job can still choose with `UseFastColor`).
+- **PostScript:** `<< /UseFastColor true >> setpagedevice` is the formula and `false` the ink model,
+  Ghostscript's parameter with gs's meaning (checked with gs 10.07.1: `-dUseFastColor` and
+  `/UseFastColor true` give the formula's 255 26 0 for `0 0.9 1 0`, the default gives gs's profile).
+  `currentpagedevice` reports it. pscat's default is `true`, gs's `false`. A non-boolean value is
+  ignored with a warning (gs ignores it silently). Like any `setpagedevice` it erases the page and
+  does `initgraphics`.
+- **Library:** `Gfx::set_cmyk_model(CmykModel::Ink)`.
+- It is a device setting, held on `Gfx`, not in the graphics state: `grestore` leaves it. A colour
+  space keeps the model in force when it was made (an Indexed table, a DeviceN or Separation space,
+  a shading); a set colour converts when it is set; an image converts when it is painted.
+- **Every route.** `setcmykcolor` and every colour set through it (Separation and DeviceN tints
+  with a CMYK alternate, uncoloured patterns over CMYK), images of every depth, Indexed over
+  DeviceCMYK and over a DeviceN space with a CMYK alternate, DeviceN and Separation images, and
+  shadings (axial and mesh tested; radial and function shadings share the conversion).
+  `tests/cmyk_model.rs` paints one CMYK colour through
+  13 routes in both modes and requires the same pixel (mutation-checked: dropping the image or the
+  shading branch fails it).
+- **Formula mode is unchanged.** Each of the five conversion sites keeps its own expression and
+  branches around it. Checked with the two-binary `scripts/identity_check.sh` (artkit's files plus
+  every tracked file that uses CMYK): 140 of 140 page renders identical across 107 files, and the
+  negative control, a file that sets `/UseFastColor false`, differs.
+
+### Accuracy against Ghostscript 10.07.1 (comparison only)
+
+Measured after the constants were fixed. gs and pscat render the same file at the same resolution;
+the renders are compared in 8 x 8 pixel blocks (so antialiasing and a pixel of offset do not
+dominate), over blocks that hold colour in either render, as ΔE76 (sRGB to CIELAB, D65) and the
+largest RGB channel difference. `docs/dev/design/cmyk_chart_1717.eps` is a chart of 180 patches
+(ramps of each ink, two- and three-colour overprints, each ink under black, rich blacks, a gray
+ramp, a skin tone and a teal); its numbers are per patch centre.
+
+| file | formula: mean ΔE / p95 / max, mean RGB | ink: mean ΔE / p95 / max, mean RGB |
+|---|---|---|
+| cmyk_chart_1717.eps (180 patches) | 22.0 / 58.5 / 73.3, 37.1 | 4.4 / 10.1 / 23.3, 9.6 |
+| tk_logo.eps | 21.1 / 51.6 / 53.2, 38.2 | 2.3 / 4.1 / 6.6, 4.9 |
+| tk_pwrdlogo.eps | 26.0 / 52.9 / 54.5, 43.9 | 2.5 / 4.1 / 6.4, 5.9 |
+| xmlgraphics_tiff_preview.eps | 14.7 / 17.5 / 17.5, 29.5 | 2.0 / 3.3 / 3.3, 4.6 |
+| ghostpdl_spots.ps | 21.6 / 44.7 / 55.6, 35.8 | 3.6 / 5.7 / 6.7, 9.5 |
+| imagemagick_logo.eps | 27.7 / 64.8 / 78.3, 39.8 | 4.2 / 9.2 / 17.1, 12.4 |
+| pillow_illu10_no_preview.eps (and its 3 twins) | 12.1 / 12.4 / 20.5, 34.0 | 5.0 / 4.9 / 15.4, 9.5 |
+| pillow_pil_sample_cmyk.eps (a CMYK photo) | 2.9 / 12.1 / 16.4, 7.8 | 3.1 / 4.0 / 6.1, 11.3 |
+
+The chart by row (mean ΔE, formula then ink): C 26.9 / 3.4, M 37.4 / 4.0, Y 9.9 / 2.0, K 8.5 / 2.2,
+CM 38.0 / 5.8, CY 40.1 / 3.8, MY 13.6 / 2.1, **CMY 9.3 / 8.2 (max 23.3)**, C+K 30.8 / 4.5,
+M+K 33.2 / 4.9, Y+K 11.8 / 3.6, **C over red 20.0 / 12.3**, M over C 45.8 / 5.4, Y over M 26.6 / 3.8,
+C over Y 39.2 / 3.7, CMYK equal 3.2 / 3.9, rich black 4.7 / 3.3, skin and pastel 2.8 / 4.1, gray
+ramp 3.6 / 3.9, teal 34.9 / 3.5. Primaries (sRGB): cyan gs 0 174 239, ink 0 160 228, formula
+0 255 255; magenta gs 236 0 140, ink 230 9 128; black gs 35 31 32, ink 38 40 39.
+
+**Where it is weak, as expected.** The three-colour overprint: solid CMY is 54 54 57 in gs and
+89 57 37 (brown) in the ink model, and the C-over-red ramp ends there too. The estimated CMY
+primary is the cause (density additivity with one trap fraction, no published three-colour aim).
+Neutrals made of CMYK in equal parts, skin tones and the gray ramp are about as close as the
+formula's (3 to 4 ΔE either way), and the CMYK photo is a little further off on average (mean RGB
+difference 7.8 to 11.3) though its worst blocks are much closer. Not retuned: the constants stay
+as fixed above.
+
+**The corpus sweep in ink mode** (`PSCAT_CORPUS_CMYK=ink`, report mode; the manifest stays at the
+formula's classes): the three files that differed on colour alone pass, `tk_logo` (mean block
+difference 23.64 to 2.54), `tk_pwrdlogo` (21.35 to 3.05) and `xmlgraphics_tiff_preview` (21.89 to
+3.43). Five passing files come closer (`ghostpdl_spots` 6.19 to 1.61, `imagemagick_logo` 5.63 to
+2.28, the four Illustrator 10/CS6 files 4.15 to 0.90). One passing file, `pillow_pil_sample_cmyk`,
+goes over the line (5.46 to 9.08, `differs`). Net: 35 of 42 would become 37 of 42.
+
+### Size
+
+The table is 39,366 bytes. The wasm32 build (`--no-default-features`, `build_wasm.sh`) grows from
+15,696,194 to 15,746,094 bytes (+49,900). The npm package (`build_npm.sh`, measured with `npm pack
+--dry-run`): tarball 7,050,944 to 7,094,186 bytes (+43,242; the cap is 7 MiB, 7,340,032), unpacked
+15,921,399 to 15,971,299 (+49,900; the cap is 20 MiB). #1715 can make it optional.
+
+### Swapping in a measured table later
+
+Only `src/cmyk_ink_table.bin` and `GRID` in `src/cmyk.rs` change: the lookup takes any grid size
+whose bytes match (the type of the `include_bytes!` static fixes the size at build time). The
+`corners_are_the_documented_primaries` test pins the current corners and would be updated with it.
+
+### Deferred
+
+- Which mode is the default: the owner's call, from `docs/dev/design/cmyk_models_1717.png` and the
+  numbers above.
+- SWOP aims instead of GRACoL's, if a citable source turns up.
+- A three-colour (CMY) aim, which would fix the brown CMY.
+- A `cmyk` option on the MCP tools and the wasm/npm API (PostScript's `UseFastColor` works there
+  already).

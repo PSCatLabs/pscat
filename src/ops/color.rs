@@ -752,7 +752,11 @@ fn set_devicen(it: &mut Interp, obj: Object) -> Result<(), PsError> {
     let spec = crate::tint::parse(&obj, 0)?;
     it.poll_limits(walk_steps(spec.walked))?;
     if let Some(calc) = compile_tint(it, &spec)? {
-        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)), it.gfx.cmyk_model());
+        let dn = crate::tint::device_n(
+            spec,
+            crate::tint::TintFn::Calc(Rc::new(calc)),
+            it.gfx.cmyk_model(),
+        );
         crate::tint::install(&mut it.gfx, dn, obj);
         return Ok(());
     }
@@ -838,7 +842,11 @@ fn set_indexed_devicen(
 ) -> Result<(), PsError> {
     it.poll_limits(walk_steps(spec.walked))?;
     if let Some(calc) = compile_tint(it, &spec)? {
-        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)), it.gfx.cmyk_model());
+        let dn = crate::tint::device_n(
+            spec,
+            crate::tint::TintFn::Calc(Rc::new(calc)),
+            it.gfx.cmyk_model(),
+        );
         it.check_alloc(
             (hival as usize + 1)
                 .saturating_mul(dn.alt_ncomp)
@@ -947,7 +955,11 @@ fn set_pattern_over(it: &mut Interp, base: Object, obj: Object) -> Result<(), Ps
         crate::tint::SepKind::Spot => {}
     }
     if let Some(calc) = compile_tint(it, &spec)? {
-        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)), it.gfx.cmyk_model());
+        let dn = crate::tint::device_n(
+            spec,
+            crate::tint::TintFn::Calc(Rc::new(calc)),
+            it.gfx.cmyk_model(),
+        );
         crate::tint::install_pattern(&mut it.gfx, dn, base, obj);
         return Ok(());
     }

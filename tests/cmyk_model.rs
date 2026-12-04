@@ -34,7 +34,10 @@ fn routes() -> Vec<(&'static str, String)> {
     let square = "newpath 0 0 moveto 40 0 lineto 40 40 lineto 0 40 lineto closepath";
     let mesh_pt = |x: u32, y: u32| format!("0 {x} {y} {C}");
     vec![
-        ("setcmykcolor fill", format!("{C} setcmykcolor {square} fill")),
+        (
+            "setcmykcolor fill",
+            format!("{C} setcmykcolor {square} fill"),
+        ),
         (
             "setcmykcolor stroke",
             format!("{C} setcmykcolor 30 setlinewidth newpath 0 20 moveto 40 20 lineto stroke"),
@@ -121,8 +124,14 @@ fn routes() -> Vec<(&'static str, String)> {
 
 #[test]
 fn every_route_converts_cmyk_the_same_way() {
-    let formula = paint(CmykModel::Formula, &format!("{C} setcmykcolor 0 0 40 40 rectfill"));
-    let ink = paint(CmykModel::Ink, &format!("{C} setcmykcolor 0 0 40 40 rectfill"));
+    let formula = paint(
+        CmykModel::Formula,
+        &format!("{C} setcmykcolor 0 0 40 40 rectfill"),
+    );
+    let ink = paint(
+        CmykModel::Ink,
+        &format!("{C} setcmykcolor 0 0 40 40 rectfill"),
+    );
     // (1 - 0.2)(1 - 0.2) = 0.64, (0.4)(0.8) = 0.32, (0.6)(0.8) = 0.48.
     assert_eq!(formula, [163, 82, 122]);
     assert_ne!(ink, formula);
@@ -149,7 +158,10 @@ fn use_fast_color_chooses_the_model_from_postscript() {
     };
     let fill = format!("{C} setcmykcolor 0 0 40 40 rectfill");
     let formula = read(&mut it, &fill);
-    let ink = read(&mut it, &format!("<< /UseFastColor false >> setpagedevice {fill}"));
+    let ink = read(
+        &mut it,
+        &format!("<< /UseFastColor false >> setpagedevice {fill}"),
+    );
     assert_eq!(it.gfx().cmyk_model(), CmykModel::Ink);
     assert_ne!(ink, formula);
     // A device setting: grestore leaves it.
@@ -159,7 +171,8 @@ fn use_fast_color_chooses_the_model_from_postscript() {
     let back = read(&mut it, &fill);
     assert_eq!(back, formula);
     // Not a boolean: ignored, as gs ignores it.
-    it.run_str("<< /UseFastColor 1 >> setpagedevice").expect("runs");
+    it.run_str("<< /UseFastColor 1 >> setpagedevice")
+        .expect("runs");
     assert_eq!(it.gfx().cmyk_model(), CmykModel::Formula);
 }
 
@@ -167,7 +180,8 @@ fn use_fast_color_chooses_the_model_from_postscript() {
 fn currentpagedevice_reports_use_fast_color() {
     for (model, want) in [(CmykModel::Formula, "true"), (CmykModel::Ink, "false")] {
         let mut it = interp(model);
-        it.run_str("currentpagedevice /UseFastColor get").expect("runs");
+        it.run_str("currentpagedevice /UseFastColor get")
+            .expect("runs");
         let got: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
         assert_eq!(got, [want], "{model:?}");
     }
@@ -180,7 +194,10 @@ fn colour_spaces_keep_the_model_they_were_made_under() {
     let mut it = interp(CmykModel::Ink);
     it.run_str("[/Indexed /DeviceCMYK 0 <33996633>] setcolorspace 0 setcolor")
         .expect("runs");
-    let ink = paint(CmykModel::Ink, &format!("{C} setcmykcolor 0 0 40 40 rectfill"));
+    let ink = paint(
+        CmykModel::Ink,
+        &format!("{C} setcmykcolor 0 0 40 40 rectfill"),
+    );
     it.run_str("0 0 40 40 rectfill").expect("runs");
     assert_eq!(centre(&it), ink);
 }
@@ -195,7 +212,10 @@ fn cli_flag_chooses_the_model() {
             .args(args)
             .output_deadline()
             .expect("run pscat");
-        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
     };
     let ink = dir.join("ink.png");
     let formula = dir.join("formula.png");
@@ -217,7 +237,16 @@ fn cli_flag_chooses_the_model() {
         [c.red(), c.green(), c.blue()]
     };
     assert_eq!(px(&formula), [163, 82, 122]);
-    assert_eq!(px(&ink), paint(CmykModel::Ink, &format!("{C} setcmykcolor 0 0 40 40 rectfill")));
+    assert_eq!(
+        px(&ink),
+        paint(
+            CmykModel::Ink,
+            &format!("{C} setcmykcolor 0 0 40 40 rectfill")
+        )
+    );
     let (ok, err) = run(&["--cmyk", "profile", "-e", "1 ="]);
-    assert!(!ok && err.contains("invalid --cmyk value: profile"), "{err}");
+    assert!(
+        !ok && err.contains("invalid --cmyk value: profile"),
+        "{err}"
+    );
 }

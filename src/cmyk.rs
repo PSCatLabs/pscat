@@ -171,7 +171,10 @@ mod tests {
     #[test]
     fn out_of_range_and_nan_clamp() {
         assert_eq!(ink16(-1.0, 2.0, f64::NAN, 0.5), ink16(0.0, 1.0, 0.0, 0.5));
-        assert_eq!(ink16(f64::INFINITY, 0.0, 0.0, f64::NEG_INFINITY), ink16(1.0, 0.0, 0.0, 0.0));
+        assert_eq!(
+            ink16(f64::INFINITY, 0.0, 0.0, f64::NEG_INFINITY),
+            ink16(1.0, 0.0, 0.0, 0.0)
+        );
     }
 
     #[test]

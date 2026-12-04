@@ -3206,7 +3206,9 @@ fn print_usage() {
     println!("      --halftone      screen the raster like a mono laser printer (window/PNG)");
     println!("      --cmyk MODEL    how DeviceCMYK colours become RGB: formula (the default,");
     println!("                      1-c times 1-k) or ink (pscat's press-ink model, closer to");
-    println!("                      Ghostscript and Adobe); PostScript: << /UseFastColor B >> setpagedevice");
+    println!(
+        "                      Ghostscript and Adobe); PostScript: << /UseFastColor B >> setpagedevice"
+    );
     println!("      --meta KEY=VALUE  add an entry to the file's provenance metadata (PNG iTXt,");
     println!("                      SVG <metadata>, PDF Info), repeatable, e.g.");
     println!("                      --meta Generator=\"Claude Code\" --meta Model=<model id>");
