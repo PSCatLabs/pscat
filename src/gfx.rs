@@ -3232,15 +3232,6 @@ impl Gfx {
             self.state.ctm = self.base_ctm();
             self.state.clip = None;
             self.state.clip_stack.clear();
-            // The colour was painted under the restored device's CMYK model
-            // (#1717): convert it again under the one kept.
-            self.state.ink = match (self.device.cmyk, self.state.cmyk) {
-                (crate::cmyk::CmykModel::Ink, Some([c, m, y, k])) => {
-                    let (r, g, b) = crate::cmyk::ink_rgb(c.into(), m.into(), y.into(), k.into());
-                    Some((clamp01(r), clamp01(g), clamp01(b)))
-                }
-                _ => None,
-            };
         }
     }
 
