@@ -1335,7 +1335,9 @@ fn top_dict(it: &Interp) -> Option<std::rc::Rc<std::cell::RefCell<Dict>>> {
 /// The target is a string (filled from its start; `invalidaccess` if
 /// read-only) or a file open for writing, an encode filter included
 /// (`invalidaccess` otherwise). A procedure target is not done yet
-/// (`typecheck`). `DCTEncode` is still `undefined`.
+/// (`typecheck`).
+/// - `DCTEncode`: `target dict` (the dictionary is required), with gs's
+///   parameters ([`dct_encode_params`]).
 fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
     use crate::encode::ccitt::{CcittEncodeState, FaxEncodeParams};
     use crate::encode::flate::{FLATE_STATE_BYTES, FlateEncodeState};
@@ -1353,6 +1355,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Lzw(bool, Option<Predict>),
         Ccitt(FaxEncodeParams),
         Flate(i32, Option<Predict>),
+        Dct(Box<crate::encode::dct::DctParams>),
     }
     let spec = match name {
         "NullEncode" => Spec::Null,
@@ -1399,6 +1402,16 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
             }
             Spec::Flate(effort, predict)
         }
+        "DCTEncode" => {
+            if it.ostack.len() < 2 {
+                return Err(PsError::StackUnderflow);
+            }
+            match top_dict(it) {
+                Some(d) => Spec::Dct(Box::new(dct_encode_params(&d.borrow())?)),
+                // gs reads no dictionary: `Columns` 0.
+                None => return Err(PsError::Rangecheck),
+            }
+        }
         "CCITTFaxEncode" => match top_dict(it) {
             Some(d) => Spec::Ccitt(ccitt_encode_params(&d.borrow())?),
             None if it.ostack.is_empty() => return Err(PsError::StackUnderflow),
@@ -1420,6 +1433,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Spec::Ccitt(p) => (1, p.heap_bytes()),
         Spec::Flate(_, None) => (1, FLATE_STATE_BYTES),
         Spec::Flate(_, Some(p)) => (1, FLATE_STATE_BYTES + 2 * FILTER_BUFFER + p.heap_bytes()),
+        Spec::Dct(p) => (1, p.heap_bytes()),
     };
     let mut close_target = false;
     if let Some(d) = top_dict(it) {
@@ -1466,6 +1480,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Spec::Lzw(early, _) => Encoder::Lzw(LzwEncodeState::new(early)),
         Spec::Ccitt(p) => Encoder::CcittFax(CcittEncodeState::new(p)),
         Spec::Flate(effort, _) => Encoder::Flate(FlateEncodeState::new(effort)),
+        Spec::Dct(p) => Encoder::Dct(crate::encode::dct::DctEncodeState::new(*p)),
     };
     debug_assert_eq!(enc.min_out(), min_out);
     // gs's `filter_ensure_buf`: a file whose buffer is smaller than the
@@ -1596,6 +1611,327 @@ fn predictor_params(d: &Dict) -> Result<Option<Predict>, PsError> {
         }
         _ => return Err(PsError::Rangecheck),
     })
+}
+
+/// `DCTEncode`'s parameters, as gs 10.07.1's `s_DCTE_put_params` reads them
+/// and in its order, so that the libjpeg state it leaves is gs's:
+///
+/// 1. `Columns`, `Rows`, `Colors`, `Marker` (gs's key, not `Markers`),
+///    `NoMarker`, `Resync`, `Blend`: each key's type (`typecheck`; an integer
+///    takes no real), then the ranges (`rangecheck`): `Columns` and `Rows`
+///    1 to 65535, `Colors` 1, 3 or 4, `Resync` 0 to 65535, `Blend` 0 or 1.
+/// 2. `ColorTransform`, `QFactor`, `Picky`, `Relax`, `Height` the same way:
+///    `ColorTransform` -1 to 2, `QFactor` 0 to 10^6, `Picky` and `Relax` 0 or 1.
+/// 3. `jpeg_set_defaults`, then `HuffTables` (at least 2 x `Colors` tables,
+///    DC then AC for each component), then `QuantTables` (at least one a
+///    component, 64 values each in zigzag order, scaled by `QFactor` and
+///    kept to 1..255) or else the Annex K tables scaled by `QFactor`.
+/// 4. The colour transform: 3 colours to YCbCr unless `ColorTransform` is 0,
+///    4 colours to YCCK only if it is not 0. `jpeg_set_colorspace` then
+///    resets the components' table numbers, as in gs.
+/// 5. `HSamples` and `VSamples` (each 1 to 4; all 1 when absent or not a
+///    string or an array of numbers) and, unless `Relax`, at most 10 blocks
+///    a pixel group.
+///
+/// `HuffTables` takes the PLRM's layout: 16 counts of codes of lengths 1 to
+/// 16, then the symbols. gs copies the counts one byte off (into libjpeg's
+/// unused `bits[0]`), so every table it is given is refused or garbled; this
+/// is a deliberate difference (`notes/1685-encode-filters.md`).
+fn dct_encode_params(d: &Dict) -> Result<crate::encode::dct::DctParams, PsError> {
+    use crate::encode::dct::{ColorSpace, DctParams, HuffTable, NATURAL};
+    let int = |key: &str| -> Result<Option<i64>, PsError> {
+        match d.get(key).map(|o| o.value) {
+            None => Ok(None),
+            Some(Value::Integer(n)) => Ok(Some(n)),
+            Some(_) => Err(PsError::Typecheck),
+        }
+    };
+    let num = |key: &str| -> Result<Option<f64>, PsError> {
+        match d.get(key).map(|o| o.value) {
+            None => Ok(None),
+            Some(Value::Integer(n)) => Ok(Some(n as f64)),
+            Some(Value::Real(r)) => Ok(Some(r)),
+            Some(_) => Err(PsError::Typecheck),
+        }
+    };
+    // 1. The DCTEncode scalars: every type first.
+    let r = [int("Columns"), int("Rows"), int("Colors")];
+    // gs's parameter lists read a name as a string.
+    let text = |v: &Value| -> Option<Vec<u8>> {
+        match v {
+            Value::String(s) => Some(s.to_vec()),
+            Value::Name(n) => Some(n.as_bytes().to_vec()),
+            _ => None,
+        }
+    };
+    let marker = match d.get("Marker").map(|o| o.value) {
+        None => Ok(Vec::new()),
+        Some(v) => text(&v).ok_or(PsError::Typecheck),
+    };
+    let no_marker = dict_bool(d, "NoMarker");
+    let (resync, blend) = (int("Resync"), int("Blend"));
+    let [columns, rows, colors] = r;
+    let (columns, rows, colors) = (
+        columns?.unwrap_or(0),
+        rows?.unwrap_or(0),
+        colors?.unwrap_or(-1),
+    );
+    let (marker, no_marker) = (marker?, no_marker?.unwrap_or(false));
+    let (resync, blend) = (resync?.unwrap_or(0), blend?.unwrap_or(0));
+    if !(1..=0xffff).contains(&columns)
+        || !(1..=0xffff).contains(&rows)
+        || !matches!(colors, 1 | 3 | 4)
+        || !(0..=0xffff).contains(&resync)
+        || !(0..=1).contains(&blend)
+    {
+        return Err(PsError::Rangecheck);
+    }
+    // 2. The common DCT scalars.
+    let (ct, qfactor) = (int("ColorTransform"), num("QFactor"));
+    let (picky, relax, height) = (int("Picky"), int("Relax"), int("Height"));
+    let (ct, qfactor) = (ct?.unwrap_or(-1), qfactor?.unwrap_or(1.0));
+    let (picky, relax) = (picky?.unwrap_or(0), relax?.unwrap_or(0));
+    height?;
+    if !(0..=1).contains(&picky)
+        || !(0..=1).contains(&relax)
+        || !(-1..=2).contains(&ct)
+        || !(0.0..=1_000_000.0).contains(&qfactor)
+    {
+        return Err(PsError::Rangecheck);
+    }
+    let colors = colors as usize;
+    // gs keeps `QFactor` as a C `float`.
+    let qfactor = qfactor as f32 as f64;
+    let mut p = DctParams::defaults(columns as u32, rows as u32, colors);
+    // gs's `s_DCT_byte_params`: `count` bytes from `start` of a string, an
+    // array of integers (each taken as a byte) or of numbers (0 to 255,
+    // rounded); `None` for anything else.
+    let bytes = |o: &Value, start: usize, count: usize| -> Option<Result<Vec<u8>, PsError>> {
+        if let Some(b) = text(o) {
+            return Some(if b.len() < start + count {
+                Err(PsError::Rangecheck)
+            } else {
+                Ok(b[start..start + count].to_vec())
+            });
+        }
+        match o {
+            Value::String(s) => {
+                let b = s.to_vec();
+                Some(if b.len() < start + count {
+                    Err(PsError::Rangecheck)
+                } else {
+                    Ok(b[start..start + count].to_vec())
+                })
+            }
+            Value::Array(a) => {
+                let items: Vec<Value> = (0..a.len())
+                    .filter_map(|i| a.get(i).map(|o| o.value))
+                    .collect();
+                if items.iter().all(|v| matches!(v, Value::Integer(_))) {
+                    if items.len() < start + count {
+                        return Some(Err(PsError::Rangecheck));
+                    }
+                    return Some(Ok(items[start..start + count]
+                        .iter()
+                        .map(|v| match v {
+                            Value::Integer(n) => *n as u8,
+                            _ => 0,
+                        })
+                        .collect()));
+                }
+                if !items
+                    .iter()
+                    .all(|v| matches!(v, Value::Integer(_) | Value::Real(_)))
+                {
+                    return None;
+                }
+                if items.len() < start + count {
+                    return Some(Err(PsError::Rangecheck));
+                }
+                let mut out = Vec::with_capacity(count);
+                for v in &items[start..start + count] {
+                    let f = match v {
+                        Value::Integer(n) => *n as f64,
+                        Value::Real(r) => *r,
+                        _ => 0.0,
+                    };
+                    if !(0.0..=255.0).contains(&f) {
+                        return Some(Err(PsError::Rangecheck));
+                    }
+                    out.push((f + 0.5) as u8);
+                }
+                Some(Ok(out))
+            }
+            _ => None,
+        }
+    };
+    // gs reads `HuffTables` and `QuantTables` as collections: anything
+    // that is not an array is as if absent.
+    let array = |key: &str| -> Result<Option<Vec<Value>>, PsError> {
+        match d.get(key).map(|o| o.value) {
+            Some(Value::Array(a)) => Ok(Some(
+                (0..a.len())
+                    .filter_map(|i| a.get(i).map(|o| o.value))
+                    .collect(),
+            )),
+            _ => Ok(None),
+        }
+    };
+    // 3. HuffTables: DC (even) and AC (odd) tables, duplicates shared.
+    if let Some(tables) = array("HuffTables")? {
+        if tables.len() < 2 * colors {
+            return Err(PsError::Rangecheck);
+        }
+        let max_tables = if relax != 0 { colors.max(2) } else { 2 };
+        let (mut dc, mut ac): (Vec<HuffTable>, Vec<HuffTable>) = (Vec::new(), Vec::new());
+        for (i, t) in tables.iter().take(2 * colors).enumerate() {
+            // gs reads no counts from anything else and fails on the
+            // leftovers it finds instead: a `rangecheck`.
+            let counts = bytes(t, 0, 16).unwrap_or(Err(PsError::Rangecheck))?;
+            let n: usize = counts.iter().map(|&c| c as usize).sum();
+            if n > 256 {
+                return Err(PsError::Rangecheck);
+            }
+            let vals = bytes(t, 16, n).unwrap_or(Err(PsError::Rangecheck))?;
+            let table = HuffTable {
+                bits: counts.try_into().map_err(|_| PsError::Rangecheck)?,
+                vals,
+            };
+            let list = if i & 1 == 1 { &mut ac } else { &mut dc };
+            let j = match list.iter().position(|t| *t == table) {
+                Some(j) => j,
+                None => {
+                    if list.len() == 4 {
+                        return Err(PsError::Rangecheck);
+                    }
+                    list.push(table);
+                    list.len() - 1
+                }
+            };
+            if let Some(c) = p.comps.get_mut(i >> 1) {
+                if i & 1 == 1 {
+                    c.ac = j;
+                } else {
+                    c.dc = j;
+                }
+            }
+        }
+        if dc.len() > max_tables || ac.len() > max_tables {
+            return Err(PsError::Rangecheck);
+        }
+        for (j, t) in dc.into_iter().enumerate() {
+            p.dc[j] = Some(t);
+        }
+        for (j, t) in ac.into_iter().enumerate() {
+            p.ac[j] = Some(t);
+        }
+    }
+    // QuantTables, or the Annex K tables scaled by QFactor.
+    match array("QuantTables")? {
+        Some(tables) => {
+            let n = p.comps.len();
+            if tables.len() < n {
+                return Err(PsError::Rangecheck);
+            }
+            let mut out: Vec<[u16; 64]> = Vec::new();
+            for (i, t) in tables.iter().take(n).enumerate() {
+                let vals: Vec<f64> = match t {
+                    Value::String(_) | Value::Name(_) => text(t)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(f64::from)
+                        .collect(),
+                    Value::Array(a) => {
+                        let mut v = Vec::with_capacity(a.len());
+                        for k in 0..a.len() {
+                            v.push(match a.get(k).map(|o| o.value) {
+                                // gs's float array: single precision.
+                                Some(Value::Integer(n)) => n as f32 as f64,
+                                Some(Value::Real(r)) => r as f32 as f64,
+                                _ => return Err(PsError::Typecheck),
+                            });
+                        }
+                        v
+                    }
+                    _ => return Err(PsError::Typecheck),
+                };
+                if vals.len() != 64 {
+                    return Err(PsError::Rangecheck);
+                }
+                let mut q = [0u16; 64];
+                for (zz, &v) in vals.iter().enumerate() {
+                    let v = v * qfactor;
+                    q[NATURAL[zz]] = if v < 1.0 {
+                        1
+                    } else if v > 255.0 {
+                        255
+                    } else {
+                        (v + 0.5) as u16
+                    };
+                }
+                let j = match out.iter().position(|t| *t == q) {
+                    Some(j) => j,
+                    None => {
+                        if out.len() == 4 {
+                            return Err(PsError::Rangecheck);
+                        }
+                        out.push(q);
+                        out.len() - 1
+                    }
+                };
+                p.comps[i].quant = j;
+            }
+            for (j, q) in out.into_iter().enumerate() {
+                p.quant[j] = Some(q);
+            }
+        }
+        None => p.set_linear_quality((qfactor.min(100.0) * 100.0 + 0.5) as i32),
+    }
+    // 4. The colour transform, and what goes in the Adobe marker.
+    let ct = match colors {
+        3 if ct == 0 => {
+            p.set_colorspace(ColorSpace::Rgb);
+            0
+        }
+        3 => 1,
+        4 if ct > 0 => {
+            p.set_colorspace(ColorSpace::Ycck);
+            2
+        }
+        4 => {
+            p.set_colorspace(ColorSpace::Cmyk);
+            0
+        }
+        _ => 0,
+    };
+    p.markers = marker;
+    p.adobe = (!no_marker).then_some(ct as u8);
+    // 5. Sampling (Adobe's default is 1 for all, which gs always sets).
+    for vertical in [false, true] {
+        let key = if vertical { "VSamples" } else { "HSamples" };
+        let samples = match d.get(key).map(|o| o.value) {
+            None => vec![1; colors],
+            Some(v) => match bytes(&v, 0, colors) {
+                Some(r) => r?,
+                None => vec![1; colors],
+            },
+        };
+        for (c, &s) in p.comps.iter_mut().zip(&samples) {
+            if !(1..=4).contains(&s) {
+                return Err(PsError::Rangecheck);
+            }
+            if vertical {
+                c.v = s as usize;
+            } else {
+                c.h = s as usize;
+            }
+        }
+    }
+    p.restart_interval = resync as u32;
+    if relax == 0 && p.comps.iter().map(|c| c.h * c.v).sum::<usize>() > 10 {
+        return Err(PsError::Rangecheck);
+    }
+    Ok(p)
 }
 
 /// `CCITTFaxEncode`'s parameters, as gs's `s_CF_put_params` reads them:

@@ -554,15 +554,6 @@ fn a_string_written_to_itself_through_a_filter_does_not_panic() {
 }
 
 #[test]
-fn dct_encode_is_still_undefined() {
-    for name in ["DCTEncode"] {
-        let mut it = Interp::new();
-        let r = it.run_str(&format!("(%stdout) (w) file << >> /{name} filter"));
-        assert_eq!(r, Err(PsError::Undefined(name.into())), "{name}");
-    }
-}
-
-#[test]
 fn a_procedure_target_is_not_done_yet() {
     let mut it = Interp::new();
     let r = it.run_str("{ pop } /ASCIIHexEncode filter");

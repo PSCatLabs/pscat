@@ -83,6 +83,14 @@ PRELUDE = (
     "s p 1 add x 3 mul tri y 2 mul tri add 2 idiv 255 min put "
     "s p 2 add y 255 mul h 1 sub idiv x y add 5 idiv 7 mod add 255 min put } for } for s } def "
     "/rd { /n exch def (r) file n string readstring pop } def "
+    "/img { /kind exch def /c exch def /h exch def /w exch def /s w h mul c mul string def "
+    "0 1 h 1 sub { /y exch def 0 1 w 1 sub { /x exch def 0 1 c 1 sub { /k exch def "
+    "s y w mul x add c mul k add "
+    "kind 0 eq { x 255 mul w idiv k 40 mul add y add 255 min } if "
+    "kind 1 eq { rnd } if "
+    "kind 2 eq { x y mul k 7 mul add 3 idiv 256 mod } if "
+    "kind 3 eq { x 8 idiv y 8 idiv add 2 mod 200 mul k 30 mul add 255 min x 7 mul y 3 mul add 32 mod add 255 min } if "
+    "put } for } for } for s } def "
 )
 
 # Raster fixtures: committed PNGs (crops of gallery renders, a painterly,
@@ -256,6 +264,171 @@ def flate_lines(gs, d):
     return lines
 
 
+# ------------------------------------------------------------------ DCT
+
+def dct_cases():
+    out = []
+
+    def add(name, prog):
+        out.append((name, prog))
+
+    def enc(w, h, c, kind, params="", write="F d 65536 W", target="/O (OUTFILE) (w) file def O", end=" O closefile"):
+        return (
+            f"/d {w} {h} {c} {kind} img def /F {target} << /Columns {w} /Rows {h} /Colors {c} {params} >> "
+            f"/DCTEncode filter def {write} F closefile{end}"
+        )
+
+    # Sizes around the block and MCU edges, every content kind, every colour count.
+    for c in (1, 3, 4):
+        for w, h in [(1, 1), (7, 5), (8, 8), (9, 9), (16, 16), (17, 33), (64, 48), (161, 97), (320, 240)]:
+            for kind in range(4):
+                if w * h > 20000 and kind in (0, 2):
+                    continue
+                add(f"size {w}x{h} colors {c} kind {kind}", enc(w, h, c, kind))
+    # Sampling factors (2:1, 2:2, the general integer ratios, per component).
+    for hs, vs in [
+        ("[2 1 1]", "[1 1 1]"), ("[2 1 1]", "[2 1 1]"), ("[1 2 1]", "[1 1 2]"),
+        ("[3 1 1]", "[1 1 1]"), ("[4 2 1]", "[1 1 1]"), ("[2 2 2]", "[2 2 2]"),
+        ("[4 1 1]", "[2 1 1]"), ("[1 1 1]", "[4 1 1]"), ("[1 1 1]", "[2 1 1]"),
+        ("[2 1 2]", "[2 2 1]"), ("[4 2 2]", "[2 1 1]"),
+    ]:
+        for w, h in [(33, 17), (100, 75)]:
+            for kind in (1, 3):
+                add(f"sampling {hs} {vs} {w}x{h} kind {kind}",
+                    enc(w, h, 3, kind, f"/HSamples {hs} /VSamples {vs}"))
+                add(f"sampling {hs} {vs} {w}x{h} kind {kind} rgb",
+                    enc(w, h, 3, kind, f"/HSamples {hs} /VSamples {vs} /ColorTransform 0"))
+    for hs, vs in [("[2]", "[2]"), ("[3]", "[1]"), ("[4]", "[4]"), ("[1]", "[3]")]:
+        add(f"gray sampling {hs} {vs}", enc(45, 31, 1, 1, f"/HSamples {hs} /VSamples {vs}"))
+    for hs, vs in [("[2 1 1 2]", "[2 1 1 2]"), ("[1 1 1 1]", "[1 1 1 1]"), ("[2 1 1 1]", "[1 1 1 1]")]:
+        for ct in (0, 1, 2):
+            add(f"cmyk sampling {hs} {vs} transform {ct}",
+                enc(45, 31, 4, 1, f"/HSamples {hs} /VSamples {vs} /ColorTransform {ct}"))
+    # Sampling given as a string, as reals, as something else (all 1).
+    add("sampling as a string", enc(33, 17, 3, 1, "/HSamples <020101> /VSamples <020101>"))
+    add("sampling as reals", enc(33, 17, 3, 1, "/HSamples [2.4 1.0 0.6] /VSamples [1 1 1.4]"))
+    add("sampling as a name", enc(33, 17, 3, 1, "/HSamples /x /VSamples 3"))
+    add("sampling of 257 as a byte", enc(33, 17, 3, 1, "/HSamples [258 1 1]"))
+    # QFactor and the quality tables.
+    for q in ("0", "0.05", "0.5", "0.999", "1.5", "2", "10", "100", "1000"):
+        for c in (1, 3):
+            add(f"qfactor {q} colors {c}", enc(64, 48, c, 1, f"/QFactor {q}"))
+    qt = lambda v: "[" + " ".join(str(v + i % 7) for i in range(64)) + "]"
+    for name, tables, extra in [
+        ("strings", "[ 64 string 64 string 64 string ]", ""),
+        ("arrays", f"[ {qt(10)} {qt(20)} {qt(30)} ]", ""),
+        ("arrays with qfactor", f"[ {qt(10)} {qt(20)} {qt(30)} ]", "/QFactor 3.3"),
+        ("one shared", f"[ {qt(5)} {qt(5)} {qt(5)} ]", ""),
+        ("reals", "[ [64 {12.4} repeat] [64 {99.6} repeat] [64 {300} repeat] ]", ""),
+        ("rgb", f"[ {qt(10)} {qt(20)} {qt(30)} ]", "/ColorTransform 0"),
+        ("more than needed", f"[ {qt(10)} {qt(20)} {qt(30)} {qt(40)} ]", ""),
+    ]:
+        add(f"quant tables {name}", enc(40, 24, 3, 1, f"/QuantTables {tables} {extra}"))
+    for ct in (0, 1):
+        add(f"quant tables cmyk transform {ct}",
+            enc(40, 24, 4, 1, f"/QuantTables [ {qt(10)} {qt(10)} {qt(10)} {qt(10)} ] /ColorTransform {ct}"))
+        add(f"quant tables cmyk distinct transform {ct}",
+            enc(40, 24, 4, 1, f"/QuantTables [ {qt(10)} {qt(20)} {qt(30)} {qt(40)} ] /ColorTransform {ct}"))
+    add("quant tables gray", enc(40, 24, 1, 1, f"/QuantTables [ {qt(3)} ]"))
+    # Colour transforms and markers.
+    for c, cts in ((1, (-1, 0, 1)), (3, (-1, 0, 1, 2)), (4, (-1, 0, 1, 2))):
+        for ct in cts:
+            add(f"transform {ct} colors {c}", enc(30, 20, c, 3, f"/ColorTransform {ct}"))
+    add("marker", enc(16, 16, 3, 1, "/Marker (\\377\\376\\000\\005hi!)"))
+    add("marker and no adobe", enc(16, 16, 3, 1, "/Marker (XYZ) /NoMarker true"))
+    add("no adobe", enc(16, 16, 1, 1, "/NoMarker true"))
+    add("markers key is not read", enc(16, 16, 1, 1, "/Markers (XYZ)"))
+    add("picky relax height blend", enc(16, 16, 3, 1, "/Picky 1 /Relax 1 /Height 7 /Blend 1"))
+    # Restart intervals.
+    for r in (1, 3, 7, 8, 9, 100, 65535):
+        add(f"resync {r}", enc(64, 40, 3, 1, f"/Resync {r}"))
+        add(f"resync {r} sampled", enc(64, 40, 3, 1, f"/Resync {r} /HSamples [2 1 1] /VSamples [2 1 1]"))
+    add("resync gray", enc(64, 40, 1, 1, "/Resync 5"))
+    # Write patterns: pieces with flushfile, rows over the filter's buffer.
+    add("pieces of 7 with flushfile", enc(64, 48, 3, 1, "", "/FL true def F d 7 W"))
+    add("pieces of 1000", enc(161, 97, 3, 1, "", "F d 1000 W"))
+    add("rows of 2400 bytes", enc(800, 20, 3, 1))
+    add("rows of 2400 bytes in pieces of 7", enc(800, 3, 3, 1, "", "F d 7 W"))
+    add("flushfile first", enc(16, 16, 1, 1, "", "F flushfile F d writestring"))
+    add("more data than rows", enc(16, 16, 1, 1, "", "F d writestring F 1000 string writestring"))
+    add("fewer rows than Rows", enc(16, 16, 1, 1, "", "F d 0 240 getinterval writestring"))
+    add("no data", enc(16, 16, 1, 1, "", ""))
+    # Over other filters, and under them, to %stdout and a string.
+    add("to stdout", enc(16, 16, 3, 1, "", target="(%stdout) (w) file", end=""))
+    add("over ascii85 to stdout", enc(24, 16, 3, 1, "", target="(%stdout) (w) file /ASCII85Encode filter", end=""))
+    add("under nullencode", "/d 800 3 3 1 img def /O (OUTFILE) (w) file def "
+        "/F O << /Columns 800 /Rows 3 /Colors 3 >> /DCTEncode filter def /G F /NullEncode filter def "
+        "G d writestring G closefile F closefile O closefile")
+    add("into a string", "/d 16 16 3 1 img def /S 4000 string def "
+        "/F S << /Columns 16 /Rows 16 /Colors 3 >> /DCTEncode filter def F d writestring F closefile "
+        "/O (OUTFILE) (w) file def O S writestring O closefile")
+    add("into a short string", "/d 16 16 3 1 img def /S 100 string def "
+        "/F S << /Columns 16 /Rows 16 /Colors 3 >> /DCTEncode filter def F d writestring F closefile")
+    # What libjpeg refuses when it starts: an ioerror on the write that runs it.
+    add("fractional sampling", enc(45, 31, 3, 1, "/HSamples [3 2 1]"))
+    add("relaxed over 10 blocks", enc(45, 31, 3, 1, "/HSamples [4 4 1] /VSamples [2 1 1] /Relax 1"))
+    add("width over 65500", "/F (%stdout) (w) file << /Columns 65501 /Rows 1 /Colors 1 >> /DCTEncode filter def "
+        "F 65501 string writestring F closefile")
+    # Parameter errors.
+    for params, label in [
+        ("/Columns 0 /Rows 1 /Colors 1", "columns 0"),
+        ("/Columns 65536 /Rows 1 /Colors 1", "columns 65536"),
+        ("/Columns 8.0 /Rows 1 /Colors 1", "columns real"),
+        ("/Columns 8 /Colors 1", "no rows"),
+        ("/Columns 8 /Rows 8", "no colors"),
+        ("/Columns 8 /Rows 8 /Colors 2", "colors 2"),
+        ("/Columns 8 /Rows 8 /Colors 5", "colors 5"),
+        ("/Columns 8 /Rows 8 /Colors 1 /Resync -1", "resync -1"),
+        ("/Columns 8 /Rows 8 /Colors 1 /Resync 65536", "resync 65536"),
+        ("/Columns 8 /Rows 8 /Colors 1 /Blend 2", "blend 2"),
+        ("/Columns 8 /Rows 8 /Colors 1 /Marker 5", "marker type"),
+        ("/Columns 8 /Rows 8 /Colors 1 /NoMarker 1", "nomarker type"),
+        ("/Columns 8 /Rows 8 /Colors 1 /ColorTransform 3", "transform 3"),
+        ("/Columns 8 /Rows 8 /Colors 1 /ColorTransform -2", "transform -2"),
+        ("/Columns 8 /Rows 8 /Colors 1 /ColorTransform 1.0", "transform real"),
+        ("/Columns 8 /Rows 8 /Colors 1 /QFactor -0.1", "qfactor negative"),
+        ("/Columns 8 /Rows 8 /Colors 1 /QFactor 1000001", "qfactor huge"),
+        ("/Columns 8 /Rows 8 /Colors 1 /QFactor (1)", "qfactor type"),
+        ("/Columns 8 /Rows 8 /Colors 1 /Picky 2", "picky 2"),
+        ("/Columns 8 /Rows 8 /Colors 1 /Relax -1", "relax -1"),
+        ("/Columns 8 /Rows 8 /Colors 1 /Height (x)", "height type"),
+        ("/Columns 8 /Rows 8 /Colors 3 /HSamples [1 5 1]", "hsamples 5"),
+        ("/Columns 8 /Rows 8 /Colors 3 /HSamples [1 0 1]", "hsamples 0"),
+        ("/Columns 8 /Rows 8 /Colors 3 /HSamples [1 1]", "hsamples short"),
+        ("/Columns 8 /Rows 8 /Colors 3 /HSamples <0101>", "hsamples short string"),
+        ("/Columns 8 /Rows 8 /Colors 3 /HSamples [1 300.0 1]", "hsamples real 300"),
+        ("/Columns 8 /Rows 8 /Colors 3 /HSamples [4 4 1] /VSamples [2 1 1]", "over 10 blocks"),
+        ("/Columns 8 /Rows 8 /Colors 3 /QuantTables [ 64 string 64 string ]", "quant tables too few"),
+        ("/Columns 8 /Rows 8 /Colors 1 /QuantTables [ 63 string ]", "quant table short"),
+        ("/Columns 8 /Rows 8 /Colors 1 /QuantTables [ 5 ]", "quant table type"),
+        ("/Columns 8 /Rows 8 /Colors 1 /QuantTables 5", "quant tables not an array"),
+        ("/Columns 8 /Rows 8 /Colors 1 /HuffTables 5", "huff tables not an array"),
+        ("/Columns 8 /Rows 8 /Colors 1 /HuffTables [ 5 6 ]", "huff table type"),
+        ("/Columns 8 /Rows 8 /Colors 3 /QuantTables [ [64 {1} repeat] [64 {2} repeat] [64 {3} repeat] ] /HuffTables [ <00> ]", "huff tables too few"),
+    ]:
+        add(f"error {label}", f"(%stdout) (w) file << {params} >> /DCTEncode filter")
+    add("error no dictionary", "(%stdout) (w) file /DCTEncode filter")
+    add("error no target", "<< /Columns 8 /Rows 8 /Colors 1 >> /DCTEncode filter")
+    add("error read-only target", "(abc) readonly << /Columns 8 /Rows 8 /Colors 1 >> /DCTEncode filter")
+    add("error params before target", "5 << /Columns 0 /Rows 8 /Colors 1 >> /DCTEncode filter")
+    add("error target type", "5 << /Columns 8 /Rows 8 /Colors 1 >> /DCTEncode filter")
+    return out
+
+
+def dct_lines(gs, d):
+    lines = [
+        "# DCTEncode cases for tests/flate_dct_encode.rs (#1685). Every expectation is what gs 10.07.1",
+        "# wrote to %stdout and to OUTFILE. Regenerate with scripts/gen_flate_dct_cases.py.",
+        f"# gs: {libs(gs)}",
+        "# name <TAB> program <TAB> stdout <TAB> OUTFILE (hex, - for none, or len:N:fnv:H)",
+    ]
+    for name, prog in dct_cases():
+        assert "\t" not in prog and "\n" not in prog
+        stdout, data = run_gs(gs, prog, d)
+        lines.append(f"{name}\t{prog}\t{expected(stdout)}\t{expected(data)}")
+    return lines
+
+
 # ------------------------------------------------------------------ main
 
 
@@ -294,6 +467,8 @@ def main():
                 f.write(fixture_raw(name))
         if a.only in (None, "flate"):
             write(FLATE_OUT, flate_lines(a.gs, d), a.check)
+        if a.only in (None, "dct"):
+            write(DCT_OUT, dct_lines(a.gs, d), a.check)
 
 
 if __name__ == "__main__":

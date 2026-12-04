@@ -22,6 +22,7 @@ use crate::PsError;
 use crate::limits::DecodeBudget;
 
 pub(crate) mod ccitt;
+pub(crate) mod dct;
 pub(crate) mod flate;
 pub(crate) mod predict;
 
@@ -61,6 +62,7 @@ pub(crate) enum Encoder {
     Lzw(Box<LzwEncodeState>),
     CcittFax(Box<ccitt::CcittEncodeState>),
     Flate(Box<flate::FlateEncodeState>),
+    Dct(Box<dct::DctEncodeState>),
     /// `LZWEncode`'s and `FlateEncode`'s `Predictor` 2, above the encoder.
     PixelDiff(Box<predict::PixelDiffState>),
     /// `LZWEncode`'s and `FlateEncode`'s `Predictor` 10 to 15.
@@ -106,6 +108,7 @@ impl Encoder {
             Encoder::Lzw(st) => st.process(input, out, room, last),
             Encoder::CcittFax(st) => st.process(input, out, room, last, budget)?,
             Encoder::Flate(st) => st.process(input, out, room, last),
+            Encoder::Dct(st) => st.process(input, out, room, last, budget)?,
             Encoder::PixelDiff(st) => st.process(input, out, room, last),
             Encoder::PngPredict(st) => st.process(input, out, room, budget)?,
         })
@@ -122,6 +125,7 @@ impl Encoder {
             Encoder::Lzw(_) => 4,
             Encoder::CcittFax(_)
             | Encoder::Flate(_)
+            | Encoder::Dct(_)
             | Encoder::PixelDiff(_)
             | Encoder::PngPredict(_) => 1,
         }

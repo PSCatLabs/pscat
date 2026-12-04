@@ -52,7 +52,15 @@ s p x 255 mul w 1 sub idiv noise 0 gt { rnd noise 2 mul 1 add mod noise sub add 
 0 max 255 min put \
 s p 1 add x 3 mul tri y 2 mul tri add 2 idiv 255 min put \
 s p 2 add y 255 mul h 1 sub idiv x y add 5 idiv 7 mod add 255 min put } for } for s } def \
-/rd { /n exch def (r) file n string readstring pop } def ";
+/rd { /n exch def (r) file n string readstring pop } def \
+/img { /kind exch def /c exch def /h exch def /w exch def /s w h mul c mul string def \
+0 1 h 1 sub { /y exch def 0 1 w 1 sub { /x exch def 0 1 c 1 sub { /k exch def \
+s y w mul x add c mul k add \
+kind 0 eq { x 255 mul w idiv k 40 mul add y add 255 min } if \
+kind 1 eq { rnd } if \
+kind 2 eq { x y mul k 7 mul add 3 idiv 256 mod } if \
+kind 3 eq { x 8 idiv y 8 idiv add 2 mod 200 mul k 30 mul add 255 min x 7 mul y 3 mul add 32 mod add 255 min } if \
+put } for } for } for s } def ";
 
 const FIXTURES: [&str; 3] = ["oils", "blueprint", "chalk"];
 
@@ -331,5 +339,31 @@ fn flate_parameters_are_checked_as_gs_checks_them() {
         [
             0x78, 0x9c, 0x4b, 0x4c, 0x4a, 0x06, 0x00, 0x02, 0x4d, 0x01, 0x27
         ]
+    );
+}
+
+/// Every DCT case writes gs's bytes, to `%stdout` and to `OUTFILE`.
+#[test]
+fn dct_output_is_gss_byte_for_byte() {
+    let scratch = Scratch::new("dct");
+    let mut failed = Vec::new();
+    let all = cases("dct_cases.txt", 4);
+    for f in &all {
+        let (stdout, file) = scratch.run(&f[1]);
+        let (so, fo) = (record(&stdout), record(&file));
+        if so != f[2] || fo != f[3] {
+            failed.push(format!(
+                "{}\n  program: {}\n  gs:    {} / {}\n  pscat: {so} / {fo}",
+                f[0], f[1], f[2], f[3]
+            ));
+        }
+    }
+    assert!(all.len() > 300, "only {} cases", all.len());
+    assert!(
+        failed.is_empty(),
+        "{} of {} cases differ from gs 10.07.1:\n{}",
+        failed.len(),
+        all.len(),
+        failed.join("\n")
     );
 }
