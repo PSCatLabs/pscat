@@ -18,13 +18,13 @@
 //! - **A `CIEBasedDEF` or `CIEBasedDEFG` space is sampled onto a grid.** gs
 //!   does not run the PLRM's stages for each colour: it evaluates them (the
 //!   `DecodeDEF` procedures, the `Table` looked up multilinearly, then the ABC
-//!   stages) at the nodes of a grid over `RangeDEF(G)`, `max(9, the first
-//!   Table dimension)` nodes an axis, keeps each node's XYZ as an ICC table
+//!   stages) at the nodes of a grid over `RangeDEF(G)`, `max(9, the
+//!   dimension)` nodes along each axis, keeps each node's XYZ as an ICC table
 //!   does (16 bits), and interpolates the grid tetrahedrally, as lcms does
 //!   (the first input of `CIEBasedDEFG` linearly between two tetrahedral
 //!   lookups). pscat builds the same grid, so a colour between nodes paints
 //!   as gs paints it (measured: the PLRM's stages alone are up to 8 levels off
-//!   gs on a smooth table, the grid at most 1).
+//!   gs on a smooth table, the grid up to 3).
 //! - **Procedures are sampled at `setcolorspace`**, 512 calls each with the
 //!   inputs `lo + k (hi - lo) / 511` over the component's range, in the order
 //!   (G,) F, E, D, then N, M, L, then C, B, A (gs's order; every procedure is
@@ -96,6 +96,15 @@ const NUMBER_MAX: f32 = 10000.0;
 
 /// The largest Table dimension gs takes (`max_ushort`).
 const DIM_MAX: i64 = 65535;
+
+/// The most strings a `CIEBasedDEFG` table may hold (`NH x NI`): checking
+/// walks every one, and arrays shared between rows make that walk far longer
+/// than the memory they take. A larger table is a `limitcheck` (gs takes one
+/// as far as its memory goes; a table this size is already 12 MB).
+const MAX_TABLE_STRINGS: i64 = 1 << 20;
+
+/// Grid nodes built between two looks at the time limit.
+const GRID_POLL: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Family {
@@ -667,7 +676,7 @@ fn validate_common(dict: &Dict, spec: &mut Spec) -> Result<(), PsError> {
 /// an array of 4, three numbers each above 1, an array of that many strings
 /// of `3 x NI x NJ` bytes. gs compares the dimensions as reals here; the
 /// second stage wants integers.
-fn validate_def_table(t: &Object) -> Result<(), PsError> {
+fn validate_def_table(t: &Object, walked: &mut usize) -> Result<(), PsError> {
     let a = array_of(t).ok_or(PsError::Typecheck)?;
     if a.len() != 4 {
         return Err(PsError::Rangecheck);
@@ -684,6 +693,7 @@ fn validate_def_table(t: &Object) -> Result<(), PsError> {
         return Err(PsError::Rangecheck);
     }
     let nbytes = 3.0 * d[1] * d[2];
+    *walked += s.len();
     for i in 0..s.len() {
         match s.get(i).map(|o| o.value) {
             Some(Value::String(st)) if st.len() as f32 == nbytes => {}
@@ -701,7 +711,7 @@ fn validate_def_table(t: &Object) -> Result<(), PsError> {
 /// that array's end is a `rangecheck`. gs stops so even when the table is
 /// correct (`NH` above `NI`, the arrays the right length), which pscat does
 /// not copy: the second stage checks every string.
-fn validate_defg_table(t: &Object) -> Result<(), PsError> {
+fn validate_defg_table(t: &Object, walked: &mut usize) -> Result<(), PsError> {
     let a = array_of(t).ok_or(PsError::Typecheck)?;
     if a.len() != 5 {
         return Err(PsError::Rangecheck);
@@ -716,12 +726,16 @@ fn validate_defg_table(t: &Object) -> Result<(), PsError> {
     if d.iter().any(|&v| v <= 1) {
         return Err(PsError::Rangecheck);
     }
+    if d[0].saturating_mul(d[1]) > MAX_TABLE_STRINGS {
+        return Err(PsError::Limitcheck);
+    }
     let outer = a.get(4).ok_or(PsError::Rangecheck)?;
     let o = array_of(&outer).ok_or(PsError::Typecheck)?;
     if o.len() as i64 != d[0] {
         return Err(PsError::Rangecheck);
     }
     let nbytes = 3.0 * d[2] as f32 * d[3] as f32;
+    *walked += o.len();
     for i in 0..o.len() {
         let inner = o.get(i).ok_or(PsError::Rangecheck)?;
         let inner = array_of(&inner).ok_or(PsError::Typecheck)?;
@@ -745,7 +759,7 @@ fn validate_defg_table(t: &Object) -> Result<(), PsError> {
 /// `WhitePoint` X or Z of 0 or a negative `BlackPoint` (`rangecheck`), and a
 /// Table dimension that is not an integer (`typecheck`) or is past 65535
 /// (`rangecheck`).
-fn set_stage(dict: &Dict, spec: &mut Spec) -> Result<(), PsError> {
+fn set_stage(dict: &Dict, spec: &mut Spec, walked: &mut usize) -> Result<(), PsError> {
     let fam = spec.family;
     let null = |key: &str| matches!(dict.get(key).map(|v| v.value), Some(Value::Null));
     let typecheck_if = |bad: bool| {
@@ -784,7 +798,7 @@ fn set_stage(dict: &Dict, spec: &mut Spec) -> Result<(), PsError> {
     };
     typecheck_if(null(rd) || null(rh))?;
     let t = table.ok_or(PsError::Rangecheck)?;
-    spec.table = Some(table_stage(&t, fam.table_n())?);
+    spec.table = Some(table_stage(&t, fam.table_n(), walked)?);
     typecheck_if(null(dd) || packed(dd))?;
     Ok(())
 }
@@ -793,7 +807,7 @@ fn set_stage(dict: &Dict, spec: &mut Spec) -> Result<(), PsError> {
 /// 65535 (`rangecheck`), then the arrays (plain, `typecheck`; the right
 /// length, `rangecheck`) and their strings (`typecheck`; readable,
 /// `invalidaccess`; `3 x` the last two dimensions long, `rangecheck`).
-fn table_stage(t: &Object, n: usize) -> Result<Table, PsError> {
+fn table_stage(t: &Object, n: usize, walked: &mut usize) -> Result<Table, PsError> {
     let a = array_of(t).ok_or(PsError::Typecheck)?;
     let mut dims = [1usize; 4];
     for (i, slot) in dims.iter_mut().enumerate().take(n) {
@@ -804,7 +818,7 @@ fn table_stage(t: &Object, n: usize) -> Result<Table, PsError> {
         }
     }
     let nbytes = 3 * dims[n - 2] * dims[n - 1];
-    let strings = |arr: &Object, count: usize| -> Result<(), PsError> {
+    let mut strings = |arr: &Object, count: usize| -> Result<(), PsError> {
         let s = array_of(arr).ok_or(PsError::Typecheck)?;
         if arr.packed {
             return Err(PsError::Typecheck);
@@ -812,6 +826,7 @@ fn table_stage(t: &Object, n: usize) -> Result<Table, PsError> {
         if s.len() != count {
             return Err(PsError::Rangecheck);
         }
+        *walked += count;
         for i in 0..count {
             let o = s.get(i).ok_or(PsError::Rangecheck)?;
             match &o.value {
@@ -855,8 +870,9 @@ fn table_stage(t: &Object, n: usize) -> Result<Table, PsError> {
 /// `CIEBasedDEF(G)` the `Table` (required: `rangecheck`), `RangeDEF(G)`,
 /// `DecodeDEF(G)` and `RangeHIJ(K)`. Each key is checked whole before the
 /// next, and a number past +-10000 is a `limitcheck`. The second is
-/// [`set_stage`].
-pub(crate) fn parse(obj: &Object) -> Result<Spec, PsError> {
+/// [`set_stage`]. `walked` counts the table's strings and arrays read, for
+/// the caller to charge whether or not the space is good.
+pub(crate) fn parse(obj: &Object, walked: &mut usize) -> Result<Spec, PsError> {
     let fam = family(obj).ok_or(PsError::Typecheck)?;
     let Value::Array(a) = &obj.value else {
         return Err(PsError::Typecheck);
@@ -887,7 +903,7 @@ pub(crate) fn parse(obj: &Object) -> Result<Spec, PsError> {
             spec.range[..n].copy_from_slice(&spec.range_abc[..n]);
         }
         Family::Def => {
-            validate_def_table(&dict.get("Table").ok_or(PsError::Rangecheck)?)?;
+            validate_def_table(&dict.get("Table").ok_or(PsError::Rangecheck)?, walked)?;
             // gs: a null `RangeDEF` is a `typecheck` here (its null test reads
             // the wrong variable), unlike every other key.
             if matches!(dict.get("RangeDEF").map(|v| v.value), Some(Value::Null)) {
@@ -898,13 +914,13 @@ pub(crate) fn parse(obj: &Object) -> Result<Spec, PsError> {
             range(&dict, "RangeHIJ", 6, &mut spec.range_hij)?;
         }
         Family::Defg => {
-            validate_defg_table(&dict.get("Table").ok_or(PsError::Rangecheck)?)?;
+            validate_defg_table(&dict.get("Table").ok_or(PsError::Rangecheck)?, walked)?;
             range(&dict, "RangeDEFG", 8, &mut spec.range)?;
             procedures(&dict, "DecodeDEFG", &mut spec.decode[6..10])?;
             range(&dict, "RangeHIJK", 8, &mut spec.range_hij)?;
         }
     }
-    set_stage(&dict, &mut spec)?;
+    set_stage(&dict, &mut spec, walked)?;
     Ok(spec)
 }
 
@@ -1106,7 +1122,11 @@ impl Spec {
 
     /// The space, from the samples of each procedure (`tables[i]` for slot
     /// `i`; `None` where there is no procedure), with its grid for a table.
-    fn build(&self, tables: &mut [Option<Box<[f32]>>; 10]) -> Result<Space, PsError> {
+    fn build(
+        &self,
+        tables: &mut [Option<Box<[f32]>>; 10],
+        poll: &mut dyn FnMut() -> Result<(), PsError>,
+    ) -> Result<Space, PsError> {
         let mut curve = |i: usize| match tables[i].take() {
             None => Curve::Identity,
             Some(v) => {
@@ -1128,7 +1148,7 @@ impl Spec {
             grid: None,
         };
         if let Some(t) = &self.table {
-            space.grid = Some(self.grid(&space, &pre, t)?);
+            space.grid = Some(self.grid(&space, &pre, t, poll)?);
         }
         Ok(space)
     }
@@ -1139,7 +1159,15 @@ impl Spec {
     /// XYZ ([`Spec::node_xyz`]). (gs places the nodes of every axis by the
     /// first axis's count, which scrambles a table whose dimensions differ
     /// when one is above 9; pscat places each axis's by its own.)
-    fn grid(&self, space: &Space, pre: &[Curve; 4], t: &Table) -> Result<Grid, PsError> {
+    /// `poll` looks at the time limit every [`GRID_POLL`] nodes (the steps
+    /// were charged before).
+    fn grid(
+        &self,
+        space: &Space,
+        pre: &[Curve; 4],
+        t: &Table,
+        poll: &mut dyn FnMut() -> Result<(), PsError>,
+    ) -> Result<Grid, PsError> {
         let n = t.n;
         let dims = Self::grid_dims(t);
         let nodes = self.grid_nodes().ok_or(PsError::Limitcheck)?;
@@ -1151,6 +1179,9 @@ impl Spec {
             .map_err(|_| PsError::Limitcheck)?;
         let mut c = [0.0; 4];
         for node in 0..nodes {
+            if node % GRID_POLL == GRID_POLL - 1 {
+                poll()?;
+            }
             let mut rest = node;
             for k in (0..n).rev() {
                 let g = dims[k];
@@ -1223,11 +1254,14 @@ impl Spec {
     }
 
     /// The space at once, for one with no procedures.
-    pub(crate) fn build_plain(&self) -> Option<Result<Space, PsError>> {
+    pub(crate) fn build_plain(
+        &self,
+        poll: &mut dyn FnMut() -> Result<(), PsError>,
+    ) -> Option<Result<Space, PsError>> {
         self.decode
             .iter()
             .all(Option::is_none)
-            .then(|| self.build(&mut Default::default()))
+            .then(|| self.build(&mut Default::default(), poll))
     }
 }
 
@@ -1341,8 +1375,11 @@ impl Run {
 
     /// The finished space (its grid built now, charged before the run
     /// began), its cache key and what to install.
-    pub(crate) fn finish(mut self) -> Result<Finished, PsError> {
-        let space = Rc::new(self.spec.build(&mut self.tables)?);
+    pub(crate) fn finish(
+        mut self,
+        poll: &mut dyn FnMut() -> Result<(), PsError>,
+    ) -> Result<Finished, PsError> {
+        let space = Rc::new(self.spec.build(&mut self.tables, poll)?);
         Ok((space, self.key, self.then.take()))
     }
 }
@@ -1364,7 +1401,7 @@ mod tests {
             decode: Default::default(),
             table: None,
         }
-        .build_plain()
+        .build_plain(&mut || Ok(()))
         .expect("no procedures")
         .expect("no table")
     }

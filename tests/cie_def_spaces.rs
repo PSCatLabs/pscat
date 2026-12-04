@@ -1161,3 +1161,56 @@ fn a_step_limit_stops_a_big_grid_before_it_is_built() {
     let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
     assert_eq!(stack, ["/DeviceGray"], "nothing was installed");
 }
+
+/// A DEFG space whose table holds `rows` rows of the same array of 1024
+/// strings: little memory, but `rows x 1024` strings to check.
+fn shared_defg(rows: usize, extra: &str) -> String {
+    format!(
+        "/S8 <000000000000000000000000> def /inner [ 1024 {{ S8 }} repeat ] def \
+         /s [/CIEBasedDEFG << /WhitePoint {W} /Table [{rows} 1024 2 2 [ {rows} {{ inner }} repeat ]] \
+         {extra} >>] def"
+    )
+}
+
+#[test]
+fn checking_a_table_is_charged_even_when_the_space_is_refused() {
+    // 1024 x 1024 strings to check, then a null `DecodeDEFG` (a typecheck in
+    // gs's second stage, after the table): the walk is charged a step per 64
+    // strings either way, so a 1000-step limit stops it.
+    // Mutation-checked: without the charge in `parse_cie` the typecheck wins.
+    let mut it = Interp::with_page(10, 10).expect("page");
+    it.run_str(&shared_defg(1024, "/DecodeDEFG null"))
+        .expect("built");
+    it.set_limits(Limits::none().with_max_steps(1000))
+        .expect("no memory limit");
+    assert_eq!(it.run_str("s setcolorspace"), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn a_defg_table_of_more_than_a_million_strings_is_a_limitcheck() {
+    // A deviation: gs would check (and copy) it as far as its memory goes.
+    let mut it = Interp::with_page(10, 10).expect("page");
+    it.run_str(&shared_defg(1025, "")).expect("built");
+    assert_eq!(it.run_str("s setcolorspace"), Err(PsError::Limitcheck));
+}
+
+#[test]
+fn a_time_limit_stops_a_grid_while_it_is_built() {
+    // 9000 x 9 x 9 nodes; the steps were charged before, so only the clock,
+    // read every 4096 nodes, stops the build, and nothing is installed.
+    // Mutation-checked: without the look in `Spec::grid` the space installs.
+    let mut it = Interp::with_page(10, 10).expect("page");
+    it.run_str(&format!(
+        "/S8 <000000000000000000000000> def \
+         /g [/CIEBasedDEF << /WhitePoint {W} /Table [9000 2 2 [ 9000 {{ S8 }} repeat ]] >>] def"
+    ))
+    .expect("built");
+    it.set_limits(Limits::none().with_max_time(std::time::Duration::from_millis(2)))
+        .expect("no memory limit");
+    assert_eq!(it.run_str("g setcolorspace"), Err(PsError::TimeExceeded));
+    it.set_limits(Limits::none()).expect("no limits");
+    it.run_str("clear currentcolorspace 0 get").expect("readback");
+    let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+    assert_eq!(stack, ["/DeviceGray"], "nothing was installed");
+}

@@ -215,7 +215,8 @@ fn device_space(name: &str) -> Option<ColorSpace> {
 /// an unknown name is `undefined`, an empty array or a Separation base
 /// `rangecheck`, any other space or kind of object `typecheck`.
 fn base_ncomp(obj: &Object) -> Result<u32, PsError> {
-    crate::tint::alternate_ncomp(obj).map(|m| m as u32)
+    // A CIE-based base is read before this (`setcolorspace`'s Indexed arm).
+    crate::tint::alternate_ncomp(obj, &mut 0).map(|m| m as u32)
 }
 
 fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
@@ -269,7 +270,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     // A CIE-based base (#1698): checked, then the lookup's
                     // length; each entry is converted once the base is sampled.
                     if let Some(fam) = crate::cie::family(&base_obj) {
-                        let spec = crate::cie::parse(&base_obj)?;
+                        let spec = parse_cie(it, &base_obj)?;
                         let need = (hival as usize + 1) * fam.n();
                         if lookup.len() < need {
                             return Err(PsError::Rangecheck);
@@ -348,7 +349,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                 }
                 "DeviceN" => set_devicen(it, obj),
                 "CIEBasedABC" | "CIEBasedA" | "CIEBasedDEF" | "CIEBasedDEFG" => {
-                    let spec = crate::cie::parse(&obj)?;
+                    let spec = parse_cie(it, &obj)?;
                     let then = crate::cie::Then::Space { src: obj.clone() };
                     set_cie(it, &obj, spec, then)
                 }
@@ -475,14 +476,19 @@ fn find_cie(it: &mut Interp, obj: &Object, mut spec: crate::cie::Spec) -> Result
         return Ok(Found::Space(space.clone()));
     }
     let mut budget = crate::cie::KEY_BUDGET;
-    let mut scanned = 0;
-    let found = it
-        .cie_cache
-        .iter()
-        .rposition(|(key, _)| key.matches(&spec, &mut budget, &mut scanned));
+    let mut found = None;
+    for i in (0..it.cie_cache.len()).rev() {
+        let mut scanned = 0;
+        let same = it.cie_cache[i].0.matches(&spec, &mut budget, &mut scanned);
+        // A `CIEBasedDEF(G)` table compared with each kept one (#1274),
+        // charged entry by entry.
+        it.charge_scan(scanned)?;
+        if same {
+            found = Some(i);
+            break;
+        }
+    }
     it.poll_limits(walk_steps(crate::cie::KEY_BUDGET - budget))?;
-    // A `CIEBasedDEF(G)` table compared with each kept one (#1274).
-    it.charge_scan(scanned)?;
     if let Some(i) = found {
         let entry = it.cie_cache.remove(i);
         let space = entry.1.clone();
@@ -510,7 +516,7 @@ fn find_cie(it: &mut Interp, obj: &Object, mut spec: crate::cie::Spec) -> Result
     spec.copy_table()?;
     let mut budget = crate::cie::KEY_BUDGET;
     let key = size.and_then(|_| spec.key(&mut budget));
-    if let Some(space) = spec.build_plain() {
+    if let Some(space) = spec.build_plain(&mut || it.poll_limits(0)) {
         let space = Rc::new(space?);
         if let Some(key) = key {
             it.remember_cie(key, space.clone());
@@ -518,6 +524,16 @@ fn find_cie(it: &mut Interp, obj: &Object, mut spec: crate::cie::Spec) -> Result
         return Ok(Found::Space(space));
     }
     Ok(Found::Sample(Box::new((spec, key))))
+}
+
+/// Read and check the CIE-based space `obj` ([`crate::cie::parse`]), its
+/// table's strings and arrays charged as walked, whether or not it is good
+/// (#1274).
+fn parse_cie(it: &mut Interp, obj: &Object) -> Result<crate::cie::Spec, PsError> {
+    let mut walked = 0;
+    let spec = crate::cie::parse(obj, &mut walked);
+    it.poll_limits(walk_steps(walked))?;
+    spec
 }
 
 /// `setcolorspace` of a CIE-based space `obj`, read into `spec` (#1698), or
@@ -551,7 +567,7 @@ pub(crate) fn cie_ready(
     obj: &Object,
     retry: impl FnOnce() -> Vec<Object>,
 ) -> Result<Option<Rc<crate::cie::Space>>, PsError> {
-    let spec = crate::cie::parse(obj)?;
+    let spec = parse_cie(it, obj)?;
     if let Some((src, space)) = &it.pending_cie
         && let (Value::Array(a), Value::Array(b)) = (&src.value, &obj.value)
         && a.same_object(b)
