@@ -280,3 +280,43 @@ fn the_log_of_a_body_or_a_line_is_asked_of_the_memory_cap() {
         );
     }
 }
+
+/// A read made ready over several calls of the procedure asks the cap only
+/// for the buffering still to come: a retry finds the earlier pieces in the
+/// filter's buffer. A 4 MB string read from a source that hands over 4 KiB at
+/// a time takes the string and a buffer as big, about 8 MiB, which a 10 MiB cap
+/// allows (Codex round 1 on #1729: every retry once asked for the whole read
+/// again and the read was refused part way).
+#[test]
+fn a_read_made_ready_in_pieces_asks_only_for_what_is_still_to_come() {
+    let _one = serial();
+    let prog = "/s 4000000 string def /chunk 4096 string def \
+         { chunk } 4000000 () /SubFileDecode filter s readstring pop pop";
+    let mut it = limited(Limits::none().with_max_memory(10 * MIB));
+    assert_eq!(it.run_str(prog), Ok(()));
+    assert!(it.steps_used() > 0);
+}
+
+/// A CCITT row the source ran dry in is decoded again, and the bytes the
+/// failed attempts took are work done: they are charged as they are replayed,
+/// however short each attempt is. 4000 zero bytes a byte at a time are about 8
+/// MB of replayed input, 7800 steps over the same bytes passed through a
+/// `SubFileDecode` in the same pieces (the same calls of the procedure) (Codex round 1 on #1729: the
+/// counter was given back with the rest of an attempt's state, so attempts
+/// under 4096 bytes were never charged).
+#[test]
+fn ccitt_attempts_that_started_over_are_charged_whatever_their_length() {
+    let _one = serial();
+    let read = |filter: &str| {
+        format!(
+            "{PIECES} /szs [ 1 ] def /src 4000 string def \
+             {{ P }} {filter} /buf 5000 string def {{ buf readstring }} stopped {{ clear }} if"
+        )
+    };
+    let ccitt = steps(&read("<< /K 0 /Columns 64 >> /CCITTFaxDecode filter"));
+    let control = steps(&read("0 () /SubFileDecode filter"));
+    assert!(
+        ccitt > control + 5_000,
+        "restarted rows were not charged: {ccitt} against {control}"
+    );
+}

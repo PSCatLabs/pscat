@@ -475,8 +475,11 @@ fn ready(it: &mut Interp, f: &FileHandle, want: usize) -> Result<(), PsError> {
     if !f.borrow().starves() {
         return Ok(());
     }
-    // The decoded bytes wait in the filter's buffer until they are taken.
-    it.check_alloc(want)?;
+    // The decoded bytes wait in the filter's buffer until they are taken:
+    // what is asked of the cap is the growth still to come, since a retry
+    // finds the bytes of the earlier ones already there (and counted).
+    let have = f.borrow().buffered();
+    it.check_alloc(want.saturating_sub(have))?;
     f.borrow_mut().bytes_ahead(want).map(|_| ())
 }
 

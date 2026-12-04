@@ -473,6 +473,16 @@ impl PsFile {
         self.starves
     }
 
+    /// How many decoded bytes a filter holds that nobody has taken yet (0 for
+    /// any other file): what a read made ready by [`Self::bytes_ahead`]
+    /// already has in its buffer.
+    pub(crate) fn buffered(&self) -> usize {
+        match &self.kind {
+            Kind::Filter { out, .. } => out.len(),
+            _ => 0,
+        }
+    }
+
     /// The read position's counters, to take before reading bytes that may
     /// have to be given back ([`Self::put_back`]).
     pub(crate) fn mark(&self) -> ReadMark {

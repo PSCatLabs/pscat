@@ -75,11 +75,11 @@ Every new charge is mutation-checked (deleted, the test fails, put back):
 | charge | where | test |
 |---|---|---|
 | the string handed over: `charge_copy` | `Action::Feed` | `the_strings_a_procedure_hands_over_are_charged_by_size` |
-| the buffered read: `check_alloc(len)` before | `ready` | `a_read_asks_the_memory_cap_before_it_buffers` |
+| the buffered read: `check_alloc` of the growth still to come (a retry finds the earlier pieces buffered) | `ready` | `a_read_asks_the_memory_cap_before_it_buffers`, `a_read_made_ready_in_pieces_asks_only_for_what_is_still_to_come` |
 | bytes a line or hex read gives back: `charge_scan`, log growth `check_alloc` | `read_taken` | `bytes_taken_again_...`, `the_log_of_a_body_or_a_line_...` |
 | bytes a scan gives back: `charge_work`; the log's growth through `put` | `Lexer::end_scan`, `bump` | same |
 | JPEG scan: the buffer's growth `check_alloc` (its bytes are counted already, as pieces or by the filter below) | `JpegScan::run` | `a_jpeg_scan_that_never_ends_is_stopped` |
-| CCITT row bytes kept: growth `check_alloc` | `FaxState::fetch` | `a_ccitt_row_cut_by_the_source_is_kept_under_the_limits` |
+| CCITT row bytes kept: growth `check_alloc`; the `fetched` work counter kept across restarts | `FaxState::fetch`, `pull` | `a_ccitt_row_cut_by_the_source_is_kept_under_the_limits`, `ccitt_attempts_that_started_over_are_charged_whatever_their_length` |
 
 A procedure that never ends is stopped by the step, time and memory caps (`a_procedure_that_never_ends_stops_...`).
 

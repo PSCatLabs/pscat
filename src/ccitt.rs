@@ -109,7 +109,6 @@ struct Snapshot {
     pre: u32,
     pre_len: u32,
     src_end: bool,
-    fetched: u32,
     k_left: i32,
 }
 
@@ -843,7 +842,6 @@ impl FaxState {
             pre: self.pre,
             pre_len: self.pre_len,
             src_end: self.src_end,
-            fetched: self.fetched,
             k_left: self.k_left,
         };
         self.recording = source.borrow().starves();
@@ -857,7 +855,8 @@ impl FaxState {
                 self.pre = snap.pre;
                 self.pre_len = snap.pre_len;
                 self.src_end = snap.src_end;
-                self.fetched = snap.fetched;
+                // (`fetched` is not given back: the bytes this attempt took
+                // are work done, and counted again when they are replayed.)
                 self.k_left = snap.k_left;
                 // (`at` starts at 0 again with the next pull.)
                 return Err(PsError::NeedInput);
