@@ -22,8 +22,9 @@ Ghostscript's own documentation (<https://ghostscript.readthedocs.io/en/latest/G
 "Default profiles") says "the profile default_cmyk.icc is a SWOP CMYK ICC profile". Adobe's
 North American default, `U.S. Web Coated (SWOP) v2`, is also SWOP; Coated FOGRA39 is Adobe's
 European default. **For the acceptance target, "within a few levels of gs 10.07.1", a
-SWOP-family source (CGATS TR 001, or Idealliance's CGATS21 / GRACoL data) is therefore the closer
-fit**, and FOGRA39 would leave a systematic difference from gs.
+SWOP source (CGATS TR 001, or a SWOP-condition data set from Idealliance) is therefore the closer
+fit**. GRACoL (coated sheetfed) has a larger gamut, closer to ISO coated, so it is not obviously
+closer to gs than FOGRA39, and FOGRA39 would leave a systematic difference from gs.
 
 On the legal frame: bare measured values may have only thin copyright protection in some
 jurisdictions (in the US, *Feist*), but the EU sui generis database right can cover Fogra, a
@@ -33,7 +34,7 @@ what the terms say.
 ### Alternatives for the owner
 
 1. **Ask a rights holder in writing.** For gs parity, ask Idealliance or ANSI CGATS first,
-   about SWOP data (CGATS TR 001) or GRACoL / CGATS21 CRPC6 data. Ask whether a table fitted
+   about SWOP data (CGATS TR 001, or the SWOP-condition CGATS21 sets). Ask whether a table fitted
    from the data, credited to them and shipped under MIT OR Apache-2.0, is acceptable. Asking
    Fogra about FOGRA39 is the parallel route, with clearer published terms but a European
    (ISO 12647-2) look that is further from gs. With a yes from either, the plan in #1717
@@ -47,9 +48,9 @@ what the terms say.
    fitted table.
 3. **A fitted ink model with no measured dataset.** A Neugebauer / Yule-Nielsen model takes the
    16 Neugebauer primaries (paper, C, M, Y, K and all their overprints), an n-factor, and one
-   dot-gain curve per ink, and mixes them in reflectance or XYZ, not in Lab. That is about 50
+   dot-gain parameter per ink, and mixes them in reflectance or XYZ, not in Lab. That is about 50
    numbers for the whole table.
-   - Published process aims cover only paper, C, M, Y, K and the two-colour overprints R, G
+   - Published process aims typically cover only paper, C, M, Y, K and the two-colour overprints R, G
      and B, whether ISO 12647-2 or SWOP/GRACoL. CMY and every overprint with K would have to be
      estimated, measured by the project, or hand-tuned.
    - SWOP or GRACoL aims suit the gs-parity goal better than the ISO 12647-2 aims, which are
