@@ -272,12 +272,17 @@ fn split_rows(
     };
     let (mut off, mut mi, mut di) = (0usize, 0usize, 0usize);
     'fill: for _ in 0..g {
+        // A block can hold millions of rows (a one-row image under a very tall
+        // mask): look inside it, as the counting pass does.
         for _ in 0..mpg {
             if mi == mrows {
                 break 'fill;
             }
             copy(off, mrow, &mut mask, mi);
             (mi, off) = (mi + 1, off + mrow);
+            if (mi + di) % 4096 == 0 {
+                probe.check(scan_steps(off))?;
+            }
         }
         for _ in 0..dpg {
             if di == drows {
@@ -285,9 +290,13 @@ fn split_rows(
             }
             copy(off, drow, &mut image, di);
             (di, off) = (di + 1, off + drow);
+            if (mi + di) % 4096 == 0 {
+                probe.check(scan_steps(off))?;
+            }
         }
         probe.check(scan_steps(off))?;
     }
+    probe.check(scan_steps(data.len()))?;
     Ok((image, mask))
 }
 
@@ -2133,6 +2142,22 @@ mod tests {
         .unwrap();
         assert_eq!(mask, vec![0xc0, 0xc0]);
         assert_eq!(image, (0x11..=0x88).step_by(0x11).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn the_split_looks_at_the_limits_inside_a_block_of_many_rows() {
+        // One image row under a mask a million rows tall (one byte a row): the block is a million
+        // rows, and each pass looks once every 4096 of them, not once a block (Codex, PR #1759).
+        let rows = 1usize << 20;
+        let data = vec![0u8; rows + 4];
+        let before = crate::limits::CHECKS.with(std::cell::Cell::get);
+        split_rows(&data, (4, 1), (1, rows), &LimitProbe::NONE).unwrap();
+        let looks = crate::limits::CHECKS.with(std::cell::Cell::get) - before;
+        // The counting pass and the copying pass: 256 each.
+        assert!(
+            looks >= 2 * (rows as u64 / 4096),
+            "{looks} looks at the limits"
+        );
     }
 
     #[test]
