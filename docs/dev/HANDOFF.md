@@ -975,6 +975,13 @@ exempt from the time limit).
   Type 3 `BuildChar` push one of their own, `endgroup` truncates to the group's
   start. It is the one stack across captures, so inside a `PaintProc` it includes
   the page's levels. Keep it a pure read on `&self`.
+  `Interp::clip_coverage()` (#1726, `host.rs`, `notes/1726-clip-coverage.md`) reads
+  the clip mask itself (`ClipState::mask`), classified by `ClipShape::of` into full
+  (`None`), a solid whole-pixel box (`ClipCoverage::Rect`) or a mask with its bounds
+  (`ClipCoverage::Mask`, an `Rc` clone, no copy). The shape is cached in
+  `ClipState::shape`, shared by every copy of the state: anything that writes a
+  clip mask in place (`snap_clip_to_pixels`) must reset it, and every clip is made
+  through `ClipState::new` so the cache starts empty. psanim relies on it.
   `Interp::set_clock_source(ClockSource)` (#1566, `src/clock.rs`, re-exported from
   `host.rs`, `notes/1566-host-clock.md`) chooses what `usertime` and `realtime` read:
   the wall clock (default), one fixed value, or an `Fn(ClockKind) -> i64` closure

@@ -484,6 +484,49 @@ assert_eq!(interp.canvas_premultiplied_rgba8(), &before[..]); // no pixel moved
 interp.run_str("0 0 64 64 rectfill")?; // rounds from the 8-bit pixels now
 ```
 
+**The clip's coverage.** `clip_coverage()` reads how much of each device pixel
+the current clip leaves, from the graphics state and without painting, so a
+host that draws a layer off to the side and composites it itself can keep it
+inside the clip it was drawn under. It returns:
+
+- `None` when every pixel is fully covered: no clip (as after `initclip`), or one
+  the size of the page or larger;
+- `ClipCoverage::Rect(PixelBox)` when the coverage is solid inside an upright box
+  on whole pixels and zero outside it (an empty box when the clip leaves
+  nothing, and under `nulldevice`);
+- `ClipCoverage::Mask(ClipMask)` for anything else (curved, rotated, a
+  fractional edge, several pieces): one byte a pixel, 0 to 255, with
+  `bounds()`, the smallest box holding every covered pixel.
+
+It is the coverage painting itself uses: painting opaque black over the page
+through the clip leaves each pixel's alpha exactly equal to it, for `rectfill`
+and `fill` alike (`tests/clip_coverage.rs`). So the variant comes from the pixels,
+not the clip path: a box with one fractional edge is a `Mask`, and a whole-pixel
+box cut out of a large circle is a `Rect`. Coordinates are pixels of the raster
+being painted, from its top-left, in the layout `canvas_premultiplied_rgba8`
+uses (the pattern cell, inside a `PaintProc`). A `ClipMask` shares the
+interpreter's mask rather than copying it and may be kept across runs: it stays
+the clip as it was when read (it keeps that mask's memory alive, and it is not
+`Send`: copy `data()` to composite on another thread). The first read of a clip scans its mask once and
+remembers the answer, so later reads of the same clip cost nothing; no limit is
+charged and nothing is allocated.
+
+```rust
+use pscat::host::ClipCoverage;
+
+let mut interp = pscat::Interp::with_page(200, 100).expect("valid page size");
+interp.run_str("newpath 100 50 40 0 360 arc clip")?;
+match interp.clip_coverage() {
+    None => { /* nothing is clipped: composite the layer anywhere */ }
+    Some(ClipCoverage::Rect(b)) => { /* keep the layer inside b.x0..b.x1, b.y0..b.y1 */ }
+    Some(ClipCoverage::Mask(m)) => {
+        // Scale each layer pixel by m.data()[y * m.width() + x] / 255,
+        // and skip everything outside m.bounds().
+        assert_eq!(m.data()[50 * 200 + 100], 255);
+    }
+}
+```
+
 **Files from memory.** `add_virtual_file(name, bytes)` serves a named source to
 the program, so `(components/foo.ps) run`, `(components/foo.ps) (r) file`,
 `readreals` and `status` work with no disk: for WebAssembly, a sandboxed

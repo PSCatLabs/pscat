@@ -2283,6 +2283,123 @@ struct ClipState {
     /// The chain of clip paths whose intersection this mask is —
     /// `clippath` reads the newest link; SVG export walks them all.
     node: std::rc::Rc<ClipNode>,
+    /// What [`ClipShape::of`] found in `mask` (#1726), worked out the
+    /// first time a host asks and shared by every copy of this state, so a
+    /// clip read again (after a `gsave`, on the next call) is not scanned
+    /// again. Whoever changes `mask` in place resets it.
+    shape: std::rc::Rc<std::cell::OnceCell<ClipShape>>,
+}
+
+impl ClipState {
+    /// The only way a clip is made, so the shape cache always starts
+    /// empty beside a new mask.
+    fn new(mask: tiny_skia::Mask, node: std::rc::Rc<ClipNode>) -> Self {
+        ClipState {
+            mask: std::rc::Rc::new(mask),
+            node,
+            shape: std::rc::Rc::default(),
+        }
+    }
+}
+
+/// What a clip mask's pixels come to (#1726), in pixels of the mask:
+/// boxes are `[x0, y0, x1, y1]`, half-open, from the top-left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClipShape {
+    /// Every pixel is fully covered: nothing is clipped away.
+    Full,
+    /// Fully covered inside the box and not at all outside it. An empty box
+    /// (`[0, 0, 0, 0]`) when the clip leaves nothing.
+    Rect([u32; 4]),
+    /// Anything else; the box bounds the pixels with any coverage.
+    Partial([u32; 4]),
+}
+
+/// [`ClipShape`] as [`Gfx::clip_read`] hands it to a host, with the mask
+/// a partial shape needs (#1726).
+pub(crate) enum ClipRead {
+    Full,
+    Rect([u32; 4]),
+    Partial([u32; 4], std::rc::Rc<tiny_skia::Mask>),
+}
+
+impl ClipShape {
+    /// Scan `mask` (#1726). Rows that are all zero, and the solid middle of
+    /// a row, are passed over eight bytes at a time, so a page-sized mask
+    /// costs about one pass over memory with little work per byte.
+    pub(crate) fn of(mask: &tiny_skia::Mask) -> ClipShape {
+        let (w, h) = (mask.width() as usize, mask.height() as usize);
+        let data = mask.data();
+        // The pixels with any coverage, whether every row so far fits one
+        // solid box (same span, all 255, no empty row between), the first
+        // covered row's span, and whether an empty row followed a covered one.
+        let mut bounds: Option<[usize; 4]> = None;
+        let mut rect = true;
+        let mut span: Option<(usize, usize)> = None;
+        let mut gap = false;
+        for y in 0..h {
+            let row = &data[y * w..(y + 1) * w];
+            let Some(first) = first_nonzero(row) else {
+                if bounds.is_some() {
+                    gap = true;
+                }
+                continue;
+            };
+            let last = last_nonzero(row).unwrap_or(first) + 1;
+            bounds = Some(match bounds {
+                None => [first, y, last, y + 1],
+                Some([x0, y0, x1, _]) => [x0.min(first), y0, x1.max(last), y + 1],
+            });
+            if rect {
+                rect =
+                    !gap && span.is_none_or(|s| s == (first, last)) && all_full(&row[first..last]);
+                span = Some((first, last));
+            }
+        }
+        let Some(b) = bounds else {
+            return ClipShape::Rect([0; 4]);
+        };
+        let b = b.map(|v| v as u32);
+        if !rect {
+            ClipShape::Partial(b)
+        } else if b == [0, 0, w as u32, h as u32] {
+            ClipShape::Full
+        } else {
+            ClipShape::Rect(b)
+        }
+    }
+}
+
+/// The index of the first nonzero byte of `row`, eight at a time.
+fn first_nonzero(row: &[u8]) -> Option<usize> {
+    let (words, tail) = row.as_chunks::<8>();
+    for (i, c) in words.iter().enumerate() {
+        if u64::from_ne_bytes(*c) != 0 {
+            return c.iter().position(|&b| b != 0).map(|p| i * 8 + p);
+        }
+    }
+    let start = row.len() - tail.len();
+    tail.iter().position(|&b| b != 0).map(|p| start + p)
+}
+
+/// The index of the last nonzero byte of `row`, eight at a time.
+fn last_nonzero(row: &[u8]) -> Option<usize> {
+    let (head, words) = row.as_rchunks::<8>();
+    for (i, c) in words.iter().enumerate().rev() {
+        if u64::from_ne_bytes(*c) != 0 {
+            return c
+                .iter()
+                .rposition(|&b| b != 0)
+                .map(|p| head.len() + i * 8 + p);
+        }
+    }
+    head.iter().rposition(|&b| b != 0)
+}
+
+/// Whether every byte of `s` is 255, eight at a time.
+fn all_full(s: &[u8]) -> bool {
+    let (words, tail) = s.as_chunks::<8>();
+    tail.iter().all(|&b| b == 255) && words.iter().all(|c| u64::from_ne_bytes(*c) == u64::MAX)
 }
 
 /// One link in the clip chain (newest first).
@@ -3899,6 +4016,24 @@ impl Gfx {
 
     fn clip_mask(&self) -> Option<std::rc::Rc<tiny_skia::Mask>> {
         self.state.clip.as_ref().map(|c| c.mask.clone())
+    }
+
+    /// The clip's coverage for a host (#1726): what its pixels come to,
+    /// with the mask (shared, not copied) for a partial one; `None` with no
+    /// clip. Under `nulldevice` nothing paints: an empty box. No limit is
+    /// consulted: the scan allocates nothing and runs once per clip.
+    pub(crate) fn clip_read(&self) -> Option<ClipRead> {
+        if self.state.null_device {
+            return Some(ClipRead::Rect([0; 4]));
+        }
+        let clip = self.state.clip.as_ref()?;
+        Some(
+            match *clip.shape.get_or_init(|| ClipShape::of(&clip.mask)) {
+                ClipShape::Full => ClipRead::Full,
+                ClipShape::Rect(b) => ClipRead::Rect(b),
+                ClipShape::Partial(b) => ClipRead::Partial(b, clip.mask.clone()),
+            },
+        )
     }
 
     /// Every painting entry point calls this first: consume a pending
@@ -8418,14 +8553,17 @@ impl Gfx {
         if ix0 >= ix1 || iy0 >= iy1 {
             return;
         }
-        let Some(mask) = self
-            .state
-            .clip
-            .as_mut()
-            .and_then(|c| std::rc::Rc::get_mut(&mut c.mask))
-        else {
+        let Some(clip) = self.state.clip.as_mut() else {
             return;
         };
+        let Some(mask) = std::rc::Rc::get_mut(&mut clip.mask) else {
+            return;
+        };
+        // The mask changes below: a shape worked out for it is stale. The
+        // clip was made one call ago, so its cache is this state's alone.
+        if let Some(shape) = std::rc::Rc::get_mut(&mut clip.shape) {
+            shape.take();
+        }
         let stride = w as usize;
         let data = mask.data_mut();
         for y in [iy0, iy1 - 1] {
@@ -9201,14 +9339,14 @@ impl Gfx {
             }
         }
         let parent = self.state.clip.as_ref().map(|c| c.node.clone());
-        self.state.clip = Some(ClipState {
-            mask: std::rc::Rc::new(mask),
-            node: std::rc::Rc::new(ClipNode {
+        self.state.clip = Some(ClipState::new(
+            mask,
+            std::rc::Rc::new(ClipNode {
                 path: self.state.path.clone(),
                 rule,
                 parent,
             }),
-        });
+        ));
         Ok(work)
     }
 
@@ -9383,14 +9521,14 @@ impl Gfx {
                 return Ok((None, 0));
             };
             return Ok((
-                Some(ClipState {
-                    mask: std::rc::Rc::new(one),
-                    node: std::rc::Rc::new(ClipNode {
+                Some(ClipState::new(
+                    one,
+                    std::rc::Rc::new(ClipNode {
                         path,
                         rule: FillRule::Winding,
                         parent: None,
                     }),
-                }),
+                )),
                 done,
             ));
         }
@@ -9423,13 +9561,7 @@ impl Gfx {
         // The whole chain's work against the step limit before a clip is
         // returned: a refusal must come before the caller assigns it.
         probe.check(work / 1024)?;
-        Ok((
-            Some(ClipState {
-                mask: std::rc::Rc::new(mask),
-                node,
-            }),
-            work,
-        ))
+        Ok((Some(ClipState::new(mask, node)), work))
     }
 
     /// [`clip_coverage`](Self::clip_coverage) for `fit_clip`: `None` when
@@ -10839,6 +10971,75 @@ mod tests {
     }
 
     use super::*;
+
+    /// `ClipShape::of` (#1726) against a byte-at-a-time reading, on masks
+    /// whose widths are and are not multiples of the eight-byte stride,
+    /// with the odd pixel at each end of a word.
+    #[test]
+    fn clip_shape_matches_a_plain_scan() {
+        fn plain(m: &tiny_skia::Mask) -> ClipShape {
+            let (w, h) = (m.width() as usize, m.height() as usize);
+            let at = |x: usize, y: usize| m.data()[y * w + x];
+            let lit: Vec<(usize, usize)> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .filter(|&(x, y)| at(x, y) != 0)
+                .collect();
+            if lit.is_empty() {
+                return ClipShape::Rect([0; 4]);
+            }
+            let b = [
+                lit.iter().map(|p| p.0).min().unwrap_or(0),
+                lit.iter().map(|p| p.1).min().unwrap_or(0),
+                lit.iter().map(|p| p.0).max().unwrap_or(0) + 1,
+                lit.iter().map(|p| p.1).max().unwrap_or(0) + 1,
+            ];
+            let solid = (0..h).all(|y| {
+                (0..w).all(|x| {
+                    let inside = x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+                    at(x, y) == if inside { 255 } else { 0 }
+                })
+            });
+            let b32 = b.map(|v| v as u32);
+            match (solid, b == [0, 0, w, h]) {
+                (true, true) => ClipShape::Full,
+                (true, false) => ClipShape::Rect(b32),
+                (false, _) => ClipShape::Partial(b32),
+            }
+        }
+        for w in [1u32, 7, 8, 9, 15, 16, 17, 23] {
+            let h = 5u32;
+            let mut cases: Vec<Vec<(u32, u32, u8)>> = vec![vec![]];
+            for x in [0, w / 2, w - 1] {
+                for v in [1u8, 128, 255] {
+                    cases.push(vec![(x, 2, v)]);
+                }
+            }
+            // A solid box, a box with a hole, a box with a gap row, two
+            // rows of different spans, everything.
+            let boxed = |x0: u32, x1: u32, rows: &[u32]| -> Vec<(u32, u32, u8)> {
+                rows.iter()
+                    .flat_map(|&y| (x0..x1).map(move |x| (x, y, 255)))
+                    .collect()
+            };
+            cases.push(boxed(0, w, &[1, 2, 3]));
+            cases.push(boxed(w / 3, w, &[0, 1]));
+            cases.push(boxed(0, w, &[0, 1, 2, 3, 4]));
+            cases.push(boxed(0, w, &[1, 3]));
+            let mut ragged = boxed(0, w, &[1]);
+            ragged.extend(boxed(0, w.div_ceil(2), &[2]));
+            cases.push(ragged);
+            let mut holed = boxed(0, w, &[1, 2, 3]);
+            holed.push((w - 1, 2, 0));
+            cases.push(holed);
+            for case in cases {
+                let mut m = tiny_skia::Mask::new(w, h).expect("mask");
+                for &(x, y, v) in &case {
+                    m.data_mut()[(y * w + x) as usize] = v;
+                }
+                assert_eq!(ClipShape::of(&m), plain(&m), "w {w}: {case:?}");
+            }
+        }
+    }
 
     fn pt(x: f32, y: f32) -> DevPoint {
         DevPoint { x, y }
