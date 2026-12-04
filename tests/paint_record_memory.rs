@@ -62,41 +62,27 @@ fn with_ovals() -> Interp {
 #[test]
 fn a_recorded_mark_is_asked_of_the_cap_before_it_is_copied() {
     let _lock = serial();
-    // The same big path filled eight times: a plain run frees what each fill
-    // took, a recording keeps a copy of the path per fill.
-    let fills = format!("{BIG_PATH} 8 {{ gsave fill grestore }} repeat newpath");
-    let mut probe = with_ovals();
-    let (path_bytes, r) = peak_growth(|| probe.run_str(BIG_PATH));
-    r.expect("builds");
-    drop(probe);
-    assert!(path_bytes > 20 * MIB, "a big path: {path_bytes} bytes");
-    let mut plain = with_ovals();
-    let (plain_peak, r) = peak_growth(|| plain.run_str(&fills));
+    // A dash of a million entries is 8 MB of graphics state that a fill never
+    // reads: each recorded fill copies it, and a plain fill takes nothing.
+    let setup = "/prLongDash [ 1000000 { 1 } repeat ] def prLongDash 0 setdash";
+    let fills = "40 { newpath 0 0 moveto 9 0 lineto 9 9 lineto fill } repeat";
+    let mut plain = Interp::with_page(100, 100).expect("page");
+    plain.run_str(setup).expect("setup");
+    let (plain_peak, r) = peak_growth(|| plain.run_str(fills));
     r.expect("fills");
     drop(plain);
+    assert!(plain_peak < 4 * MIB, "a plain fill copies nothing: {plain_peak}");
 
-    // Room for the plain run, not for eight copies of the path.
-    let cap = plain_peak + path_bytes;
-    let mut plain = with_ovals();
-    plain
-        .set_limits(Limits::none().with_max_memory(cap))
-        .expect("the allocator is installed");
-    plain.run_str(&fills).expect("the plain run fits");
-    drop(plain);
-
-    let mut it = with_ovals();
+    // Room for a few copies, not forty (320 MB).
+    let cap = 40 * MIB;
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.run_str(setup).expect("setup");
     it.set_limits(Limits::none().with_max_memory(cap))
         .expect("the allocator is installed");
     it.begin_paint_recording().expect("begin");
-    let (peak, result) = peak_growth(|| it.run_str(&fills));
+    let (peak, result) = peak_growth(|| it.run_str(fills));
     assert_eq!(result, Err(PsError::MemoryExceeded));
-    // A fill's own working memory (its tiny-skia path and edges, about four
-    // times the path here) comes after the check, as in the plain run; a
-    // copy of the path is never made past the cap.
-    assert!(
-        peak < cap + (plain_peak - path_bytes),
-        "the heap grew {peak} bytes, cap {cap}"
-    );
+    assert!(peak <= cap, "a copy passed the cap: grew {peak} bytes, cap {cap}");
     let _ = it.end_paint_recording();
 }
 
@@ -132,7 +118,9 @@ fn a_replay_asks_the_cap_before_each_clip_mask() {
     // A 2000x2000 page: each clip mask is 4 MB.
     let mut it = Interp::with_page(2000, 2000).expect("page");
     it.begin_paint_recording().expect("begin");
-    it.run_str("gsave 0 0 100 100 rectclip 0 0 50 50 rectfill grestore")
+    // A clip over the whole page with a soft edge: making its mask under
+    // another clip writes all 4 MB, long enough for the watcher to see it.
+    it.run_str("gsave 0.5 0.5 1999 1999 rectclip 0 0 50 50 rectfill grestore")
         .expect("draws");
     let rec = it.end_paint_recording().expect("recordable");
     it.set_limits(Limits::none().with_max_memory(2 * MIB))
