@@ -56,6 +56,13 @@ test('the filters the slim build keeps still encode and decode', async () => {
   }
 });
 
+test('ReusableStreamDecode stays in the slim build and rereads its data', async () => {
+  const r = await createRenderer();
+  const program = `(68656c6c6f>) << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter /d exch def
+    d 10 string readstring pop = d 0 setfileposition d 2 string readstring pop =`;
+  assert.equal(r.render(program, page).output, 'hello\nhe\n');
+});
+
 test('the compiled-in libraries are the stripped copies', async () => {
   // A build without `slim` would pass every other test here: this one fails.
   const r = await createRenderer();

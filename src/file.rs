@@ -60,7 +60,9 @@ enum Reuse {
     /// The stream `AsyncRead true` makes over a plain file: the file is not
     /// read, so it keeps its place, and it is closed with the stream when
     /// `CloseSource` is true. `resetfile` does nothing to it, as in gs.
-    View { close_source: Option<FileHandle> },
+    View {
+        close_source: Option<FileHandle>,
+    },
 }
 
 enum Kind {

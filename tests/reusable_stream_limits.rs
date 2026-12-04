@@ -120,10 +120,12 @@ fn an_expanding_filter_is_refused_before_it_buffers() {
     let mut it = limited(Limits::none().with_max_memory(16 * MIB));
     let (peak, r) = peak_growth(|| it.run_str(&prog));
     assert_eq!(r, Err(PsError::MemoryExceeded));
-    assert!(peak < 17 * MIB, "refused before buffering: grew {peak} bytes");
+    assert!(
+        peak < 17 * MIB,
+        "refused before buffering: grew {peak} bytes"
+    );
     assert!(it.steps_used() > 0);
-    // The same stream through a procedure, a piece at a time: the retries
-    // ask for the growth still to come, not the whole read again.
+    // The same stream through a procedure, a piece at a time.
     let mut it = limited(Limits::none().with_max_memory(16 * MIB));
     let (peak, r) = peak_growth(|| {
         it.run_str(&format!(
@@ -135,7 +137,10 @@ fn an_expanding_filter_is_refused_before_it_buffers() {
         ))
     });
     assert_eq!(r, Err(PsError::MemoryExceeded));
-    assert!(peak < 17 * MIB, "refused before buffering: grew {peak} bytes");
+    assert!(
+        peak < 17 * MIB,
+        "refused before buffering: grew {peak} bytes"
+    );
     // With room it is read, and costs a step a KiB it decoded.
     let mut it = limited(Limits::none().with_max_memory(256 * MIB));
     assert_eq!(it.run_str(&prog), Ok(()));
@@ -169,7 +174,7 @@ fn the_copy_of_a_string_or_a_file_is_charged_before_it_is_made() {
         // Counted: a step a KiB over the same program without the filter.
         let mut it = limited(counting());
         it.set_read_roots(&[&dir]).unwrap();
-        it.run_str(&base).unwrap();
+        it.run_str(base).unwrap();
         let without = it.steps_used();
         let mut it = limited(counting());
         it.set_read_roots(&[&dir]).unwrap();
@@ -182,7 +187,10 @@ fn the_copy_of_a_string_or_a_file_is_charged_before_it_is_made() {
         it.set_read_roots(&[&dir]).unwrap();
         let (peak, r) = peak_growth(|| it.run_str(prog));
         assert_eq!(r, Err(PsError::MemoryExceeded), "{what}");
-        assert!(peak < 10 * MIB, "{what}: refused before the copy: grew {peak}");
+        assert!(
+            peak < 10 * MIB,
+            "{what}: refused before the copy: grew {peak}"
+        );
         assert!(it.steps_used() > 0, "{what}");
         // With room it is made.
         let mut it = limited(Limits::none().with_max_memory(64 * MIB));
@@ -192,12 +200,11 @@ fn the_copy_of_a_string_or_a_file_is_charged_before_it_is_made() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A read from a procedure source in pieces asks the cap only for the
-/// buffering still to come: a retry finds the earlier pieces buffered. 6 MB
-/// in pieces of 4 KiB is the data and its buffer, which a 16 MiB cap allows
-/// (asking again for the whole read at each retry would refuse it).
+/// A procedure read in pieces is read in full, each retry finding the earlier
+/// pieces buffered: 6 MB in pieces of 4 KiB, the data and its buffer, fits a
+/// 16 MiB cap.
 #[test]
-fn a_procedure_read_in_pieces_asks_only_for_what_is_still_to_come() {
+fn a_procedure_read_in_pieces_is_read_in_full() {
     let _one = serial();
     let prog = "/chunk 4096 string def /n 0 def \
          { n 1500 lt { /n n 1 add def chunk } { () } ifelse } << >> /ReusableStreamDecode filter \
@@ -234,7 +241,8 @@ fn every_stage_of_a_long_chain_is_paid_for() {
     assert!(it.steps_used() > 0);
     let mut it = limited(counting());
     it.run_str(&setup(1000)).unwrap();
-    it.set_limits(Limits::none().with_max_memory(100 * 1024)).unwrap();
+    it.set_limits(Limits::none().with_max_memory(100 * 1024))
+        .unwrap();
     let (peak, r) = peak_growth(|| it.run_str(rsd));
     assert_eq!(r, Err(PsError::MemoryExceeded));
     assert!(peak < 200 * 1024, "kept near the cap: grew {peak} bytes");

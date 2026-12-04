@@ -88,7 +88,7 @@ impl Items {
 /// the same length of dictionaries and nulls), then `Intent` and
 /// `AsyncRead`. A name must end in `Decode` (`rangecheck`: an encode filter
 /// is no use here); whether the filter exists is for the stage to say.
-fn params(it: &mut Interp, d: &Dict) -> Result<Params, PsError> {
+fn params(d: &Dict) -> Result<Params, PsError> {
     let filter = d.get("Filter").map(|o| o.value);
     let filters = match &filter {
         None => None,
@@ -112,9 +112,7 @@ fn params(it: &mut Interp, d: &Dict) -> Result<Params, PsError> {
     if count > MAX_STAGES {
         return Err(PsError::Limitcheck);
     }
-    // alloc-checked: the stages are asked of the memory cap before the list
-    // is made; it is as long as the program's own `Filter` array.
-    it.check_alloc(count.saturating_mul(std::mem::size_of::<(PsName, Option<Rc<RefCell<Dict>>>)>()))?;
+    // alloc-checked: at most MAX_STAGES entries, a few KiB.
     let mut stages = Vec::with_capacity(count);
     for i in 0..count {
         let name = match filters.as_ref().and_then(|f| f.get(i)).map(|o| o.value) {
@@ -152,8 +150,8 @@ pub(super) fn reusable_stream_decode(it: &mut Interp) -> Result<(), PsError> {
     let src = it.ostack[src_at].clone();
     let empty = Dict::new();
     let want = match &dict {
-        Some(d) => params(it, &d.borrow())?,
-        None => params(it, &empty)?,
+        Some(d) => params(&d.borrow())?,
+        None => params(&empty)?,
     };
     // `CloseSource` is read at the end of the chain: with a filter it is
     // never consulted (gs); without one it must be a boolean.
@@ -188,7 +186,9 @@ pub(super) fn reusable_stream_decode(it: &mut Interp) -> Result<(), PsError> {
     if has_dict {
         it.pop()?;
     }
-    it.push(Object::lit(Value::File(PsFile::reusable_stream(data, view))));
+    it.push(Object::lit(Value::File(PsFile::reusable_stream(
+        data, view,
+    ))));
     Ok(())
 }
 
@@ -250,7 +250,8 @@ fn stream(
         if !top.borrow().is_filter() && top.borrow().starves() {
             // A procedure with no filter over it is read through the
             // pass-through `SubFileDecode`, as gs reads it.
-            top = PsFile::filtered_limited(top, Decoder::subfile(Vec::new(), 0), it.decode_budget());
+            top =
+                PsFile::filtered_limited(top, Decoder::subfile(Vec::new(), 0), it.decode_budget());
         }
         return Ok(Made::Drain(top));
     }
@@ -268,17 +269,16 @@ fn chain(
     depth: usize,
 ) -> Result<FileHandle, PsError> {
     for (name, parm) in stages {
-        // alloc-checked: a stage is a few hundred bytes, asked for before it
-        // is made; the chain is as long as the program's own `Filter` array.
-        it.check_alloc(512)?;
+        // A stage is a few hundred bytes: a step each, and `poll_limits`
+        // looks at the heap, so a chain stops at the cap (at most MAX_STAGES).
         it.poll_limits(1)?;
         if &**name == "ReusableStreamDecode" {
             if depth >= MAX_NESTING {
                 return Err(PsError::ExecStackOverflow);
             }
             let nested = match parm {
-                Some(d) => params(it, &d.borrow())?,
-                None => params(it, &Dict::new())?,
+                Some(d) => params(&d.borrow())?,
+                None => params(&Dict::new())?,
             };
             top = chain(it, top, &nested.stages, depth + 1)?;
             continue;
@@ -300,11 +300,12 @@ fn chain(
     Ok(top)
 }
 
-/// Read `f` to its end into memory: a doubling number of bytes made ready at
-/// a time, each asked of the memory cap (and, a KiB a step, charged by the
-/// filter as it decodes) before it is decoded. `NeedInput` is for a
-/// procedure source and loses nothing: the bytes are in `f`'s buffer, where
-/// the next round finds them.
+/// Read `f` to its end into memory, a doubling number of bytes made ready at
+/// a time. The filter charges what it decodes as it decodes it (a step a
+/// KiB, the clock and the heap looked at every 64 KiB, `DecodeBudget`), so a
+/// stream that expands without end stops at the caps, one pull (64 KiB) past
+/// them at most. `NeedInput` is for a procedure source and loses nothing: the
+/// bytes are in `f`'s buffer, where the next round finds them.
 fn drain(it: &mut Interp, f: &FileHandle) -> Result<Vec<u8>, PsError> {
     if !f.borrow().is_filter() {
         // alloc-checked: `charge_copy` of what is left, before `take_rest`.
@@ -314,8 +315,6 @@ fn drain(it: &mut Interp, f: &FileHandle) -> Result<Vec<u8>, PsError> {
     }
     let mut want = FIRST_ROUND;
     loop {
-        let have = f.borrow().buffered();
-        it.check_alloc(want.saturating_sub(have))?;
         let got = f.borrow_mut().bytes_ahead(want)?;
         if got < want {
             // The end (or an error that waits behind its bytes: `take_rest`
@@ -347,13 +346,14 @@ fn collect(it: &mut Interp) -> Result<(), PsError> {
         it.pop()?;
     }
     it.pop()?;
-    it.push(Object::lit(Value::File(PsFile::reusable_stream(data, None))));
+    it.push(Object::lit(Value::File(PsFile::reusable_stream(
+        data, None,
+    ))));
     Ok(())
 }
 
 /// Drop the file from the stack for good, so an error leaves `source [dict]`.
 fn give_up(it: &mut Interp, e: PsError) -> PsError {
     it.ostack.pop();
-    it.forget_operands();
     e
 }

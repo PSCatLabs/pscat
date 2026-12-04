@@ -18,6 +18,9 @@ licences, and `slim` adds no dependency).
 | The comments in the compiled-in `lib/**/*.ps` (each file's opening comment block stays, its licence with it) | Nothing: every token keeps its line, so an error in a library names the same line as the full build. A program that reads a library file as data sees the shorter text. | about 1.20 MB / 0.40 MB |
 | The `CCITTFaxDecode`, `CCITTFaxEncode` and `DCTEncode` filters | An `undefined` error naming the filter (`OffendingCommand: DCTEncode`), as for any filter name pscat does not have. `DCTDecode` and every other filter stay. | about 55 KB / 10 KB |
 
+`ReusableStreamDecode` (#1739) stays in: it is a small filter over the ones the build keeps, and the PDF-to-PostScript
+converters' output uses it, so a program that has it must not get an `undefined` here.
+
 `build_wasm.sh` also drops the module's function-name section
 (`-C strip=symbols`, about 300 KB / 86 KB), which only a debugger's stack
 traces read. That is a link option, not part of the feature.

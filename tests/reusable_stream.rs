@@ -49,7 +49,10 @@ fn load() -> Cases {
         data: Vec::new(),
         cases: Vec::new(),
     };
-    for line in text.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
         let f: Vec<&str> = line.split('\t').collect();
         if let Some(d) = f[0].strip_prefix('@') {
             assert_eq!(f.len(), 2, "bad directive: {line}");
@@ -65,8 +68,7 @@ fn load() -> Cases {
             continue;
         }
         assert_eq!(f.len(), 3, "bad line: {line}");
-        c.cases
-            .push((f[0].to_string(), unesc(f[1]), unesc(f[2])));
+        c.cases.push((f[0].to_string(), unesc(f[1]), unesc(f[2])));
     }
     c
 }
