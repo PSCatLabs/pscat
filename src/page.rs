@@ -124,7 +124,8 @@ impl Page {
     /// writes for the same page (without `--halftone`). The file records
     /// the page's resolution in a `pHYs` chunk, so a 300 dpi page prints at
     /// its true size, and says which program made it in a `tEXt` chunk,
-    /// `Software` = `pscat X.Y.Z` (see [`Metadata`]). A page does not
+    /// `Software` = `pscat X.Y.Z`, plus an XMP packet naming the tool and
+    /// the IPTC `DigitalSourceType` (see [`Metadata`]). A page does not
     /// know its interpreter's [`Interp::set_metadata`](crate::Interp::set_metadata):
     /// to write other metadata, or none, use [`to_png_with`](Self::to_png_with).
     pub fn to_png(&self) -> std::io::Result<Vec<u8>> {

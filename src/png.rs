@@ -8,9 +8,11 @@
 //! what the encoder alone would have given.
 //!
 //! Since #1071 the same splice carries the provenance metadata of
-//! [`Metadata`]: by default one `tEXt` chunk, `Software` = `pscat X.Y.Z`
+//! [`Metadata`]: by default a `tEXt` chunk, `Software` = `pscat X.Y.Z`
 //! (no timestamp, so the same render at the same version is the same bytes),
-//! and an `iTXt` chunk for each entry the host added. [`encode`] and
+//! an `iTXt` chunk holding an XMP packet with the same tool name and the
+//! IPTC `DigitalSourceType` (#1708), and an `iTXt` chunk for each entry the
+//! host added. [`encode`] and
 //! [`save`] write the default; [`encode_with`] and [`save_with`] take the
 //! [`Metadata`] to write, [`Metadata::none`] for no chunk at all.
 
@@ -52,8 +54,9 @@ pub fn encode(pixmap: &tiny_skia::Pixmap, scale: f32) -> std::io::Result<Vec<u8>
     encode_with(pixmap, scale, &Metadata::default())
 }
 
-/// [`encode`] with the metadata to record: `pHYs`, then the `tEXt` and
-/// `iTXt` chunks of `meta`, all before the first `IDAT`.
+/// [`encode`] with the metadata to record: `pHYs`, then the `tEXt` chunk,
+/// the XMP packet and the host's `iTXt` chunks of `meta`, all before the
+/// first `IDAT`.
 pub fn encode_with(
     pixmap: &tiny_skia::Pixmap,
     scale: f32,

@@ -145,7 +145,10 @@ impl Metadata {
 
     /// Add an entry; setting a key again replaces its value in place. A key
     /// that is the one a format keeps `pscat X.Y.Z` under (`Software` in a
-    /// PNG or SVG, `Producer` in a PDF) replaces that default there.
+    /// PNG or SVG, `Producer` in a PDF) replaces that default there. Three
+    /// keys also steer the XMP packet (#1708): `Software` is its tool name,
+    /// `DigitalSourceType` its source-type URI, and `XML:com.adobe.xmp`
+    /// replaces the generated packet.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), MetadataError> {
         let key_ok = !key.is_empty()
             && key.len() <= MAX_KEY_LEN

@@ -6244,8 +6244,9 @@ impl Interp {
     }
 
     /// What the files written from this interpreter record about where they
-    /// came from (#1071). By default `pscat X.Y.Z` and nothing else: an SVG
-    /// carries it in a `<metadata>` element and a generator comment, a PDF
+    /// came from (#1071). By default `pscat X.Y.Z` and an XMP packet (tool
+    /// name, IPTC `DigitalSourceType`, #1708) and nothing else: an SVG
+    /// carries them in a `<metadata>` element and a generator comment, a PDF
     /// as its `/Producer`. Add an entry of your own (the agent harness, the
     /// model: the interpreter never guesses them) with
     /// [`Metadata::set`](crate::Metadata::set), or pass
