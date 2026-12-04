@@ -22,7 +22,11 @@
 use crate::PsError;
 use crate::limits::DecodeBudget;
 
+// Not in the `slim` build (#1715): the two biggest encoders, which a
+// browser program has least use for.
+#[cfg(not(feature = "slim"))]
 pub(crate) mod ccitt;
+#[cfg(not(feature = "slim"))]
 pub(crate) mod dct;
 pub(crate) mod flate;
 pub(crate) mod predict;
@@ -61,8 +65,10 @@ pub(crate) enum Encoder {
     Ascii85(Ascii85State),
     RunLength(Box<RunLengthState>),
     Lzw(Box<LzwEncodeState>),
+    #[cfg(not(feature = "slim"))]
     CcittFax(Box<ccitt::CcittEncodeState>),
     Flate(Box<flate::FlateEncodeState>),
+    #[cfg(not(feature = "slim"))]
     Dct(Box<dct::DctEncodeState>),
     /// `LZWEncode`'s and `FlateEncode`'s `Predictor` 2, above the encoder.
     PixelDiff(Box<predict::PixelDiffState>),
@@ -107,8 +113,10 @@ impl Encoder {
             Encoder::Ascii85(st) => st.process(input, out, room, last),
             Encoder::RunLength(st) => st.process(input, out, room, last),
             Encoder::Lzw(st) => st.process(input, out, room, last),
+            #[cfg(not(feature = "slim"))]
             Encoder::CcittFax(st) => st.process(input, out, room, last, budget)?,
             Encoder::Flate(st) => st.process(input, out, room, last)?,
+            #[cfg(not(feature = "slim"))]
             Encoder::Dct(st) => st.process(input, out, room, last, budget)?,
             Encoder::PixelDiff(st) => st.process(input, out, room, last),
             Encoder::PngPredict(st) => st.process(input, out, room, budget)?,
@@ -124,11 +132,9 @@ impl Encoder {
             Encoder::Ascii85(_) => 6,
             Encoder::RunLength(_) => 129,
             Encoder::Lzw(_) => 4,
-            Encoder::CcittFax(_)
-            | Encoder::Flate(_)
-            | Encoder::Dct(_)
-            | Encoder::PixelDiff(_)
-            | Encoder::PngPredict(_) => 1,
+            #[cfg(not(feature = "slim"))]
+            Encoder::CcittFax(_) | Encoder::Dct(_) => 1,
+            Encoder::Flate(_) | Encoder::PixelDiff(_) | Encoder::PngPredict(_) => 1,
         }
     }
 }

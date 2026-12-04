@@ -1160,6 +1160,7 @@ pub enum Decoder {
     /// end-of-data string; see [`SubFileState`].
     SubFile(Box<SubFileState>),
     /// `CCITTFaxDecode` (T.4 / T.6), one row a pull (#1277).
+    #[cfg(not(feature = "slim"))]
     CcittFax(Box<crate::ccitt::FaxState>),
     /// The `Predictor` of an `LZWDecode` or `FlateDecode` filter, a filter
     /// of its own over the decompressor's (#1704).
@@ -1523,6 +1524,7 @@ impl Decoder {
 
     /// `CCITTFaxDecode` with the given parameters. The caller has put
     /// `params.heap_bytes()` to the memory cap.
+    #[cfg(not(feature = "slim"))]
     pub fn ccitt_fax(params: crate::ccitt::FaxParams) -> Self {
         Decoder::CcittFax(Box::new(crate::ccitt::FaxState::new(params)))
     }
@@ -1550,7 +1552,10 @@ impl Decoder {
     /// once (CCITTFaxDecode, measured with gs 10.07.1: a program that reads
     /// exactly the image finds the file after the end-of-block marker).
     fn refills_when_empty(&self) -> bool {
-        matches!(self, Decoder::CcittFax(_))
+        #[cfg(not(feature = "slim"))]
+        return matches!(self, Decoder::CcittFax(_));
+        #[cfg(feature = "slim")]
+        false
     }
 
     /// How many decoded bytes a filter reads ahead when its output runs
@@ -1560,6 +1565,7 @@ impl Decoder {
     /// bytes a row: `floor(2048 / row) + 1` rows).
     fn fill_to(&self) -> usize {
         match self {
+            #[cfg(not(feature = "slim"))]
             Decoder::CcittFax(_) => READ_AHEAD + 1,
             _ => READ_AHEAD,
         }
@@ -1737,6 +1743,7 @@ impl Decoder {
             }
             Decoder::Flate(st) => st.pull(source, out, eod),
             Decoder::SubFile(st) => st.pull(source, out, eod, budget),
+            #[cfg(not(feature = "slim"))]
             Decoder::CcittFax(st) => st.pull(source, out, eod, budget),
             Decoder::Predict(st) => st.pull(source, out, eod, budget),
             Decoder::Lzw(st) => loop {

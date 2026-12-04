@@ -33,6 +33,7 @@ unit handwriting::
 unit ops::ovals::
 unit paths::
 unit filenames::
+unit lib_comments::
 doc  chalkboard
 doc  handwriting
 

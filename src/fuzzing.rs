@@ -208,6 +208,7 @@ pub fn filters(data: &[u8]) {
         4 => Some(Decoder::flate()),
         5 => Some(Decoder::lzw()),
         6 => Some(Decoder::dct()),
+        #[cfg(not(feature = "slim"))]
         _ if bottom && payload.first().is_some_and(|h| h & 0x20 != 0) => {
             // CCITTFaxDecode (#1277): the head byte's spare bit 5 picks it
             // over SubFileDecode; the next three bytes are its parameters

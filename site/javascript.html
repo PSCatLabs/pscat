@@ -88,9 +88,14 @@ requestAnimationFrame(frame);</code></pre>
   <p>What the wasm build doesn't have: a window, a filesystem
   (<code>run</code>-ing other files, spool mode), or a clock
   (<code>usertime</code>/<code>realtime</code> read 0 — the one
-  documented deviation). Everything else — the full language, fonts,
-  filters, images, multi-page — is the same interpreter, compiled
-  from the same sources.</p>
+  documented deviation). It is also the <em>slim</em> build: to keep the
+  download small it leaves out the <code>CCITTFaxDecode</code>,
+  <code>CCITTFaxEncode</code> and <code>DCTEncode</code> filters (a
+  program that asks for one gets an <code>undefined</code> error that
+  names the filter) and the comments in the built-in libraries.
+  Everything else — the full language, fonts, the other filters, images,
+  multi-page — is the same interpreter, compiled from the same
+  sources.</p>
 </main>
 <!--@footer-->
 </body>

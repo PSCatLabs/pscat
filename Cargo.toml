@@ -79,6 +79,12 @@ gpu = ["dep:wgpu", "dep:pollster"]
 # `cargo rustc --features capi --crate-type staticlib` (no `crate-type`
 # here, for the reason above) and runs a C program against it.
 capi = []
+# `slim` (issue #1715) is the smaller build that the npm package and the
+# site's playground ship: `scripts/build_wasm.sh` turns it on, and nothing
+# else does. Unlike the other features it takes things away, so never turn it
+# on in a crate that others depend on (`--all-features` turns it on too).
+# What it removes, and how to add to the list: docs/dev/SLIM_BUILD.md.
+slim = []
 
 [package.metadata.docs.rs]
 # The documented API is the headless library; the window is a CLI concern
