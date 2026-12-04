@@ -2370,42 +2370,36 @@ impl ClipShape {
     }
 }
 
-/// Eight bytes of `c` (a `chunks_exact(8)` chunk) as one word.
-fn word(c: &[u8]) -> u64 {
-    let mut b = [0u8; 8];
-    b.copy_from_slice(c);
-    u64::from_ne_bytes(b)
-}
-
 /// The index of the first nonzero byte of `row`, eight at a time.
 fn first_nonzero(row: &[u8]) -> Option<usize> {
-    let chunks = row.chunks_exact(8);
-    let start = row.len() - chunks.remainder().len();
-    for (i, c) in chunks.enumerate() {
-        if word(c) != 0 {
+    let (words, tail) = row.as_chunks::<8>();
+    for (i, c) in words.iter().enumerate() {
+        if u64::from_ne_bytes(*c) != 0 {
             return c.iter().position(|&b| b != 0).map(|p| i * 8 + p);
         }
     }
-    row[start..].iter().position(|&b| b != 0).map(|p| start + p)
+    let start = row.len() - tail.len();
+    tail.iter().position(|&b| b != 0).map(|p| start + p)
 }
 
 /// The index of the last nonzero byte of `row`, eight at a time.
 fn last_nonzero(row: &[u8]) -> Option<usize> {
-    let chunks = row.rchunks_exact(8);
-    let head = chunks.remainder().len();
-    for (i, c) in chunks.enumerate() {
-        if word(c) != 0 {
-            let start = row.len() - (i + 1) * 8;
-            return c.iter().rposition(|&b| b != 0).map(|p| start + p);
+    let (head, words) = row.as_rchunks::<8>();
+    for (i, c) in words.iter().enumerate().rev() {
+        if u64::from_ne_bytes(*c) != 0 {
+            return c
+                .iter()
+                .rposition(|&b| b != 0)
+                .map(|p| head.len() + i * 8 + p);
         }
     }
-    row[..head].iter().rposition(|&b| b != 0)
+    head.iter().rposition(|&b| b != 0)
 }
 
 /// Whether every byte of `s` is 255, eight at a time.
 fn all_full(s: &[u8]) -> bool {
-    let chunks = s.chunks_exact(8);
-    chunks.remainder().iter().all(|&b| b == 255) && chunks.into_iter().all(|c| word(c) == u64::MAX)
+    let (words, tail) = s.as_chunks::<8>();
+    tail.iter().all(|&b| b == 255) && words.iter().all(|c| u64::from_ne_bytes(*c) == u64::MAX)
 }
 
 /// One link in the clip chain (newest first).

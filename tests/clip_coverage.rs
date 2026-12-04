@@ -72,7 +72,9 @@ fn painted(interp: &mut Interp, paint: &str) -> Vec<u8> {
     let layer = interp.swap_canvas(page).expect("same size");
     layer
         .premultiplied_rgba8()
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| p[3])
         .collect()
 }
