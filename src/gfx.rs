@@ -27,6 +27,8 @@ use crate::error::PsError;
 use crate::fmath;
 use crate::font::FontState;
 
+pub(crate) mod paint_record;
+
 /// US Letter in points — the default page when none is specified.
 pub const DEFAULT_PAGE: (u32, u32) = (612, 792);
 
@@ -375,7 +377,7 @@ fn cubic_y_work(y: [f64; 4], span: &impl Fn(f64, f64) -> f64) -> f64 {
     work
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Seg {
     Move(DevPoint),
     Line(DevPoint),
@@ -395,7 +397,7 @@ pub enum PathElement {
 
 /// The current path, in device space, plus the bookkeeping `currentpoint`
 /// and `closepath` need.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct PsPath {
     segs: Vec<Seg>,
     current: Option<DevPoint>,
@@ -2226,6 +2228,13 @@ pub struct GraphicsState {
     /// (#1038); `None` there is the initial null pattern, which paints
     /// nothing. Always `None` outside a pattern space.
     pattern: Option<PatternColor>,
+    /// The paint recording (#1738) this state belongs to: set on the
+    /// current state when a recording begins and carried by every copy
+    /// made from it (`gsave`, `gstate`, `save`), so a state put back from
+    /// before the recording (a `grestore` out of its level, `setgstate` of
+    /// an older gstate, `restore`, `initgraphics`) is seen by its missing
+    /// stamp. 0 is none; ids are never reused.
+    rec_stamp: u64,
 }
 
 impl GraphicsState {
@@ -2568,6 +2577,9 @@ pub struct Gfx {
     /// The work of those group ends, which the interpreter takes as steps
     /// when it next looks at its limits ([`take_group_work`](Gfx::take_group_work)).
     group_work: u64,
+    /// The paint recording open now (#1738), if any: see
+    /// [`paint_record`].
+    recorder: Option<Box<paint_record::Recorder>>,
 }
 
 /// Most transparency groups open at once (#1406), as for pattern captures.
@@ -3073,6 +3085,7 @@ impl Gfx {
             glyph_procs_open: 0,
             group_probe: crate::limits::LimitProbe::NONE,
             group_work: 0,
+            recorder: None,
         })
     }
 
@@ -3267,6 +3280,7 @@ impl Gfx {
         &mut self,
         device: std::rc::Rc<PageDevice>,
     ) -> Result<(), PsError> {
+        self.refuse_recording(paint_record::Refusal::Device);
         if !self.captures.is_empty() || !self.groups.is_empty() {
             // `setpagedevice` in a pattern's PaintProc (#1038), or in a
             // transparency group, whose layer is the page's size (#1406).
@@ -4070,6 +4084,13 @@ impl Gfx {
     /// Every painting entry point calls this first: consume a pending
     /// showpage erase and note that the new page has art on it.
     pub(crate) fn prepare_paint(&mut self) {
+        // A paint recording (#1738) replays fills and strokes only: any
+        // other mark (a glyph, an image, `shfill`, a host raster) reaches
+        // the page here outside a recorded mark, and the recording cannot
+        // reproduce it.
+        if self.recorder.as_ref().is_some_and(|r| !r.in_mark()) {
+            self.refuse_recording(paint_record::Refusal::OtherPainting);
+        }
         self.consume_pending_erase();
         self.painted_since_page = true;
         if let Some(log) = &mut self.shown_text {
@@ -4316,6 +4337,19 @@ impl Gfx {
     /// work, for the operator to charge (a step per 1024). A limit stops it
     /// before anything is painted or recorded; the path is left as it was.
     pub(crate) fn fill_limited(
+        &mut self,
+        rule: FillRule,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<u64, PsError> {
+        if self.recorder.is_some() {
+            return self.record_mark(paint_record::Mark::Fill(rule), probe);
+        }
+        self.fill_limited_now(rule, probe)
+    }
+
+    /// [`fill_limited`](Self::fill_limited) itself, which a recorded fill
+    /// (#1738) and its replay both run.
+    fn fill_limited_now(
         &mut self,
         rule: FillRule,
         probe: &crate::limits::LimitProbe,
@@ -5119,6 +5153,19 @@ impl Gfx {
     /// were. What stays open is one stroker call on one group: priced, but not
     /// interruptible.
     pub(crate) fn stroke_limited_in(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+        group_units: u64,
+    ) -> Result<u64, PsError> {
+        if self.recorder.is_some() {
+            return self.record_mark(paint_record::Mark::Stroke(group_units), probe);
+        }
+        self.stroke_limited_now(probe, group_units)
+    }
+
+    /// [`stroke_limited_in`](Self::stroke_limited_in) itself, which a
+    /// recorded stroke (#1738) and its replay both run.
+    fn stroke_limited_now(
         &mut self,
         probe: &crate::limits::LimitProbe,
         group_units: u64,
@@ -6470,6 +6517,7 @@ impl Gfx {
     /// inside a pattern's `PaintProc` with no page group open, where there
     /// is no page to exchange.
     pub(crate) fn swap_pixmap(&mut self, pixmap: Pixmap) -> Result<Pixmap, Pixmap> {
+        self.refuse_recording(paint_record::Refusal::Page("a canvas swap"));
         let Some((page, deep)) = self.page_slot_mut() else {
             return Err(pixmap);
         };
@@ -6492,6 +6540,7 @@ impl Gfx {
     /// dirty. `false` where there is no page to reach (inside a pattern's
     /// `PaintProc` with no page group opened before it): nothing is dropped.
     pub(crate) fn drop_fill_shadow(&mut self) -> bool {
+        self.refuse_recording(paint_record::Refusal::Page("a dropped fill shadow"));
         match self.page_slot_mut() {
             Some((_, deep)) => {
                 deep.clear();
@@ -6521,6 +6570,7 @@ impl Gfx {
     }
 
     pub fn erase(&mut self) {
+        self.refuse_recording(paint_record::Refusal::Page("erasepage"));
         if self.painting_off() || !self.captures.is_empty() {
             return;
         }
@@ -6560,6 +6610,7 @@ impl Gfx {
     /// The graphics-state reset (initgraphics, pinned against gs) is
     /// the operator's job.
     pub fn showpage(&mut self) {
+        self.refuse_recording(paint_record::Refusal::Page("showpage"));
         // The null device emits no page (#739); nor does a pattern's
         // PaintProc, which paints a tile, not a page (#1038).
         if self.state.null_device || !self.captures.is_empty() {
@@ -6583,6 +6634,7 @@ impl Gfx {
 
     /// `copypage` (Level 1): emit the page but keep canvas and state.
     pub fn copypage(&mut self) {
+        self.refuse_recording(paint_record::Refusal::Page("copypage"));
         if self.state.null_device || !self.captures.is_empty() {
             return;
         }
@@ -6634,6 +6686,7 @@ impl Gfx {
     /// as `name`, filled by `rule`. An erase `showpage` armed is done first,
     /// so the region is the new page's and the next paint does not clear it.
     pub(crate) fn push_hit_region(&mut self, name: String, path: PsPath, rule: FillRule) {
+        self.refuse_recording(paint_record::Refusal::HitRegion);
         let Some(bbox) = path.device_bbox() else {
             return;
         };
@@ -7750,6 +7803,7 @@ impl Gfx {
             null_device: false,
             device,
             pattern: None,
+            rec_stamp: 0,
         }
     }
 
@@ -8473,6 +8527,7 @@ impl Gfx {
         &mut self,
         lazy: &crate::pattern::LazyPattern,
     ) -> Result<(), PsError> {
+        self.refuse_recording(paint_record::Refusal::Pattern);
         let spec = lazy.spec.clone();
         let origin = lazy.origin;
         let geom = crate::pattern::geometry(&spec)?;
@@ -9001,6 +9056,7 @@ impl Gfx {
         blend: Option<BlendMode>,
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
+        self.refuse_recording(paint_record::Refusal::Group);
         if self.groups.len() >= MAX_GROUP_DEPTH {
             return Err(PsError::Limitcheck);
         }
@@ -9199,6 +9255,9 @@ impl Gfx {
         restore: bool,
         probe: &crate::limits::LimitProbe,
     ) -> (u64, Result<(), PsError>) {
+        if !self.groups.is_empty() {
+            self.refuse_recording(paint_record::Refusal::Group);
+        }
         let Some(g) = self.groups.pop() else {
             return (0, Ok(()));
         };
@@ -9406,24 +9465,54 @@ impl Gfx {
     ) -> Result<u64, PsError> {
         let (w, h) = (self.pixmap.width(), self.pixmap.height());
         let (mut mask, work) = Self::clip_coverage(&self.state.path, rule, (w, h), probe)?;
-        // An empty path clips everything away: the fresh mask is already
-        // all-zero, which is exactly that.
-        if let Some(prev) = &self.state.clip {
+        // A paint recording (#1738) keeps the path's own coverage, which
+        // does not depend on the clip below it, so a replay need not
+        // rasterise the path again.
+        let kept = match self.recorder {
+            Some(_) => paint_record::LinkCoverage::of(&mask, probe),
+            None => None,
+        };
+        Self::multiply_clip(&mut mask, self.state.clip.as_ref());
+        let parent = self.state.clip.as_ref().map(|c| c.node.clone());
+        let node = std::rc::Rc::new(ClipNode {
+            path: self.state.path.clone(),
+            rule,
+            parent,
+        });
+        if let Some(kept) = kept {
+            self.keep_link_coverage(&node, kept);
+        }
+        self.state.clip = Some(ClipState::new(mask, node));
+        Ok(work)
+    }
+
+    /// `mask` (a path's coverage) times the clip `prev`, `/255`, pixel by
+    /// pixel: what `clip` makes. Empty coverage stays empty.
+    fn multiply_clip(mask: &mut tiny_skia::Mask, prev: Option<&ClipState>) {
+        if let Some(prev) = prev {
             let prev_data = prev.mask.data();
             for (m, p) in mask.data_mut().iter_mut().zip(prev_data) {
                 *m = ((u16::from(*m) * u16::from(*p)) / 255) as u8;
             }
         }
-        let parent = self.state.clip.as_ref().map(|c| c.node.clone());
-        self.state.clip = Some(ClipState::new(
-            mask,
-            std::rc::Rc::new(ClipNode {
-                path: self.state.path.clone(),
-                rule,
-                parent,
-            }),
-        ));
-        Ok(work)
+    }
+
+    /// The mask `clip` makes of `path` under the clip `prev`: the path's
+    /// coverage times the clip's, `/255`, pixel by pixel. A replayed
+    /// recording (#1738) makes its clips here too, so the product, which
+    /// is not associative, is taken in the order the program took it.
+    fn clip_onto(
+        prev: Option<&ClipState>,
+        path: &PsPath,
+        rule: FillRule,
+        size: (u32, u32),
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(tiny_skia::Mask, u64), PsError> {
+        let (mut mask, work) = Self::clip_coverage(path, rule, size, probe)?;
+        // An empty path clips everything away: the fresh mask is already
+        // all-zero, which is exactly that.
+        Self::multiply_clip(&mut mask, prev);
+        Ok((mask, work))
     }
 
     /// The coverage of `path` alone, as a mask of `size` pixels (`clip`'s
@@ -9483,6 +9572,7 @@ impl Gfx {
     }
 
     pub fn initclip(&mut self) {
+        self.refuse_recording(paint_record::Refusal::ClipReset("initclip"));
         self.state.clip = None;
     }
 
@@ -9505,6 +9595,7 @@ impl Gfx {
         save_boundary: Option<(usize, &GraphicsState)>,
         probe: &crate::limits::LimitProbe,
     ) -> Result<u64, PsError> {
+        self.recording_cliprestore();
         if let Some(clip) = self.state.clip_stack.pop() {
             self.state.clip = clip;
             return Ok(0);
@@ -9685,6 +9776,7 @@ impl Gfx {
     /// lone device-origin `moveto` Ghostscript gives, or, for a zero-area
     /// rectangle that sits inside the region it was clipped to, that box.
     pub fn set_path_to_clip(&mut self) {
+        self.refuse_recording(paint_record::Refusal::ClipRead("clippath"));
         if self.state.null_device {
             // The null device has no area: gs reports a degenerate clip at
             // the origin (`clippath pathbbox` is `0 0 0 0`), also after

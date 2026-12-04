@@ -638,6 +638,9 @@ fn sameclip(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Typecheck);
     };
     let same = it.gfx.state().same_clip(&g.borrow());
+    // A paint recording (#1738) cannot replay a choice made by comparing
+    // its clip with a gstate from before it.
+    it.gfx.recording_sameclip(&g.borrow());
     it.push(Object::bool(same));
     Ok(())
 }

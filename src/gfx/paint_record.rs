@@ -1,0 +1,714 @@
+//! Paint recording (#1738): the device-space marks a procedure makes, kept
+//! so a host can paint them again on a later frame without running the
+//! procedure, through the same rasteriser and so to the same pixels.
+//!
+//! While a [`Recorder`] is open, every `fill` and `stroke` (the
+//! [`Gfx::fill_limited`] and [`Gfx::stroke_limited_in`] entry points, so
+//! `eofill`, `rectfill` and `rectstroke` too) is painted as usual and also
+//! kept as a [`RecMark`]: what kind of mark it was, a copy of the graphics
+//! state it was painted under (its device-space path, CTM, colour, alpha,
+//! blend, line parameters), and the clip links the procedure added on top of
+//! the clip in force when the recording began (the *base* clip). A copy
+//! keeps no clip mask, only paths.
+//!
+//! A replay ([`Gfx::replay_mark`]) puts each mark's state back with, in
+//! place of its clip, the clip in force now with the mark's own links
+//! intersected onto it, link by link, in the order the program took them
+//! (`Gfx::clip_onto`, `clip`'s own arithmetic), and runs the same
+//! `fill_limited_now` or `stroke_limited_now` the program's operator ran.
+//! The pixels are therefore those of the procedure run again under the
+//! clip in force now. Everything that would break that is refused
+//! ([`Refusal`]); the recording still paints normally, only its end fails.
+//!
+//! The design and its rules are in `notes/1738-paint-recording.md`.
+
+use std::rc::Rc;
+
+use super::{ClipNode, ClipState, FillRule, Gfx, GraphicsState};
+use crate::error::PsError;
+use crate::host::PaintRecordError;
+
+/// Recording ids, never reused, so a stamp left on a state by an earlier
+/// recording never matches a later one. 0 is "no recording".
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Why a recording cannot be replayed faithfully: the first thing the
+/// procedure did that a replay could not reproduce.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    /// A mark other than a fill or a stroke: a glyph, an image, `shfill`,
+    /// a host raster.
+    OtherPainting,
+    /// A fill or stroke in a pattern colour.
+    PatternColour,
+    /// A pattern's `PaintProc` began.
+    Pattern,
+    /// The clip was set to something other than the base clip plus the
+    /// procedure's own clips (`initclip`, `cliprestore` of an older clip).
+    ClipReset(&'static str),
+    /// The procedure read the clip, so its marks may depend on it.
+    ClipRead(&'static str),
+    /// The graphics state was replaced by one from before the recording.
+    StateFromBefore,
+    /// A mark was painted under a clip that does not grow from the base.
+    ClipNotLocal,
+    /// The page device changed.
+    Device,
+    /// A transparency group began or ended.
+    Group,
+    /// The page or canvas changed by other means.
+    Page(&'static str),
+    /// `hitregion` tagged a region.
+    HitRegion,
+    /// A recording was replayed inside this one.
+    Replay,
+}
+
+impl Refusal {
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Refusal::OtherPainting => {
+                "the procedure painted something other than a fill or a stroke \
+                 (text, an image, shfill or a host raster)"
+            }
+            Refusal::PatternColour => "the procedure filled or stroked in a pattern colour",
+            Refusal::Pattern => "the procedure ran a pattern's PaintProc",
+            Refusal::ClipReset("initclip") => "the procedure used initclip",
+            Refusal::ClipReset(_) => "the procedure restored a clip saved before the recording",
+            Refusal::ClipRead("clippath") => "the procedure read the clip with clippath",
+            Refusal::ClipRead(_) => {
+                "the procedure compared the clip with a gstate made before the recording"
+            }
+            Refusal::StateFromBefore => {
+                "the procedure put back a graphics state from before the recording \
+                 (grestore or restore out of its level, setgstate, initgraphics)"
+            }
+            Refusal::ClipNotLocal => {
+                "the procedure painted under a clip that is not the recording's clip \
+                 plus its own clips"
+            }
+            Refusal::Device => "the procedure changed the page device",
+            Refusal::Group => "the procedure began or ended a transparency group",
+            Refusal::Page("showpage") => "the procedure ran showpage",
+            Refusal::Page("copypage") => "the procedure ran copypage",
+            Refusal::Page("erasepage") => "the procedure ran erasepage",
+            Refusal::Page(_) => "the canvas was exchanged or its fill shadow dropped",
+            Refusal::HitRegion => "the procedure tagged a hit region",
+            Refusal::Replay => "a recording was replayed inside the recording",
+        }
+    }
+}
+
+/// What kind of mark a [`RecMark`] is.
+#[derive(Clone, Copy)]
+pub(crate) enum Mark {
+    Fill(FillRule),
+    /// A stroke, with the stroker's group size it was painted with.
+    Stroke(u64),
+}
+
+/// One recorded mark.
+pub(crate) struct RecMark {
+    kind: Mark,
+    /// The state it was painted under, without its clip
+    /// ([`strip_for_mark`]).
+    state: GraphicsState,
+    /// The clip links the procedure added on top of the base clip, oldest
+    /// first.
+    links: Vec<Link>,
+}
+
+/// One clip the procedure set: the program's own chain node (shared, not
+/// copied) and the coverage of its path alone, kept when it was made.
+pub(crate) struct Link {
+    node: Rc<ClipNode>,
+    coverage: Option<Rc<LinkCoverage>>,
+}
+
+/// The coverage a clip path alone gives (`Gfx::clip_coverage`'s mask,
+/// before the product with the clip below it), kept row by row from each
+/// row's first to its last covered pixel. It does not depend on the clip
+/// the path was intersected onto, so a replay under another clip multiplies
+/// it onto that clip and gets the mask `clip` would make there, without
+/// rasterising the path again (90% of replaying a chalk stroke otherwise:
+/// its catch is a clip of thousands of ellipses).
+pub(crate) struct LinkCoverage {
+    width: u32,
+    height: u32,
+    /// The first row with any coverage; `spans[i]` is row `y0 + i`.
+    y0: u32,
+    /// Each row's covered columns `[x0, x1)` (empty for a row with none),
+    /// and where its bytes start in `data`.
+    spans: Vec<(u32, u32, usize)>,
+    data: Vec<u8>,
+}
+
+impl LinkCoverage {
+    /// Keep `mask`'s coverage, if the memory limit allows the copy (else
+    /// `None`: the replay rasterises the path instead).
+    pub(crate) fn of(
+        mask: &tiny_skia::Mask,
+        probe: &crate::limits::LimitProbe,
+    ) -> Option<LinkCoverage> {
+        let (w, h) = (mask.width() as usize, mask.height() as usize);
+        let rows = mask.data().chunks_exact(w.max(1));
+        let mut first = None;
+        let mut last = 0usize;
+        let mut total = 0usize;
+        for (y, row) in rows.clone().enumerate().take(h) {
+            if let Some(x0) = super::first_nonzero(row) {
+                let x1 = super::last_nonzero(row).unwrap_or(x0) + 1;
+                total += x1 - x0;
+                first.get_or_insert(y);
+                last = y + 1;
+            }
+        }
+        let y0 = first.unwrap_or(0);
+        let count = last.saturating_sub(y0);
+        let bytes = count
+            .saturating_mul(std::mem::size_of::<(u32, u32, usize)>())
+            .saturating_add(total);
+        probe.check_alloc(bytes).ok()?;
+        // alloc-checked: both buffers are held to the cap just above.
+        let mut spans = Vec::with_capacity(count);
+        let mut data = Vec::with_capacity(total);
+        for row in rows.skip(y0).take(count) {
+            match super::first_nonzero(row) {
+                Some(x0) => {
+                    let x1 = super::last_nonzero(row).unwrap_or(x0) + 1;
+                    spans.push((x0 as u32, x1 as u32, data.len()));
+                    data.extend_from_slice(&row[x0..x1]);
+                }
+                None => spans.push((0, 0, data.len())),
+            }
+        }
+        Some(LinkCoverage {
+            width: mask.width(),
+            height: mask.height(),
+            y0: y0 as u32,
+            spans,
+            data,
+        })
+    }
+
+    /// The heap it holds.
+    pub(crate) fn bytes(&self) -> usize {
+        self.spans
+            .len()
+            .saturating_mul(std::mem::size_of::<(u32, u32, usize)>())
+            .saturating_add(self.data.len())
+    }
+
+    /// The mask `clip` makes of this coverage under `below`: the coverage
+    /// times the clip's, `/255` (`Gfx::multiply_clip`'s arithmetic), and 0
+    /// wherever the coverage is. `None` if the mask cannot be made. Also
+    /// the work, a unit per covered pixel and per row.
+    fn mask_onto(&self, below: Option<&ClipState>) -> Option<(tiny_skia::Mask, u64)> {
+        let mut mask = tiny_skia::Mask::new(self.width, self.height)?;
+        let w = self.width as usize;
+        let below = below.map(|c| c.mask.data());
+        let out = mask.data_mut();
+        for (i, &(x0, x1, at)) in self.spans.iter().enumerate() {
+            let start = (self.y0 as usize + i) * w;
+            let (x0, x1) = (x0 as usize, x1 as usize);
+            let src = &self.data[at..at + (x1 - x0)];
+            let dst = &mut out[start + x0..start + x1];
+            match below {
+                Some(b) => {
+                    for ((d, &c), &p) in dst.iter_mut().zip(src).zip(&b[start + x0..start + x1]) {
+                        *d = ((u16::from(c) * u16::from(p)) / 255) as u8;
+                    }
+                }
+                None => dst.copy_from_slice(src),
+            }
+        }
+        let work = (self.data.len() as u64).saturating_add(self.spans.len() as u64);
+        Some((mask, work))
+    }
+}
+
+/// A finished recording, as [`crate::host::PaintRecording`] holds it.
+pub(crate) struct Recording {
+    /// The graphics state the procedure inherited (path included, clip
+    /// not), which a replay requires again.
+    base: GraphicsState,
+    marks: Vec<RecMark>,
+    /// The heap the marks hold, as charged when they were made.
+    bytes: usize,
+}
+
+impl Recording {
+    pub(crate) fn mark_count(&self) -> usize {
+        self.marks.len()
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+/// An open recording.
+pub(crate) struct Recorder {
+    id: u64,
+    base: GraphicsState,
+    base_clip: Option<Rc<ClipNode>>,
+    /// The `gsave` depth the recording began at.
+    base_depth: usize,
+    /// The `clipsave` entries the recording's own level held when it began.
+    base_clip_stack: usize,
+    marks: Vec<RecMark>,
+    /// The coverage of each clip made during the recording, by its node.
+    coverages: Vec<(Rc<ClipNode>, Rc<LinkCoverage>)>,
+    bytes: usize,
+    refused: Option<Refusal>,
+    /// A recorded mark is painting now: its `prepare_paint` is its own.
+    in_mark: bool,
+}
+
+impl Recorder {
+    pub(crate) fn in_mark(&self) -> bool {
+        self.in_mark
+    }
+}
+
+/// The clip masks a replay has made, for the links of the mark it painted
+/// last, oldest first: the next mark shares the masks of the links it has
+/// in common with it (a catch's clip under all its fills), and the rest are
+/// dropped, so a replay holds no more masks than one clip chain is long.
+#[derive(Default)]
+pub(crate) struct ReplayClips {
+    made: Vec<(Rc<ClipNode>, ClipState)>,
+}
+
+/// A copy of `state` for a mark or a recording's base: no clip, no
+/// `clipsave` entries, no stamp, and none of what painting a fill or
+/// stroke never reads but which would keep program objects alive in the
+/// host's hands (the font, the colour rendering dictionary, black
+/// generation, undercolor removal, the halftone). The current path is kept:
+/// it is what the mark paints. Keeps `colorspace` (a Separation `/None`
+/// marks nothing) and `transfer` (it drives the colour).
+fn strip_for_mark(state: &GraphicsState) -> GraphicsState {
+    let mut s = state.clone();
+    s.clip = None;
+    s.clip_stack = Vec::new();
+    s.rec_stamp = 0;
+    s.font = None;
+    s.color_rendering = None;
+    s.black_generation = None;
+    s.undercolor_removal = None;
+    s.halftone = None;
+    s
+}
+
+/// The first painting difference between two states, by name, ignoring the
+/// clip (a replay brings its own) and what painting a fill or stroke never
+/// reads. Every field is named, so a new one fails to build here until it
+/// is classed.
+fn first_difference(a: &GraphicsState, b: &GraphicsState) -> Option<&'static str> {
+    let GraphicsState {
+        ctm,
+        rgb,
+        cmyk,
+        ink,
+        spot,
+        devn,
+        stroke_adjust,
+        overprint,
+        transfer,
+        black_generation,
+        undercolor_removal,
+        color_rendering: _,
+        halftone,
+        smoothness,
+        alpha,
+        blend,
+        colorspace,
+        line_width,
+        flatness,
+        line_cap,
+        line_join,
+        miter_limit,
+        dash,
+        font: _,
+        path,
+        clip: _,
+        clip_stack: _,
+        null_device,
+        device,
+        pattern,
+        rec_stamp: _,
+    } = a;
+    let checks: [(&'static str, bool); 24] = [
+        ("the CTM", *ctm == b.ctm),
+        (
+            "the colour",
+            *rgb == b.rgb && *cmyk == b.cmyk && *ink == b.ink,
+        ),
+        ("the colour", *spot == b.spot),
+        (
+            "the colour",
+            match (devn, &b.devn) {
+                (None, None) => true,
+                (Some(x), Some(y)) => x[..] == y[..],
+                _ => false,
+            },
+        ),
+        ("the stroke adjustment", *stroke_adjust == b.stroke_adjust),
+        ("the overprint flag", *overprint == b.overprint),
+        ("the transfer function", same_rc(transfer, &b.transfer)),
+        (
+            "the black generation",
+            same_rc(black_generation, &b.black_generation),
+        ),
+        (
+            "the undercolor removal",
+            same_rc(undercolor_removal, &b.undercolor_removal),
+        ),
+        ("the halftone", same_rc(halftone, &b.halftone)),
+        ("the smoothness", *smoothness == b.smoothness),
+        ("the alpha", *alpha == b.alpha),
+        ("the blend mode", *blend == b.blend),
+        (
+            "the colour space",
+            std::mem::discriminant(colorspace) == std::mem::discriminant(&b.colorspace),
+        ),
+        ("the line width", *line_width == b.line_width),
+        ("the flatness", *flatness == b.flatness),
+        ("the line cap", *line_cap == b.line_cap),
+        ("the line join", *line_join == b.line_join),
+        ("the miter limit", *miter_limit == b.miter_limit),
+        ("the dash", *dash == b.dash),
+        ("the current path", *path == b.path),
+        ("the null device", *null_device == b.null_device),
+        (
+            "the page device",
+            Rc::ptr_eq(device, &b.device) || **device == *b.device,
+        ),
+        (
+            "the pattern colour",
+            pattern.is_none() && b.pattern.is_none(),
+        ),
+    ];
+    checks.iter().find(|(_, same)| !same).map(|(what, _)| *what)
+}
+
+/// Both `None`, or the very same object.
+fn same_rc<T: ?Sized>(x: &Option<Rc<T>>, y: &Option<Rc<T>>) -> bool {
+    match (x, y) {
+        (None, None) => true,
+        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
+/// How many links `state`'s clip adds on top of `base`, or `None` when its
+/// chain does not grow from `base`.
+fn local_link_count(state: &GraphicsState, base: Option<&Rc<ClipNode>>) -> Option<usize> {
+    let mut n = 0usize;
+    let mut node = state.clip.as_ref().map(|c| &c.node);
+    loop {
+        match (node, base) {
+            (Some(l), Some(b)) if Rc::ptr_eq(l, b) => return Some(n),
+            (None, None) => return Some(n),
+            (None, Some(_)) => return None,
+            (Some(l), _) => {
+                n += 1;
+                node = l.parent.as_ref();
+            }
+        }
+    }
+}
+
+/// The newest `count` links of `state`'s clip, oldest first, each with the
+/// coverage kept for it.
+fn local_links(
+    state: &GraphicsState,
+    count: usize,
+    coverages: &[(Rc<ClipNode>, Rc<LinkCoverage>)],
+) -> Vec<Link> {
+    // alloc-checked: `record_mark` holds `count` links to the cap first.
+    let mut links = Vec::with_capacity(count);
+    let mut node = state.clip.as_ref().map(|c| &c.node);
+    while links.len() < count {
+        let Some(l) = node else { break };
+        let coverage = coverages
+            .iter()
+            .rev()
+            .find(|(n, _)| Rc::ptr_eq(n, l))
+            .map(|(_, c)| c.clone());
+        links.push(Link {
+            node: l.clone(),
+            coverage,
+        });
+        node = l.parent.as_ref();
+    }
+    links.reverse();
+    links
+}
+
+impl Gfx {
+    /// Note that the open recording, if any, cannot be replayed. The first
+    /// reason is the one reported.
+    pub(crate) fn refuse_recording(&mut self, why: Refusal) {
+        if let Some(r) = &mut self.recorder
+            && r.refused.is_none()
+        {
+            r.refused = Some(why);
+        }
+    }
+
+    /// `cliprestore` while recording: at the recording's own level, an
+    /// entry `clipsave` made before the recording (or, with none, the clip
+    /// the level started with) is a clip the procedure did not make.
+    pub(crate) fn recording_cliprestore(&mut self) {
+        if let Some(r) = &self.recorder
+            && self.saved.len() <= r.base_depth
+            && self.state.clip_stack.len() <= r.base_clip_stack
+        {
+            self.refuse_recording(Refusal::ClipReset("cliprestore"));
+        }
+    }
+
+    /// Keep the coverage of the clip `node` just made, for a replay.
+    pub(crate) fn keep_link_coverage(&mut self, node: &Rc<ClipNode>, coverage: LinkCoverage) {
+        if let Some(r) = &mut self.recorder {
+            r.bytes = r.bytes.saturating_add(coverage.bytes());
+            r.coverages.push((node.clone(), Rc::new(coverage)));
+        }
+    }
+
+    /// `.sameclip` while recording: comparing the clip with a gstate the
+    /// recording did not make reads the clip the recording began under.
+    pub(crate) fn recording_sameclip(&mut self, other: &GraphicsState) {
+        if let Some(r) = &self.recorder
+            && other.rec_stamp != r.id
+        {
+            self.refuse_recording(Refusal::ClipRead(".sameclip"));
+        }
+    }
+
+    /// Open a recording on the state in force now (its base).
+    pub(crate) fn begin_recording(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(), PaintRecordError> {
+        if self.recorder.is_some() {
+            return Err(PaintRecordError::AlreadyRecording);
+        }
+        if self.svg.is_some() || self.pdf.is_some() {
+            return Err(PaintRecordError::Unrecordable(
+                "paint is recorded for the raster only, and SVG or PDF output is on",
+            ));
+        }
+        if !self.captures.is_empty() {
+            return Err(PaintRecordError::Unrecordable(
+                "a pattern's PaintProc is running",
+            ));
+        }
+        let bytes = self.state.copy_bytes();
+        probe.check_alloc(bytes).map_err(PaintRecordError::Limit)?;
+        // alloc-checked: the base copy is held to the cap just above.
+        let base = strip_for_mark(&self.state);
+        let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.state.rec_stamp = id;
+        self.recorder = Some(Box::new(Recorder {
+            id,
+            base,
+            base_clip: self.state.clip.as_ref().map(|c| c.node.clone()),
+            base_depth: self.saved.len(),
+            base_clip_stack: self.state.clip_stack.len(),
+            marks: Vec::new(),
+            coverages: Vec::new(),
+            bytes,
+            refused: None,
+            in_mark: false,
+        }));
+        Ok(())
+    }
+
+    /// Close the open recording and hand it over, or say why it cannot be
+    /// replayed. Either way no recording is open after it.
+    pub(crate) fn end_recording(&mut self) -> Result<Recording, PaintRecordError> {
+        let r = self.recorder.take().ok_or(PaintRecordError::NotRecording)?;
+        if let Some(why) = r.refused {
+            return Err(PaintRecordError::Unrecordable(why.reason()));
+        }
+        if self.state.rec_stamp != r.id {
+            return Err(PaintRecordError::Unrecordable(
+                Refusal::StateFromBefore.reason(),
+            ));
+        }
+        let same_clip = match (&self.state.clip, &r.base_clip) {
+            (None, None) => true,
+            (Some(c), Some(b)) => Rc::ptr_eq(&c.node, b),
+            _ => false,
+        };
+        if self.saved.len() != r.base_depth
+            || !same_clip
+            || first_difference(&self.state, &r.base).is_some()
+        {
+            return Err(PaintRecordError::Unrecordable(
+                "the procedure left the graphics state changed (wrap it in gsave ... grestore)",
+            ));
+        }
+        Ok(Recording {
+            base: r.base,
+            marks: r.marks,
+            bytes: r.bytes,
+        })
+    }
+
+    /// A fill or stroke while recording: painted as always, and kept.
+    pub(super) fn record_mark(
+        &mut self,
+        kind: Mark,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<u64, PsError> {
+        let paint = |g: &mut Gfx| match kind {
+            Mark::Fill(rule) => g.fill_limited_now(rule, probe),
+            Mark::Stroke(units) => g.stroke_limited_now(probe, units),
+        };
+        // A mark that paints nothing needs no replay: the null device, a
+        // metrics-only glyph procedure, the null pattern or a Separation
+        // `/None` colour. `paint` still consumes the path.
+        if self.painting_off() || self.ink().is_none() {
+            return paint(self);
+        }
+        let Some(r) = self.recorder.as_ref() else {
+            return paint(self);
+        };
+        let refusal = if self.state.rec_stamp != r.id {
+            Some(Refusal::StateFromBefore)
+        } else if self.state.pattern.is_some() {
+            Some(Refusal::PatternColour)
+        } else if !(Rc::ptr_eq(&self.state.device, &r.base.device)
+            || *self.state.device == *r.base.device)
+        {
+            Some(Refusal::Device)
+        } else {
+            None
+        };
+        let count = match refusal {
+            Some(_) => None,
+            None => local_link_count(&self.state, r.base_clip.as_ref()),
+        };
+        let refused = r.refused.is_some();
+        let Some(count) = count.filter(|_| !refused) else {
+            self.refuse_recording(refusal.unwrap_or(Refusal::ClipNotLocal));
+            return paint(self);
+        };
+        let bytes = self
+            .state
+            .copy_bytes()
+            .saturating_add(count.saturating_mul(std::mem::size_of::<Link>()))
+            .saturating_add(std::mem::size_of::<RecMark>());
+        probe.check_alloc(bytes)?;
+        let links = local_links(&self.state, count, &r.coverages);
+        // alloc-checked: the mark's copy is held to the cap just above.
+        let state = strip_for_mark(&self.state);
+        if let Some(r) = &mut self.recorder {
+            r.in_mark = true;
+        }
+        let done = paint(self);
+        if let Some(r) = &mut self.recorder {
+            r.in_mark = false;
+            if done.is_ok() {
+                r.marks.push(RecMark { kind, state, links });
+                r.bytes = r.bytes.saturating_add(bytes);
+            }
+        }
+        done
+    }
+
+    /// Whether `rec` may be replayed on the state in force now: `None`
+    /// when it may, else what differs from the state it was recorded
+    /// under. The clip is the one thing allowed to differ.
+    pub(crate) fn replay_mismatch(&self, rec: &Recording) -> Option<&'static str> {
+        if !self.captures.is_empty() {
+            return Some("a pattern's PaintProc is running");
+        }
+        if !(Rc::ptr_eq(&self.device, &rec.base.device) || *self.device == *rec.base.device) {
+            return Some("the page device");
+        }
+        first_difference(&self.state, &rec.base)
+    }
+
+    /// Paint recorded mark `i` of `rec` under the clip in force now, as the
+    /// program painted it. The state in force is put back whatever happens.
+    /// Returns the work done, for the caller to charge.
+    pub(crate) fn replay_mark(
+        &mut self,
+        rec: &Recording,
+        i: usize,
+        clips: &mut ReplayClips,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<u64, PsError> {
+        let Some(mark) = rec.marks.get(i) else {
+            return Ok(0);
+        };
+        self.refuse_recording(Refusal::Replay);
+        let (clip, clip_work) = self.replay_clip(&mark.links, clips, probe)?;
+        let bytes = mark.state.copy_bytes();
+        probe.check_alloc(bytes)?;
+        // alloc-checked: the copy is held to the cap just above.
+        let mut state = mark.state.clone();
+        state.clip = clip;
+        let caller = std::mem::replace(&mut self.state, state);
+        let done = match mark.kind {
+            Mark::Fill(rule) => self.fill_limited_now(rule, probe),
+            Mark::Stroke(units) => self.stroke_limited_now(probe, units),
+        };
+        self.state = caller;
+        Ok(done?.saturating_add(clip_work))
+    }
+
+    /// The clip a mark with `links` paints under now: the clip in force with
+    /// each link intersected onto it in order, reusing the masks `clips`
+    /// made for the previous mark's shared links. The work of the masks made
+    /// here comes back with it.
+    fn replay_clip(
+        &self,
+        links: &[Link],
+        clips: &mut ReplayClips,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<(Option<ClipState>, u64), PsError> {
+        let shared = clips
+            .made
+            .iter()
+            .zip(links)
+            .take_while(|((made, _), link)| Rc::ptr_eq(made, &link.node))
+            .count();
+        clips.made.truncate(shared);
+        let size = (self.pixmap.width(), self.pixmap.height());
+        let mut work = 0u64;
+        for link in &links[shared..] {
+            let below = match clips.made.last() {
+                Some((_, c)) => Some(c),
+                None => self.state.clip.as_ref(),
+            };
+            let mut rest = *probe;
+            rest.steps_left = probe.steps_left.map(|s| s.saturating_sub(work / 1024));
+            probe.check_alloc((size.0 as usize).saturating_mul(size.1 as usize))?;
+            let kept = link
+                .coverage
+                .as_ref()
+                .filter(|c| (c.width, c.height) == size)
+                .and_then(|c| c.mask_onto(below));
+            let (mask, done) = match kept {
+                Some(made) => made,
+                None => Self::clip_onto(below, &link.node.path, link.node.rule, size, &rest)?,
+            };
+            work = work.saturating_add(done);
+            probe.check(work / 1024)?;
+            // The recorded node stands for the link: nothing a fill or a
+            // stroke does reads the chain, only the mask.
+            let node = link.node.clone();
+            clips.made.push((node.clone(), ClipState::new(mask, node)));
+        }
+        let clip = match clips.made.last() {
+            Some((_, c)) => Some(c.clone()),
+            None => self.state.clip.clone(),
+        };
+        Ok((clip, work))
+    }
+}
