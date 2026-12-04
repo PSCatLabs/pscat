@@ -91,8 +91,8 @@ requestAnimationFrame(frame);</code></pre>
   documented deviation). It is also the <em>slim</em> build: to keep the
   download small it leaves out the <code>CCITTFaxDecode</code>,
   <code>CCITTFaxEncode</code> and <code>DCTEncode</code> filters (a
-  program that asks for one gets <code>undefined</code> from
-  <code>filter</code>) and the comments in the built-in libraries.
+  program that asks for one gets an <code>undefined</code> error that
+  names the filter) and the comments in the built-in libraries.
   Everything else — the full language, fonts, the other filters, images,
   multi-page — is the same interpreter, compiled from the same
   sources.</p>

@@ -16,7 +16,7 @@ licences, and `slim` adds no dependency).
 | Left out | What a program sees | Saved (wasm bytes, raw / gzip) |
 |---|---|---|
 | The comments in the compiled-in `lib/**/*.ps` (each file's opening comment block stays, its licence with it) | Nothing: every token keeps its line, so an error in a library names the same line as the full build. A program that reads a library file as data sees the shorter text. | about 1.20 MB / 0.40 MB |
-| The `CCITTFaxDecode`, `CCITTFaxEncode` and `DCTEncode` filters | `undefined` from `filter`, as for any filter name pscat does not have (PLRM). `DCTDecode` and every other filter stay. | about 55 KB / 10 KB |
+| The `CCITTFaxDecode`, `CCITTFaxEncode` and `DCTEncode` filters | An `undefined` error naming the filter (`OffendingCommand: DCTEncode`), as for any filter name pscat does not have. `DCTDecode` and every other filter stay. | about 55 KB / 10 KB |
 
 `build_wasm.sh` also drops the module's function-name section
 (`-C strip=symbols`, about 300 KB / 86 KB), which only a debugger's stack

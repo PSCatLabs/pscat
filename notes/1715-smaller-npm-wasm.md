@@ -62,13 +62,14 @@ contributor's page.
 | Comments stripped from the compiled-in `lib/` (`src/lib_comments.rs`, run by `build.rs`; each file's opening block stays) | -1,204,160 | about -400,000 |
 | `CCITTFaxDecode`, `CCITTFaxEncode`, `DCTEncode` compiled out | -55,336 | about -10,000 |
 | Function-name section dropped (`-C strip=symbols`, a link flag in `build_wasm.sh`) | -301,625 | -85,905 |
-| **Module total** | 15,696,194 -> 14,135,073 (-9.9%) | 6,916,888 -> 6,419,856 (-7.2%) |
-| **npm package** | unpacked 16,348,456 -> 14,787,335 | tarball 7,078,802 -> 6,584,467 |
+| **Module total**, rebased on `601ea0be` | 15,714,713 -> 14,135,677 (-10.0%) | 6,923,423 -> 6,422,527 (-7.2%) |
+| **npm package**, the same | unpacked 16,367,022 -> 14,787,986 | tarball 7,085,197 -> 6,586,498 |
 
-The comment and filter rows share one gzipped figure (-411,127); the split
-is an estimate. The unpacked cap in `build_npm.sh` went from 20 MiB to
+The three rows above were measured at `68a90aed`, the totals after rebasing
+on `601ea0be`. The comment and filter rows share one gzipped figure
+(-411,127); the split between them is an estimate. The unpacked cap in `build_npm.sh` went from 20 MiB to
 16 MiB, about 2 MB of headroom. The tarball cap stays 7 MiB, now with about
-750 KB of headroom where it had 260 KB.
+750 KB of headroom where it had 250 KB.
 
 The comment stripper keeps every line break, so every token is on the same
 line as before and an error in a library names the same line in both builds.
@@ -76,7 +77,8 @@ A unit test lexes every `lib/**/*.ps` before and after stripping and
 requires the same tokens on the same lines. Only the byte offsets change, and
 no library reads its own source (`currentfile` appears in none of them).
 
-A pruned filter is `undefined` from `filter`, the error any filter name pscat
+A program that asks for a pruned filter gets an `undefined` error that names
+the filter (`OffendingCommand: DCTEncode`), the error any filter name pscat
 lacks gets. `npm/test/slim.test.mjs` checks that, and that the kept filters
 and the libraries still work. The default and `--no-default-features` builds
 compile the same code as before: every gate is `cfg(not(feature = "slim"))`.

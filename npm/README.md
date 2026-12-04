@@ -140,8 +140,9 @@ playground. It is the full interpreter less what a browser program
 rarely needs, to keep the download small:
 
 - the `CCITTFaxDecode`, `CCITTFaxEncode` and `DCTEncode` filters. A
-  program that asks for one gets `undefined` from `filter`, as for a
-  filter name pscat does not have, so `{ ... } stopped` can test for it.
+  program that asks for one gets an `undefined` error naming the filter
+  (`OffendingCommand: DCTEncode`), as for a filter name pscat does not
+  have, so `{ ... } stopped` can test for it.
   `DCTDecode` (JPEG images) and every other filter are there.
 - the comments in the built-in libraries. Errors in a library still name
   the same line.

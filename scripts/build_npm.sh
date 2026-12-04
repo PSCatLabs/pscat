@@ -40,7 +40,7 @@ NPM="$ROOT/npm"
 # pruned build landed.
 # #1715 made the package the `slim` build (docs/dev/SLIM_BUILD.md: library
 # comments, three filters and the wasm name section left out): measured
-# tarball 7,078,802 -> 6,584,467 bytes, unpacked 16,348,456 -> 14,787,335.
+# tarball 7,085,197 -> 6,586,498 bytes, unpacked 16,367,022 -> 14,787,986.
 # The unpacked cap is now 16 MiB, about 2 MB of headroom.
 # A breach means something new got embedded or the code grew a lot; decide on
 # purpose, then raise it.

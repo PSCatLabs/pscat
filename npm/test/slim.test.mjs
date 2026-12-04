@@ -3,6 +3,7 @@
 // keeps still works.
 
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import { createRenderer, PostScriptError } from '../node.js';
@@ -21,12 +22,15 @@ test('a filter the slim build leaves out is undefined, and the renderer stays us
     assert.throws(() => r.render(program, page), (e) => {
       assert.ok(e instanceof PostScriptError, program);
       assert.equal(e.errorName, 'undefined', program);
+      // The report names the filter, as for any filter name pscat lacks.
+      assert.equal(e.command, program.match(/\/(\w+) filter$/)[1], program);
       return true;
     });
     // The same error as for a filter name pscat has never had.
     const bogus = program.replace(/\/\w+ filter$/, '/NoSuchDecode filter');
     assert.throws(() => r.render(bogus, page), (e) => {
       assert.equal(e.errorName, 'undefined', bogus);
+      assert.equal(e.command, 'NoSuchDecode', bogus);
       return true;
     });
     // `stopped` catches it like any other error, so a program can test for it.
@@ -50,6 +54,28 @@ test('the filters the slim build keeps still encode and decode', async () => {
   ]) {
     assert.equal(r.render(roundTrip(enc, dec), page).output, 'hello\n', enc);
   }
+});
+
+test('the compiled-in libraries are the stripped copies', async () => {
+  // A build without `slim` would pass every other test here: this one fails.
+  const r = await createRenderer();
+  const disk = await readFile(new URL('../../lib/artkit.ps', import.meta.url));
+  const read = `/n 0 def /f (lib/artkit.ps) (r) file def
+    { f 65536 string readstring exch length n add /n exch def not { exit } if } loop n =`;
+  const n = Number(r.render(read, page).output);
+  assert.ok(n > 0 && n < disk.length * 0.7, `lib/artkit.ps is ${n} bytes here, ${disk.length} on disk`);
+});
+
+test('a font from lib/fonts still loads and draws', async () => {
+  const r = await createRenderer();
+  const img = r.render('(lib/fonts/neon.ps) run /Neon findfont 30 scalefont setfont 10 10 moveto (AB) show', {
+    width: 100,
+    height: 60,
+  });
+  assert.deepEqual(img.warnings, []);
+  let ink = 0;
+  for (let i = 0; i < img.data.length; i += 4) if (img.data[i] + img.data[i + 1] + img.data[i + 2] < 765) ink++;
+  assert.ok(ink > 50, `only ${ink} inked pixels`);
 });
 
 test('the compiled-in libraries still run with their comments stripped', async () => {
