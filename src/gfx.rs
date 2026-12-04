@@ -10883,6 +10883,11 @@ fn function_layer(
         }
         let dy = y0 + y as f64 + 0.5;
         for x in 0..w {
+            // Within a wide row too, every 64 pixels (Codex round 3 on
+            // #1273: 8000 pixels of a costly function ran far past a limit).
+            if calc && x % 64 == 63 {
+                crate::mesh::check(probe, 0)?;
+            }
             let k = y * w + x;
             let a = cov[k];
             if a == 0 {

@@ -39,8 +39,10 @@ array-of-functions form (#1039) and Separation (#1654) already ran. Three things
   bytes), and a shading may hold at most 65536 elements of calculator procedures (`limitcheck`).
 - An axial or radial ramp is 64 uniform samples, then refined (`refine_stops`): a gap whose colour is more than
   half a level off the blend of its ends at a third or two thirds of the way is split there, down to 1/8192 of
-  the axis and up to 1024 stops (thirds, not the midpoint: a wave whose cycles fit the 64-sample grid reads as its mean
-  at every sample and midpoint, Codex round 2). Without it a step
+  the axis and up to 1024 stops. It looks at the golden section of each gap, not its midpoint or thirds: a wave whose
+  cycles fit the 64-sample grid reads as its mean at every sample and at those points (Codex rounds 2 and 3: 63 and
+  189 cycles of a sine painted flat gray), never at an irrational fraction. A wave finer than the 1024 stops can hold
+  (189 cycles on a 400-pixel axis) keeps its range but not gs's exact pixels. Without it a step
   function smeared over 6 pixels at 400 px and a ten-cycle sine wave was 16 levels off gs. Only ramps with a calculator
   function are refined, so every existing render is unchanged. SVG and PDF are written from the same stops, so all
   three outputs agree (`a_calculator_ramp_agrees_in_png_svg_and_pdf`: PNG, resvg's raster of the SVG, gs's raster of
@@ -59,7 +61,8 @@ array-of-functions form (#1039) and Separation (#1654) already ran. Three things
 - A Type 1 layer also looks after its last row, and with PDF recording on, the PDF copy's 65 x 65 samples of a
   calculator function are made under the limits before anything is painted (`FunctionShading::prepare_pdf`, for
   `shfill` and for a shading pattern), a look each row (Codex round 1: both ran past a step limit before it was
-  noticed).
+  noticed). Within a row, the layer looks every 64 pixels (Codex round 3: an 8000-pixel row ran 240 million
+  operations past a limit of 1000 steps).
 - Compiling is a step per 64 elements, and the compiled list is asked of the memory cap first.
 - A sampled function's `/DataSource` copy (#1039) is now a work unit a byte and asked of the memory cap before it is
   made (`tests/shading_functions_memory.rs` watches the heap's peak).

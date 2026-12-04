@@ -1053,23 +1053,52 @@ fn the_pdf_samples_of_a_calculator_function_are_limited() {
     assert!(it.steps_used() < 1_000_000, "{}", it.steps_used());
 }
 
-/// A wave whose 63 cycles fit the 64 uniform samples exactly still paints
-/// its cycles, not their mean (Codex round 2), as gs does.
+/// A wave whose 63 or 189 cycles fit the 64 uniform samples exactly still
+/// paints its cycles, not their mean (Codex rounds 2 and 3), as gs does.
 #[test]
 fn a_wave_that_fits_the_sample_grid_still_paints_its_cycles() {
+    for degrees in ["22680", "68040"] {
+        wave_paints_its_cycles(degrees);
+    }
+}
+
+fn wave_paints_its_cycles(degrees: &str) {
     let program = axial(
         "/DeviceGray",
         400,
-        "<< /FunctionType 4 /Domain [0 1] /Range [0 1] /Function { 22680 mul sin 1 add 2 div } >>",
+        &format!(
+            "<< /FunctionType 4 /Domain [0 1] /Range [0 1] /Function {{ {degrees} mul sin 1 add 2 div }} >>"
+        ),
     );
     let ours = our_pixels(&program, 400, 1);
     let row: Vec<u8> = ours.chunks(3).map(|p| p[0]).collect();
     let (min, max) = (row.iter().min().copied(), row.iter().max().copied());
-    assert!(min < Some(40) && max > Some(215), "{min:?} {max:?}");
-    if common::gs_available() {
+    assert!(
+        min < Some(40) && max > Some(215),
+        "{degrees}: {min:?} {max:?}"
+    );
+    // At 63 cycles (6 pixels each) the ramp matches gs. At 189 (2 pixels
+    // each) it needs more than the 1024 stops a ramp is refined to, so only
+    // its range is pinned above.
+    if degrees == "22680" && common::gs_available() {
         let theirs = gs_pixels(&program, 400, 20);
         let ours = our_pixels(&program, 400, 20);
         let (over, worst) = compare(&ours, &theirs, 400, 12 + CI_LEVELS);
-        assert!(over <= 40, "{over} pixels: {worst}");
+        assert!(over <= 40, "{degrees}: {over} pixels: {worst}");
     }
+}
+
+/// A wide row of a costly calculator function is looked at within the row
+/// (Codex round 3): 8000 pixels of 20000 operations each stop near a limit
+/// of 1000 steps, not after 160 million operations.
+#[test]
+fn a_wide_calculator_row_is_looked_at_within_the_row() {
+    let src = "<< /ShadingType 1 /ColorSpace /DeviceGray /Matrix [8000 0 0 1 0 0] \
+        /Function << /FunctionType 4 /Domain [0 1 0 1] /Range [0 1] \
+        /Function { pop pop 10000 { 1 pop } repeat 1 } >> >> shfill";
+    let mut it = Interp::with_page(8000, 1).expect("page");
+    it.set_limits(Limits::none().with_max_steps(1000))
+        .expect("limits");
+    assert_eq!(it.run_str(src), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() < 10_000_000, "{}", it.steps_used());
 }
