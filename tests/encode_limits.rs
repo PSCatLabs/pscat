@@ -356,7 +356,8 @@ fn a_long_dct_sampling_array_is_charged_as_it_is_read() {
     // elements are charged as they are walked.
     let setup = "/a [ 1000000 { 1 } repeat ] def";
     let base = steps_of(setup);
-    let read = "(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /HSamples a >> /DCTEncode filter pop";
+    let read =
+        "(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /HSamples a >> /DCTEncode filter pop";
     let full = steps_of(&format!("{setup} {read}"));
     assert!(full - base > 900, "the read cost {} steps", full - base);
 }
