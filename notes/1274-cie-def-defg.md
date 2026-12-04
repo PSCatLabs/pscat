@@ -100,7 +100,7 @@ abort. The image fuzz recipe sets both spaces now.
 
 ### Size
 
-The slim wasm build (`scripts/build_wasm.sh`): 14,236,036 bytes before, WASM_AFTER after (WASM_DELTA).
+The slim wasm build (`scripts/build_wasm.sh`): 14,236,036 bytes before, 14,233,928 after (2,108 bytes smaller: the two checking stages replaced code more than the grid added).
 
 ### Proposed follow-ups
 
