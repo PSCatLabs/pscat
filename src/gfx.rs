@@ -1853,6 +1853,9 @@ pub(crate) enum ColorSpace {
         src: crate::object::Object,
         /// `/All` or `/None` (#1638): painted without the tint transform.
         kind: crate::tint::SepKind,
+        /// A CIE-based alternate (#1731), sampled: the tint transform's
+        /// output goes through it.
+        cie: Option<std::rc::Rc<crate::cie::Space>>,
     },
     /// `[/DeviceN names alt tint]` (#1275): the tint transform and the
     /// function made from it (`crate::tint`).
@@ -1971,12 +1974,16 @@ impl IndexedTable {
 impl ColorSpace {
     /// Whether the colour readbacks (`currentgray`, `currentrgbcolor`,
     /// `currenthsbcolor`, `currentcmykcolor`) give black, as gs gives them in
-    /// a CIE-based space and an Indexed space over one (#1698): the colour
-    /// still paints converted.
+    /// a CIE-based space and an Indexed space over one (#1698), and in a
+    /// Separation or DeviceN space with a CIE-based alternate or a Pattern
+    /// space over a CIE-based base (#1731): the colour still paints converted.
     pub(crate) fn reads_black(&self) -> bool {
         match self {
             ColorSpace::Cie { .. } => true,
             ColorSpace::Indexed { src, .. } => crate::cie::indexed_over_cie(src),
+            ColorSpace::Separation { cie, .. } => cie.is_some(),
+            ColorSpace::DeviceN { dn, .. } => dn.cie.is_some(),
+            ColorSpace::Pattern { base: Some(base), .. } => base.reads_black(),
             _ => false,
         }
     }

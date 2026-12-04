@@ -247,6 +247,7 @@ fn separation_function(it: &mut Interp) -> Result<Option<SepFn>, PsError> {
         alt_ncomp,
         tint_proc,
         kind: crate::tint::SepKind::Spot,
+        cie,
         ..
     } = it.gfx.colorspace()
     else {
@@ -255,7 +256,9 @@ fn separation_function(it: &mut Interp) -> Result<Option<SepFn>, PsError> {
         it.gfx.pending_tint = None;
         return Ok(Some(None));
     };
-    let spec = crate::tint::separation_spec(tint_proc.clone(), *alt_ncomp as usize);
+    let mut spec = crate::tint::separation_spec(tint_proc.clone(), *alt_ncomp as usize);
+    // A CIE-based alternate (#1731), sampled when the space was set.
+    spec.cie = cie.clone();
     if let Some(calc) = super::color::compile_tint(it, &spec)? {
         it.gfx.pending_tint = None;
         let func = crate::tint::TintFn::Calc(std::rc::Rc::new(calc));
@@ -279,7 +282,8 @@ fn separation_function(it: &mut Interp) -> Result<Option<SepFn>, PsError> {
         spec.n,
         spec.alt_ncomp,
         crate::tint::Then::Pending,
-    );
+    )
+    .ranged(spec.out_range());
     it.begin_tint(
         run,
         Some(Operator {

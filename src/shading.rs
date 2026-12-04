@@ -22,7 +22,9 @@
 //! A DeviceN or Separation `ColorSpace` (#1275, #1654) is taken: the operator makes its tint
 //! transform a function before parsing (`crate::tint`; a procedure that
 //! must be sampled is run by the machine first, and the operator again
-//! after), so parsing and painting stay synchronous.
+//! after), so parsing and painting stay synchronous. So is a CIE-based
+//! `ColorSpace`, or a Separation or DeviceN one over a CIE-based alternate
+//! (#1731): the operator samples the space's procedures first.
 //!
 //! A shading's color ramp is pre-sampled into a fixed list of stops
 //! (`Shading::stops`) rather than evaluated per-pixel: `Gfx::shfill` hands
@@ -558,6 +560,9 @@ pub(crate) enum CsKind {
     /// A DeviceN space (#1275): its components through the tint transform's
     /// function to the alternate space.
     DeviceN(std::rc::Rc<crate::tint::DeviceN>),
+    /// A CIE-based space (#1731), sampled: each colour converted, its
+    /// components clamped into their ranges.
+    Cie(std::rc::Rc<crate::cie::Space>),
 }
 
 impl CsKind {
@@ -573,6 +578,7 @@ impl CsKind {
             CsKind::Rgb => 3,
             CsKind::Cmyk(_) => 4,
             CsKind::DeviceN(dn) => dn.n,
+            CsKind::Cie(space) => space.n(),
         }
     }
 
@@ -589,6 +595,7 @@ impl CsKind {
         let clamp = |v: f64| v.clamp(0.0, 1.0);
         match self {
             CsKind::DeviceN(dn) => dn.rgb(c),
+            CsKind::Cie(space) => space.rgb(c),
             CsKind::Gray => (clamp(c[0]), clamp(c[0]), clamp(c[0])),
             CsKind::Rgb => (clamp(c[0]), clamp(c[1]), clamp(c[2])),
             CsKind::Cmyk(crate::cmyk::CmykModel::Ink) => {
@@ -988,19 +995,19 @@ fn parse_sampled(d: &Dict) -> Result<Sampled, PsError> {
 /// reads the array, an empty one is `rangecheck`, one whose first element is
 /// not a name `typecheck`, and elements after the first are ignored.
 ///
-/// A DeviceN space (#1275) is the one the operator made ready (`devn`, from
-/// `ops::shading::shading_devicen`, which samples its tint transform first
-/// when it must).
+/// A DeviceN, Separation or CIE-based space (#1275, #1654, #1731) is the one
+/// the operator made ready (`ready`, from `ops::shading::shading_space`,
+/// which samples its procedures first when it must).
 fn parse_colorspace(
     obj: &crate::object::Object,
-    devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+    ready: Option<&CsKind>,
     cmyk: crate::cmyk::CmykModel,
 ) -> Result<CsKind, PsError> {
-    if crate::tint::is_devicen(obj) || crate::tint::is_separation(obj) {
-        return devn
-            .cloned()
-            .map(CsKind::DeviceN)
-            .ok_or(PsError::Rangecheck);
+    if crate::tint::is_devicen(obj)
+        || crate::tint::is_separation(obj)
+        || crate::cie::family(obj).is_some()
+    {
+        return ready.cloned().ok_or(PsError::Rangecheck);
     }
     let n = match &obj.value {
         Value::Name(n) => n.clone(),
@@ -1443,10 +1450,10 @@ pub(crate) fn parse_bbox(d: &Dict) -> Result<Option<(f64, f64, f64, f64)>, PsErr
 /// non-number in it `typecheck`, and a component out of range is clamped.
 pub(crate) fn parse_background(
     d: &Dict,
-    devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+    ready: Option<&CsKind>,
     cmyk: crate::cmyk::CmykModel,
 ) -> Result<Option<(f32, f32, f32)>, PsError> {
-    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, devn, cmyk)?;
+    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, ready, cmyk)?;
     match d.get("Background") {
         Some(o) if matches!(o.value, Value::Array(_)) => {}
         _ => return Ok(None),
@@ -1463,14 +1470,14 @@ pub(crate) fn parse_background(
 pub(crate) fn parse_shading_dict(
     d: &Dict,
     probe: &crate::limits::LimitProbe,
-    devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+    ready: Option<&CsKind>,
     cmyk: crate::cmyk::CmykModel,
 ) -> Result<ParsedShading, PsError> {
     let shading_type = match get_required(d, "ShadingType")?.value {
         Value::Integer(n) => n,
         _ => return Err(PsError::Typecheck),
     };
-    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, devn, cmyk)?;
+    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, ready, cmyk)?;
     // A function-based or mesh shading holds at most four components a
     // colour; a DeviceN space with more is refused there (gs takes it).
     if cs.ncomp() > 4 && (shading_type == 1 || (4..=7).contains(&shading_type)) {

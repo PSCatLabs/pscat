@@ -95,6 +95,38 @@ pub(crate) struct Spec {
     /// sampled ([`snapshot`]), for the same-space test: the operand itself
     /// is a mutable array a program can change and pass again.
     pub key: Option<Object>,
+    /// A CIE-based alternate's array (#1731), checked; the operator makes it
+    /// ready ([`Spec::cie`]) before the space is used.
+    pub cie_alt: Option<Object>,
+    /// The CIE-based alternate, sampled: the alternate's components go
+    /// through it.
+    pub cie: Option<Rc<crate::cie::Space>>,
+}
+
+impl Spec {
+    /// Each output's range for a sampled tint transform: a CIE-based
+    /// alternate's components' (gs keeps a result in its range, not 0..1),
+    /// else 0..1.
+    pub(crate) fn out_range(&self) -> [(f64, f64); 4] {
+        out_range(self.cie.as_deref())
+    }
+
+    /// Components an Indexed space's entry keeps: RGB through a CIE-based
+    /// alternate, else the alternate's own.
+    pub(crate) fn entry_ncomp(&self) -> usize {
+        if self.cie.is_some() { 3 } else { self.alt_ncomp }
+    }
+}
+
+/// [`Spec::out_range`] of an alternate.
+fn out_range(cie: Option<&crate::cie::Space>) -> [(f64, f64); 4] {
+    let mut out = [(0.0, 1.0); 4];
+    if let Some(space) = cie {
+        for (k, slot) in out.iter_mut().enumerate().take(space.n()) {
+            *slot = (space.range()[2 * k], space.range()[2 * k + 1]);
+        }
+    }
+    out
 }
 
 /// What a DeviceN colour space holds (shared by the graphics states that
@@ -107,6 +139,8 @@ pub(crate) struct DeviceN {
     pub func: TintFn,
     /// [`Spec::key`]: set for a space sampled by `setcolorspace`.
     pub key: Option<Object>,
+    /// [`Spec::cie`]: a CIE-based alternate the colour goes through.
+    pub cie: Option<Rc<crate::cie::Space>>,
     /// Calculator operations [`DeviceN::rgb`] has run and nobody has charged
     /// yet: a shading's stops are built while it is parsed, and the
     /// operator charges them before it paints (Codex round 2 on #1618).
@@ -124,6 +158,11 @@ pub(crate) enum TintFn {
 }
 
 impl DeviceN {
+    /// Components an Indexed space's entry keeps ([`Spec::entry_ncomp`]).
+    pub(crate) fn entry_ncomp(&self) -> usize {
+        if self.cie.is_some() { 3 } else { self.alt_ncomp }
+    }
+
     /// The colour `x` paints, as RGB.
     pub(crate) fn rgb(&self, x: &[f64]) -> (f64, f64, f64) {
         let (c, ops) = self.rgb_counted(x);
@@ -147,11 +186,26 @@ impl DeviceN {
             },
             TintFn::Sampled(s) => (s.eval(x), s.cost()),
         };
-        for v in &mut c {
-            *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
-        }
-        (alt_rgb(self.alt_ncomp, &c, self.cmyk), ops)
+        (alt_color(self.alt_ncomp, self.cie.as_deref(), &mut c, self.cmyk), ops)
     }
+}
+
+/// An alternate-space colour as RGB: through a CIE-based alternate, clamped
+/// into its ranges (#1731), else clamped to 0..1 and converted as
+/// [`alt_rgb`] does.
+fn alt_color(
+    m: usize,
+    cie: Option<&crate::cie::Space>,
+    c: &mut [f64; 4],
+    cmyk: crate::cmyk::CmykModel,
+) -> (f64, f64, f64) {
+    if let Some(space) = cie {
+        return space.rgb(&c[..m]);
+    }
+    for v in c.iter_mut() {
+        *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    }
+    alt_rgb(m, c, cmyk)
 }
 
 /// An alternate-space colour as RGB (the conversion `setcmykcolor` and the
@@ -217,6 +271,8 @@ pub(crate) fn separation_spec(tint: Object, alt_ncomp: usize) -> Spec {
         tint,
         special: Special::Normal,
         key: None,
+        cie_alt: None,
+        cie: None,
     }
 }
 
@@ -257,9 +313,11 @@ pub(crate) fn parse_separation(obj: &Object) -> Result<(Spec, SepKind), PsError>
     if !is_proc(&tint) {
         return Err(PsError::Typecheck);
     }
-    let alt_ncomp = alternate_ncomp(&get(2)?)?;
+    let alt = get(2)?;
+    let alt_ncomp = alternate_ncomp(&alt)?;
     let mut spec = separation_spec(tint, alt_ncomp);
     spec.walked = 4;
+    spec.cie_alt = cie_alt(&alt);
     match kind {
         SepKind::All => spec.special = Special::All,
         SepKind::None => spec.special = Special::NoInk,
@@ -295,7 +353,14 @@ fn walk(walked: &mut usize, n: usize) -> Result<(), PsError> {
 /// special space, a non-name, or an empty array `typecheck` (the empty array
 /// `rangecheck`).
 pub(crate) fn alternate_ncomp(o: &Object) -> Result<usize, PsError> {
+    // A CIE-based alternate (#1731), checked as `setcolorspace` checks the
+    // space; the family's name alone is a `typecheck` (gs).
+    if let Some(fam) = crate::cie::family(o) {
+        crate::cie::parse(o)?;
+        return Ok(fam.n());
+    }
     let name = match &o.value {
+        Value::Name(n) if is_cie_name(n) => return Err(PsError::Typecheck),
         Value::Name(n) => n.to_string(),
         Value::Array(a) => match a.get(0).map(|e| e.value) {
             None => return Err(PsError::Rangecheck),
@@ -322,6 +387,15 @@ fn is_proc(o: &Object) -> bool {
     o.executable && matches!(o.value, Value::Array(_))
 }
 
+fn is_cie_name(n: &str) -> bool {
+    n == "CIEBasedABC" || n == "CIEBasedA"
+}
+
+/// The alternate `o` when it is a CIE-based space (#1731).
+fn cie_alt(o: &Object) -> Option<Object> {
+    crate::cie::family(o).map(|_| o.clone())
+}
+
 /// A colour space named inside the attributes dictionary (a `/Colorants`
 /// entry, or `/Process`'s `/ColorSpace`): checked, not used. A device space
 /// as a name or an array, a Separation array whose alternate is one, or a
@@ -329,7 +403,13 @@ fn is_proc(o: &Object) -> bool {
 /// else `typecheck`.
 fn check_named_space(o: &Object, depth: usize, walked: &mut usize) -> Result<(), PsError> {
     walk(walked, 1)?;
+    // gs takes a CIE-based space here unchecked, and its name alone is a
+    // `typecheck` (#1731).
+    if crate::cie::family(o).is_some() {
+        return Ok(());
+    }
     let (name, arr) = match &o.value {
+        Value::Name(n) if is_cie_name(n) => return Err(PsError::Typecheck),
         Value::Name(n) => (n.to_string(), None),
         Value::Array(a) => match a.get(0).map(|e| e.value) {
             Some(Value::Name(n)) => (n.to_string(), Some(a.clone())),
@@ -440,7 +520,8 @@ fn parse_walk(obj: &Object, depth: usize, walked: &mut usize) -> Result<Spec, Ps
     if !is_proc(&tint) {
         return Err(PsError::Typecheck);
     }
-    let alt_ncomp = alternate_ncomp(&get(2)?)?;
+    let alt = get(2)?;
+    let alt_ncomp = alternate_ncomp(&alt)?;
     if let Some(attrs) = a.get(4) {
         check_attributes(&attrs, depth, walked)?;
     }
@@ -458,6 +539,8 @@ fn parse_walk(obj: &Object, depth: usize, walked: &mut usize) -> Result<Spec, Ps
         tint,
         special,
         key: None,
+        cie_alt: cie_alt(&alt),
+        cie: None,
     })
 }
 
@@ -1128,7 +1211,9 @@ pub(crate) struct Sampled {
     n: usize,
     m: usize,
     s: usize,
+    /// Each value as a fraction of its output's range ([`Spec::out_range`]).
     data: Vec<f32>,
+    range: [(f64, f64); 4],
 }
 
 /// The sample input `i / (s - 1)` as gs hands it to the procedure: a 32-bit
@@ -1147,6 +1232,19 @@ fn quantize(v: f64) -> f32 {
         f64::from(v.clamp(0.0, 1.0) as f32)
     };
     ((v * 65535.0).round() / 65535.0) as f32
+}
+
+/// A result as a fraction of its range `(lo, hi)`, kept as [`quantize`]
+/// keeps one in 0..1 (a CIE-based alternate's range, #1731).
+fn quantize_in(v: f64, (lo, hi): (f64, f64)) -> f32 {
+    if (lo, hi) == (0.0, 1.0) {
+        return quantize(v);
+    }
+    let span = hi - lo;
+    if span <= 0.0 || v.is_nan() {
+        return 0.0;
+    }
+    quantize((v.clamp(lo, hi) - lo) / span)
 }
 
 /// The corners one evaluation of a sampled function of `n` inputs reads.
@@ -1169,6 +1267,7 @@ impl Sampled {
         calc: &Calc,
         n: usize,
         m: usize,
+        range: [(f64, f64); 4],
         poll: &mut dyn FnMut(usize) -> Result<(), PsError>,
     ) -> Result<Sampled, PsError> {
         let s = grid_size(n, m);
@@ -1185,17 +1284,25 @@ impl Sampled {
             }
             let (v, used) = calc.eval(&x, m).unwrap_or(([0.0; 4], CALC_BUDGET));
             ops += used;
-            data.extend(v[..m].iter().map(|&c| quantize(c)));
+            data.extend(v[..m].iter().zip(range).map(|(&c, r)| quantize_in(c, r)));
             if k % 64 == 63 {
                 poll(std::mem::take(&mut ops) + 64)?;
             }
         }
         poll(ops)?;
-        Ok(Sampled { n, m, s, data })
+        Ok(Sampled {
+            n,
+            m,
+            s,
+            data,
+            range,
+        })
     }
 
     fn at(&self, index: usize, k: usize) -> f64 {
-        f64::from(self.data.get(index * self.m + k).copied().unwrap_or(0.0))
+        let f = f64::from(self.data.get(index * self.m + k).copied().unwrap_or(0.0));
+        let (lo, hi) = self.range[k];
+        lo + f * (hi - lo)
     }
 
     pub(crate) fn eval(&self, x: &[f64]) -> [f64; 4] {
@@ -1313,6 +1420,8 @@ pub(crate) struct Run {
     total: usize,
     base: usize,
     data: Vec<f32>,
+    /// Each output's range ([`Spec::out_range`]).
+    range: [(f64, f64); 4],
     /// The `setcolorspace` operand lies under the calls, as in gs: taken
     /// off when the run is done, left there by an error.
     keep_operand: bool,
@@ -1340,9 +1449,16 @@ impl Run {
             total,
             base: 0,
             data: Vec::with_capacity(total.saturating_mul(m)),
+            range: [(0.0, 1.0); 4],
             keep_operand: false,
             then,
         }
+    }
+
+    /// Results are kept in these ranges ([`Spec::out_range`]), not 0..1.
+    pub(crate) fn ranged(mut self, range: [(f64, f64); 4]) -> Run {
+        self.range = range;
+        self
     }
 
     /// The run's operand (a `setcolorspace` array) is on the stack under it.
@@ -1366,9 +1482,9 @@ impl Run {
                 });
             }
             let top = &ostack[len - self.m..];
-            for o in top {
+            for (o, &r) in top.iter().zip(&self.range) {
                 let v = o.num().ok_or(PsError::Typecheck)?.to_f64();
-                self.data.push(quantize(v));
+                self.data.push(quantize_in(v, r));
             }
             ostack.truncate(self.base);
         }
@@ -1382,6 +1498,7 @@ impl Run {
                 m: self.m,
                 s: self.s,
                 data,
+                range: self.range,
             })));
         }
         let mut rest = self.k;
@@ -1404,6 +1521,7 @@ pub(crate) fn device_n(spec: Spec, func: TintFn, cmyk: crate::cmyk::CmykModel) -
         special: spec.special,
         func,
         key: spec.key,
+        cie: spec.cie,
         spent: std::cell::Cell::new(0),
         cmyk,
     })
@@ -1419,7 +1537,9 @@ pub(crate) fn convert_entries(
     poll: &mut dyn FnMut(usize) -> Result<(), PsError>,
 ) -> Result<Vec<f32>, PsError> {
     let n = dn.n;
-    let mut out = Vec::with_capacity((hival as usize + 1) * dn.alt_ncomp);
+    // alloc-checked: (hival + 1) times the entry's components (`entry_ncomp`)
+    // was asked of the memory cap by the caller.
+    let mut out = Vec::with_capacity((hival as usize + 1) * dn.entry_ncomp());
     let mut ops = 0;
     let mut x = vec![0.0; n];
     for e in 0..=hival as usize {
@@ -1430,7 +1550,7 @@ pub(crate) fn convert_entries(
         for (k, slot) in x.iter_mut().enumerate() {
             *slot = f64::from(lookup.get(e * n + k).copied().unwrap_or(0)) / 255.0;
         }
-        let c = if dn.special == Special::All {
+        let mut c = if dn.special == Special::All {
             [1.0 - x[0], 0.0, 0.0, 0.0]
         } else {
             match &dn.func {
@@ -1447,6 +1567,12 @@ pub(crate) fn convert_entries(
                 TintFn::Sampled(s) => s.eval(&x),
             }
         };
+        // Through a CIE-based alternate (#1731): the entry is kept as RGB.
+        if let (Some(space), false) = (&dn.cie, dn.special == Special::All) {
+            let (r, g, b) = alt_color(dn.alt_ncomp, Some(space), &mut c, dn.cmyk);
+            out.extend([r as f32, g as f32, b as f32]);
+            continue;
+        }
         for v in &c[..if dn.special == Special::All {
             1
         } else {
@@ -1482,6 +1608,10 @@ pub(crate) fn color_of(dn: &DeviceN, x: &[f64]) -> (Painted, usize) {
         },
         TintFn::Sampled(s) => (s.eval(x), s.cost()),
     };
+    if let Some(space) = &dn.cie {
+        let (r, g, b) = alt_color(dn.alt_ncomp, Some(space), &mut c, dn.cmyk);
+        return (Painted::Rgb(r, g, b), ops);
+    }
     for v in &mut c {
         *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
     }
@@ -1584,7 +1714,7 @@ pub(crate) fn indexed_table(
     let m = if dn.special == Special::All {
         1
     } else {
-        dn.alt_ncomp
+        dn.entry_ncomp()
     };
     Ok(crate::gfx::IndexedTable {
         base_ncomp: dn.n as u32,
