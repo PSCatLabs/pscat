@@ -58,15 +58,19 @@ fn pin_defg() -> String {
     )
 }
 
-/// A smooth `n`-per-axis table (3-D or 4-D) of three outputs, nothing
-/// separable, as PostScript.
-fn smooth_table(dims: usize, n: usize) -> String {
+/// A smooth table (3-D or 4-D, `dims` nodes along each axis) of three
+/// outputs, nothing separable, as PostScript.
+fn smooth_table(dims: &[usize]) -> String {
     let ent = |idx: &[usize]| -> String {
-        let x: Vec<f64> = idx.iter().map(|&i| i as f64 / (n - 1) as f64).collect();
+        let x: Vec<f64> = idx
+            .iter()
+            .zip(dims)
+            .map(|(&i, &d)| i as f64 / (d - 1) as f64)
+            .collect();
         let mut a = (x[0] * x[1] + x[2]) / 2.0;
         let mut b = 0.5 + 0.5 * (3.0 * x[0] + 2.0 * x[2] * x[1]).sin();
         let mut c = x[0] * x[0] * (1.0 - x[1]) + 0.3 * x[2] * x[1];
-        if dims == 4 {
+        if dims.len() == 4 {
             a *= 1.0 - 0.5 * x[3];
             b *= 1.0 - 0.7 * x[3];
             c = (c + 0.4 * x[3]).min(1.0);
@@ -76,10 +80,11 @@ fn smooth_table(dims: usize, n: usize) -> String {
             .map(|v| format!("{:02x}", (255.0 * v.clamp(0.0, 1.0)) as u8))
             .collect()
     };
+    let n = dims.len();
     let string = |pre: &[usize]| -> String {
         let mut s = String::from("<");
-        for i in 0..n {
-            for j in 0..n {
+        for i in 0..dims[n - 2] {
+            for j in 0..dims[n - 1] {
                 let mut idx = pre.to_vec();
                 idx.extend([i, j]);
                 s.push_str(&ent(&idx));
@@ -88,18 +93,18 @@ fn smooth_table(dims: usize, n: usize) -> String {
         s.push('>');
         s
     };
-    if dims == 3 {
-        let strings: Vec<String> = (0..n).map(|h| string(&[h])).collect();
-        format!("[{n} {n} {n} [{}]]", strings.join(" "))
+    let head: Vec<String> = dims.iter().map(usize::to_string).collect();
+    let body: Vec<String> = if n == 3 {
+        (0..dims[0]).map(|h| string(&[h])).collect()
     } else {
-        let outer: Vec<String> = (0..n)
+        (0..dims[0])
             .map(|h| {
-                let inner: Vec<String> = (0..n).map(|i| string(&[h, i])).collect();
+                let inner: Vec<String> = (0..dims[1]).map(|i| string(&[h, i])).collect();
                 format!("[{}]", inner.join(" "))
             })
-            .collect();
-        format!("[{n} {n} {n} {n} [{}]]", outer.join(" "))
-    }
+            .collect()
+    };
+    format!("[{} [{}]]", head.join(" "), body.join(" "))
 }
 
 fn pixel(it: &Interp, x: u32, y: u32) -> (u8, u8, u8) {
@@ -938,7 +943,7 @@ fn ghostscript_paints_the_same() {
                     "[/CIEBasedDEF << /WhitePoint {W} /Table {} /MatrixABC {M} {decode_abc} \
                      /RangeDEF [-0.5 1.5 0 2 0.25 0.75] \
                      /DecodeDEF [{{0.5 add 0.5 mul}} {{0.5 mul}} {{0.25 sub 2 mul}}] >>]",
-                    smooth_table(3, 5)
+                    smooth_table(&[5, 5, 5])
                 ),
                 colours(3, &[(-0.5, 1.5), (0.0, 2.0), (0.25, 0.75)]),
             ),
@@ -949,7 +954,7 @@ fn ghostscript_paints_the_same() {
                 format!(
                     "[/CIEBasedDEF << /WhitePoint {W} /Table {} /MatrixABC {M} {decode_abc} \
                      /DecodeDEF [{{2 exp}} {{0.5 exp}} {{dup mul 0.5 mul 0.25 add}}] >>]",
-                    smooth_table(3, 12)
+                    smooth_table(&[12, 12, 12])
                 ),
                 colours(3, &[(0.0, 1.0); 3]),
             ),
@@ -961,7 +966,28 @@ fn ghostscript_paints_the_same() {
                     "[/CIEBasedDEFG << /WhitePoint {W} /Table {} /MatrixABC {M} \
                      /RangeABC [0 0.8 0 1 0.2 1] /DecodeABC [{{2.2 exp}} {{1.8 exp}} {{0.9 mul}}] \
                      /RangeHIJK [0.1 0.9 0.1 0.9 0.1 0.9 0.1 0.9] >>]",
-                    smooth_table(4, 4)
+                    smooth_table(&[4, 4, 4, 4])
+                ),
+                colours(4, &[(0.0, 1.0); 4]),
+            ),
+        ),
+        // Unequal dimensions, all 9 or fewer: gs's grid is 9 on every axis.
+        (
+            "DEF 2 x 5 x 3",
+            fills(
+                format!(
+                    "[/CIEBasedDEF << /WhitePoint {W} /Table {} /MatrixABC {M} {decode_abc} >>]",
+                    smooth_table(&[2, 5, 3])
+                ),
+                colours(3, &[(0.0, 1.0); 3]),
+            ),
+        ),
+        (
+            "DEFG 2 x 3 x 4 x 5",
+            fills(
+                format!(
+                    "[/CIEBasedDEFG << /WhitePoint {W} /Table {} /MatrixABC {M} {decode_abc} >>]",
+                    smooth_table(&[2, 3, 4, 5])
                 ),
                 colours(4, &[(0.0, 1.0); 4]),
             ),
@@ -975,8 +1001,9 @@ fn ghostscript_paints_the_same() {
 #[test]
 fn ghostscript_paints_the_same_in_every_place_a_space_goes() {
     // Fills, images (the default Decode is the components' ranges), an
-    // Indexed space, a Separation and a DeviceN alternate, a Pattern base, two
-    // `shfill`s and a shading pattern. Measured on gs 10.07.1 (largest channel
+    // Indexed space, a Separation and a DeviceN alternate (four process
+    // colorants and `/All` over DEFG too, and an image through one), a
+    // Pattern base, two `shfill`s and a shading pattern. Measured on gs 10.07.1 (largest channel
     // difference): fills, the Pattern 0; images 1 (DEF) and 3 (DEFG); the
     // Indexed, Separation and DeviceN spaces 1; the shadings 4 to 6, as for
     // CIEBasedABC (#1731). Two levels to spare for CI's gs 10.06.
@@ -986,12 +1013,12 @@ fn ghostscript_paints_the_same_in_every_place_a_space_goes() {
     let def = format!(
         "[/CIEBasedDEF << /WhitePoint {W} /Table {} /MatrixABC {M} \
          /DecodeABC [{{2.2 exp}} bind dup dup] /RangeDEF [0 1 0 2 0 1] >>]",
-        smooth_table(3, 5)
+        smooth_table(&[5, 5, 5])
     );
     let defg = format!(
         "[/CIEBasedDEFG << /WhitePoint {W} /Table {} /MatrixABC {M} \
          /DecodeABC [{{2.2 exp}} bind dup dup] /DecodeDEFG [{{}} {{0.5 exp}} {{}} {{}}] >>]",
-        smooth_table(4, 5)
+        smooth_table(&[5, 5, 5, 5])
     );
     let hex = |n: usize, f: &dyn Fn(usize, usize) -> usize| -> String {
         (0..32)
@@ -1028,11 +1055,16 @@ fn ghostscript_paints_the_same_in_every_place_a_space_goes() {
          shfill grestore \
          << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace DEF /Coords [160 0 220 0] \
          /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 2 1] /N 1 >> >> >> \
-         matrix makepattern setpattern 160 20 60 20 rectfill"
+         matrix makepattern setpattern 160 20 60 20 rectfill \
+         [/DeviceN [/Cyan /Magenta /Yellow /Black] DEFG {{}}] setcolorspace 0.2 0.4 0.6 0.1 setcolor \
+         220 0 20 20 rectfill [/Separation /All DEFG {{dup dup dup}}] setcolorspace 0.3 setcolor \
+         240 0 20 20 rectfill gsave 260 0 translate 40 20 scale [/DeviceN [/a /b /c /d] DEFG {{}}] \
+         setcolorspace << /ImageType 1 /Width 8 /Height 4 /BitsPerComponent 8 \
+         /Decode [0 1 0 1 0 1 0 1] /ImageMatrix [8 0 0 4 0 0] /DataSource <{data4}> >> image grestore"
     );
     assert_regions_like_gs(
         &program,
-        220,
+        300,
         40,
         &[
             ("DEF fill", 0, 20, 20, 40, 2),
@@ -1046,6 +1078,9 @@ fn ghostscript_paints_the_same_in_every_place_a_space_goes() {
             ("DEF shfill", 0, 80, 0, 20, 8),
             ("DEFG shfill", 80, 160, 0, 20, 7),
             ("DEF shading pattern", 160, 220, 0, 20, 6),
+            ("DeviceN CMYK over DEFG", 220, 240, 20, 40, 3),
+            ("Separation /All over DEFG", 240, 260, 20, 40, 2),
+            ("DeviceN image over DEFG", 260, 300, 20, 40, 5),
         ],
     );
 }
@@ -1213,4 +1248,43 @@ fn a_time_limit_stops_a_grid_while_it_is_built() {
     it.run_str("clear currentcolorspace 0 get").expect("readback");
     let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
     assert_eq!(stack, ["/DeviceGray"], "nothing was installed");
+}
+
+#[test]
+fn a_table_with_a_long_axis_is_gridded_along_its_own_count() {
+    // `[2 17 2]`: gs places the nodes of every axis by the first dimension's
+    // count, scrambling the colours (a deviation, in the notes). pscat gives
+    // each axis its own (9, 17, 9), so a table that is linear in H, I and J
+    // paints as the ABC space it stands for.
+    let strings: Vec<String> = (0..2)
+        .map(|h| {
+            let mut s = String::from("<");
+            for i in 0..17 {
+                for j in 0..2 {
+                    s.push_str(&format!("{:02x}{:02x}{:02x}", i * 255 / 16, h * 255, j * 255));
+                }
+            }
+            s.push('>');
+            s
+        })
+        .collect();
+    let colours = "[[0.1 0.3 0.9] [0.7 0.55 0.2] [0.33 0.9 0.05] [1 0.5 0]]";
+    let program = format!(
+        "/x 0 def [/CIEBasedDEF << /WhitePoint {W} /MatrixABC {M} \
+         /Table [2 17 2 [{}]] >>] setcolorspace {colours} {{ aload pop setcolor x 0 10 10 rectfill \
+         /x x 10 add def }} forall \
+         [/CIEBasedABC << /WhitePoint {W} /MatrixABC {M} >>] setcolorspace {colours} \
+         {{ aload pop 3 1 roll exch 3 -1 roll setcolor x 0 10 10 rectfill /x x 10 add def }} forall",
+        strings.join(" ")
+    );
+    let mut it = Interp::with_page(80, 10).expect("page");
+    it.run_str(&program).expect("ran");
+    for k in 0..4 {
+        let (a, b) = (pixel(&it, 10 * k + 5, 5), pixel(&it, 10 * k + 45, 5));
+        let d = |x: u8, y: u8| x.abs_diff(y);
+        assert!(
+            d(a.0, b.0) <= 1 && d(a.1, b.1) <= 1 && d(a.2, b.2) <= 1,
+            "colour {k}: DEF {a:?}, ABC {b:?}"
+        );
+    }
 }
