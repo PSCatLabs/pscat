@@ -1327,13 +1327,18 @@ fn top_dict(it: &Interp) -> Option<std::rc::Rc<std::cell::RefCell<Dict>>> {
 ///   PLRM's parameters and gs's `FirstBitLowOrder` and `DecodedByteAlign`
 ///   ([`ccitt_encode_params`]).
 ///
+/// - `FlateEncode`: `target [dict]`, with `Effort` (-1, the default, to 9)
+///   and `Predictor` as for `LZWEncode`; deflated by miniz, not zlib
+///   ([`crate::encode::flate`]).
+///
 /// The dictionary's `CloseTarget` makes `closefile` close the target too.
 /// The target is a string (filled from its start; `invalidaccess` if
 /// read-only) or a file open for writing, an encode filter included
 /// (`invalidaccess` otherwise). A procedure target is not done yet
-/// (`typecheck`). `FlateEncode` and `DCTEncode` are still `undefined`.
+/// (`typecheck`). `DCTEncode` is still `undefined`.
 fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
     use crate::encode::ccitt::{CcittEncodeState, FaxEncodeParams};
+    use crate::encode::flate::{FLATE_STATE_BYTES, FlateEncodeState};
     use crate::encode::{
         Ascii85State, AsciiHexState, EncodeFilter, Encoder, FILTER_BUFFER, LzwEncodeState,
         RunLengthState,
@@ -1347,6 +1352,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Rle(u64),
         Lzw(bool, Option<Predict>),
         Ccitt(FaxEncodeParams),
+        Flate(i32, Option<Predict>),
     }
     let spec = match name {
         "NullEncode" => Spec::Null,
@@ -1381,6 +1387,18 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
             }
             Spec::Lzw(early, predict)
         }
+        "FlateEncode" => {
+            let mut effort = -1;
+            let mut predict = None;
+            if let Some(d) = top_dict(it) {
+                let d = d.borrow();
+                if let Some(e) = dict_int(&d, "Effort", -1, 9)? {
+                    effort = e as i32;
+                }
+                predict = predictor_params(&d)?;
+            }
+            Spec::Flate(effort, predict)
+        }
         "CCITTFaxEncode" => match top_dict(it) {
             Some(d) => Spec::Ccitt(ccitt_encode_params(&d.borrow())?),
             None if it.ostack.is_empty() => return Err(PsError::StackUnderflow),
@@ -1400,6 +1418,8 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
             std::mem::size_of::<LzwEncodeState>() + 2 * FILTER_BUFFER + p.heap_bytes(),
         ),
         Spec::Ccitt(p) => (1, p.heap_bytes()),
+        Spec::Flate(_, None) => (1, FLATE_STATE_BYTES),
+        Spec::Flate(_, Some(p)) => (1, FLATE_STATE_BYTES + 2 * FILTER_BUFFER + p.heap_bytes()),
     };
     let mut close_target = false;
     if let Some(d) = top_dict(it) {
@@ -1430,7 +1450,9 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
     // A predictor's row too wide for gs (`PixelDifferenceEncode`: its bits
     // pass an `int`; `PNGPredictorEncode`: 7 x 2^32 bits, gs's `ERRC`).
     let predictor = match &spec {
-        Spec::Lzw(_, Some(p)) => Some(p.build().ok_or(PsError::Rangecheck)?),
+        Spec::Lzw(_, Some(p)) | Spec::Flate(_, Some(p)) => {
+            Some(p.build().ok_or(PsError::Rangecheck)?)
+        }
         _ => None,
     };
     // The input buffers and the encoder's tables, asked of the memory cap
@@ -1443,6 +1465,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Spec::Rle(size) => Encoder::RunLength(Box::new(RunLengthState::new(size))),
         Spec::Lzw(early, _) => Encoder::Lzw(LzwEncodeState::new(early)),
         Spec::Ccitt(p) => Encoder::CcittFax(CcittEncodeState::new(p)),
+        Spec::Flate(effort, _) => Encoder::Flate(FlateEncodeState::new(effort)),
     };
     debug_assert_eq!(enc.min_out(), min_out);
     // gs's `filter_ensure_buf`: a file whose buffer is smaller than the
@@ -1465,7 +1488,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
     };
     let mut filter = EncodeFilter::new(enc, close_target);
     // gs's `filter_write_predictor`: the predictor is a filter of its own
-    // above the LZW filter, which is closed with it (`filter_mark_strm_temp`)
+    // above the LZW or Flate filter, which is closed with it (`filter_mark_strm_temp`)
     // and carries `CloseTarget` up to it.
     let filter = match predictor {
         None => filter,
@@ -1483,7 +1506,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
     Ok(())
 }
 
-/// `LZWEncode`'s predictor, from its parameters.
+/// `LZWEncode`'s or `FlateEncode`'s predictor, from its parameters.
 enum Predict {
     /// `Predictor` 2: `PixelDifferenceEncode`.
     Diff { colors: u32, bpc: u32, columns: u32 },
@@ -1528,7 +1551,7 @@ impl Predict {
     }
 }
 
-/// `LZWEncode`'s `Predictor` and the parameters it reads, checked as gs's
+/// `LZWEncode`'s or `FlateEncode`'s `Predictor` and the parameters it reads, checked as gs's
 /// `filter_write_predictor`, `zpd_setup` and `zpp_setup` check them: each an
 /// integer (an integral real is taken) in its range, `BitsPerComponent` a
 /// power of 2 (`rangecheck` otherwise). `None` for no predictor (0 or 1).

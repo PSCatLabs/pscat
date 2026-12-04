@@ -203,3 +203,77 @@ fn a_png_predictors_previous_row_grows_under_the_memory_cap() {
     let live = pscat::memtrack::live_bytes();
     assert!(live < 64 << 20, "{live} bytes live after the refusal");
 }
+
+/// Run `f` while another thread watches the heap: the most it grew past
+/// where it started (the tracking allocator keeps no peak of its own; as in
+/// `tests/limits_memory.rs`).
+fn peak_growth<R>(f: impl FnOnce() -> R) -> (usize, R) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let base = pscat::memtrack::live_bytes();
+    let (stop, peak) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let watcher = {
+        let (stop, peak) = (stop.clone(), peak.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let grown = pscat::memtrack::live_bytes().saturating_sub(base);
+                peak.fetch_max(grown, Ordering::Relaxed);
+                std::thread::yield_now();
+            }
+        })
+    };
+    let r = f();
+    stop.store(true, Ordering::Relaxed);
+    watcher.join().expect("watcher");
+    (peak.load(Ordering::Relaxed), r)
+}
+
+#[test]
+fn a_flate_filter_is_asked_of_the_memory_cap_before_it_is_made() {
+    let _g = serial();
+    // The deflater holds about 320 KB. With a cap of 192 KB over the heap
+    // when the limits are set, making one is refused before it is made: over
+    // 50 refusals the heap never holds a deflater.
+    let mut its: Vec<Interp> = (0..50)
+        .map(|_| {
+            let mut it = Interp::new();
+            it.capture_stdout();
+            assert_eq!(it.run_str("/x 1 def"), Ok(()));
+            it
+        })
+        .collect();
+    let (peak, ()) = peak_growth(|| {
+        for it in &mut its {
+            it.set_limits(
+                Limits::none()
+                    .with_max_memory(192 << 10)
+                    .with_max_steps(1 << 40),
+            )
+            .expect("the allocator is installed");
+            let r = it.run_str("(%stdout) (w) file /FlateEncode filter pop (made) print");
+            assert_eq!(r, Err(PsError::MemoryExceeded));
+            assert!(it.steps_used() > 0);
+            assert_eq!(it.captured_stdout(), b"", "refused inside filter");
+        }
+    });
+    assert!(peak < 250 << 10, "the heap grew {peak} bytes");
+}
+
+#[test]
+fn a_long_flate_write_stops_inside_writestring() {
+    let _g = serial();
+    // 8 MiB through one FlateEncode into a string: stopped by the step cap
+    // inside the one `writestring`.
+    let setup = "/S 16000000 string def /f S /FlateEncode filter def /d 8388608 string def \
+                 0 1 8388607 { d exch dup 7 mul 251 mod put } for";
+    let base = steps_of(setup);
+    let mut it = limited(Limits::none().with_max_steps(base + 3000));
+    it.capture_stdout();
+    let r = it.run_str(&format!("{setup} f d writestring (after) print"));
+    assert_eq!(r, Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+    assert_eq!(it.captured_stdout(), b"", "stopped inside writestring");
+}

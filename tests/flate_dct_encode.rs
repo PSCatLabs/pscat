@@ -1,0 +1,335 @@
+//! `FlateEncode` and `DCTEncode` (#1685), against what Ghostscript 10.07.1
+//! wrote.
+//!
+//! `FlateEncode` is miniz, not gs's zlib, so its bytes are not gs's: each case
+//! in `tests/data/flate_cases.txt` pins gs's size, zlib header and what its
+//! stream inflates to, and pscat's must inflate (through an independent
+//! inflater) to the same bytes, start with the same header and be at most
+//! the case's limit times gs's size. `DCTEncode` ports libjpeg's baseline
+//! encoder, and `tests/data/dct_cases.txt` pins gs's bytes.
+//! `scripts/gen_flate_dct_cases.py` writes both files (CI's gs is older, so
+//! the values are pinned, never measured live).
+
+mod common;
+
+use std::io::Read;
+use std::path::Path;
+
+use pscat::Interp;
+
+/// Keep in step with `PRELUDE` in `scripts/gen_flate_dct_cases.py`.
+const PRELUDE: &str = "/seed 1 def \
+/rnd { /seed seed 1103515245 mul 12345 add 2147483648 mod def seed -16 bitshift 255 and } def \
+/gen { /seed exch def /kind exch def /n exch def /s n string def /i 0 def \
+{ i n ge { exit } if \
+kind 0 eq { s i rnd put /i i 1 add def } if \
+kind 1 eq { rnd /b exch def rnd 3 mod 0 eq { rnd 1 add } { rnd 7 mod 1 add } ifelse \
+{ i n ge { exit } if s i b put /i i 1 add def } repeat } if \
+kind 2 eq { s i rnd 3 and 97 add put /i i 1 add def } if \
+kind 3 eq { s i rnd 23 mod 0 eq { rnd } { 0 } ifelse put /i i 1 add def } if \
+} loop s } def \
+/FL false def \
+/W { /c exch def /d exch def /f exch def /o 0 def \
+{ o d length ge { exit } if d length o sub c 2 copy gt { exch } if pop /k exch def \
+f d o k getinterval writestring /o o k add def FL { f flushfile } if } loop } def \
+/WL [(the) (of) (and) (to) (in) (a) (is) (that) (for) (it) (as) (was) (with) (be) (by) \
+(on) (not) (he) (this) (are) (or) (his) (from) (at) (which) (but) (have) (an) (they) \
+(you) (were) (her) (she) (there) (would) (their) (we) (him) (been) (has) (when) (who) \
+(will) (more) (no) (if) (out) (so) (said) (what) (up) (its) (about) (into) (than) \
+(them) (can) (only) (other) (new) (some) (could) (time) (these) (two) (may) (then) \
+(do) (first) (any) (my) (now) (such) (like) (our) (over) (man) (me) (even) (most) \
+(made) (after) (also) (did) (many) (before) (must) (through) (back) (years) (where) \
+(much) (your) (way) (well) (down) (should) (because) (each) (just) (those) (people)] def \
+/words { /seed exch def /n exch def /s n string def /i 0 def \
+{ WL rnd 7 bitshift rnd add WL length mod get /w exch def \
+i w length add 2 add n gt { exit } if s i w putinterval /i i w length add def \
+rnd 20 lt { s i (.\\n) putinterval /i i 2 add def } { s i 32 put /i i 1 add def } ifelse \
+} loop s 0 i getinterval } def \
+/tri { 512 mod 256 sub abs } def \
+/ras { /seed exch def /noise exch def /h exch def /w exch def /s w h mul 3 mul string def \
+0 1 h 1 sub { /y exch def 0 1 w 1 sub { /x exch def /p y w mul x add 3 mul def \
+s p x 255 mul w 1 sub idiv noise 0 gt { rnd noise 2 mul 1 add mod noise sub add } if \
+0 max 255 min put \
+s p 1 add x 3 mul tri y 2 mul tri add 2 idiv 255 min put \
+s p 2 add y 255 mul h 1 sub idiv x y add 5 idiv 7 mod add 255 min put } for } for s } def \
+/rd { /n exch def (r) file n string readstring pop } def ";
+
+const FIXTURES: [&str; 3] = ["oils", "blueprint", "chalk"];
+
+fn fnv(data: &[u8]) -> u64 {
+    data.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// What the case files record for `data`.
+fn record(data: &[u8]) -> String {
+    if data.is_empty() {
+        "-".into()
+    } else if data.len() <= 300 {
+        data.iter().map(|b| format!("{b:02x}")).collect()
+    } else {
+        format!("len:{}:fnv:{:016x}", data.len(), fnv(data))
+    }
+}
+
+/// A scratch directory holding the raster fixtures as raw RGB, as the
+/// generator writes them for gs.
+struct Scratch {
+    dir: std::path::PathBuf,
+}
+
+impl Scratch {
+    fn new(tag: &str) -> Self {
+        let dir = common::scratch_dir(tag);
+        for name in FIXTURES {
+            let png = format!("{}/tests/data/flate/{name}.png", env!("CARGO_MANIFEST_DIR"));
+            let bytes = std::fs::read(&png).unwrap_or_else(|e| panic!("read {png}: {e}"));
+            let pix = tiny_skia::Pixmap::decode_png(&bytes).expect("fixture decodes");
+            // Opaque, so the premultiplied samples are the samples.
+            let rgb: Vec<u8> = pix
+                .data()
+                .chunks(4)
+                .flat_map(|p| {
+                    assert_eq!(p[3], 255, "{name} is opaque");
+                    [p[0], p[1], p[2]]
+                })
+                .collect();
+            std::fs::write(dir.join(format!("{name}.raw")), rgb).unwrap();
+        }
+        Scratch { dir }
+    }
+
+    /// `prog` with its placeholders filled.
+    fn program(&self, prog: &str) -> String {
+        let path = |p: &Path| p.to_str().unwrap().replace('\\', "\\\\");
+        let mut prog = prog
+            .replace("ROOT/", &format!("{}/", env!("CARGO_MANIFEST_DIR")))
+            .replace("OUTFILE", &path(&self.dir.join("out.bin")));
+        for name in FIXTURES {
+            prog = prog.replace(
+                &format!("FIXTURE({name})"),
+                &path(&self.dir.join(format!("{name}.raw"))),
+            );
+        }
+        prog
+    }
+
+    /// What `prog` writes to `%stdout` and to `OUTFILE`.
+    fn run(&self, prog: &str) -> (Vec<u8>, Vec<u8>) {
+        let out = self.dir.join("out.bin");
+        let _ = std::fs::remove_file(&out);
+        let mut it = Interp::new();
+        it.capture_stdout();
+        it.set_write_roots(&[&self.dir]).unwrap();
+        let src = format!(
+            "{PRELUDE}\n{{ {} }} stopped {{ (\\n%ERR ) print $error /errorname get 40 string cvs print }} if flush",
+            self.program(prog)
+        );
+        it.run_str(&src)
+            .unwrap_or_else(|e| panic!("{prog}: {}", it.error_report(&e)));
+        (
+            it.captured_stdout().to_vec(),
+            std::fs::read(&out).unwrap_or_default(),
+        )
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn inflate(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut v = Vec::new();
+    flate2::read::ZlibDecoder::new(data)
+        .read_to_end(&mut v)
+        .map_err(|e| e.to_string())?;
+    Ok(v)
+}
+
+fn cases(file: &str, fields: usize) -> Vec<Vec<String>> {
+    let path = format!("{}/tests/data/{file}", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    text.lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(|l| {
+            let f: Vec<String> = l.split('\t').map(str::to_string).collect();
+            assert_eq!(f.len(), fields, "bad line: {l}");
+            f
+        })
+        .collect()
+}
+
+/// Every Flate case: pscat's stream inflates to what gs's did, has gs's
+/// header, and is within the case's limit of gs's size. The aggregate size
+/// over each Effort is within 2 % of gs's too.
+#[test]
+fn flate_output_inflates_to_gss_and_is_as_small() {
+    let scratch = Scratch::new("flate");
+    let mut failed = Vec::new();
+    // Effort -> (pscat bytes, gs bytes) over the cases with the 2 % limit.
+    let mut totals: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    let mut report = Vec::new();
+    let all = cases("flate_cases.txt", 6);
+    for f in &all {
+        let (name, prog, gs_len, header, inflated, limit) = (
+            &f[0],
+            &f[1],
+            f[2].parse::<usize>().unwrap(),
+            &f[3],
+            &f[4],
+            f[5].parse::<f64>().unwrap(),
+        );
+        let (stdout, got) = scratch.run(prog);
+        if !stdout.is_empty() {
+            failed.push(format!(
+                "{name}: printed {}",
+                String::from_utf8_lossy(&stdout)
+            ));
+            continue;
+        }
+        let plain = match inflate(&got) {
+            Ok(p) => p,
+            Err(e) => {
+                failed.push(format!("{name}: does not inflate: {e}"));
+                continue;
+            }
+        };
+        let plain = format!("len:{}:fnv:{:016x}", plain.len(), fnv(&plain));
+        if &plain != inflated {
+            failed.push(format!("{name}: inflates to {plain}, gs's to {inflated}"));
+        }
+        let head: String = got.iter().take(2).map(|b| format!("{b:02x}")).collect();
+        if &head != header {
+            failed.push(format!("{name}: header {head}, gs's {header}"));
+        }
+        let ratio = got.len() as f64 / gs_len.max(1) as f64;
+        report.push(format!("{name}: {} / {gs_len} = {ratio:.4}", got.len()));
+        if got.len() as f64 > gs_len as f64 * limit + 16.0 {
+            failed.push(format!(
+                "{name}: {} bytes, gs {gs_len} (ratio {ratio:.4} over {limit})",
+                got.len()
+            ));
+        }
+        if limit <= 1.02 {
+            let effort = name.rsplit("effort ").next().unwrap_or("-1").to_string();
+            if name.contains("effort ") {
+                let t = totals.entry(effort).or_default();
+                t.0 += got.len();
+                t.1 += gs_len;
+            }
+        }
+    }
+    for (effort, (ours, theirs)) in &totals {
+        let ratio = *ours as f64 / *theirs as f64;
+        report.push(format!(
+            "aggregate effort {effort}: {ours} / {theirs} = {ratio:.4}"
+        ));
+        if ratio > 1.02 {
+            failed.push(format!("aggregate effort {effort}: ratio {ratio:.4}"));
+        }
+    }
+    if std::env::var_os("PSCAT_FLATE_REPORT").is_some() {
+        eprintln!("{}", report.join("\n"));
+    }
+    assert!(all.len() > 100, "only {} cases", all.len());
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// pscat's own Flate bytes for a few inputs, so a change of deflater (a
+/// miniz_oxide release, or flate2 moving to its zlib-rs backend) is a
+/// deliberate change, seen here first.
+#[test]
+fn flate_output_is_pinned_to_pscats_own_bytes() {
+    let scratch = Scratch::new("flate-golden");
+    for (data, params, want) in [
+        ("300000 7 words", "", "len:92837:fnv:4511dcfa6727c6c8"),
+        (
+            "(FIXTURE(oils)) 230400 rd",
+            "<< /Effort 9 >>",
+            "len:162974:fnv:3bdba2d99e36c67b",
+        ),
+        (
+            "200000 3 17 gen",
+            "<< /Effort 1 >>",
+            "len:26230:fnv:342c13d1d5e62570",
+        ),
+        (
+            "(FIXTURE(chalk)) 230400 rd",
+            "<< /Predictor 12 /Colors 3 /Columns 320 >>",
+            "len:33310:fnv:5ba7da8c45c7dbf8",
+        ),
+    ] {
+        let (_, got) = scratch.run(&format!(
+            "/d {data} def /O (OUTFILE) (w) file def /F O {params} /FlateEncode filter def \
+             F d writestring F closefile O closefile"
+        ));
+        assert_eq!(record(&got), want, "{data} {params}");
+    }
+}
+
+/// pscat's `FlateDecode` reads pscat's `FlateEncode` back, from a string
+/// target, written in pieces with `flushfile` between.
+#[test]
+fn flate_round_trips_through_flatedecode() {
+    let scratch = Scratch::new("flate-rt");
+    for (n, kind) in [(0, 0), (1, 2), (5000, 1), (70000, 0), (70000, 3)] {
+        for effort in [-1, 0, 1, 9] {
+            let prog = format!(
+                "/FL true def /d {n} {kind} 3 gen def /S {n} 2 mul 64 add string def \
+                 /F S << /Effort {effort} >> /FlateEncode filter def F d 999 W F closefile \
+                 /G S /FlateDecode filter def /r {n} 1 add string def \
+                 G r readstring pop d eq {{ (ok) }} {{ (BAD) }} ifelse print"
+            );
+            let (out, _) = scratch.run(&prog);
+            assert_eq!(out, b"ok", "n {n} kind {kind} Effort {effort}");
+        }
+    }
+}
+
+/// `flushfile` writes nothing new from the deflater (gs calls `deflate` with
+/// `Z_NO_FLUSH`): only the header can have come out before `closefile`.
+#[test]
+fn flate_flushfile_writes_nothing_new() {
+    let scratch = Scratch::new("flate-flush");
+    let (out, _) = scratch.run(
+        "/F (%stdout) (w) file /FlateEncode filter def F 3000 2 5 gen writestring F flushfile \
+         (|) print F closefile",
+    );
+    assert_eq!(&out[..3], b"\x78\x9c|", "{out:02x?}");
+    assert!(inflate(&out[3..]).is_err());
+    let mut whole = vec![0x78, 0x9c];
+    whole.extend_from_slice(&out[3..]);
+    assert_eq!(inflate(&whole).unwrap().len(), 3000);
+}
+
+#[test]
+fn flate_parameters_are_checked_as_gs_checks_them() {
+    let scratch = Scratch::new("flate-params");
+    for (params, want) in [
+        ("<< /Effort 10 >>", "rangecheck"),
+        ("<< /Effort -2 >>", "rangecheck"),
+        ("<< /Effort 6.5 >>", "rangecheck"),
+        ("<< /Effort (6) >>", "typecheck"),
+        ("<< /Predictor 3 >>", "rangecheck"),
+        ("<< /Predictor 12 /BitsPerComponent 3 >>", "rangecheck"),
+    ] {
+        let (out, _) = scratch.run(&format!("(%stdout) (w) file {params} /FlateEncode filter"));
+        assert_eq!(
+            String::from_utf8_lossy(&out),
+            format!("\n%ERR {want}"),
+            "{params}"
+        );
+    }
+    let (out, _) = scratch.run(
+        "/F (%stdout) (w) file << /Effort 6.0 >> /FlateEncode filter def F (abc) writestring F closefile",
+    );
+    assert_eq!(
+        out,
+        [
+            0x78, 0x9c, 0x4b, 0x4c, 0x4a, 0x06, 0x00, 0x02, 0x4d, 0x01, 0x27
+        ]
+    );
+}

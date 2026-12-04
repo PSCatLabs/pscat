@@ -554,8 +554,8 @@ fn a_string_written_to_itself_through_a_filter_does_not_panic() {
 }
 
 #[test]
-fn flate_and_dct_encode_are_still_undefined() {
-    for name in ["FlateEncode", "DCTEncode"] {
+fn dct_encode_is_still_undefined() {
+    for name in ["DCTEncode"] {
         let mut it = Interp::new();
         let r = it.run_str(&format!("(%stdout) (w) file << >> /{name} filter"));
         assert_eq!(r, Err(PsError::Undefined(name.into())), "{name}");
