@@ -1,0 +1,19 @@
+%!PS-Adobe-3.0 EPSF-3.0
+%%BoundingBox: 0 0 360 400
+%%Title: CMYK comparison chart (#1717): pscat formula, pscat ink, gs
+% 9 patches a row, 20 rows, each patch 40 x 20 pt. Column i = 0..8, v = i/8.
+/rows [
+  { v 0 0 0 } { 0 v 0 0 } { 0 0 v 0 } { 0 0 0 v }
+  { v v 0 0 } { v 0 v 0 } { 0 v v 0 } { v v v 0 }
+  { 1 0 0 v } { 0 1 0 v } { 0 0 1 v } { v 1 1 0 }
+  { 1 v 0 0 } { 0 1 v 0 } { v 0 1 0 } { v v v v }
+  { v 0.4 mul v 0.3 mul v 0.3 mul v } { 0.05 v 0.35 mul add 0.3 v 0.2 mul add 0.45 v 0.1 mul add 0 }
+  { v 0.75 mul v 0.68 mul v 0.67 mul v 0.9 mul } { 0.6 v 0.4 mul sub 0 0.2 v 0.5 mul add 0.1 }
+] def
+0 1 19 { /r exch def
+  0 1 8 { /i exch def /v i 8 div def
+    rows r get exec setcmykcolor
+    i 40 mul 380 r 20 mul sub 40 20 rectfill
+  } for
+} for
+showpage

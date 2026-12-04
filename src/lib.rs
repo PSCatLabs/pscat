@@ -200,6 +200,8 @@ pub(crate) mod clock;
 #[doc(hidden)]
 pub mod cmap;
 #[doc(hidden)]
+pub mod cmyk;
+#[doc(hidden)]
 pub mod contact_sheet;
 pub(crate) mod coverage;
 #[doc(hidden)]

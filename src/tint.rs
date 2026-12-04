@@ -111,6 +111,9 @@ pub(crate) struct DeviceN {
     /// yet: a shading's stops are built while it is parsed, and the
     /// operator charges them before it paints (Codex round 2 on #1618).
     pub spent: std::cell::Cell<u64>,
+    /// How a CMYK alternate becomes RGB (#1717): the page device's choice
+    /// when the space was made.
+    pub cmyk: crate::cmyk::CmykModel,
 }
 
 /// The function form of a tint transform.
@@ -147,16 +150,17 @@ impl DeviceN {
         for v in &mut c {
             *v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
         }
-        (alt_rgb(self.alt_ncomp, &c), ops)
+        (alt_rgb(self.alt_ncomp, &c, self.cmyk), ops)
     }
 }
 
 /// An alternate-space colour as RGB (the conversion `setcmykcolor` and the
 /// image path use).
-pub(crate) fn alt_rgb(m: usize, c: &[f64; 4]) -> (f64, f64, f64) {
+pub(crate) fn alt_rgb(m: usize, c: &[f64; 4], cmyk: crate::cmyk::CmykModel) -> (f64, f64, f64) {
     match m {
         1 => (c[0], c[0], c[0]),
         3 => (c[0], c[1], c[2]),
+        _ if cmyk == crate::cmyk::CmykModel::Ink => crate::cmyk::ink_rgb(c[0], c[1], c[2], c[3]),
         _ => (
             (1.0 - c[0]) * (1.0 - c[3]),
             (1.0 - c[1]) * (1.0 - c[3]),
@@ -1392,7 +1396,7 @@ impl Run {
 }
 
 /// The DeviceN space of a finished calculator compile or sampling run.
-pub(crate) fn device_n(spec: Spec, func: TintFn) -> Rc<DeviceN> {
+pub(crate) fn device_n(spec: Spec, func: TintFn, cmyk: crate::cmyk::CmykModel) -> Rc<DeviceN> {
     Rc::new(DeviceN {
         n: spec.n,
         alt_ncomp: spec.alt_ncomp,
@@ -1401,6 +1405,7 @@ pub(crate) fn device_n(spec: Spec, func: TintFn) -> Rc<DeviceN> {
         func,
         key: spec.key,
         spent: std::cell::Cell::new(0),
+        cmyk,
     })
 }
 
@@ -1518,11 +1523,7 @@ pub(crate) fn install_indexed(
     table: Rc<crate::gfx::IndexedTable>,
     src: Object,
 ) {
-    let (r, g, b) = table.rgb_at(0);
-    gfx.set_rgb(f64::from(r), f64::from(g), f64::from(b));
-    if let Some(cmyk) = table.cmyk_at(0) {
-        gfx.set_native_cmyk(cmyk);
-    }
+    gfx.set_indexed(&table, 0);
     gfx.set_spot(0.0);
     gfx.set_colorspace(crate::gfx::ColorSpace::Indexed { table, src });
 }
@@ -1567,6 +1568,7 @@ pub(crate) fn indexed_special(
         lookup,
         alt: Some((1, conv)),
         no_ink: kind == SepKind::None,
+        cmyk: crate::cmyk::CmykModel::Formula,
     }
 }
 
@@ -1590,6 +1592,7 @@ pub(crate) fn indexed_table(
         lookup,
         alt: Some((m as u32, conv)),
         no_ink: false,
+        cmyk: dn.cmyk,
     })
 }
 
@@ -1597,21 +1600,25 @@ pub(crate) fn indexed_table(
 pub(crate) fn finish(gfx: &mut crate::gfx::Gfx, run: &mut Run, sampled: Rc<Sampled>) {
     let then = std::mem::replace(&mut run.then, Then::Pending);
     match then {
-        Then::Space { spec, src } => install(gfx, device_n(spec, TintFn::Sampled(sampled)), src),
+        Then::Space { spec, src } => {
+            let dn = device_n(spec, TintFn::Sampled(sampled), gfx.cmyk_model());
+            install(gfx, dn, src)
+        }
         Then::Indexed {
             spec,
             hival,
             lookup,
             src,
         } => {
-            let dn = device_n(spec, TintFn::Sampled(sampled));
+            let dn = device_n(spec, TintFn::Sampled(sampled), gfx.cmyk_model());
             // A sampled function runs no operations: nothing to charge.
             if let Ok(table) = indexed_table(&dn, hival, lookup, &mut |_| Ok(())) {
                 install_indexed(gfx, Rc::new(table), src);
             }
         }
         Then::Pattern { spec, base, src } => {
-            install_pattern(gfx, device_n(spec, TintFn::Sampled(sampled)), base, src)
+            let dn = device_n(spec, TintFn::Sampled(sampled), gfx.cmyk_model());
+            install_pattern(gfx, dn, base, src)
         }
         Then::Pending => gfx.pending_tint = Some((run.proc.clone(), sampled)),
     }

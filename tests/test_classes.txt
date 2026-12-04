@@ -67,6 +67,7 @@ interpreter  clipsave.rs
 interpreter  clock_source_1566.rs
 interpreter  closepath_noop.rs
 interpreter  cmap_resources.rs
+interpreter  cmyk_model.rs
 interpreter  color.rs
 interpreter  colour_reproduction.rs
 interpreter  composefont.rs

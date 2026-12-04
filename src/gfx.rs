@@ -65,6 +65,10 @@ pub(crate) struct PageDevice {
     /// The default user-space point at the page's lower-left corner.
     pub(crate) origin: (f32, f32),
     pub(crate) source: PageSizeSource,
+    /// How DeviceCMYK becomes RGB (#1717): `--cmyk`, or the `UseFastColor`
+    /// page device parameter. Part of the device, so `grestore` and
+    /// `restore` bring an earlier choice back, as in gs.
+    pub(crate) cmyk: crate::cmyk::CmykModel,
 }
 
 /// The device rows band `index` of `count` owns on a page `height` pixels
@@ -1898,6 +1902,9 @@ pub(crate) struct IndexedTable {
     /// Over a Separation `/None` base (#1639): every colour of the space marks
     /// nothing, as in gs.
     pub no_ink: bool,
+    /// How CMYK entries become RGB (#1717): the page device's choice when
+    /// the space was made.
+    pub cmyk: crate::cmyk::CmykModel,
 }
 
 impl IndexedTable {
@@ -1926,13 +1933,19 @@ impl IndexedTable {
     /// The base-space color at `idx`, as RGB (CMYK converted the same
     /// way the image path converts it).
     pub fn rgb_at(&self, idx: usize) -> (f32, f32, f32) {
+        self.rgb_at_by(idx, self.cmyk)
+    }
+
+    /// [`IndexedTable::rgb_at`] with CMYK entries converted by `model`: the
+    /// formula gives what `currentrgbcolor` reads back (#1717).
+    pub(crate) fn rgb_at_by(&self, idx: usize, model: crate::cmyk::CmykModel) -> (f32, f32, f32) {
         if let Some((m, v)) = &self.alt {
             let m = *m as usize;
             let mut c = [0.0; 4];
             for (k, slot) in c.iter_mut().enumerate().take(m) {
                 *slot = f64::from(v.get(idx * m + k).copied().unwrap_or(0.0));
             }
-            let (r, g, b) = crate::tint::alt_rgb(m, &c);
+            let (r, g, b) = crate::tint::alt_rgb(m, &c, model);
             return (r as f32, g as f32, b as f32);
         }
         let n = self.base_ncomp as usize;
@@ -1942,6 +1955,9 @@ impl IndexedTable {
             3 => (comp(0), comp(1), comp(2)),
             _ => {
                 let (c, m, y, k) = (comp(0), comp(1), comp(2), comp(3));
+                if model == crate::cmyk::CmykModel::Ink {
+                    return crate::cmyk::ink_rgb_f32(c, m, y, k);
+                }
                 (
                     (1.0 - c) * (1.0 - k),
                     (1.0 - m) * (1.0 - k),
@@ -2082,6 +2098,11 @@ pub struct GraphicsState {
     /// above is what paints. `set_rgb` clears it, `set_cmyk` sets it, so it
     /// is `Some` only while it describes `rgb`.
     cmyk: Option<[f32; 4]>,
+    /// The colour painted in place of `rgb` when a DeviceCMYK colour was set
+    /// under the ink model (#1717). `rgb` stays the formula's, which is what
+    /// gs's `currentrgbcolor`, `currentgray` and `currenthsbcolor` read back
+    /// whatever its CMYK conversion. Set and cleared with `cmyk`.
+    ink: Option<(f32, f32, f32)>,
     /// The Indexed index or the Separation tint `setcolor` last set, for
     /// `currentcolor` (#513). Meaningful only in those two spaces.
     spot: f32,
@@ -3002,6 +3023,7 @@ impl Gfx {
             px: (width, height),
             origin: (0.0, 0.0),
             source: PageSizeSource::Default,
+            cmyk: crate::cmyk::CmykModel::Formula,
         });
         Some(Gfx {
             document_fonts: Default::default(),
@@ -7687,6 +7709,7 @@ impl Gfx {
             ctm,
             rgb: (0.0, 0.0, 0.0),
             cmyk: None,
+            ink: None,
             spot: 0.0,
             devn: None,
             stroke_adjust: true,
@@ -7812,9 +7835,10 @@ impl Gfx {
     /// `state.rgb` (the colour as set, which the readbacks give).
     #[inline]
     pub(crate) fn paint_rgb(&self) -> (f32, f32, f32) {
+        let rgb = self.state.ink.unwrap_or(self.state.rgb);
         match &self.state.transfer {
-            None => self.state.rgb,
-            Some(t) => t.apply(self.state.rgb),
+            None => rgb,
+            Some(t) => t.apply(rgb),
         }
     }
 
@@ -7859,6 +7883,20 @@ impl Gfx {
 
     /// `setscreen`, `setcolorscreen` and `sethalftone` once their spot
     /// functions have been sampled; `setpagedevice` passes `None`.
+    /// How DeviceCMYK colours become RGB (#1717).
+    pub fn cmyk_model(&self) -> crate::cmyk::CmykModel {
+        self.device.cmyk
+    }
+
+    /// Choose how DeviceCMYK colours become RGB (#1717), before the program
+    /// runs (`--cmyk`): it describes the device the job starts on. A program
+    /// chooses with `UseFastColor`, which installs a new device. Called
+    /// mid-job it leaves the current colour and the colour spaces already
+    /// made converting as they did.
+    pub fn set_cmyk_model(&mut self, model: crate::cmyk::CmykModel) {
+        self.describe_device(|d| d.cmyk = model);
+    }
+
     pub(crate) fn set_halftone(&mut self, h: Option<std::rc::Rc<crate::screen::Halftone>>) {
         self.state.halftone = h;
     }
@@ -7882,6 +7920,7 @@ impl Gfx {
     pub fn set_rgb(&mut self, r: f64, g: f64, b: f64) {
         self.state.rgb = (clamp01(r), clamp01(g), clamp01(b));
         self.state.cmyk = None;
+        self.state.ink = None;
     }
 
     /// Record the Indexed index or Separation tint (`currentcolor`, #513).
@@ -7909,6 +7948,20 @@ impl Gfx {
     /// in a CMYK base: #513).
     pub(crate) fn set_native_cmyk(&mut self, cmyk: [f32; 4]) {
         self.state.cmyk = Some(cmyk);
+    }
+
+    /// Make entry `idx` of an Indexed `table` the current colour (#1717):
+    /// the formula's RGB to read back, as gs reads it, and the table's own
+    /// conversion to paint when that is the ink model.
+    pub(crate) fn set_indexed(&mut self, table: &IndexedTable, idx: usize) {
+        let (r, g, b) = table.rgb_at_by(idx, crate::cmyk::CmykModel::Formula);
+        self.set_rgb(f64::from(r), f64::from(g), f64::from(b));
+        if let Some(cmyk) = table.cmyk_at(idx) {
+            self.set_native_cmyk(cmyk);
+        }
+        if table.cmyk == crate::cmyk::CmykModel::Ink && table.device_ncomp() == 4 {
+            self.state.ink = Some(table.rgb_at(idx));
+        }
     }
 
     /// Set the colour space. Any space, a pattern space included, starts
@@ -8189,6 +8242,7 @@ impl Gfx {
         let cs0 = std::mem::replace(&mut self.state.colorspace, ColorSpace::Rgb);
         let pattern0 = self.state.pattern.take();
         let cmyk0 = self.state.cmyk.take();
+        let ink0 = self.state.ink.take();
         let alpha0 = self.state.alpha;
         self.state.alpha = alpha0 * alpha.clamp(0.0, 1.0);
         let r = self.fill_path_direct(path, probe, work);
@@ -8196,6 +8250,7 @@ impl Gfx {
         self.state.colorspace = cs0;
         self.state.pattern = pattern0;
         self.state.cmyk = cmyk0;
+        self.state.ink = ink0;
         self.state.alpha = alpha0;
         r
     }
@@ -10096,6 +10151,10 @@ impl Gfx {
             (1.0 - m.clamp(0.0, 1.0)) * (1.0 - k),
             (1.0 - y.clamp(0.0, 1.0)) * (1.0 - k),
         );
+        if self.cmyk_model() == crate::cmyk::CmykModel::Ink {
+            let (r, g, b) = crate::cmyk::ink_rgb(c, m, y, k);
+            self.state.ink = Some((clamp01(r), clamp01(g), clamp01(b)));
+        }
         self.state.cmyk = Some([clamp01(c), clamp01(m), clamp01(y), clamp01(k)]);
     }
 

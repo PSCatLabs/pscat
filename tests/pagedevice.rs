@@ -128,9 +128,10 @@ fn currentpagedevice_reports_the_page_as_asked_for() {
     );
     assert_eq!(size(&it.gfx().pixmap), (595, 842));
     assert_eq!(it.gfx().page_size_source(), PageSizeSource::PageDevice);
-    // Only /PageSize: it does not pretend to hold the other parameters.
+    // Only /PageSize and /UseFastColor (#1717): it does not pretend to hold
+    // the other parameters.
     let mut it = default_page();
-    assert_eq!(eval(&mut it, "currentpagedevice length"), ["1"]);
+    assert_eq!(eval(&mut it, "currentpagedevice length"), ["2"]);
 }
 
 /// gs 10.07.1 raises configurationerror for every unusable /PageSize, and
