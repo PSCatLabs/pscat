@@ -204,6 +204,55 @@ fn a_root_bar_is_painted_over_the_radicand() {
     }
 }
 
+/// `mkatoms` (issue #1743) cuts a formula into its TeX atoms for a host
+/// that moves them separately: stroking every record's `/Path`, appended in
+/// order, paints the very pixels `mkpath` paints. Checked byte for byte on
+/// the page, for the test set and for the constructs the test set lacks
+/// (a root's index, `\binom`, accents and frames, braces, stacked limits,
+/// `\overset`, `\not`, primes, `\text`, every spacing command), with no
+/// `/Seed` (so the glyph jitter comes from the device position), the
+/// default irregularity (slope and drift), and a scaled, turned CTM.
+#[test]
+fn mkatoms_paints_the_same_pixels_as_mkpath() {
+    let extra = [
+        r"\\sqrt[3]{x+1} + \\binom{n}{k} - \\tfrac{1}{2} \\cdot \\dfrac{a}{b}",
+        r"\\boxed{E = mc^2} \\hat{x} \\bar{y} \\tilde{z} \\dot{a} \\ddot{b} \\overline{xy} \\underline{z}",
+        r"\\overbrace{a+b}^{n} \\underbrace{c+d}_{m} \\overset{*}{=} \\underset{k}{\\max} \\stackrel{?}{=}",
+        r"\\sum_{\\substack{i<m \\\\ j<n}} a_{ij} \\not= c \\not\\in D, f'' \\ne {a+b}^2 \\big[ x \\Big]",
+        r"\\text{if } \\sin^2 \\theta + \\cos^2\\theta = 1 \\pmod{n}, a \\bmod b",
+        r"a\\,b\\:c\;d\\!e\\ f~g\\quad h\\qquad i \\left\\{ \\frac{1}{x} \\right. \\left| y \\right\\|",
+        r"\\int_0^1 \\iint_D \\oint_C \\prod_{k=1}^{\\infty} \\lim\\limits_{n} \\sum\\nolimits_i",
+        r"f(x) = \\begin{cases} 1 & x > 0 \\\\ 0 & x \\le 0 \\end{cases} \\begin{bmatrix} 1 & 0 \\\\ 0 & 1 \\end{bmatrix}",
+    ];
+    let formulas = TEST_SET.iter().map(|(_, t)| *t).chain(extra);
+    let paint = |body: &str| {
+        let mut it = with_libs();
+        run(
+            &mut it,
+            &format!(
+                "1 setgray clippath fill 0 setgray 1.4 setlinewidth 1 setlinecap \
+                 1 setlinejoin 0.8 0.75 scale 4 rotate newpath {body} stroke"
+            ),
+        );
+        assert!(it.operand_stack().is_empty(), "{body}: leaked operands");
+        it.gfx().pixmap.data().to_vec()
+    };
+    for (i, tex) in formulas.enumerate() {
+        for opts in ["<< /Size 22 >>", "<< /Size 20 /Seed 4 /Irregular 0 /Jitter 0 >>"] {
+            let whole = paint(&format!("({tex}) 30 {y} {opts} mkpath", y = 120 + 40 * (i % 4)));
+            let parts = paint(&format!(
+                "({tex}) 30 {y} {opts} mkatoms {{ /Path get exec }} forall",
+                y = 120 + 40 * (i % 4)
+            ));
+            assert!(
+                whole.iter().any(|&b| b < 128),
+                "{tex}: mkpath painted nothing"
+            );
+            assert!(whole == parts, "{tex} {opts}: mkatoms painted other pixels");
+        }
+    }
+}
+
 #[test]
 fn the_layout_is_deterministic_and_seeded() {
     let path = |seed: i64, irregular: f64| {
