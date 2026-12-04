@@ -799,7 +799,9 @@ renders eight examples in both and compares block-downsampled output).
   (exponential), 3 (stitching) and 4 (calculator, #1273), and the
   array-of-functions form (#1039). A calculator function is compiled to
   `tint::Calc` and run in Rust, not through the machine; an operation is
-  a step, an evaluation that fails paints 0 (as gs), and one is given up
+  a step, an evaluation that fails paints 0 (gs leaves its colour buffer as it
+  was, so what gs paints there is undefined and varies between 10.06 and
+  10.07.1; not compared), and one is given up
   past 65536 operations (gs has no cap). Its axial/radial ramp is the 64
   uniform samples refined where the colour leaves a straight blend by half
   a level, to 1024 stops and gaps of 1/8192 (`refine_stops`), so a step is
