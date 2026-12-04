@@ -12,10 +12,22 @@ plain call gets the child `--max-time 0.75` and a hard kill at 1 s, both
 counted from the child's spawn, so a host that starts the child late enough
 returns a `timeout` error and no pages. The render itself takes about 10 ms.
 
-Reproduced deterministically by putting a wrapper in place of `pscat` next to
-`pscat-mcp` that sleeps 1.1 s before `exec`ing the real binary (a starved
-child start). Before: 3 tests in `tests/mcp.rs` fail. After: 1 fails, the one
-that is a 1 s wall-clock test by definition.
+## Evidence
+
+- Real loaded failures: four full-suite gate logs from three other agents'
+  runs (#1652, #1698, #1704 twice) each show 106 of 107 `tests/mcp.rs` tests
+  passing and only this one failing, with `right: []` on the "same pages as
+  render_postscript" assertion. No other mcp test failed in any of them.
+- CPU saturation did not reproduce it here (25 solo runs and 12 full-file runs
+  next to 40-60 busy loops, load average up to 80). The trigger is a child
+  that starts more than ~0.75 s late, which spinners do not cause.
+- Fault injection of that trigger: a wrapper in place of `pscat` next to
+  `pscat-mcp` that sleeps 1.1 s before `exec`ing the real binary gives the same
+  `right: []` failure. With it, before the fix 3 tests in `tests/mcp.rs` fail
+  (this one, the whole-file read below, and the 1 s sheet test); after, only
+  the 1 s sheet test, which cannot pass with a 1.1 s start by definition.
+- Mutation check: making jobs use the per-call timeout in `Config::for_job`
+  fails the fixed test (the job is killed at 1 s).
 
 ## Fix
 
@@ -24,9 +36,8 @@ that is a 1 s wall-clock test by definition.
 - `a_whole_file_read_that_never_ends_hits_the_limits_not_the_timeout_kill`
   used `--timeout 2`, which leaves the child 1.5 s and keeps 0.5 s for its
   start and exit. It now uses `--timeout 6` (4.5 s and 1.5 s), as its sibling
-  `zero_turns_a_limit_off_...` does.
-- `review_sheet_works_under_the_smallest_timeout` is a 1 s test by design; it
-  already retried on `timeout`. Five tries became ten.
+  `zero_turns_a_limit_off_...` does. Only fault injection showed this one; it
+  has not been seen failing in a real run.
 
 ## Audit of the other timing-dependent tests (left alone)
 
@@ -37,3 +48,6 @@ that is a 1 s wall-clock test by definition.
 - `zero_turns_a_limit_off_...` (`--timeout 6`): fails only if the child starts
   more than 1.5 s late.
 - `a_finished_job_expires_after_the_ttl`: tolerant of any ordering.
+- `review_sheet_works_under_the_smallest_timeout`: a 1 s wall-clock test by
+  definition; it retries on `timeout` (5 tries). Left as it is: more tries
+  would not help when the whole machine is slow, and no real run has failed it.

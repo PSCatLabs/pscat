@@ -2790,9 +2790,9 @@ fn review_sheet_works_under_the_smallest_timeout() {
     // A 1 s wall clock is also a race against the other work on the machine
     // (a loaded host misses it a few times in a hundred). A `timeout` reply
     // is the server doing what it was asked, so ask again; any other reply,
-    // or ten misses in a row, fails the test.
+    // or five misses in a row, fails the test.
     let mut misses = Vec::new();
-    for _ in 0..10 {
+    for _ in 0..5 {
         let started = std::time::Instant::now();
         let result = s.tool(
             "review_sheet",
@@ -2804,7 +2804,7 @@ fn review_sheet_works_under_the_smallest_timeout() {
         }
         misses.push(started.elapsed());
     }
-    panic!("the sheet timed out on all 10 tries under --timeout 1 (took {misses:?})");
+    panic!("the sheet timed out on all 5 tries under --timeout 1 (took {misses:?})");
 }
 
 #[test]
