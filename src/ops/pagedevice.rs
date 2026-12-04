@@ -1,5 +1,5 @@
-//! The page device, as far as `/PageSize` (#909): `setpagedevice` and
-//! `currentpagedevice`.
+//! The page device, as far as `/PageSize` (#909) and `/UseFastColor`
+//! (#1717): `setpagedevice` and `currentpagedevice`.
 //!
 //! What is modelled, pinned against Ghostscript 10.07.1:
 //!
@@ -20,13 +20,21 @@
 //!   is a `configurationerror`, as gs raises for an unusable `/PageSize`,
 //!   and changes nothing. gs takes a three-element array and reads two;
 //!   pscat refuses it.
+//! - `/UseFastColor true` converts DeviceCMYK with the plain formula,
+//!   `false` with pscat's ink model ([`crate::cmyk`]), as the same gs
+//!   parameter chooses between the formula and its CMYK profile. It holds
+//!   for colours set from then on and is a device setting, so `grestore`
+//!   leaves it. A value that is not a boolean is ignored with a warning (gs
+//!   ignores it silently). pscat's default is the formula, `true`, where
+//!   gs's is `false`.
 //! - Any other key is ignored, as gs ignores keys it does not know (and the
 //!   PLRM's default `/PolicyNotFound` 1 does), but not silently: one
 //!   `pscat: warning:` line per key, so a program that relies on
 //!   `/Duplex` or `/EndPage` hears that pscat did not do it.
 //! - `currentpagedevice` returns a new dictionary holding only
-//!   `/PageSize`: the page in points (as asked for, when `setpagedevice` set
-//!   it). It does not pretend to hold the other parameters.
+//!   `/PageSize`, the page in points (as asked for, when `setpagedevice` set
+//!   it), and `/UseFastColor`. It does not pretend to hold the other
+//!   parameters.
 //!
 //! [`PageSizeSource::Explicit`]: crate::gfx::PageSizeSource::Explicit
 
@@ -53,10 +61,15 @@ fn setpagedevice(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Typecheck);
     };
     let mut request = None;
+    let mut fast_color = None;
     let mut ignored = Vec::new();
     for (key, value) in d.borrow().pairs() {
         match &key.value {
             Value::Name(n) if &**n == "PageSize" => request = Some(value),
+            Value::Name(n) if &**n == "UseFastColor" => match value.value {
+                Value::Boolean(b) => fast_color = Some(b),
+                _ => ignored.push("/UseFastColor (not a boolean)".to_string()),
+            },
             // Bounded: a key is program data, and an array key's text can
             // be exponentially larger than the array (Codex, PR #930).
             Value::Name(n) => ignored.push(format!("/{}", crate::object::cap_text(n, 64))),
@@ -110,7 +123,7 @@ fn setpagedevice(it: &mut Interp) -> Result<(), PsError> {
     for key in ignored {
         let line = format!(
             "pscat: warning: setpagedevice: {key} is not supported and was ignored \
-             (only /PageSize is)"
+             (only /PageSize and /UseFastColor are)"
         );
         note_once(it, &format!("key {key}"), &line);
     }
@@ -128,6 +141,13 @@ fn setpagedevice(it: &mut Interp) -> Result<(), PsError> {
         it.push(obj);
         return Err(e);
     }
+    if let Some(fast) = fast_color {
+        it.gfx.set_cmyk_model(if fast {
+            crate::cmyk::CmykModel::Formula
+        } else {
+            crate::cmyk::CmykModel::Ink
+        });
+    }
     it.gfx.leave_null_device(resized);
     it.gfx.init_graphics();
     // A new device has its own default screen (gs resets it here, and leaves
@@ -137,13 +157,16 @@ fn setpagedevice(it: &mut Interp) -> Result<(), PsError> {
     Ok(())
 }
 
-/// `- currentpagedevice dict`: a new dictionary with `/PageSize`, or an
-/// empty one under `nulldevice`, which is not a page device (gs).
+/// `- currentpagedevice dict`: a new dictionary with `/PageSize` and
+/// `/UseFastColor`, or an empty one under `nulldevice`, which is not a page
+/// device (gs).
 fn currentpagedevice(it: &mut Interp) -> Result<(), PsError> {
     let (w, h) = it.gfx.page_size();
     let mut dict = Dict::new();
     if !it.gfx.is_null_device() {
         dict.put("PageSize".into(), Object::array(vec![number(w), number(h)]));
+        let fast = it.gfx.cmyk_model() == crate::cmyk::CmykModel::Formula;
+        dict.put("UseFastColor".into(), Object::bool(fast));
     }
     it.push(Object::lit(Value::Dict(Rc::new(std::cell::RefCell::new(
         dict,

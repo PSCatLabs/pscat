@@ -1898,6 +1898,9 @@ pub(crate) struct IndexedTable {
     /// Over a Separation `/None` base (#1639): every colour of the space marks
     /// nothing, as in gs.
     pub no_ink: bool,
+    /// How CMYK entries become RGB (#1717): the page device's choice when
+    /// the space was made.
+    pub cmyk: crate::cmyk::CmykModel,
 }
 
 impl IndexedTable {
@@ -1932,7 +1935,7 @@ impl IndexedTable {
             for (k, slot) in c.iter_mut().enumerate().take(m) {
                 *slot = f64::from(v.get(idx * m + k).copied().unwrap_or(0.0));
             }
-            let (r, g, b) = crate::tint::alt_rgb(m, &c);
+            let (r, g, b) = crate::tint::alt_rgb(m, &c, self.cmyk);
             return (r as f32, g as f32, b as f32);
         }
         let n = self.base_ncomp as usize;
@@ -1942,6 +1945,9 @@ impl IndexedTable {
             3 => (comp(0), comp(1), comp(2)),
             _ => {
                 let (c, m, y, k) = (comp(0), comp(1), comp(2), comp(3));
+                if self.cmyk == crate::cmyk::CmykModel::Ink {
+                    return crate::cmyk::ink_rgb_f32(c, m, y, k);
+                }
                 (
                     (1.0 - c) * (1.0 - k),
                     (1.0 - m) * (1.0 - k),
@@ -2317,6 +2323,9 @@ pub struct Gfx {
     /// Set when a page device is installed; [`Gfx::take_device_changed`]
     /// reads and clears it.
     device_changed: bool,
+    /// How DeviceCMYK becomes RGB (#1717): `--cmyk`, or the `UseFastColor`
+    /// page device parameter. A device setting, so `grestore` leaves it.
+    cmyk_model: crate::cmyk::CmykModel,
     /// `--max-memory` as `(heap base, max bytes)`, so a canvas a restore
     /// would bring back is refused before it is made (#909).
     mem_budget: crate::limits::MemBudget,
@@ -2897,6 +2906,7 @@ impl Gfx {
             initial_device: device.clone(),
             device,
             device_changed: false,
+            cmyk_model: crate::cmyk::CmykModel::Formula,
             mem_budget: crate::limits::MemBudget::NONE,
             mem_refused: false,
             dirty: false,
@@ -7724,6 +7734,16 @@ impl Gfx {
 
     /// `setscreen`, `setcolorscreen` and `sethalftone` once their spot
     /// functions have been sampled; `setpagedevice` passes `None`.
+    /// How DeviceCMYK colours become RGB (#1717).
+    pub fn cmyk_model(&self) -> crate::cmyk::CmykModel {
+        self.cmyk_model
+    }
+
+    /// Choose how DeviceCMYK colours set from now on become RGB (#1717).
+    pub fn set_cmyk_model(&mut self, model: crate::cmyk::CmykModel) {
+        self.cmyk_model = model;
+    }
+
     pub(crate) fn set_halftone(&mut self, h: Option<std::rc::Rc<crate::screen::Halftone>>) {
         self.state.halftone = h;
     }
@@ -9959,11 +9979,17 @@ impl Gfx {
 
     pub fn set_cmyk(&mut self, c: f64, m: f64, y: f64, k: f64) {
         let k = k.clamp(0.0, 1.0);
-        self.set_rgb(
-            (1.0 - c.clamp(0.0, 1.0)) * (1.0 - k),
-            (1.0 - m.clamp(0.0, 1.0)) * (1.0 - k),
-            (1.0 - y.clamp(0.0, 1.0)) * (1.0 - k),
-        );
+        match self.cmyk_model {
+            crate::cmyk::CmykModel::Formula => self.set_rgb(
+                (1.0 - c.clamp(0.0, 1.0)) * (1.0 - k),
+                (1.0 - m.clamp(0.0, 1.0)) * (1.0 - k),
+                (1.0 - y.clamp(0.0, 1.0)) * (1.0 - k),
+            ),
+            crate::cmyk::CmykModel::Ink => {
+                let (r, g, b) = crate::cmyk::ink_rgb(c, m, y, k);
+                self.set_rgb(r, g, b);
+            }
+        }
         self.state.cmyk = Some([clamp01(c), clamp01(m), clamp01(y), clamp01(k)]);
     }
 

@@ -227,6 +227,8 @@ struct Options {
     /// many milliseconds. `None` is the wall clock. A plain integer, not a
     /// `ClockSource` (which holds an `Rc`), so the options cross threads.
     clock_fixed: Option<i64>,
+    /// `--cmyk formula|ink` (#1717): how DeviceCMYK becomes RGB.
+    cmyk: pscat::cmyk::CmykModel,
     /// `--call NAME` (#1564): after the program has run, run its procedure
     /// `NAME` as one job of the `/redraw` convention (its `/init` first).
     call: Option<String>,
@@ -325,6 +327,7 @@ impl Options {
             grid: None,
             limits: Limits::none(),
             clock_fixed: None,
+            cmyk: pscat::cmyk::CmykModel::Formula,
             call: None,
             defines: Vec::new(),
             hits: Vec::new(),
@@ -420,6 +423,7 @@ impl Options {
         if let Some(ms) = self.clock_fixed {
             interp.set_clock_source(pscat::host::ClockSource::fixed(ms));
         }
+        interp.gfx_mut().set_cmyk_model(self.cmyk);
         if self.lint {
             interp.trace_operator_shadows();
             interp.trace_stack_leaks();
@@ -696,6 +700,11 @@ fn run_cli() -> ExitCode {
     // setting to pass it.
     if options.clock_fixed.is_some() && options.spool.is_some() {
         eprintln!("pscat: --clock doesn't combine with --spool");
+        return ExitCode::FAILURE;
+    }
+    // Nor a CMYK model: a spooled job chooses one with `UseFastColor`.
+    if options.cmyk != pscat::cmyk::CmykModel::Formula && options.spool.is_some() {
+        eprintln!("pscat: --cmyk doesn't combine with --spool");
         return ExitCode::FAILURE;
     }
     if let Err(msg) = check_call_options(&options) {
@@ -2944,6 +2953,12 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Options, Usage
                 let v = args.text("--clock", "missing value after --clock")?;
                 options.clock_fixed = parse_clock(&v)?;
             }
+            "--cmyk" => {
+                let v = args.text("--cmyk", "missing value after --cmyk")?;
+                options.cmyk = pscat::cmyk::CmykModel::from_name(&v).ok_or_else(|| {
+                    format!("invalid --cmyk value: {v} (expected formula or ink)")
+                })?;
+            }
             "--call" => {
                 let name = args.text("--call", "missing procedure name after --call")?;
                 if options.call.is_some() {
@@ -3189,6 +3204,9 @@ fn print_usage() {
         "      --transparent   leave the page background transparent (PNG alpha, SVG without backdrop; needs --png/--svg/--pdf)"
     );
     println!("      --halftone      screen the raster like a mono laser printer (window/PNG)");
+    println!("      --cmyk MODEL    how DeviceCMYK colours become RGB: formula (the default,");
+    println!("                      1-c times 1-k) or ink (pscat's press-ink model, closer to");
+    println!("                      Ghostscript and Adobe); PostScript: << /UseFastColor B >> setpagedevice");
     println!("      --meta KEY=VALUE  add an entry to the file's provenance metadata (PNG iTXt,");
     println!("                      SVG <metadata>, PDF Info), repeatable, e.g.");
     println!("                      --meta Generator=\"Claude Code\" --meta Model=<model id>");

@@ -259,11 +259,11 @@ fn separation_function(it: &mut Interp) -> Result<Option<SepFn>, PsError> {
     if let Some(calc) = super::color::compile_tint(it, &spec)? {
         it.gfx.pending_tint = None;
         let func = crate::tint::TintFn::Calc(std::rc::Rc::new(calc));
-        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+        return Ok(Some(Some(crate::tint::device_n(spec, func, it.gfx.cmyk_model()))));
     }
     if let Some(sampled) = crate::tint::take_pending(&mut it.gfx, &spec) {
         let func = crate::tint::TintFn::Sampled(sampled);
-        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+        return Ok(Some(Some(crate::tint::device_n(spec, func, it.gfx.cmyk_model()))));
     }
     it.check_alloc(crate::tint::Run::table_bytes(spec.n, spec.alt_ncomp))?;
     let run = crate::tint::Run::new(

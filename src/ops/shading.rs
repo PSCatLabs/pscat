@@ -46,7 +46,8 @@ fn shfill(it: &mut Interp) -> Result<(), PsError> {
         return Err(PsError::Typecheck);
     };
     let probe = it.limit_probe();
-    let spec = crate::shading::parse_shading_dict(&d.borrow(), &probe, devn.as_ref())?;
+    let spec =
+        crate::shading::parse_shading_dict(&d.borrow(), &probe, devn.as_ref(), it.gfx.cmyk_model())?;
     // A DeviceN space's calculator operations, run building the stops, a
     // step each, before anything is painted.
     if let Some(dn) = &devn {
@@ -98,7 +99,7 @@ pub(crate) fn shading_devicen(
     if kind != crate::tint::SepKind::Spot {
         it.gfx.pending_tint = None;
         let func = crate::tint::TintFn::Calc(std::rc::Rc::new(crate::tint::Calc::empty()));
-        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+        return Ok(Some(Some(crate::tint::device_n(spec, func, it.gfx.cmyk_model()))));
     }
     if let Some(calc) = super::color::compile_tint(it, &spec)? {
         // A shading that colours each device pixel (types 1 and 4 to 7)
@@ -118,14 +119,14 @@ pub(crate) fn shading_devicen(
         } else {
             crate::tint::TintFn::Calc(std::rc::Rc::new(calc))
         };
-        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+        return Ok(Some(Some(crate::tint::device_n(spec, func, it.gfx.cmyk_model()))));
     }
     if spec.n > crate::tint::MAX_SAMPLED_INPUTS {
         return Err(PsError::Rangecheck);
     }
     if let Some(sampled) = crate::tint::take_pending(&mut it.gfx, &spec) {
         let func = crate::tint::TintFn::Sampled(sampled);
-        return Ok(Some(Some(crate::tint::device_n(spec, func))));
+        return Ok(Some(Some(crate::tint::device_n(spec, func, it.gfx.cmyk_model()))));
     }
     it.check_alloc(crate::tint::Run::table_bytes(spec.n, spec.alt_ncomp))?;
     let run = crate::tint::Run::new(

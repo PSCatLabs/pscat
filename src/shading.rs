@@ -552,7 +552,9 @@ fn stitch_index(x: f64, domain: (f64, f64), bounds: &[f64]) -> (usize, f64, f64)
 pub(crate) enum CsKind {
     Gray,
     Rgb,
-    Cmyk,
+    /// DeviceCMYK, converted as the page device chose when the shading was
+    /// made (#1717).
+    Cmyk(crate::cmyk::CmykModel),
     /// A DeviceN space (#1275): its components through the tint transform's
     /// function to the alternate space.
     DeviceN(std::rc::Rc<crate::tint::DeviceN>),
@@ -569,7 +571,7 @@ impl CsKind {
         match self {
             CsKind::Gray => 1,
             CsKind::Rgb => 3,
-            CsKind::Cmyk => 4,
+            CsKind::Cmyk(_) => 4,
             CsKind::DeviceN(dn) => dn.n,
         }
     }
@@ -589,7 +591,10 @@ impl CsKind {
             CsKind::DeviceN(dn) => dn.rgb(c),
             CsKind::Gray => (clamp(c[0]), clamp(c[0]), clamp(c[0])),
             CsKind::Rgb => (clamp(c[0]), clamp(c[1]), clamp(c[2])),
-            CsKind::Cmyk => {
+            CsKind::Cmyk(crate::cmyk::CmykModel::Ink) => {
+                crate::cmyk::ink_rgb(clamp(c[0]), clamp(c[1]), clamp(c[2]), clamp(c[3]))
+            }
+            CsKind::Cmyk(crate::cmyk::CmykModel::Formula) => {
                 let (cy, m, y, k) = (clamp(c[0]), clamp(c[1]), clamp(c[2]), clamp(c[3]));
                 (
                     (1.0 - cy) * (1.0 - k),
@@ -989,6 +994,7 @@ fn parse_sampled(d: &Dict) -> Result<Sampled, PsError> {
 fn parse_colorspace(
     obj: &crate::object::Object,
     devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+    cmyk: crate::cmyk::CmykModel,
 ) -> Result<CsKind, PsError> {
     if crate::tint::is_devicen(obj) || crate::tint::is_separation(obj) {
         return devn
@@ -1008,7 +1014,7 @@ fn parse_colorspace(
     match &*n {
         "DeviceGray" => Ok(CsKind::Gray),
         "DeviceRGB" => Ok(CsKind::Rgb),
-        "DeviceCMYK" => Ok(CsKind::Cmyk),
+        "DeviceCMYK" => Ok(CsKind::Cmyk(cmyk)),
         _ => Err(PsError::Typecheck),
     }
 }
@@ -1438,8 +1444,9 @@ pub(crate) fn parse_bbox(d: &Dict) -> Result<Option<(f64, f64, f64, f64)>, PsErr
 pub(crate) fn parse_background(
     d: &Dict,
     devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+    cmyk: crate::cmyk::CmykModel,
 ) -> Result<Option<(f32, f32, f32)>, PsError> {
-    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, devn)?;
+    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, devn, cmyk)?;
     match d.get("Background") {
         Some(o) if matches!(o.value, Value::Array(_)) => {}
         _ => return Ok(None),
@@ -1457,12 +1464,13 @@ pub(crate) fn parse_shading_dict(
     d: &Dict,
     probe: &crate::limits::LimitProbe,
     devn: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+    cmyk: crate::cmyk::CmykModel,
 ) -> Result<ParsedShading, PsError> {
     let shading_type = match get_required(d, "ShadingType")?.value {
         Value::Integer(n) => n,
         _ => return Err(PsError::Typecheck),
     };
-    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, devn)?;
+    let cs = parse_colorspace(&get_required(d, "ColorSpace")?, devn, cmyk)?;
     // A function-based or mesh shading holds at most four components a
     // colour; a DeviceN space with more is refused there (gs takes it).
     if cs.ncomp() > 4 && (shading_type == 1 || (4..=7).contains(&shading_type)) {
@@ -1753,7 +1761,7 @@ mod tests {
     fn colorspace_conversion() {
         assert_eq!(CsKind::Gray.to_rgb(&[0.5]), (0.5, 0.5, 0.5));
         assert_eq!(CsKind::Rgb.to_rgb(&[1.0, 0.5, 0.0]), (1.0, 0.5, 0.0));
-        let (r, g, b) = CsKind::Cmyk.to_rgb(&[0.0, 0.0, 0.0, 1.0]);
+        let (r, g, b) = CsKind::Cmyk(crate::cmyk::CmykModel::Formula).to_rgb(&[0.0, 0.0, 0.0, 1.0]);
         assert_eq!((r, g, b), (0.0, 0.0, 0.0));
     }
 
@@ -1774,7 +1782,7 @@ mod tests {
             n: 1.0,
         };
         assert!(f.is_piecewise_linear());
-        let stops = build_stops(&CsKind::Cmyk, &f, None, (0.0, 1.0)).expect("valid");
+        let stops = build_stops(&CsKind::Cmyk(crate::cmyk::CmykModel::Formula), &f, None, (0.0, 1.0)).expect("valid");
         assert!(
             stops.len() > 10,
             "CMYK must use dense sampling, not the 2-stop fast path: {} stops",

@@ -209,6 +209,8 @@ pub(crate) struct ImageCtx {
     /// every sample reaches the page, the SVG and the PDF through it. `None`
     /// (the initial identity) does no arithmetic.
     transfer: Option<std::rc::Rc<crate::transfer::Transfer>>,
+    /// How CMYK samples become RGB (#1717), set with `transfer`.
+    cmyk: crate::cmyk::CmykModel,
 }
 
 impl ImageCtx {
@@ -248,6 +250,7 @@ impl ImageCtx {
             probe: crate::limits::LimitProbe::NONE,
             layer_work: std::cell::Cell::new(0),
             transfer: None,
+            cmyk: crate::cmyk::CmykModel::Formula,
         }
     }
 
@@ -406,6 +409,7 @@ impl ImageCtx {
         // The SVG and PDF recorders look at the limits once a row (#1188).
         let probe = self.probe;
         self.transfer = gfx.transfer().cloned();
+        self.cmyk = gfx.cmyk_model();
         // Nothing is painted under `nulldevice` or a singular CTM
         // (`rasterize` returns at once), so nothing is converted either.
         if !gfx.is_null_device() && gfx.ctm().invert().is_some() {
@@ -883,6 +887,9 @@ impl ImageCtx {
                 (g, g, g)
             }
             3 => (dec(0), dec(1), dec(2)),
+            _ if self.cmyk == crate::cmyk::CmykModel::Ink => {
+                crate::cmyk::ink_rgb_f32(dec(0), dec(1), dec(2), dec(3))
+            }
             _ => cmyk_rgb(dec(0), dec(1), dec(2), dec(3)),
         }
     }

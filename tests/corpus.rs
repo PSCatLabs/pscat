@@ -779,7 +779,13 @@ fn run_one(name: &str, src: &[u8], path: &Path) -> (Class, String, Option<f64>) 
     let stem = name.replace('.', "_");
 
     let ours_png = work.join(format!("{stem}-pscat.png"));
-    let run = Command::new(env!("CARGO_BIN_EXE_pscat"))
+    let mut pscat = Command::new(env!("CARGO_BIN_EXE_pscat"));
+    // `PSCAT_CORPUS_CMYK=ink` (#1717) renders with that DeviceCMYK model, to
+    // see what it would move; the manifest's classes are for the default.
+    if let Ok(model) = std::env::var("PSCAT_CORPUS_CMYK") {
+        pscat.args(["--cmyk", &model]);
+    }
+    let run = pscat
         .arg("--max-time")
         .arg(
             common::scale_budget(Duration::from_secs(30))

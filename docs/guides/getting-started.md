@@ -499,6 +499,16 @@ More on the less obvious ones:
   layout matches Ghostscript's.
 - **Halftone.** `--halftone` screens the raster like a mono laser printer's
   RIP: classic dots on a 45° lattice, with coverage tracking darkness.
+- **CMYK colour.** DeviceCMYK colours (`setcmykcolor`, CMYK images and
+  shadings, CMYK alternates of Separation and DeviceN spaces) become RGB by
+  the plain formula, `r = (1 - c)(1 - k)` and so on, by default. `--cmyk ink`
+  uses pscat's own press-ink model instead: duller, darker colours, close to
+  what Ghostscript and Adobe show for print files (a pure cyan is about
+  `0 160 228` rather than `0 255 255`). From PostScript,
+  `<< /UseFastColor false >> setpagedevice` picks the ink model and `true` the
+  formula, the same parameter Ghostscript uses; `currentpagedevice` reports it.
+  The ink model is built from published press aims only; its sources and
+  accuracy are in `notes/1717-cmyk-press-profile-licence.md`.
 
 ## Installing pscat without the repo
 

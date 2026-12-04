@@ -330,6 +330,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                         lookup,
                         alt: None,
                         no_ink: false,
+                        cmyk: it.gfx.cmyk_model(),
                     });
                     // Initial color for Indexed is index 0, per the PLRM.
                     crate::tint::install_indexed(&mut it.gfx, table, obj);
@@ -750,7 +751,7 @@ fn set_devicen(it: &mut Interp, obj: Object) -> Result<(), PsError> {
     let spec = crate::tint::parse(&obj, 0)?;
     it.poll_limits(walk_steps(spec.walked))?;
     if let Some(calc) = compile_tint(it, &spec)? {
-        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)));
+        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)), it.gfx.cmyk_model());
         crate::tint::install(&mut it.gfx, dn, obj);
         return Ok(());
     }
@@ -836,7 +837,7 @@ fn set_indexed_devicen(
 ) -> Result<(), PsError> {
     it.poll_limits(walk_steps(spec.walked))?;
     if let Some(calc) = compile_tint(it, &spec)? {
-        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)));
+        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)), it.gfx.cmyk_model());
         it.check_alloc(
             (hival as usize + 1)
                 .saturating_mul(dn.alt_ncomp)
@@ -938,13 +939,14 @@ fn set_pattern_over(it: &mut Interp, base: Object, obj: Object) -> Result<(), Ps
         }
         crate::tint::SepKind::All => {
             let func = crate::tint::TintFn::Calc(Rc::new(crate::tint::Calc::empty()));
-            crate::tint::install_pattern(&mut it.gfx, crate::tint::device_n(spec, func), base, obj);
+            let dn = crate::tint::device_n(spec, func, it.gfx.cmyk_model());
+            crate::tint::install_pattern(&mut it.gfx, dn, base, obj);
             return Ok(());
         }
         crate::tint::SepKind::Spot => {}
     }
     if let Some(calc) = compile_tint(it, &spec)? {
-        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)));
+        let dn = crate::tint::device_n(spec, crate::tint::TintFn::Calc(Rc::new(calc)), it.gfx.cmyk_model());
         crate::tint::install_pattern(&mut it.gfx, dn, base, obj);
         return Ok(());
     }
@@ -1236,9 +1238,10 @@ fn make_shading_pattern(
             return Err(PsError::Typecheck);
         };
         let sd = sd.borrow();
+        let cmyk = it.gfx.cmyk_model();
         (
-            crate::shading::parse_shading_dict(&sd, &probe, devn.as_ref())?,
-            crate::shading::parse_background(&sd, devn.as_ref())?,
+            crate::shading::parse_shading_dict(&sd, &probe, devn.as_ref(), cmyk)?,
+            crate::shading::parse_background(&sd, devn.as_ref(), cmyk)?,
         )
     };
     // A DeviceN space's calculator operations, run building the stops, a
