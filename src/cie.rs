@@ -567,7 +567,8 @@ fn param_numbers(a: &crate::object::PsArray, len: usize, out: &mut [f64]) -> Res
             .ok_or(PsError::Typecheck)?
             .to_f64();
         let f = v as f32;
-        if f < -NUMBER_MAX || f > NUMBER_MAX {
+        // A NaN passes, as in gs (both its comparisons are false).
+        if !f.is_nan() && !(-NUMBER_MAX..=NUMBER_MAX).contains(&f) {
             return Err(PsError::Limitcheck);
         }
         *slot = v;
