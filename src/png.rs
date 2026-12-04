@@ -8,9 +8,11 @@
 //! what the encoder alone would have given.
 //!
 //! Since #1071 the same splice carries the provenance metadata of
-//! [`Metadata`]: by default one `tEXt` chunk, `Software` = `pscat X.Y.Z`
+//! [`Metadata`]: by default a `tEXt` chunk, `Software` = `pscat X.Y.Z`
 //! (no timestamp, so the same render at the same version is the same bytes),
-//! and an `iTXt` chunk for each entry the host added. [`encode`] and
+//! an `iTXt` chunk holding an XMP packet with the same tool name and the
+//! IPTC `DigitalSourceType` (#1708), and an `iTXt` chunk for each entry the
+//! host added. [`encode`] and
 //! [`save`] write the default; [`encode_with`] and [`save_with`] take the
 //! [`Metadata`] to write, [`Metadata::none`] for no chunk at all.
 
@@ -52,8 +54,9 @@ pub fn encode(pixmap: &tiny_skia::Pixmap, scale: f32) -> std::io::Result<Vec<u8>
     encode_with(pixmap, scale, &Metadata::default())
 }
 
-/// [`encode`] with the metadata to record: `pHYs`, then the `tEXt` and
-/// `iTXt` chunks of `meta`, all before the first `IDAT`.
+/// [`encode`] with the metadata to record: `pHYs`, then the `tEXt` chunk,
+/// the XMP packet and the host's `iTXt` chunks of `meta`, all before the
+/// first `IDAT`.
 pub fn encode_with(
     pixmap: &tiny_skia::Pixmap,
     scale: f32,
@@ -137,17 +140,21 @@ mod tests {
     }
 
     #[test]
-    fn the_default_adds_one_text_chunk_after_phys_and_changes_no_pixel() {
+    fn the_default_adds_the_text_and_xmp_chunks_after_phys_and_changes_no_pixel() {
         let mut pm = tiny_skia::Pixmap::new(5, 3).unwrap();
         pm.fill(tiny_skia::Color::from_rgba8(10, 200, 30, 255));
         let bare = encode_with(&pm, 1.0, &Metadata::none()).unwrap();
         let png = encode(&pm, 1.0).unwrap();
-        // pHYs is 21 bytes, tEXt is 12 + "Software\0" + the version.
+        // pHYs is 21 bytes, tEXt is 12 + "Software\0" + the version, then the
+        // XMP packet (#1708) in an iTXt chunk.
         let text = 12 + 9 + crate::metadata::SOFTWARE.len();
-        assert_eq!(png.len(), bare.len() + text);
+        let both = Metadata::default().png_chunks().len();
+        assert!(both > text);
+        assert_eq!(png.len(), bare.len() + both);
         assert_eq!(&png[..54], &bare[..54]);
         assert_eq!(&png[58..62], b"tEXt");
-        assert_eq!(&png[54 + text..], &bare[54..]);
+        assert_eq!(&png[54 + text + 4..54 + text + 8], b"iTXt");
+        assert_eq!(&png[54 + both..], &bare[54..]);
         assert_eq!(png, encode(&pm, 1.0).unwrap(), "deterministic");
         let back = tiny_skia::Pixmap::decode_png(&png).expect("decodes, CRC included");
         assert_eq!(back.data(), pm.data());

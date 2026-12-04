@@ -3706,9 +3706,9 @@ fn jobs_past_the_running_cap_queue_and_can_be_cancelled_there() {
 fn job_tools_refuse_bad_arguments_and_unknown_jobs_at_once() {
     let mut s = Server::start_in(
         &common::scratch_dir("mcp-job-args"),
-        // A blank 20 x 20 page is about 150 bytes with its pHYs chunk (#982)
-        // and the `pscat <version>` text (#1071), which grows with the
-        // version string: 0.8.0-rc.1 made it 153. The noisy 100 x 100 page
+        // A blank 20 x 20 page is about 700 bytes with its pHYs chunk (#982),
+        // the `pscat <version>` text (#1071) and the XMP packet (#1708), and
+        // the text grows with the version string. The noisy 100 x 100 page
         // below is well over this cap.
         &["--max-image-bytes", "1000"],
     );

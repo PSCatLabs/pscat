@@ -91,7 +91,9 @@ can be reported as errors.
 Every PNG, SVG and PDF pscat writes says `pscat X.Y.Z` (see
 [getting-started](getting-started.md), "Who made the file"), and the library
 writes the same. `pscat::Metadata` is what to record: `Metadata::default()` is
-that one entry, `Metadata::none()` is nothing (`--no-meta`), and
+that one entry plus, in a PNG and an SVG, an XMP packet with `CreatorTool` and the
+IPTC `DigitalSourceType` (`pscat::metadata::DIGITAL_SOURCE_TYPE`), `Metadata::none()`
+is nothing (`--no-meta`), and
 `set(key, value)` adds one of your own (`--meta`; it returns an error for a key
 or value a PNG, SVG or PDF cannot carry). `interp.set_metadata(meta)` applies
 to `svg_pages()` and every PDF writer whenever it is called before they read

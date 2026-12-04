@@ -12,6 +12,7 @@ use common::CommandDeadline as _;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pscat");
 const SOFTWARE: &str = concat!("pscat ", env!("CARGO_PKG_VERSION"));
+const ALGORITHMIC: &str = "http://cv.iptc.org/newscodes/digitalsourcetype/algorithmicMedia";
 const CARD: &str = "%!PS\n0.2 0.5 0.8 setrgbcolor 10 10 60 40 rectfill showpage\n";
 
 fn pscat(args: &[&str]) -> (bool, String) {
@@ -64,6 +65,14 @@ fn png_text_chunks(png: &[u8]) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// The text of an `iTXt` chunk's data under the XMP keyword.
+fn xmp_of(data: &[u8]) -> String {
+    let rest = data
+        .strip_prefix(b"XML:com.adobe.xmp\0\0\0\0\0".as_slice())
+        .expect("the XMP keyword, uncompressed, no language tag");
+    String::from_utf8(rest.to_vec()).expect("UTF-8")
+}
+
 fn run(dir: &Path, name: &str, extra: &[&str]) -> (PathBuf, PathBuf, PathBuf) {
     let png = dir.join(format!("{name}.png"));
     let svg = dir.join(format!("{name}.svg"));
@@ -93,13 +102,20 @@ fn every_format_says_which_pscat_by_default() {
     let (png, svg, pdf) = run(&dir, "a", &[]);
     let png = read(&png);
     let text = png_text_chunks(&png);
-    assert_eq!(text.len(), 1);
+    assert_eq!(text.len(), 2);
     assert_eq!(text[0].0, "tEXt");
     assert_eq!(text[0].1, format!("Software\0{SOFTWARE}").into_bytes());
+    // The XMP packet (#1708): who made it, and that an algorithm did.
+    assert_eq!(text[1].0, "iTXt");
+    let xmp = xmp_of(&text[1].1);
+    assert!(xmp.contains(&format!("<xmp:CreatorTool>{SOFTWARE}</xmp:CreatorTool>")));
+    assert!(xmp.contains(&format!(
+        "<Iptc4xmpExt:DigitalSourceType>{ALGORITHMIC}</Iptc4xmpExt:DigitalSourceType>"
+    )));
     // pHYs first, then the text, before the pixels.
     assert_eq!(
         common::png_chunk_types(&png),
-        ["IHDR", "pHYs", "tEXt", "IDAT", "IEND"]
+        ["IHDR", "pHYs", "tEXt", "iTXt", "IDAT", "IEND"]
     );
     let svg = String::from_utf8(read(&svg)).unwrap();
     assert!(svg.starts_with("<svg "), "{svg}");
@@ -107,6 +123,8 @@ fn every_format_says_which_pscat_by_default() {
     assert!(svg.contains(&format!(
         "<pscat:entry key=\"Software\">{SOFTWARE}</pscat:entry>"
     )));
+    assert!(svg.contains(&format!("<xmp:CreatorTool>{SOFTWARE}</xmp:CreatorTool>")));
+    assert!(svg.contains(ALGORITHMIC));
     let pdf = String::from_utf8_lossy(&read(&pdf)).into_owned();
     assert!(pdf.contains(&format!("/Producer ({SOFTWARE})")), "{pdf}");
     // Nothing that varies from run to run, or names a person or machine.
@@ -142,8 +160,9 @@ fn meta_adds_entries_escaped_for_each_format() {
         ],
     );
     let text = png_text_chunks(&read(&png));
-    assert_eq!(text.len(), 4);
+    assert_eq!(text.len(), 5);
     assert_eq!(text[0].0, "tEXt");
+    assert!(text[1].1.starts_with(b"XML:com.adobe.xmp\0"));
     for (i, (key, value)) in [
         ("Generator", "Claude Code"),
         ("Model", model),
@@ -152,11 +171,11 @@ fn meta_adds_entries_escaped_for_each_format() {
     .iter()
     .enumerate()
     {
-        assert_eq!(text[i + 1].0, "iTXt");
+        assert_eq!(text[i + 2].0, "iTXt");
         // keyword, NUL, flag, method, empty language + NUL, empty
         // translated keyword + NUL, then the text as UTF-8.
         assert_eq!(
-            text[i + 1].1,
+            text[i + 2].1,
             [key.as_bytes(), &[0u8; 5], value.as_bytes()].concat()
         );
     }
@@ -188,7 +207,7 @@ fn no_meta_writes_nothing_and_changes_no_pixel() {
     );
     let svg = String::from_utf8(read(&svg)).unwrap();
     assert!(
-        !svg.contains("pscat") && !svg.contains("<metadata"),
+        !svg.contains("pscat") && !svg.contains("<metadata") && !svg.contains("xmp"),
         "{svg}"
     );
     let pdf = String::from_utf8_lossy(&read(&pdf)).into_owned();
@@ -197,12 +216,15 @@ fn no_meta_writes_nothing_and_changes_no_pixel() {
         "{pdf}"
     );
     assert!(pdf.contains("<< >>"));
-    // The file differs by exactly the one chunk; the pixels are the same.
+    // The file differs by exactly the two text chunks (the `Software` text
+    // and the XMP packet); the pixels are the same.
     let dflt = read(&png_d);
-    assert_eq!(
-        dflt.len(),
-        bare.len() + 12 + "Software\0".len() + SOFTWARE.len()
-    );
+    let added: usize = png_text_chunks(&dflt)
+        .iter()
+        .map(|(_, d)| 12 + d.len())
+        .sum();
+    assert_eq!(dflt.len(), bare.len() + added);
+    assert_eq!(png_text_chunks(&dflt).len(), 2);
     assert_eq!(
         Pixmap::decode_png(&dflt).unwrap().data(),
         Pixmap::decode_png(&bare).unwrap().data()
@@ -220,6 +242,12 @@ fn a_host_key_replaces_the_default_for_its_format() {
     let text = png_text_chunks(&read(&png));
     assert!(text.iter().all(|(k, _)| k == "iTXt"), "no default tEXt");
     assert!(text.iter().any(|(_, d)| d.starts_with(b"Software\0")));
+    // The XMP packet follows the host's tool name.
+    let xmp = text
+        .iter()
+        .find(|(_, d)| d.starts_with(b"XML:com.adobe.xmp\0"))
+        .expect("the XMP packet");
+    assert!(xmp_of(&xmp.1).contains("<xmp:CreatorTool>mine</xmp:CreatorTool>"));
     let svg = String::from_utf8(read(&svg)).unwrap();
     assert!(svg.contains("key=\"Software\">mine<"));
     assert!(!svg.contains(&format!("key=\"Software\">{SOFTWARE}<")));
@@ -319,8 +347,8 @@ fn the_sweep_and_contact_sheet_files_carry_it_too() {
     assert!(ok, "{err}");
     for path in [dir.join("f-001.png"), dir.join("f-002.png"), sheet] {
         let text = png_text_chunks(&read(&path));
-        assert_eq!(text.len(), 2, "{}", path.display());
-        assert!(has(&text[1].1, "Model"));
+        assert_eq!(text.len(), 3, "{}", path.display());
+        assert!(has(&text[2].1, "Model"));
     }
 }
 
@@ -338,7 +366,7 @@ fn subcommands_take_the_flags() {
     ]);
     assert!(ok, "{err}");
     let text = png_text_chunks(&read(&out));
-    assert_eq!(text.len(), 2);
+    assert_eq!(text.len(), 3);
     let out = dir.join("c2.png");
     let (ok, err) = pscat(&["chalk", "-o", out.to_str().unwrap(), "--no-meta", "x^2"]);
     assert!(ok, "{err}");
@@ -354,7 +382,7 @@ fn subcommands_take_the_flags() {
         card.to_str().unwrap(),
     ]);
     assert!(ok, "{err}");
-    assert_eq!(png_text_chunks(&read(&out)).len(), 2);
+    assert_eq!(png_text_chunks(&read(&out)).len(), 3);
 }
 
 #[test]
@@ -371,11 +399,11 @@ fn the_library_sets_it_on_the_interpreter_and_the_page() {
     let pdf = interp.pdf_document().unwrap();
     assert!(has(&pdf, "/Model (m1)") && has(&pdf, &format!("/Producer ({SOFTWARE})")));
     let png = interp.pages()[0].to_png_with(interp.metadata()).unwrap();
-    assert_eq!(png_text_chunks(&png).len(), 2);
+    assert_eq!(png_text_chunks(&png).len(), 3);
     // A plain `to_png` is the default.
     assert_eq!(
         png_text_chunks(&interp.pages()[0].to_png().unwrap()).len(),
-        1
+        2
     );
     interp.set_metadata(pscat::Metadata::none());
     assert!(!interp.svg_pages().unwrap()[0].contains("pscat"));
@@ -405,7 +433,7 @@ fn handwrite_and_banded_renders_take_the_flags() {
         "hello",
     ]);
     assert!(ok, "{err}");
-    assert_eq!(png_text_chunks(&read(&out)).len(), 2);
+    assert_eq!(png_text_chunks(&read(&out)).len(), 3);
     let card = source(&dir);
     let out = dir.join("b.png");
     let (ok, err) = pscat(&[
@@ -419,5 +447,66 @@ fn handwrite_and_banded_renders_take_the_flags() {
         card.to_str().unwrap(),
     ]);
     assert!(ok, "{err}");
-    assert_eq!(png_text_chunks(&read(&out)).len(), 2);
+    assert_eq!(png_text_chunks(&read(&out)).len(), 3);
+}
+
+/// #1708: `--meta` can replace the whole packet or set just the source type.
+#[test]
+fn a_host_packet_or_source_type_replaces_the_default_packet() {
+    let dir = common::scratch_dir("meta-xmp-override");
+    let (png, svg, _) = run(&dir, "own", &["--meta", "XML:com.adobe.xmp=<mine/>"]);
+    let text = png_text_chunks(&read(&png));
+    assert_eq!(text.len(), 2, "the default tEXt and the host's packet");
+    assert_eq!(xmp_of(&text[1].1), "<mine/>");
+    let svg = String::from_utf8(read(&svg)).unwrap();
+    assert!(!svg.contains("CreatorTool"), "{svg}");
+
+    let kind =
+        "http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia";
+    let (png, svg, _) = run(
+        &dir,
+        "kind",
+        &["--meta", &format!("DigitalSourceType={kind}")],
+    );
+    let text = png_text_chunks(&read(&png));
+    let xmp = xmp_of(&text[1].1);
+    assert!(
+        xmp.contains(&format!(">{kind}<")) && !xmp.contains(ALGORITHMIC),
+        "{xmp}"
+    );
+    let svg = String::from_utf8(read(&svg)).unwrap();
+    assert!(svg.contains(&format!(">{kind}</Iptc4xmpExt:DigitalSourceType>")));
+}
+
+/// #1708: the packet is well-formed XMP an independent reader accepts, and
+/// Apple's ImageIO keeps `CreatorTool` through a PNG to JPEG conversion.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_creator_tool_survives_a_sips_jpeg_conversion() {
+    let dir = common::scratch_dir("meta-xmp-sips");
+    let (png, _, _) = run(&dir, "a", &[]);
+    let jpg = dir.join("a.jpg");
+    let out = Command::new("sips")
+        .args(["-s", "format", "jpeg", "-s", "formatOptions", "75"])
+        .arg(&png)
+        .arg("--out")
+        .arg(&jpg)
+        .output_deadline();
+    let Ok(out) = out else {
+        eprintln!("SKIPPED (sips not found): the_creator_tool_survives_a_sips_jpeg_conversion");
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let jpg = read(&jpg);
+    // ImageIO re-writes the packet (it turns the elements into attributes),
+    // so look for the name and its value close together, not an exact form.
+    let at = jpg
+        .windows(11)
+        .position(|w| w == b"CreatorTool")
+        .expect("CreatorTool survived the conversion");
+    assert!(has(&jpg[at..(at + 40).min(jpg.len())], SOFTWARE));
 }

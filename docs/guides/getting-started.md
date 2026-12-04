@@ -118,14 +118,29 @@ More on the less obvious ones:
   `-rc.N` included); an SVG gets a `<!-- Generator: pscat X.Y.Z -->` comment
   and a `<metadata>` element; a PDF gets `/Producer (pscat X.Y.Z)`. There is
   no timestamp and no user or host name, so the same program at the same
-  version still gives the same bytes, and the pixels never change. Add
-  entries of your own with `--meta KEY=VALUE` (repeatable): a PNG `iTXt`
+  version still gives the same bytes, and the pixels never change. A PNG
+  and an SVG also carry an XMP packet (a PNG `iTXt` chunk, keyword
+  `XML:com.adobe.xmp`; the first child of the SVG `<metadata>`) holding
+  `xmp:CreatorTool` = `pscat X.Y.Z` and the IPTC `Iptc4xmpExt:DigitalSourceType`
+  = `http://cv.iptc.org/newscodes/digitalsourcetype/algorithmicMedia` (made by
+  software from a formula). XMP is the form that survives more re-encoding:
+  macOS's ImageIO keeps it through a PNG to JPEG conversion, which loses the
+  `tEXt` chunk. It does not survive a screenshot, Pillow, or most uploads, and
+  a PDF has no packet. A program a model wrote may be better described as
+  `compositeWithTrainedAlgorithmicMedia`: `--meta
+  DigitalSourceType=http://cv.iptc.org/newscodes/digitalsourcetype/compositeWithTrainedAlgorithmicMedia`
+  sets the type in the packet (the entry is also kept as an ordinary one),
+  `--meta Software=...` sets the tool name in it, and `--meta
+  'XML:com.adobe.xmp=<x:xmpmeta ...>'` replaces the whole packet with yours (in a
+  PNG it is the packet; in an SVG it is an ordinary `<pscat:entry>` and the SVG
+  then has no XMP).
+  Add entries of your own with `--meta KEY=VALUE` (repeatable): a PNG `iTXt`
   chunk (UTF-8), a child of the SVG `<metadata>`, a PDF Info entry. Text is
   escaped for each format, and a later `--meta` for the same key replaces the
   earlier one. A key that is where a format keeps `pscat X.Y.Z` (`Software`
   for PNG and SVG, `Producer` for PDF) replaces that entry there, and a PDF
   `--meta Title=...` wins over `%%Title:` and a `/DOCINFO` mark. A key is 1 to 79
-  printable ASCII characters, a value at most 64 KiB, at most 256 entries. `--no-meta` writes none of it, not even the default;
+  printable ASCII characters, a value at most 64 KiB, at most 256 entries. `--no-meta` writes none of it, not even the default or the XMP packet;
   a PDF's own `%%Title:` and `/DOCINFO` entries stay. Give `--meta` and
   `--no-meta` together and pscat refuses. `pscat chalk`, `handwrite`,
   `typewrite`, `photo-etch` and `sheet` take both flags too. pscat never

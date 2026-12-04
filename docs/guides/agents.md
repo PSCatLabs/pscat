@@ -534,8 +534,10 @@ server does not set `--clock`, so the hosted tools read the wall clock).
 
 ### Provenance metadata
 
-Every file the server writes says `pscat X.Y.Z` (a PNG `Software` text chunk, an
-SVG `<metadata>` element and generator comment, a PDF `/Producer`), with no
+Every file the server writes says `pscat X.Y.Z` (a PNG `Software` text chunk and
+XMP packet, an SVG `<metadata>` element with the same XMP packet and a generator
+comment, a PDF `/Producer`; the XMP packet also says `DigitalSourceType`
+`algorithmicMedia`), with no
 timestamp or user name, because the server runs the same `pscat` binary. The
 render tools do not take per-call metadata yet: `--meta` and `--no-meta` are on
 the command-line `pscat` and the library (`Interp::set_metadata`), and
