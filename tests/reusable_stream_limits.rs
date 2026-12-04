@@ -158,7 +158,11 @@ fn the_copy_of_a_string_or_a_file_is_charged_before_it_is_made() {
     let dir = common::scratch_dir("reusable-limits");
     let path = dir.join("six.bin");
     std::fs::write(&path, vec![b'x'; 6_000_000]).unwrap();
-    let file = format!("({}) (r) file", path.display());
+    // A Windows path has backslashes, which a PostScript string reads as escapes.
+    let file = format!(
+        "({}) (r) file",
+        path.display().to_string().replace('\\', "\\\\")
+    );
     // Each program and what it does without the filter.
     let programs = [
         (
