@@ -66,3 +66,85 @@ what the terms say.
 
 The formula-versus-profile switch, the CLI flag and the PostScript-level control in #1717 do
 not depend on the data source, so they can go ahead whichever data option is chosen.
+
+## pscat's own ink model: DeviceCMYK through a Neugebauer table, switchable with the formula (issue #1717, 2026-12-03)
+
+The owner picked alternative 3 above. pscat now has its own CMYK ink model, a Yule-Nielsen
+modified Neugebauer model of four process inks on coated paper, built from published aims only
+and shipped as a fixed-point table. The plain formula stays, byte for byte, and is still the
+default; which mode becomes the default is the owner's call after the renders below.
+
+### Sources of every constant
+
+No measured characterization data (FOGRA, CGATS TR 001/003, CGATS21, GRACoL data sets), no ICC
+profile and no Ghostscript output or source went into the model. All constants were fixed, and
+committed, before the first comparison with Ghostscript; gs renders are used below only to report
+the result.
+
+| Constant | Value | Source |
+|---|---|---|
+| Paper, C, M, Y, K, red (M+Y), green (C+Y), blue (C+M) solids, CIELAB D50/2° | paper 95 0 −2; C 55 −37 −50; M 48 74 −3; Y 89 −5 93; K 15 0 0; R 47 68 48; G 50 −68 25; B 24 17 −46 | GRACoL 2006 (coated #1) aims, as printed in *Printer's Guide to G7*, Techkon USA / Datacolor, June 2014, p. 5 (<https://techkon.datacolor.com/wp-content/uploads/2014/06/Techkon-G7-Guide-063014.pdf>). These are the press aims a printer steers to, not characterization data. |
+| Tone value increase at 50% | 14.3%, all four inks | ISO 12647-2 paper types 1 and 2 (coated, GRACoL's paper class), as listed in Esko's *Printing Standards* (Color Pilot 20 docs), <https://docs.esko.com/docs/en-us/colorpilot/20/otherdocs/PrintingStandards.pdf>. |
+| Yule-Nielsen n | 2 | Yule and Nielsen, TAPPI 34 (1951); for AM halftones on coated paper reported values mostly lie between 1.5 and 2.5 (Wyble and Berns, "A critical review of spectral models applied to binary color printing", *Color Res. Appl.* 25(1), 2000). The round middle value. |
+| Print order | K, C, M, Y | The usual offset four-colour order. |
+| Colorimetry | D50 PCS white, CIE Lab, Bradford D50→D65, IEC 61966-2-1 sRGB | Textbook. |
+
+**Why GRACoL aims, when gs's default profile is SWOP.** The only full, citable set of solid and
+overprint aims found was GRACoL 2006's. SWOP Coated #3 aims (TR 003) were not found in a public
+specification or guide; the figures on mailing lists were not used, and lifting the solids out of
+the TR 003 characterization file would be using the measured data the owner excluded. The owner's
+decision allows "SWOP/GRACoL-style" aims. The dot gain is the coated-paper ISO 12647-2 value, the
+class GRACoL's paper belongs to, rather than SWOP's older 20/20/18/22 (McDowell, *Characterization
+of SWOP Printing*, IS&T 1998), so aims and gain describe the same paper.
+
+### Model (`scripts/gen_cmyk_ink_table.py`)
+
+1. **Primaries.** The 16 Neugebauer primaries are paper and every overprint of C, M, Y, K. Paper,
+   the four solids and R, G, B are the published aims, so they are exact by construction. The other
+   eight (CMY, and every overprint with K) are not published; they come from density additivity
+   with trapping. Each solid's density relative to paper is taken per X, Y, Z channel, and an ink
+   printed over earlier ones adds a fraction t of its own density. t = 0.865 is the least-squares
+   fit of that rule to the three published two-colour overprints (9 equations), so it too comes
+   from the aims alone.
+2. **Dot gain.** Yule-Nielsen's n already models the optical part of dot gain. A mechanical part
+   `a + 4 g a (1 − a)` is added per ink, with g solved so that the model's Murray-Davies TVI at 50%,
+   in the ink's densest channel, is the published 14.3%. It comes out at C 4.2%, M 4.6%, Y 1.1% and
+   K 0 (n alone already gives K more than 14.3%; g is never negative).
+3. **Mixing.** Demichel weights over the effective coverages, and Yule-Nielsen mixing,
+   `XYZ = (Σ wᵢ XYZᵢ^(1/n))ⁿ`, in XYZ.
+4. **To sRGB.** Media-relative colorimetric with black-point compensation, the starting point the
+   plan named: paper maps to white and the four-ink solid to black, linearly in XYZ. Then Bradford
+   D50→D65, linear sRGB clipped per channel to 0..1, and the sRGB curve.
+
+What the model predicts for the primaries (Lab, then sRGB 0..255):
+
+| | Lab | sRGB | | Lab | sRGB |
+|---|---|---|---|---|---|
+| paper | 95.0 0.0 −2.0 | 255 255 255 | K | 15.0 0.0 0.0 | 38 40 39 |
+| C | 55.0 −37.0 −50.0 | 0 160 228 | CK | 5.4 −6.6 −11.5 | 0 22 35 |
+| M | 48.0 74.0 −3.0 | 230 9 128 | MK | 4.1 15.2 −0.3 | 34 0 16 |
+| Y | 89.0 −5.0 93.0 | 255 238 0 | YK | 13.5 −1.2 19.5 | 40 36 0 |
+| MY (red) | 47.0 68.0 48.0 | 227 30 37 | MYK | 3.6 12.3 5.2 | 31 0 0 |
+| CY (green) | 50.0 −68.0 25.0 | 0 153 75 | CYK | 4.7 −6.1 5.2 | 0 19 3 |
+| CM (blue) | 24.0 17.0 −46.0 | 43 53 134 | CMK | 1.3 1.8 −3.3 | 0 1 13 |
+| CMY | 26.0 12.6 17.5 | 89 57 37 | CMYK | 1.1 1.4 1.2 | 0 0 0 |
+
+The estimated primaries are the weak spot, as expected: CMY comes out brown rather than near
+neutral, and the overprints with K are very dark (density additivity has no first-surface floor).
+
+### Table
+
+`src/cmyk_ink_table.bin`: 9 points per axis, 9⁴ = 6561 nodes, three little-endian u16 per node
+(sRGB-encoded R, G, B), 39,366 bytes. The script reproduces it byte for byte. Its interpolation
+error against the model itself, over 3000 random CMYK values (`--report` prints the full grid
+study):
+
+| points per axis | bytes | mean ΔE76 | max ΔE76 |
+|---|---|---|---|
+| 7 | 14,406 | 0.35 | 2.65 |
+| **9 (shipped)** | **39,366** | **0.21** | **2.32** |
+| 11 | 87,846 | 0.13 | 1.84 |
+| 13 | 171,366 | 0.10 | 1.41 |
+
+The largest errors sit where sRGB's red channel clips in deep cyans and teals: a few levels in one
+channel, under 2.5 ΔE. Nine points keep the table small for the wasm build.
