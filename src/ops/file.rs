@@ -1656,15 +1656,12 @@ fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::Dc
     };
     // 1. The DCTEncode scalars: every type first.
     let r = [int("Columns"), int("Rows"), int("Colors")];
-    // gs's parameter lists read a name as a string. The marker is copied
-    // twice (here and into the output), asked of the memory cap first.
+    // gs's parameter lists read a name as a string. The marker is only
+    // typed here; it is copied once every parameter is accepted.
     let marker = match d.get("Marker").map(|o| o.value) {
-        None => Ok(Vec::new()),
+        None => Ok(None),
         Some(v) => match dct_text_len(&v) {
-            Some(n) => {
-                it.check_alloc(2 * n)?;
-                Ok(dct_text(&v, 0, n))
-            }
+            Some(n) => Ok(Some((v, n))),
             None => Err(PsError::Typecheck),
         },
     };
@@ -1812,7 +1809,10 @@ fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::Dc
                 let mut q = [0u16; 64];
                 for (zz, &v) in vals.iter().enumerate() {
                     let v = v * qfactor;
-                    q[NATURAL[zz]] = if v < 1.0 {
+                    // A NaN (an infinite value times a `QFactor` of 0; gs
+                    // casts it to 0 and divides by it) is taken as 1, what
+                    // `QFactor` 0 makes of every other value.
+                    q[NATURAL[zz]] = if v.is_nan() || v < 1.0 {
                         1
                     } else if v > 255.0 {
                         255
@@ -1855,7 +1855,12 @@ fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::Dc
         }
         _ => 0,
     };
-    p.markers = marker;
+    // The marker is copied twice (here and into the output): charged and
+    // asked of the memory cap first.
+    if let Some((v, n)) = marker {
+        it.charge_copy(2 * n)?;
+        p.markers = dct_text(&v, 0, n);
+    }
     p.adobe = (!no_marker).then_some(ct as u8);
     // 5. Sampling (Adobe's default is 1 for all, which gs always sets).
     for vertical in [false, true] {

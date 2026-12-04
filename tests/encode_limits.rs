@@ -361,3 +361,16 @@ fn a_long_dct_sampling_array_is_charged_as_it_is_read() {
     let full = steps_of(&format!("{setup} {read}"));
     assert!(full - base > 900, "the read cost {} steps", full - base);
 }
+
+#[test]
+fn a_dct_marker_copy_is_charged() {
+    let _g = serial();
+    // An 8 MB `Marker` is copied twice: 16 MB, charged as a copy (a step a
+    // KiB) before the filter is made.
+    let setup = "/m 8000000 string def";
+    let base = steps_of(setup);
+    let full = steps_of(&format!(
+        "{setup} (%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /Marker m >> /DCTEncode filter pop"
+    ));
+    assert!(full - base > 15_000, "the copy cost {} steps", full - base);
+}

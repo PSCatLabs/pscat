@@ -517,3 +517,22 @@ fn predicted_flate_round_trips_through_flatedecode() {
         assert_eq!(out, b"ok", "{params}: {}", String::from_utf8_lossy(&out));
     }
 }
+
+/// A `QuantTables` value that is infinite as a C `float`, times a `QFactor`
+/// of 0, is NaN: taken as 1, not a table entry of 0 (Codex, PR #1721).
+#[test]
+fn dct_a_nan_quant_value_is_one() {
+    let scratch = Scratch::new("dct-nan");
+    let (out, file) = scratch.run(
+        "/O (OUTFILE) (w) file def /F O << /Columns 8 /Rows 8 /Colors 1 /QFactor 0 \
+         /QuantTables [ [ 1e100 63 { 1 } repeat ] ] >> /DCTEncode filter def \
+         F 64 string writestring F closefile O closefile",
+    );
+    assert_eq!(out, b"");
+    // The DQT entries: all 1.
+    let dqt = file
+        .windows(5)
+        .position(|w| w == [0xff, 0xdb, 0, 67, 0])
+        .unwrap();
+    assert!(file[dqt + 5..dqt + 69].iter().all(|&q| q == 1));
+}

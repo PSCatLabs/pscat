@@ -429,7 +429,9 @@ fn divisors(q: &[u16; 64]) -> Divisors {
     };
     for (i, &qv) in q.iter().enumerate() {
         // The DCT's output is scaled up by 8.
-        let divisor = u32::from(qv) << 3;
+        // A table value is 1 to 255 (the parameters keep it so); 0 would
+        // divide by zero.
+        let divisor = u32::from(qv.max(1)) << 3;
         let b = 32 - divisor.leading_zeros() - 1;
         let mut r = 16 + b;
         let mut fq = (1u32 << r) / divisor;
