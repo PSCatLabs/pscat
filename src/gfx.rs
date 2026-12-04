@@ -9479,8 +9479,8 @@ impl Gfx {
             rule,
             parent,
         });
-        if let Some(kept) = kept {
-            self.keep_link_coverage(&node, kept);
+        if self.recorder.is_some() {
+            self.note_recorded_clip(&node, kept);
         }
         self.state.clip = Some(ClipState::new(mask, node));
         Ok(work)

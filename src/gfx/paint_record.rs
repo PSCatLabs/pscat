@@ -22,6 +22,7 @@
 //!
 //! The design and its rules are in `notes/1738-paint-recording.md`.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::{ClipNode, ClipState, FillRule, Gfx, GraphicsState};
@@ -233,6 +234,8 @@ pub(crate) struct Recording {
     /// not), which a replay requires again.
     base: GraphicsState,
     base_font: Option<FontKey>,
+    /// Whether the procedure read the font; if not, any font will do.
+    font_read: bool,
     marks: Vec<RecMark>,
     /// The heap the marks hold, as charged when they were made.
     bytes: usize,
@@ -259,12 +262,17 @@ pub(crate) struct Recorder {
     /// The `clipsave` entries the recording's own level held when it began.
     base_clip_stack: usize,
     marks: Vec<RecMark>,
-    /// The coverage of each clip made during the recording, by its node.
-    coverages: Vec<(Rc<ClipNode>, Rc<LinkCoverage>)>,
+    /// Every clip made during the recording, by its node's address (the
+    /// node is held, so the address is not reused), with the coverage kept
+    /// for it (`None` when the memory cap refused the copy).
+    made_clips: MadeClips,
     bytes: usize,
     refused: Option<Refusal>,
     /// A recorded mark is painting now: its `prepare_paint` is its own.
     in_mark: bool,
+    /// The procedure read the current font (`show`'s machinery, `charpath`,
+    /// `stringwidth`, `currentfont`): a replay then needs the same font.
+    font_read: std::cell::Cell<bool>,
 }
 
 impl Recorder {
@@ -431,9 +439,18 @@ fn same_rc<T: ?Sized>(x: &Option<Rc<T>>, y: &Option<Rc<T>>) -> bool {
     }
 }
 
+/// The clips a recording saw made, by node address.
+type MadeClips = HashMap<*const ClipNode, (Rc<ClipNode>, Option<Rc<LinkCoverage>>)>;
+
 /// How many links `state`'s clip adds on top of `base`, or `None` when its
-/// chain does not grow from `base`.
-fn local_link_count(state: &GraphicsState, base: Option<&Rc<ClipNode>>) -> Option<usize> {
+/// chain does not grow from `base` by clips made during the recording
+/// (`made`): a link from before it (a chain put back from older state)
+/// is not the procedure's own, whatever the base.
+fn local_link_count(
+    state: &GraphicsState,
+    base: Option<&Rc<ClipNode>>,
+    made: &MadeClips,
+) -> Option<usize> {
     let mut n = 0usize;
     let mut node = state.clip.as_ref().map(|c| &c.node);
     loop {
@@ -442,6 +459,9 @@ fn local_link_count(state: &GraphicsState, base: Option<&Rc<ClipNode>>) -> Optio
             (None, None) => return Some(n),
             (None, Some(_)) => return None,
             (Some(l), _) => {
+                if !made.contains_key(&Rc::as_ptr(l)) {
+                    return None;
+                }
                 n += 1;
                 node = l.parent.as_ref();
             }
@@ -451,21 +471,13 @@ fn local_link_count(state: &GraphicsState, base: Option<&Rc<ClipNode>>) -> Optio
 
 /// The newest `count` links of `state`'s clip, oldest first, each with the
 /// coverage kept for it.
-fn local_links(
-    state: &GraphicsState,
-    count: usize,
-    coverages: &[(Rc<ClipNode>, Rc<LinkCoverage>)],
-) -> Vec<Link> {
+fn local_links(state: &GraphicsState, count: usize, made: &MadeClips) -> Vec<Link> {
     // alloc-checked: `record_mark` holds `count` links to the cap first.
     let mut links = Vec::with_capacity(count);
     let mut node = state.clip.as_ref().map(|c| &c.node);
     while links.len() < count {
         let Some(l) = node else { break };
-        let coverage = coverages
-            .iter()
-            .rev()
-            .find(|(n, _)| Rc::ptr_eq(n, l))
-            .map(|(_, c)| c.clone());
+        let coverage = made.get(&Rc::as_ptr(l)).and_then(|(_, c)| c.clone());
         links.push(Link {
             node: l.clone(),
             coverage,
@@ -499,11 +511,30 @@ impl Gfx {
         }
     }
 
-    /// Keep the coverage of the clip `node` just made, for a replay.
-    pub(crate) fn keep_link_coverage(&mut self, node: &Rc<ClipNode>, coverage: LinkCoverage) {
+    /// Note the clip `node` the procedure just made, with its coverage kept
+    /// for a replay (`None` if the memory cap refused the copy).
+    pub(crate) fn note_recorded_clip(
+        &mut self,
+        node: &Rc<ClipNode>,
+        coverage: Option<LinkCoverage>,
+    ) {
         if let Some(r) = &mut self.recorder {
-            r.bytes = r.bytes.saturating_add(coverage.bytes());
-            r.coverages.push((node.clone(), Rc::new(coverage)));
+            let coverage = coverage.map(|c| {
+                r.bytes = r.bytes.saturating_add(c.bytes());
+                Rc::new(c)
+            });
+            // A table entry is a few words: not worth a look at the cap.
+            r.made_clips
+                .insert(Rc::as_ptr(node), (node.clone(), coverage));
+        }
+    }
+
+    /// The program read the current font (`show`'s machinery, `charpath`,
+    /// `stringwidth`, `currentfont`): a recording open now then needs the
+    /// same font again to be replayed.
+    pub(crate) fn note_font_read(&self) {
+        if let Some(r) = &self.recorder {
+            r.font_read.set(true);
         }
     }
 
@@ -549,10 +580,11 @@ impl Gfx {
             base_depth: self.saved.len(),
             base_clip_stack: self.state.clip_stack.len(),
             marks: Vec::new(),
-            coverages: Vec::new(),
+            made_clips: HashMap::new(),
             bytes,
             refused: None,
             in_mark: false,
+            font_read: std::cell::Cell::new(false),
         }));
         Ok(())
     }
@@ -586,6 +618,7 @@ impl Gfx {
         Ok(Recording {
             base: r.base,
             base_font: r.base_font,
+            font_read: r.font_read.get(),
             marks: r.marks,
             bytes: r.bytes,
         })
@@ -610,7 +643,10 @@ impl Gfx {
         let Some(r) = self.recorder.as_ref() else {
             return paint(self);
         };
-        let refusal = if self.state.rec_stamp != r.id {
+        let refusal = if self.glyph_procs_open > 0 {
+            // A Type 3 glyph's own fills: the text is not recorded.
+            Some(Refusal::OtherPainting)
+        } else if self.state.rec_stamp != r.id {
             Some(Refusal::StateFromBefore)
         } else if self.state.pattern.is_some() {
             Some(Refusal::PatternColour)
@@ -623,7 +659,7 @@ impl Gfx {
         };
         let count = match refusal {
             Some(_) => None,
-            None => local_link_count(&self.state, r.base_clip.as_ref()),
+            None => local_link_count(&self.state, r.base_clip.as_ref(), &r.made_clips),
         };
         let refused = r.refused.is_some();
         let Some(count) = count.filter(|_| !refused) else {
@@ -636,7 +672,7 @@ impl Gfx {
             .saturating_add(count.saturating_mul(std::mem::size_of::<Link>()))
             .saturating_add(std::mem::size_of::<RecMark>());
         probe.check_alloc(bytes)?;
-        let links = local_links(&self.state, count, &r.coverages);
+        let links = local_links(&self.state, count, &r.made_clips);
         // alloc-checked: the mark's copy is held to the cap just above.
         let state = strip_for_mark(&self.state);
         if let Some(r) = &mut self.recorder {
@@ -650,7 +686,9 @@ impl Gfx {
                 r.bytes = r.bytes.saturating_add(bytes);
             }
         }
-        done
+        // The walk over the mark's clip links is charged with the mark: a
+        // step a link, as the fill operator charges a step per 1024 units.
+        done.map(|work| work.saturating_add((count as u64).saturating_mul(1024)))
     }
 
     /// Whether `rec` may be replayed on the state in force now: `None`
@@ -666,7 +704,7 @@ impl Gfx {
         if self.svg.is_some() || self.pdf.is_some() {
             return Some("the output (SVG or PDF is on)");
         }
-        if !FontKey::matches(&rec.base_font, &self.state) {
+        if rec.font_read && !FontKey::matches(&rec.base_font, &self.state) {
             return Some("the current font");
         }
         first_difference(&self.state, &rec.base)

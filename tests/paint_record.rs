@@ -267,6 +267,25 @@ fn what_a_replay_cannot_reproduce_is_refused_with_a_reason() {
         ("gsave", "grestore gsave", "from before the recording"),
         ("", "0 0 5 5 rectclip", "left the graphics state"),
         ("", "/Times-Roman 9 selectfont", "left the graphics state"),
+        // A Type 3 glyph paints with fills of its own: still text.
+        (
+            "",
+            "gsave 8 dict begin /FontType 3 def /FontMatrix [0.01 0 0 0.01 0 0] def \
+             /FontBBox [0 0 100 100] def /Encoding 256 array def \
+             0 1 255 { Encoding exch /.notdef put } for Encoding 65 /box put \
+             /BuildChar { pop 100 0 0 0 100 100 setcachedevice 0 0 100 100 rectfill } def \
+             currentdict end /Boxy exch definefont 20 scalefont setfont \
+             10 10 moveto (A) show grestore",
+            "other than a fill",
+        ),
+        // A clip saved before the recording, brought back by a cliprestore
+        // one level down (through a gstate the recording made): not one of
+        // the procedure's own clips, though no clip was in force at begin.
+        (
+            "0 0 50 50 rectclip clipsave initclip",
+            "/h gstate def gsave h setgstate cliprestore 0 0 99 99 rectfill grestore",
+            "not the recording's clip",
+        ),
     ];
     for (before, proc_, why) in cases {
         match refusal(before, proc_) {
@@ -340,7 +359,6 @@ fn a_replay_needs_the_state_it_was_recorded_under_except_the_clip() {
         ("[2 2] 0 setdash", "the dash"),
         ("{ 1 exch sub } settransfer", "the transfer function"),
         ("newpath 5 5 moveto", "the current path"),
-        ("/Helvetica 10 selectfont", "the current font"),
         // The CMYK model (#1717): an embedded page's size is the host's.
         ("<< /UseFastColor false >> setpagedevice", "the page device"),
         ("/DeviceRGB setcolorspace", "the colour space"),
@@ -542,5 +560,54 @@ fn replaying_a_chalk_stroke_is_much_cheaper_than_drawing_it() {
     assert!(
         replayed <= common::scale_budget(drawn / 5),
         "replay {replayed:?} is not 5x cheaper than drawing {drawn:?}"
+    );
+}
+
+#[test]
+fn the_font_must_match_only_if_the_procedure_read_it() {
+    // Without reading the font, any font will do: a frame that selects one
+    // (a new font dictionary every time) still replays.
+    assert_eq!(replay_after("/Helvetica 10 selectfont"), Ok(()));
+    // A procedure that draws a glyph outline reads it.
+    let mut i = interp(120, 80, "/Helvetica 30 selectfont");
+    i.begin_paint_recording().expect("begin");
+    run(
+        &mut i,
+        "gsave newpath 10 10 moveto (A) true charpath fill grestore",
+    );
+    let rec = i.end_paint_recording().expect("recordable");
+    assert_eq!(i.replay_paint(&rec), Ok(()));
+    run(&mut i, "/Helvetica 30 selectfont");
+    assert_eq!(
+        i.replay_paint(&rec),
+        Err(PaintRecordError::Mismatch("the current font"))
+    );
+}
+
+#[test]
+fn a_recorded_mark_is_charged_a_step_for_each_clip_link_it_walks() {
+    // 300 nested clips, then 20 fills under all of them.
+    let proc_ = "gsave 0 1 299 { pop 0 0 100 100 rectclip } for \
+                 20 { 0 0 9 9 rectfill } repeat grestore";
+    let steps = |record: bool| {
+        let mut i = Interp::with_page(120, 120).expect("page");
+        i.set_limits(Limits::none().with_max_steps(1 << 40))
+            .expect("limits");
+        if record {
+            i.begin_paint_recording().expect("begin");
+        }
+        run(&mut i, proc_);
+        if record {
+            assert_eq!(
+                i.end_paint_recording().expect("recordable").mark_count(),
+                20
+            );
+        }
+        i.steps_used()
+    };
+    let (plain, recorded) = (steps(false), steps(true));
+    assert!(
+        recorded >= plain + 20 * 300,
+        "recorded {recorded} steps, plain {plain}"
     );
 }

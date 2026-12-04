@@ -1552,9 +1552,10 @@ impl Interp {
     /// interp.run_str("/mark { gsave 0.2 0.4 0.8 setrgbcolor 50 50 30 0 360 arc fill grestore } def")?;
     /// // Frame 1: draw and record. Frame 2: replay under a narrower clip.
     /// interp.run_str("beginrec mark endrec")?;
-    /// interp.run_str("1 setgray clippath fill gsave 0 0 50 100 rectclip replayrec grestore")?;
+    /// let erase = "gsave 1 setgray clippath fill grestore";
+    /// interp.run_str(&format!("{erase} gsave 0 0 50 100 rectclip newpath replayrec grestore"))?;
     /// let replayed = interp.canvas_premultiplied_rgba8().to_vec();
-    /// interp.run_str("1 setgray clippath fill gsave 0 0 50 100 rectclip mark grestore")?;
+    /// interp.run_str(&format!("{erase} gsave 0 0 50 100 rectclip newpath mark grestore"))?;
     /// assert_eq!(replayed, interp.canvas_premultiplied_rgba8());
     /// assert_eq!(kept.borrow().as_ref().map(|r| r.mark_count()), Some(1));
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -1636,7 +1637,8 @@ impl Interp {
                 self.charge_probed_steps(work / 1024);
             }
         }
-        Ok(())
+        // The last mark's charge looked at, before a successful return.
+        self.host_poll(0).map_err(PaintRecordError::Limit)
     }
 
     /// The limits a recording or a replay looks at: all of them while a

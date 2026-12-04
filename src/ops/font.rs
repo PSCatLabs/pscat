@@ -285,6 +285,7 @@ fn setfont(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn currentfont(it: &mut Interp) -> Result<(), PsError> {
+    it.gfx.note_font_read();
     let fs = it.gfx.state().font.clone().ok_or(PsError::InvalidFont)?;
     it.push(Object::lit(Value::Dict(fs.dict)));
     Ok(())
@@ -298,6 +299,7 @@ fn currentfont(it: &mut Interp) -> Result<(), PsError> {
 /// Ghostscript 10.07.1 answers after `setfont` and inside a Type 3
 /// `BuildChar`. With no font set it is `invalidfont`, as `currentfont`.
 fn rootfont(it: &mut Interp) -> Result<(), PsError> {
+    it.gfx.note_font_read();
     let fs = it.gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
     let root = fs.root.clone().unwrap_or_else(|| fs.dict.clone());
     it.push(Object::lit(Value::Dict(root)));
@@ -414,6 +416,7 @@ fn selectfont(it: &mut Interp) -> Result<(), PsError> {
 /// draw through (Ghostscript 10.07.1, `show`, `stringwidth`, `charpath`,
 /// `cshow`, `xshow` and the rest, an empty string included; #1656).
 fn show_font(it: &Interp) -> Result<(), PsError> {
+    it.gfx.note_font_read();
     let fs = it.gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
     if fs.cid {
         return Err(PsError::Typecheck);
@@ -433,6 +436,7 @@ fn begin_show(
     mode: ShowMode,
     kshow_proc: Option<Object>,
 ) -> Result<(), PsError> {
+    it.gfx.note_font_read();
     it.gfx.state().font.as_ref().ok_or(PsError::InvalidFont)?;
     let pen = match mode {
         // stringwidth is pure metrics; no current point required.
@@ -471,6 +475,7 @@ fn glyphshow(it: &mut Interp) -> Result<(), PsError> {
     let operand = it.pop()?;
     // The operand's type is checked first, so with no font set anything but
     // a name is still `typecheck`.
+    it.gfx.note_font_read();
     let fs = it.gfx.state().font.as_ref();
     let cid_font = fs.is_some_and(|fs| fs.cid);
     let composite = fs.is_some_and(|fs| fs.composite.is_some());
