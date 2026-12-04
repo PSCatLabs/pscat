@@ -1614,7 +1614,15 @@ pub(crate) struct FunctionShading {
     /// with the same Size, Domain and Encode): `pdf_samples` puts the PDF's
     /// nodes on its table's own nodes.
     leaf: Option<Leaf>,
+    /// The PDF copy's samples, made under the limits before the shading is
+    /// painted when a calculator function drives it (#1273, Codex round 1:
+    /// made unlimited while the PDF was written, 4225 evaluations ran past
+    /// a step limit). Shared by the copies a shading pattern keeps.
+    pdf_cache: std::rc::Rc<std::cell::OnceCell<PdfSamples>>,
 }
+
+/// `FunctionShading::pdf_samples`'s result: Size, Encode and RGB bytes.
+type PdfSamples = ([usize; 2], [(f64, f64); 2], Vec<u8>);
 
 /// A sampled function's grid as the PDF copy needs it: per input, its
 /// Domain, Encode and Size.
@@ -1735,32 +1743,57 @@ impl FunctionShading {
     /// component, the first input varying fastest. On the source table's
     /// nodes when there is one (`pdf_axis`, both axes), else 65 nodes a
     /// side, uniform over the Domain.
-    pub(crate) fn pdf_samples(&self) -> ([usize; 2], [(f64, f64); 2], Vec<u8>) {
+    pub(crate) fn pdf_samples(&self) -> PdfSamples {
+        if let Some(cached) = self.pdf_cache.get() {
+            return cached.clone();
+        }
+        self.make_pdf_samples(&crate::limits::LimitProbe::NONE)
+            .unwrap_or_default()
+    }
+
+    /// Makes the PDF copy's samples now, under `probe`, when a calculator
+    /// function drives the shading (#1273): its operations are charged as
+    /// they run and the limits are looked at every row of the grid, so a
+    /// PDF-recording `shfill` stops before it paints. Other functions cost
+    /// a few operations a sample and are made when the PDF is written.
+    pub(crate) fn prepare_pdf(&self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
+        if !self.has_calculator() || self.pdf_cache.get().is_some() {
+            return Ok(());
+        }
+        let samples = self.make_pdf_samples(probe)?;
+        let _ = self.pdf_cache.set(samples);
+        Ok(())
+    }
+
+    fn make_pdf_samples(&self, probe: &crate::limits::LimitProbe) -> Result<PdfSamples, PsError> {
         let to8 = |(r, g, b): (f32, f32, f32)| {
             [r, g, b].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
         };
         if let (Some(ax), Some(ay)) = (self.pdf_axis(0), self.pdf_axis(1)) {
             let mut out = Vec::with_capacity(ax.nodes * ay.nodes * 3);
             for j in 0..ay.nodes {
+                crate::mesh::check(probe, 0)?;
                 let v = ay.f0 + j as f64 / ay.k as f64;
                 for i in 0..ax.nodes {
                     let u = ax.f0 + i as f64 / ax.k as f64;
                     out.extend(to8(self.rgb_at_index([u, v])));
                 }
             }
-            return ([ax.nodes, ay.nodes], [ax.encode, ay.encode], out);
+            return Ok(([ax.nodes, ay.nodes], [ax.encode, ay.encode], out));
         }
         let (gx, gy) = (65, 65);
         let [x0, x1, y0, y1] = self.domain;
         let at = |i: usize, g: usize, a: f64, b: f64| a + (b - a) * i as f64 / (g - 1) as f64;
         let mut out = Vec::with_capacity(gx * gy * 3);
         for j in 0..gy {
+            crate::mesh::check(probe, 0)?;
             for i in 0..gx {
                 out.extend(to8(self.rgb_at(at(i, gx, x0, x1), at(j, gy, y0, y1))));
             }
         }
+        crate::mesh::check(probe, 0)?;
         let full = |g: usize| (0.0, (g - 1) as f64);
-        ([gx, gy], [full(gx), full(gy)], out)
+        Ok(([gx, gy], [full(gx), full(gy)], out))
     }
 }
 
@@ -1856,6 +1889,7 @@ fn parse_function_shading(
         matrix,
         bbox: parse_bbox(d)?,
         leaf,
+        pdf_cache: Default::default(),
     })
 }
 

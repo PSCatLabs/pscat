@@ -1003,3 +1003,52 @@ fn the_sample_table_copy_is_charged() {
     let (small, big) = (steps(4), steps(8 << 20));
     assert!(big >= small + 8000, "{small} {big}");
 }
+
+/// The last row's operations are looked at before the layer is painted
+/// (Codex round 1): one row of 100 pixels of 900 operations each.
+#[test]
+fn the_last_row_of_a_calculator_layer_is_charged_before_it_paints() {
+    let src = "<< /ShadingType 1 /ColorSpace /DeviceGray /Matrix [100 0 0 1 0 0] \
+        /Function << /FunctionType 4 /Domain [0 1 0 1] /Range [0 1] \
+        /Function { 300 { 1 add 1 sub } repeat mul } >> >> shfill";
+    let mut it = Interp::with_page(100, 1).expect("page");
+    it.set_limits(Limits::none().with_max_steps(10_000))
+        .expect("limits");
+    assert_eq!(it.run_str(src), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+    assert!(it.gfx().pixmap.data().iter().all(|&v| v == 255));
+}
+
+/// With PDF recording, the PDF copy's 65 x 65 samples of a calculator
+/// function are made under the limits before anything is painted (Codex
+/// round 1): one pixel paints within the limit, the PDF's samples do not.
+#[test]
+fn the_pdf_samples_of_a_calculator_function_are_limited() {
+    let src = "<< /ShadingType 1 /ColorSpace /DeviceGray /Matrix [1 0 0 1 0 0] \
+        /Function << /FunctionType 4 /Domain [0 1 0 1] /Range [0 1] \
+        /Function { 300 { 1 add 1 sub } repeat mul } >> >> shfill";
+    let mut it = Interp::with_page(1, 1).expect("page");
+    it.set_limits(Limits::none().with_max_steps(10_000))
+        .expect("limits");
+    it.run_str(src).expect("one pixel paints");
+    let mut it = Interp::with_page(1, 1).expect("page");
+    it.gfx_mut().enable_pdf();
+    it.set_limits(Limits::none().with_max_steps(10_000))
+        .expect("limits");
+    assert_eq!(it.run_str(src), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+    assert!(it.gfx().pixmap.data().iter().all(|&v| v == 255));
+    // In a shading pattern too.
+    let mut it = Interp::with_page(1, 1).expect("page");
+    it.gfx_mut().enable_pdf();
+    it.set_limits(Limits::none().with_max_steps(10_000))
+        .expect("limits");
+    let pattern = format!(
+        "<< /PatternType 2 /Shading {} >> matrix makepattern pop",
+        src.trim_end_matches(" shfill")
+    );
+    assert_eq!(it.run_str(&pattern), Err(PsError::StepsExceeded));
+    // Stopped near the limit, not after all 4225 samples (3.8 million
+    // operations) ran.
+    assert!(it.steps_used() < 1_000_000, "{}", it.steps_used());
+}

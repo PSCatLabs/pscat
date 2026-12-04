@@ -54,6 +54,10 @@ array-of-functions form (#1039) and Separation (#1654) already ran. Three things
 - Each calculator operation is a step, counted into `mesh`'s pending-work pool (`mesh::spend_steps`), so it is charged
   whether `shfill` succeeds or fails. `build_stops` looks at the limits every 64 samples, before every refining split
   and before it returns; a Type 1 layer looks at them every row when a calculator drives it.
+- A Type 1 layer also looks after its last row, and with PDF recording on, the PDF copy's 65 x 65 samples of a
+  calculator function are made under the limits before anything is painted (`FunctionShading::prepare_pdf`, for
+  `shfill` and for a shading pattern), a look each row (Codex round 1: both ran past a step limit before it was
+  noticed).
 - Compiling is a step per 64 elements, and the compiled list is asked of the memory cap first.
 - A sampled function's `/DataSource` copy (#1039) is now a work unit a byte and asked of the memory cap before it is
   made (`tests/shading_functions_memory.rs` watches the heap's peak).
