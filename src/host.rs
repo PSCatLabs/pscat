@@ -1609,7 +1609,9 @@ impl Interp {
     /// [`PaintRecordError::Mismatch`], naming the first difference, and
     /// nothing is painted): the CTM, the colour, the colour space's kind (and,
     /// if the procedure read it with `setcolor`, `currentcolor` or
-    /// `currentcolorspace`, the very same space), alpha,
+    /// `currentcolorspace`, the very same space), whether the colour marks at
+    /// all (a Separation `/None`), black generation and undercolor removal if
+    /// the procedure ran `currentcmykcolor`, alpha,
     /// blend mode, the transfer function (the same object), line width, cap,
     /// join, miter limit, dash, stroke adjustment, overprint, flatness,
     /// smoothness, the current path (usually none: `newpath` before both),

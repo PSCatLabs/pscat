@@ -154,6 +154,14 @@ heap, which `max_memory` counts.
   memory meter parked, so several masks could each pass `max_interp_memory`. Both now run
   inside `contained`, as a run does (which also contains a panic).
 
+### Codex round 2
+
+- A space that marks nothing (an Indexed space over a Separation `/None`) swapped in with
+  the same colour value was accepted: whether the inherited colour marks at all is now
+  compared always.
+- `currentcmykcolor` reads the colour through black generation and undercolor removal: a
+  procedure that runs it now needs the same two functions (by identity) at replay.
+
 ### Tests
 
 `tests/paint_record.rs` (the procedure recorded on one interpreter and run on another,
