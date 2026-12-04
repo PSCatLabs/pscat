@@ -19,7 +19,7 @@ seeds, slope and drift. It draws nothing and leaves the current path alone.
 |---|---|
 | `/Id` | the record's index in the array |
 | `/Parent` | the `/Id` of the record it belongs to, -1 at the top |
-| `/Depth` | 0 at the top |
+| `/Level` | 0 at the top (not `/Depth`, which in `mkmetrics` and `mkalign` records is the depth below the baseline) |
 | `/Kind` | see below |
 | `/Path` | a procedure that appends the marks this record owns, never its children's |
 | `/Box` | `[llx lly urx ury]`: the laid-out box of the record and everything under it |
@@ -71,7 +71,7 @@ stored as a flat array in depth-first order with parent references:
 - **The order is drawing order, not reading order.** A fraction lists its numerator,
   denominator, then bar; a root its sign, radicand, then index. Children always follow
   their parent, so a host gets a whole term as the record and every record after it
-  with a greater `/Depth`, up to the next record at its own depth or shallower.
+  with a greater `/Level`, up to the next record at its own depth or shallower.
 
 A flat list with parent references was chosen over a nested tree for two reasons. A host
 pairing terms between two equations can filter it (`/Parent -1` for the top-level terms,
@@ -89,9 +89,12 @@ in the record. This means it goes through the same arithmetic as `mkpath`. So:
 - a record drawn alone draws the same marks as in the whole, in any order, even after
   other mathkit calls in between: `/Path` restores what it sets.
 
-Stroking each record separately is also the same picture wherever records' inks do
-not overlap. Where they touch, the anti-aliased edges composite twice, so a host that
-wants `mkpath`'s pixels exactly appends all the paths and strokes once.
+Stroking each record separately (`{ newpath /Path get exec stroke } forall`) is the
+same picture but for the anti-aliased pixels where two records' inks touch, which
+composite twice. Measured on the 44 cases of the Rust test (22 formulas, 2 option sets),
+0 to 12 pixels differ per formula, by at most 64 of 255 in one channel. The test allows
+up to 32. A host that wants `mkpath`'s pixels exactly appends every path and strokes
+once.
 
 With no `/Seed`, the glyph jitter comes from the device position of `x y` when
 `mkatoms` runs (as for `mkpath`), and the records keep it. Drawing a record under
@@ -122,13 +125,18 @@ build exactly the boxes they built before, with no tags.
   with an index, scripts and a leading minus, and `\left \right`. It also checks
   `/Tex` and `/Name`, that the top-level boxes agree with `mkmetrics`, that cells
   have their row and column, that accents and frames are parts, and the operand guards.
+- A record moved by the CTM (`37 -11 translate 1.5 1.5 scale`) draws the same path in
+  its own user space, with or without a `/Seed`: the wobble does not re-roll
+  (`mkatoms-names-the-parts`). The same block checks that `/Tex` keeps whole UTF-8
+  characters (`α^2`, `≤`, `β`).
 - `tests/mathkit.rs`, `mkatoms_paints_the_same_pixels_as_mkpath`: the 14-formula test
   set plus 8 formulas covering what it lacks (every spacing command, `\tfrac` and
   `\dfrac`, every accent, both braces, `\substack`, `\overset`, `\underset` and
   `\stackrel`, `\not`, `\big`, `\pmod` and `\bmod`, `\int`, `\iint`, `\oint`, `\prod`,
   `\limits` and `\nolimits`, `cases`, `bmatrix`, `\left\{ ... \right.`). It strokes
   each formula, with a seed and clean or with no seed and default irregularity, under
-  a scaled, turned CTM. The page's bytes are identical to `mkpath`'s.
+  a scaled, turned CTM. The page's bytes are identical to `mkpath`'s when the records'
+  paths are stroked once, and within 32 pixels when each record is stroked on its own.
 - Mutation checks, each failing the identity tests: a fraction bar dropped from its
   record; a `/Path` that does not restore the call's state (the unrelated `mkpath` in
   between then changes it); an offset summed out of order.

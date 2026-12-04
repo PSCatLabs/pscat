@@ -31,7 +31,7 @@ newpath (x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}) 60 500 << /Size 36 /Seed 1 >> 
   then place.
 - **`(tex) x y opts mkatoms`** lays the formula out exactly as `mkpath`
   would and returns it cut into TeX's atoms instead of drawing it: a flat,
-  depth-first array of records `/Id /Parent /Depth /Kind /Path /Box /Ink`
+  depth-first array of records `/Id /Parent /Level /Kind /Path /Box /Ink`
   (`/Kind` is the atom's class, `/ord /op /bin /rel /open /close /punct
   /inner`, or a part: `/frac-num /frac-bar /frac-den`, `/rad-sign /radicand
   /rad-index`, `/sup /sub`, `/open /close`, `/accent`, `/cell`, `/row`).

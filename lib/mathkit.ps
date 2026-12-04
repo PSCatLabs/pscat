@@ -2386,8 +2386,9 @@
     mkar /Ink null put
     mkar /M get length 0 gt {
       gsave newpath
-      mkx0 mky0 translate mkslopeA rotate
-      mkar /M get { aload pop mkrender } forall
+      { mkx0 mky0 translate mkslopeA rotate
+        mkar /M get { aload pop mkrender } forall } stopped
+      { grestore stop } if
       mkacm setmatrix
       { pathbbox 4 array astore } stopped { null } if
       grestore
@@ -2455,7 +2456,7 @@
   mkarecs mkaid 12 dict
   dup /Id mkaid put
   dup /Parent wp put
-  dup /Depth wp 0 ge { mkarecs wp get /Depth get 1 add } { 0 } ifelse put
+  dup /Level wp 0 ge { mkarecs wp get /Level get 1 add } { 0 } ifelse put
   dup /Kind mkat 0 get put
   dup /Local [ mkat 1 get mkat 2 get mkat 3 get mkat 4 get ] put
   dup /At [ 7 index 7 index ] put
@@ -3749,7 +3750,7 @@
 %   (a leading minus is ordinary; scripts are children of their atom) mustbe
 %   dup 1 get /Tex get (x_i^2) eq (an atom's /Tex takes in its scripts) mustbe
 %   dup 1 get /Name get /x.curly eq (a glyph's /Name) mustbe
-%   0 get /Depth get 0 eq (top-level atoms are at depth 0) mustbe
+%   0 get /Level get 0 eq (top-level atoms are at level 0) mustbe
 %   (\\left( x \\right) = 1) 0 0 mkt-o mkatoms dup mkt-kinds
 %   [ /inner -1 /open 0 /ord 0 /close 0 /rel -1 /ord -1 ] mkt-is
 %   (\\left \\right is inner, its delimiters open and close) mustbe
@@ -3766,6 +3767,26 @@
 %   (\\vec{x} \\boxed{y}) 0 0 mkt-o mkatoms
 %   [ exch { dup /Kind get /accent eq { /Accent get } { pop } ifelse } forall ]
 %   [ /vec /boxed ] mkt-is (accents and frames are parts of their own) mustbe
+%   (α^2 ≤ β) 0 0 mkt-o mkatoms dup 0 get /Tex get (α^2) eq 1 index 3 get /Tex get (≤) eq and
+%   exch 4 get /Tex get (β) eq and
+%   (/Tex spans whole UTF-8 characters) mustbe
+%   % a host moves a record by moving the CTM: with or without a /Seed, the
+%   % marks move and do not re-roll their wobble
+%   /mkt-near { 2 copy length exch length eq {
+%       true 0 1 3 index length 1 sub {
+%         dup 3 index exch get exch 4 index exch get
+%         2 copy type exch type ne { pop pop pop false exit } if
+%         dup type /nametype eq { ne } { sub abs 1e-3 gt } ifelse { pop false exit } if
+%       } for 3 1 roll pop pop } { pop pop false } ifelse } def
+%   [ << /Size 40 >> << /Size 40 /Seed 3 >> ] {
+%     (\\frac{a}{b} + x^2) 10 10 4 -1 roll mkatoms {
+%       /Path get /mkt-p exch def
+%       newpath mkt-p [ { /m } { /l } { /c } { /h } pathforall ]
+%       gsave 37 -11 translate 1.5 1.5 scale
+%       newpath mkt-p [ { /m } { /l } { /c } { /h } pathforall ] grestore
+%       mkt-near (a moved record keeps its shape) mustbe
+%     } forall
+%   } forall newpath
 %   { 5 0 0 << >> mkatoms } /mk-tex-must-be-a-string (mkatoms with a number as text) mustguard
 %   { (x) (a) 0 << >> mkatoms } /mk-xy-must-be-numbers (mkatoms with a string as x) mustguard
 %   { (x^) 0 0 << >> mkatoms } /mk-missing-argument:^ (mkatoms on bad TeX) mustguard
@@ -3775,8 +3796,8 @@
 %
 % (tex) x y opts mkatoms -> [record ...]
 % @kind: Procedure
-% @summary: Lays out a TeX math string exactly as mkpath does (same options, same seeds, same marks) and returns it cut into its atoms instead of drawing it, so a host can move a formula's parts separately. One record per TeX atom (its class as /Kind: /ord /op /bin /rel /open /close /punct /inner) and per part of one (/frac-num /frac-bar /frac-den, /rad-sign /radicand /rad-index, /sup /sub (limits too), /open /close (grown delimiters), /accent, /cell, /row), in a flat array in depth-first order: /Id (its index), /Parent (an /Id, -1 at the top), /Depth, /Kind, /Path (a procedure appending only the marks this record owns, never its children's), /Box [llx lly urx ury] (the laid-out box of the record and everything under it, in the user space mkatoms was called in) and /Ink (the bounding box of that subtree's marks, or null). An atom read from the source has /Tex (its source, scripts included); a glyph or large operator has /Name; a cell has /Row and /Col. Every mark belongs to exactly one record: running every /Path in order appends the very path mkpath appends.
-% @example: (lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/mathkit.ps) run (\\frac{a+b}{2} = c) 40 120 << /Size 30 /Seed 3 >> mkatoms { dup /Parent get -1 eq { newpath /Path get exec 1.5 setlinewidth stroke } { pop } ifelse } forall
+% @summary: Lays out a TeX math string exactly as mkpath does (same options, same seeds, same marks) and returns it cut into its atoms instead of drawing it, so a host can move a formula's parts separately. One record per TeX atom (its class as /Kind: /ord /op /bin /rel /open /close /punct /inner) and per part of one (/frac-num /frac-bar /frac-den, /rad-sign /radicand /rad-index, /sup /sub (limits too), /open /close (grown delimiters), /accent, /cell, /row), in a flat array in depth-first order: /Id (its index), /Parent (an /Id, -1 at the top), /Level (0 at the top), /Kind, /Path (a procedure appending only the marks this record owns, never its children's), /Box [llx lly urx ury] (the laid-out box of the record and everything under it, in the user space mkatoms was called in) and /Ink (the bounding box of that subtree's marks, or null). An atom read from the source has /Tex (its source, scripts included); a glyph or large operator has /Name; a cell has /Row and /Col. Every mark belongs to exactly one record: running every /Path in order appends the very path mkpath appends.
+% @example: (lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/mathkit.ps) run (\\frac{a+b}{2} = c) 40 120 << /Size 30 /Seed 3 >> mkatoms { dup /Kind get /frac-bar eq { 0.8 0 0 } { 0 0 0 } ifelse setrgbcolor newpath /Path get exec 1.5 setlinewidth 1 setlinecap stroke } forall
 % @param: /Size [points] As for mkpath (default 36)
 % @param: /Style [name] As for mkpath (default /display)
 % @param: /Seed [integer] As for mkpath; with none the glyph jitter comes from x y in device space when mkatoms runs, and the records keep it (default a hash of the text, plus the position)

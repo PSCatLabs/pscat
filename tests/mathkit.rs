@@ -212,6 +212,8 @@ fn a_root_bar_is_painted_over_the_radicand() {
 /// `\overset`, `\not`, primes, `\text`, every spacing command), with no
 /// `/Seed` (so the glyph jitter comes from the device position), the
 /// default irregularity (slope and drift), and a scaled, turned CTM.
+/// Stroking each record on its own is the same picture but for the
+/// anti-aliased pixels where two records' inks touch.
 #[test]
 fn mkatoms_paints_the_same_pixels_as_mkpath() {
     let extra = [
@@ -255,6 +257,23 @@ fn mkatoms_paints_the_same_pixels_as_mkpath() {
                 "{tex}: mkpath painted nothing"
             );
             assert!(whole == parts, "{tex} {opts}: mkatoms painted other pixels");
+            let each = paint(&format!(
+                "({tex}) 30 {y} {opts} mkatoms {{ newpath /Path get exec stroke }} forall newpath",
+                y = 120 + 40 * (i % 4)
+            ));
+            // Stroked one record at a time, the anti-aliased edges where two
+            // records' inks touch composite twice: a handful of pixels differ
+            // (0 to 12 per formula on this set, notes/1743-mathkit-atoms.md).
+            // More would mean a mark lost or drawn twice.
+            let diff = whole
+                .chunks(4)
+                .zip(each.chunks(4))
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(
+                diff <= 32,
+                "{tex} {opts}: stroked record by record, {diff} pixels differ"
+            );
         }
     }
 }
