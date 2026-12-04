@@ -167,6 +167,18 @@ fn one_fractional_edge_is_a_mask() {
 }
 
 #[test]
+fn psanims_soft_rimmed_box_is_a_mask() {
+    // psanim PR #266's case: `clippath` traces this back as a box on whole
+    // pixels, but its rim is soft, so painting through it is partial there.
+    let mut i = Interp::with_page(240, 160).expect("valid page size");
+    let got = check(
+        &mut i,
+        "newpath 100 60 300 0 360 arc clip newpath 20.4 10.6 100.3 60.5 rectclip",
+    );
+    assert!(matches!(got, Some(ClipCoverage::Mask(_))), "{got:?}");
+}
+
+#[test]
 fn circle_is_a_mask() {
     let mut i = interp();
     let Some(ClipCoverage::Mask(m)) = check(&mut i, "newpath 60 40 25 0 360 arc clip newpath")

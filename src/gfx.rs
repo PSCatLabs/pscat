@@ -2315,6 +2315,14 @@ pub(crate) enum ClipShape {
     Partial([u32; 4]),
 }
 
+/// [`ClipShape`] as [`Gfx::clip_read`] hands it to a host, with the mask
+/// a partial shape needs (#1726).
+pub(crate) enum ClipRead {
+    Full,
+    Rect([u32; 4]),
+    Partial([u32; 4], std::rc::Rc<tiny_skia::Mask>),
+}
+
 impl ClipShape {
     /// Scan `mask` (#1726). Rows that are all zero, and the solid middle of
     /// a row, are passed over eight bytes at a time, so a page-sized mask
@@ -4017,18 +4025,21 @@ impl Gfx {
     }
 
     /// The clip's coverage for a host (#1726): what its pixels come to,
-    /// with the mask (shared, not copied) when the shape is
-    /// [`ClipShape::Partial`]; `None` with no clip. Under `nulldevice`
-    /// nothing paints: an empty box. No limit is consulted: the scan
-    /// allocates nothing and runs once per clip.
-    pub(crate) fn clip_shape(&self) -> Option<(ClipShape, Option<std::rc::Rc<tiny_skia::Mask>>)> {
+    /// with the mask (shared, not copied) for a partial one; `None` with no
+    /// clip. Under `nulldevice` nothing paints: an empty box. No limit is
+    /// consulted: the scan allocates nothing and runs once per clip.
+    pub(crate) fn clip_read(&self) -> Option<ClipRead> {
         if self.state.null_device {
-            return Some((ClipShape::Rect([0; 4]), None));
+            return Some(ClipRead::Rect([0; 4]));
         }
         let clip = self.state.clip.as_ref()?;
-        let shape = *clip.shape.get_or_init(|| ClipShape::of(&clip.mask));
-        let mask = matches!(shape, ClipShape::Partial(_)).then(|| clip.mask.clone());
-        Some((shape, mask))
+        Some(
+            match *clip.shape.get_or_init(|| ClipShape::of(&clip.mask)) {
+                ClipShape::Full => ClipRead::Full,
+                ClipShape::Rect(b) => ClipRead::Rect(b),
+                ClipShape::Partial(b) => ClipRead::Partial(b, clip.mask.clone()),
+            },
+        )
     }
 
     /// Every painting entry point calls this first: consume a pending
@@ -8551,11 +8562,14 @@ impl Gfx {
         let Some(clip) = self.state.clip.as_mut() else {
             return;
         };
-        // The mask changes below: a shape worked out for it is stale.
-        clip.shape = std::rc::Rc::default();
         let Some(mask) = std::rc::Rc::get_mut(&mut clip.mask) else {
             return;
         };
+        // The mask changes below: a shape worked out for it is stale. The
+        // clip was made one call ago, so its cache is this state's alone.
+        if let Some(shape) = std::rc::Rc::get_mut(&mut clip.shape) {
+            shape.take();
+        }
         let stride = w as usize;
         let data = mask.data_mut();
         for y in [iy0, iy1 - 1] {

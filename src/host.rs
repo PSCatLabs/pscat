@@ -744,6 +744,9 @@ impl PixelBox {
 /// It shares the interpreter's own mask rather than copying it, so reading
 /// it allocates nothing, and it may be kept: it stays the clip as it was
 /// when read, whatever the program does next.
+/// A kept one keeps those `width * height` bytes alive, and like the
+/// interpreter it is not `Send`: a host that composites on another thread
+/// copies [`data`](Self::data).
 #[derive(Clone)]
 pub struct ClipMask {
     mask: std::rc::Rc<tiny_skia::Mask>,
@@ -1397,17 +1400,15 @@ impl Interp {
     /// # Ok::<(), pscat::PsError>(())
     /// ```
     pub fn clip_coverage(&self) -> Option<ClipCoverage> {
-        use crate::gfx::ClipShape;
+        use crate::gfx::ClipRead;
         let pixel_box = |[x0, y0, x1, y1]: [u32; 4]| PixelBox { x0, y0, x1, y1 };
-        match self.gfx().clip_shape()? {
-            (ClipShape::Full, _) => None,
-            (ClipShape::Rect(b), _) => Some(ClipCoverage::Rect(pixel_box(b))),
-            (ClipShape::Partial(b), Some(mask)) => Some(ClipCoverage::Mask(ClipMask {
+        match self.gfx().clip_read()? {
+            ClipRead::Full => None,
+            ClipRead::Rect(b) => Some(ClipCoverage::Rect(pixel_box(b))),
+            ClipRead::Partial(b, mask) => Some(ClipCoverage::Mask(ClipMask {
                 mask,
                 bounds: pixel_box(b),
             })),
-            // `clip_shape` hands the mask with every partial shape.
-            (ClipShape::Partial(_), None) => None,
         }
     }
 

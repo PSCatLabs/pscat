@@ -506,7 +506,8 @@ box cut out of a large circle is a `Rect`. Coordinates are pixels of the raster
 being painted, from its top-left, in the layout `canvas_premultiplied_rgba8`
 uses (the pattern cell, inside a `PaintProc`). A `ClipMask` shares the
 interpreter's mask rather than copying it and may be kept across runs: it stays
-the clip as it was when read. The first read of a clip scans its mask once and
+the clip as it was when read (it keeps that mask's memory alive, and it is not
+`Send`: copy `data()` to composite on another thread). The first read of a clip scans its mask once and
 remembers the answer, so later reads of the same clip cost nothing; no limit is
 charged and nothing is allocated.
 
