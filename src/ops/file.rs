@@ -1765,6 +1765,7 @@ fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::Dc
                 return Err(PsError::Rangecheck);
             }
             let mut out: Vec<[u16; 64]> = Vec::new();
+            let mut quant_for = Vec::with_capacity(n);
             for i in 0..n {
                 let t = tables.get(i).map(|o| o.value).unwrap_or(Value::Null);
                 let vals: Vec<f64> = match &t {
@@ -1830,7 +1831,10 @@ fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::Dc
                         out.len() - 1
                     }
                 };
-                p.comps[i].quant = j;
+                quant_for.push(j);
+            }
+            for (c, &j) in p.comps.iter_mut().zip(&quant_for) {
+                c.quant = j;
             }
             for (j, q) in out.into_iter().enumerate() {
                 p.quant[j] = Some(q);
