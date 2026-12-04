@@ -482,7 +482,7 @@ fn every_documented_parameter_changes_the_render() {
                 80,
                 50,
                 1.5,
-                &format!("{pre}{path} << {base} {extra} >> {name}"),
+                &format!("{pre}{path} << {extra} {base} >> {name}"),
             ))
         };
         let baseline = draw("");

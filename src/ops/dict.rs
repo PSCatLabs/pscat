@@ -202,6 +202,14 @@ fn maxlength(it: &mut Interp) -> Result<(), PsError> {
 }
 
 /// `>>`: collect key/value pairs down to the mark into a new dict.
+///
+/// A key that appears more than once keeps its FIRST value. The PLRM's
+/// equivalent code for `>>` (`counttomark 2 idiv dup dict begin {def}
+/// repeat pop currentdict end`) pops the pairs from the top of the stack,
+/// so it defines the last pair first and the first pair last, and Ghostscript
+/// agrees (#1727). Keys that compare equal count as repeats (`1` and `1.0`,
+/// `/n` and `(n)`), as in `known`. Only this constructor works this way:
+/// `put` and `def` still replace.
 fn dict_from_mark(it: &mut Interp) -> Result<(), PsError> {
     let mut items = Vec::new();
     loop {
@@ -218,7 +226,9 @@ fn dict_from_mark(it: &mut Interp) -> Result<(), PsError> {
     // `items` holds the operands top-of-stack-first, so popping walks
     // them in original order: key, value, key, value, ...
     while let (Some(key), Some(value)) = (items.pop(), items.pop()) {
-        d.put_obj(&key, value)?;
+        if !d.known(&key)? {
+            d.put_obj(&key, value)?;
+        }
     }
     it.push(Object::lit(Value::Dict(Rc::new(RefCell::new(d)))));
     Ok(())

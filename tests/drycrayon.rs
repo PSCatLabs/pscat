@@ -134,7 +134,7 @@ fn dycrayon_every_documented_parameter_changes_the_render() {
             2.0,
             &format!(
                 "0.2 0.3 0.8 setrgbcolor newpath 10 30 moveto 60 45 lineto 20 40 lineto 130 20 lineto \
-                 << /Width 6 /Touch 0.7 {extra} >> dycrayon"
+                 << {extra} /Width 6 /Touch 0.7 >> dycrayon"
             ),
         ))
     };
@@ -412,7 +412,7 @@ fn every_motion_parameter_changes_the_path() {
         ),
         (
             "dyfigure",
-            "50 10 80 << /Hair 3 {} >> dyfigure",
+            "50 10 80 << {} /Hair 3 >> dyfigure",
             &[
                 ("Tadpole", "/Tadpole true"),
                 ("Arms", "/Arms -30"),
