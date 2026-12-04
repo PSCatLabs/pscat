@@ -345,6 +345,31 @@ export class Renderer {
     if (!data) throw new TypeError('pscat: addFont needs the font bytes (Uint8Array or ArrayBuffer)');
     this.#ps.addFont(name, data);
   }
+
+  /**
+   * Serve `bytes` to programs as the file `name`, with no disk: `(name) run`,
+   * `(name) (r) file`, `readreals`, `status` and `filenameforall` read it. A
+   * second call with the same name replaces it, and the name wins over the
+   * built-in library of the same name. Files stay for this renderer, across
+   * programs. Throws a TypeError for a bad name or bytes, and an Error when
+   * the name or size is refused (`..` in the name, a file over 64 MiB, more
+   * than 4096 files or 512 MiB together).
+   */
+  addFile(name, bytes) {
+    if (typeof name !== 'string' || name === '') throw new TypeError('pscat: addFile needs a file name');
+    const data = typeof bytes === 'string' ? new TextEncoder().encode(bytes)
+      : bytes instanceof ArrayBuffer ? new Uint8Array(bytes)
+        : ArrayBuffer.isView(bytes) ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+          : null;
+    if (!data) throw new TypeError('pscat: addFile needs the file bytes (a string, Uint8Array or ArrayBuffer)');
+    this.#ps.addFile(name, data);
+  }
+
+  /** Stop serving the file `name`. Returns whether it was registered. */
+  removeFile(name) {
+    if (typeof name !== 'string' || name === '') throw new TypeError('pscat: removeFile needs a file name');
+    return this.#ps.removeFile(name);
+  }
 }
 
 async function compileResponse(res) {

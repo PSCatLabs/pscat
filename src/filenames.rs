@@ -39,36 +39,64 @@ pub fn matching_names(
     roots: Option<&crate::read_roots::ReadRoots>,
     poll: &mut dyn FnMut(usize) -> Result<(), PsError>,
 ) -> Result<Vec<Vec<u8>>, PsError> {
-    let Ok(template) = std::str::from_utf8(template) else {
-        return Ok(Vec::new());
-    };
+    matching_names_with(template, roots, &[], poll)
+}
+
+/// A template split at its directory part and its pattern, or `None` when
+/// it can list nothing: not UTF-8, no pattern, or a wildcard in a directory
+/// part.
+pub(crate) fn split_template(template: &[u8]) -> Option<(&str, &str)> {
+    let template = std::str::from_utf8(template).ok()?;
     let first_wild = template.find(['*', '?', '\\']).unwrap_or(template.len());
     let dir_end = template[..first_wild].rfind('/').map_or(0, |i| i + 1);
     let (dir, pattern) = template.split_at(dir_end);
-    if pattern.is_empty() || pattern.contains('/') {
+    (!pattern.is_empty() && !pattern.contains('/')).then_some((dir, pattern))
+}
+
+/// [`matching_names`] that also lists a host's virtual files (#1407):
+/// `virtual_files` holds the last components of the registered names that are
+/// in the template's directory (`VirtualFiles::names_in`). A virtual file is
+/// memory the host put there, so read roots do not gate it, as they do not gate
+/// reading it: every name listed opens with `run` or `(r) file`. It is listed
+/// even where the roots refuse the directory on disk, and a name that is also
+/// a disk or embedded file is listed once. Each is polled as a disk entry is.
+pub(crate) fn matching_names_with(
+    template: &[u8],
+    roots: Option<&crate::read_roots::ReadRoots>,
+    virtual_files: &[String],
+    poll: &mut dyn FnMut(usize) -> Result<(), PsError>,
+) -> Result<Vec<Vec<u8>>, PsError> {
+    let Some((dir, pattern)) = split_template(template) else {
         return Ok(Vec::new());
-    }
-    if roots.is_some_and(|r| r.check_name(dir).is_err()) {
-        return Ok(Vec::new());
-    }
-    // Confined listings check a directory, read it and admit each entry in
-    // turn; a band's `renamefile` must not swap one in between (see
-    // `write_roots::lock_entries`).
-    let _entries = roots.map(|_| crate::write_roots::lock_entries());
+    };
     let mut found = std::collections::BTreeSet::new();
     // Every entry looked at goes through here, skipped ones as `None`, so
-    // each one is polled.
+    // each one is polled. The match itself is polled too: a name of up to
+    // 4096 bytes (a virtual file's) against a long template can backtrack
+    // for seconds (#1602).
     let mut take = |file: Option<&str>| {
         let Some(file) = file else {
             return poll(0);
         };
-        let hit = glob_match(pattern.as_bytes(), file.as_bytes());
+        let hit = glob_match_polled(pattern.as_bytes(), file.as_bytes(), &mut || poll(0))?;
         poll(if hit { dir.len() + file.len() } else { 0 })?;
         if hit {
             found.insert(format!("{dir}{file}").into_bytes());
         }
         Ok::<(), PsError>(())
     };
+    for file in virtual_files {
+        take(Some(file))?;
+    }
+    // Under read roots a directory outside them lists nothing on disk (a
+    // virtual file above is not on disk).
+    if roots.is_some_and(|r| r.check_name(dir).is_err()) {
+        return Ok(found.into_iter().collect());
+    }
+    // Confined listings check a directory, read it and admit each entry in
+    // turn; a band's `renamefile` must not swap one in between (see
+    // `write_roots::lock_entries`).
+    let _entries = roots.map(|_| crate::write_roots::lock_entries());
     let dirs: Vec<PathBuf> = if Path::new(dir).is_absolute() {
         vec![PathBuf::from(dir)]
     } else {
@@ -113,7 +141,9 @@ pub fn matching_names(
 }
 
 /// PostScript filename matching: `*` any run, `?` one byte, `\\` quotes
-/// the next byte.
+/// the next byte. Unpolled, so only for a name and template that are small:
+/// the listing itself uses [`glob_match_polled`].
+#[cfg(test)]
 pub(crate) fn glob_match(pattern: &[u8], name: &[u8]) -> bool {
     glob_match_polled(pattern, name, &mut || Ok(())).unwrap_or(false)
 }

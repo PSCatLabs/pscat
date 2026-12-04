@@ -499,8 +499,12 @@ design**: only the host's own code can register a file, so a program can read
 exactly the names the host registered and nothing it did not. A sandbox that
 confines a program with read roots (`pscat-mcp`, `--allow-read`) stays closed:
 registering `components/foo.ps` grants the program that one name and no disk
-path. Only reading is served: `(name) (w) file`, `deletefile`, `renamefile` and
-`filenameforall` do not see them. An error inside a file run this way names it,
+path. Only reading is served: `(name) (w) file`, `deletefile` and `renamefile`
+do not see them. `filenameforall` lists them with the disk and embedded names
+(`(components/*.ps) { == } 100 string filenameforall`), and every name it
+yields opens, so it lists a virtual file even where read roots refuse the
+directory on disk; a name that is also a disk or embedded file is listed once,
+and the listing is charged to `--max-steps` like one of a directory. An error inside a file run this way names it,
 in `ErrorDetails::file` and in a frame's `file` and `line`, as for a file on disk.
 
 `bytes` is an owned `Vec<u8>` (moved in, never copied) or a borrowed slice

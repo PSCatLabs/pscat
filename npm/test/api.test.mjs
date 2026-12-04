@@ -223,6 +223,42 @@ test('the libraries in lib/ are embedded', async () => {
   assert.equal(img.output, 'ok');
 });
 
+test('addFile serves files to run, file and filenameforall with no disk (#1407)', async () => {
+  const r = await createRenderer();
+  const out = (src) => r.render(src, { width: 10, height: 10 }).output;
+  r.addFile('components/dot.ps', '/dot { 3 4 } def');
+  r.addFile('data/blob.bin', new Uint8Array([1, 2, 3]));
+  assert.equal(out('(components/dot.ps) run dot add ='), '7\n');
+  assert.equal(out('(data/blob.bin) (r) file read pop ='), '1\n');
+  assert.equal(out('(data/blob.bin) status { pop pop = } if'), '3\n');
+  // Listed with the names that match, and every one of them opens.
+  assert.equal(
+    out('(components/*) { == } 100 string filenameforall'),
+    '(components/dot.ps)\n',
+  );
+  // It outlives the program, replaces a built-in library, and can be removed.
+  r.addFile('lib/artkit.ps', '/mine true def');
+  assert.equal(out('(lib/artkit.ps) run mine ='), 'true\n');
+  assert.equal(r.removeFile('lib/artkit.ps'), true);
+  assert.equal(r.removeFile('lib/artkit.ps'), false);
+  assert.equal(out('(lib/artkit.ps) run /frnd where { pop (ok) print } if'), 'ok');
+  assert.equal(r.removeFile('components/dot.ps'), true);
+  assert.throws(() => r.render('(components/dot.ps) run', { width: 10, height: 10 }), /undefinedfilename/);
+  // A file registered while a program is running is seen by that program.
+  r.begin('(late.ps) run', { width: 10, height: 10 });
+  r.addFile('late.ps', '1 2 add =');
+  while (r.step(1000));
+  assert.equal(r.output, '3\n');
+  // Refusals say why and change nothing.
+  assert.throws(() => r.addFile('a/../b.ps', 'x'), /invalidfileaccess/);
+  assert.throws(() => r.addFile('%dev', 'x'), /invalidfileaccess/);
+  assert.throws(() => r.addFile('x'.repeat(5000), 'x'), /limitcheck/);
+  assert.throws(() => r.addFile('', 'x'), TypeError);
+  assert.throws(() => r.addFile('ok.ps', 42), TypeError);
+  assert.throws(() => r.addFile('big.ps', new Uint8Array((64 << 20) + 1)), /limitcheck/);
+  assert.equal(out('(big.ps) status { pop pop pop pop (found) print } { (none) print } ifelse'), 'none');
+});
+
 test('the standard 35 are built in; other faces come from addFont', async () => {
   const r = await createRenderer();
   const std = '/Palatino-Italic findfont /FontName get == /Symbol findfont /FontName get == /ZapfDingbats findfont /FontName get ==';

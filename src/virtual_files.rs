@@ -18,8 +18,9 @@
 //! What it is not. It is not a disk read, so read roots (#763) do not gate it
 //! (the host chose to put it there, as it chose the roots). Only reading is
 //! served: `(name) (w) file`, `deletefile` and `renamefile` still go to the
-//! write policy and the disk, and `filenameforall` lists disk and embedded
-//! names only.
+//! write policy and the disk. `filenameforall` does list them, with the disk
+//! and embedded names (#1407): every name it yields opens with `run` or
+//! `(r) file`, and a virtual file always does.
 //!
 //! Bounds. The store is limited on every axis a host-supplied thing can grow
 //! ([`MAX_VIRTUAL_FILE_BYTES`], [`MAX_VIRTUAL_FILES`],
@@ -50,7 +51,7 @@ pub const MAX_VIRTUAL_TOTAL_BYTES: usize = 512 << 20;
 pub const MAX_VIRTUAL_NAME_BYTES: usize = 4096;
 
 /// The registered files.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct VirtualFiles {
     files: HashMap<String, Rc<Vec<u8>>>,
     /// What the store holds: for each file its name's length and its
@@ -110,6 +111,37 @@ impl VirtualFiles {
         self.files.get(key(name)).cloned()
     }
 
+    /// How many files are registered.
+    pub(crate) fn len(&self) -> usize {
+        self.files.len()
+    }
+
+    /// The registered names that are directly in `dir` (a template's
+    /// directory part: empty, or ending in `/`), each as its last component,
+    /// which is what `filenameforall` matches its pattern against. The
+    /// leading `./` of `dir` is ignored as a name's is, so `./lib/` and `lib/`
+    /// list the same files.
+    fn files_in<'a>(&'a self, dir: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        let dir = key(dir);
+        self.files
+            .keys()
+            .filter_map(move |k| k.strip_prefix(dir))
+            .filter(|rest| !rest.contains('/'))
+    }
+
+    /// The bytes [`names_in`](Self::names_in) would hold, so a caller can
+    /// look at the memory cap before it copies the names.
+    pub(crate) fn names_in_bytes(&self, dir: &str) -> usize {
+        self.files_in(dir).map(str::len).sum()
+    }
+
+    /// The last components of the registered names directly in `dir`, as
+    /// owned strings (the caller goes on to run host code and hold the
+    /// interpreter mutably, which a borrow of the store would not allow).
+    pub(crate) fn names_in(&self, dir: &str) -> Vec<String> {
+        self.files_in(dir).map(str::to_owned).collect()
+    }
+
     /// Whether a file called `name` with `len` bytes in a buffer of
     /// `capacity` could be registered now, looking at nothing but sizes, so
     /// that a host can refuse before it copies anything.
@@ -135,6 +167,12 @@ impl VirtualFiles {
 
     /// Register or replace `name`. Nothing changes on an error.
     pub(crate) fn add(&mut self, name: &str, bytes: Vec<u8>) -> Result<(), PsError> {
+        self.add_shared(name, Rc::new(bytes))
+    }
+
+    /// [`add`](Self::add) for a buffer another store already holds, so the
+    /// bytes are shared and not copied.
+    pub(crate) fn add_shared(&mut self, name: &str, bytes: Rc<Vec<u8>>) -> Result<(), PsError> {
         self.check(name, bytes.len(), bytes.capacity())?;
         let key = key(name);
         let old = self
@@ -142,7 +180,7 @@ impl VirtualFiles {
             .get(key)
             .map(|old| cost(key.len(), old.capacity()));
         self.total = self.total - old.unwrap_or(0) + cost(key.len(), bytes.capacity());
-        self.files.insert(key.to_owned(), Rc::new(bytes));
+        self.files.insert(key.to_owned(), bytes);
         Ok(())
     }
 

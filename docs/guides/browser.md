@@ -180,6 +180,16 @@ catch (e) { if (e instanceof PostScriptError) console.log(e.errorName); } // 'un
   (#1011).
 - The `lib/` libraries are embedded: `(lib/artkit.ps) run` works with no
   fetches.
+- **Your own files:** there is no disk, but `r.addFile('parts/a.ps', text)`
+  (a string, `Uint8Array` or `ArrayBuffer`) serves a program a file from
+  memory: `(parts/a.ps) run`, `(parts/a.ps) (r) file`, `readreals`, `status`
+  and `(parts/*.ps) { == } 100 string filenameforall` all see it. A name wins
+  over the built-in `lib/` file of the same name, so a page can replace a
+  library; `r.removeFile(name)` brings the built-in back and says whether the
+  file was there. Files stay for the renderer's life, across programs, and one
+  added while a program runs is seen at once. A name with a `..` part, a file
+  over 64 MiB, a 4097th file and more than 512 MiB together are refused with
+  an error and change nothing (#1407).
 - **Fonts:** all of the PostScript standard 35 are built in (Liberation,
   TeX Gyre and URW faces, as on native builds). Load any other face with
   `r.addFont(name, bytes)`, named by its font pack file stem, for example

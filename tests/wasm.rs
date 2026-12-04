@@ -1086,3 +1086,50 @@ if (more !== -1 || !ps.error.includes('limitexceeded (steps)')) fail('wait loop 
 "#,
     );
 }
+
+/// A page serves files from memory with `addFile` (`ps_add_virtual_file`,
+/// #1407): `run`, `(r) file` and `filenameforall` see them, they outlive each
+/// `begin`, a refusal changes nothing, and in the browser build, where the
+/// step cap is the only limit, listing them is charged to it.
+#[test]
+fn wasm_serves_virtual_files_and_charges_listing_them_to_the_step_cap() {
+    if !wasm_ready() {
+        return;
+    }
+    run_cap_driver(
+        "pscat-wasm-virtual-files",
+        r#"
+const run = (src) => { if (ps.run(src, 10, 10) !== 0) fail('program failed: ' + ps.error); return ps.output; };
+ps.addFile('parts/a.ps', '/a 11 def');
+ps.addFile('parts/b.ps', new TextEncoder().encode('/b 22 def'));
+if (run('(parts/a.ps) run (parts/b.ps) run a b add =') !== '33\n') fail('run: ' + ps.output);
+if (run('(parts/*.ps) { = } 40 string filenameforall') !== 'parts/a.ps\nparts/b.ps\n') fail('list: ' + ps.output);
+// A built-in library name is replaced, and the built-in is back after removal.
+ps.addFile('lib/artkit.ps', '/mine 1 def');
+if (run('(lib/artkit.ps) run mine =') !== '1\n') fail('shadow: ' + ps.output);
+if (!ps.removeFile('lib/artkit.ps') || ps.removeFile('lib/artkit.ps')) fail('removeFile result');
+if (run('(lib/artkit.ps) run /frnd where { pop (ok) print } if') !== 'ok') fail('built-in back');
+// A refusal throws, says why, and leaves the others.
+for (const [name, why] of [['a/../b', 'invalidfileaccess'], ['', 'rangecheck'], ['n'.repeat(5000), 'limitcheck']]) {
+  let msg = '';
+  try { ps.addFile(name, 'x'); } catch (e) { msg = e.message; }
+  if (!msg.includes(why)) fail('refusal of ' + name.slice(0, 20) + ': ' + msg);
+}
+if (run('(parts/a.ps) run a =') !== '11\n') fail('a refusal changed the store');
+// Listing is charged to the step cap: 1500 files, and a loop of listings.
+for (let i = 0; i < 1500; i++) ps.addFile('many/f' + i + '.ps', '1');
+ps.maxSteps = 100000;
+// A template that matches none of them, so the procedure adds no steps: what
+// is counted is the listing itself, a step for each of the 1500 files.
+ps.begin('(many/*.zzz) { pop } 40 string filenameforall', 10, 10);
+if (ps.step(1 << 16) !== 0) fail('listing: ' + ps.error);
+if (ps.stepsUsed < 1500 || ps.stepsUsed > 1700) fail('listing not charged: ' + ps.stepsUsed);
+ps.begin('0 (many/*) { pop 1 add } 40 string filenameforall =', 10, 10);
+if (ps.step(1 << 16) !== 0 || ps.output.trim() !== '1500') fail('listing: ' + ps.error + ps.output);
+ps.begin('1000000 { (many/*) { pop } 40 string filenameforall } repeat', 10, 10);
+let more;
+do { more = ps.step(5000); } while (more === 1);
+if (more !== -1 || !ps.error.includes('limitexceeded (steps)')) fail('listing loop not stopped: ' + more + ' ' + ps.error);
+"#,
+    );
+}

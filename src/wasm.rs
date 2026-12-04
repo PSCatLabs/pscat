@@ -29,6 +29,18 @@
 //!   file's bytes under `name` (a font pack's file stem) for `findfont`;
 //!   0 = ok, -1 = name not UTF-8, -2 = not a font (report via
 //!   `ps_error_*`). Fonts are per module instance and outlive `ps_begin`;
+//! - `ps_add_virtual_file(name, name_len, data, data_len)` — serve `data`
+//!   to the program as the file `name` (`(name) run`, `(name) (r) file`,
+//!   `readreals`, `status`, `filenameforall`), with no disk, as
+//!   `Interp::add_virtual_file` does (#1407); a second call with the same
+//!   name replaces the file. 0 = ok, -1 = name not UTF-8, -2 = refused (the
+//!   name is empty, has a `..` part or starts with `%`, or a bound on the
+//!   store is passed: `ps_error_*` says which PostScript error); nothing
+//!   changes on a refusal, and the bytes are not copied until the sizes
+//!   pass. Files are per module instance and outlive `ps_begin`, like
+//!   fonts, and a program in progress sees them at once;
+//! - `ps_remove_virtual_file(name, name_len)` — stop serving `name`: 1 = it
+//!   was registered, 0 = it was not, -1 = name not UTF-8;
 //! - `ps_set_max_steps(steps)` — cap the steps (objects run, loop passes,
 //!   and a step per KiB a decode filter produces) the program may run
 //!   from now on, as `pscat --max-steps` does; 0 = no cap, the default.
@@ -97,6 +109,7 @@ use std::cell::{Cell, RefCell};
 
 use crate::Interp;
 use crate::clock::ClockSource;
+use crate::virtual_files::VirtualFiles;
 
 thread_local! {
     static INTERP: RefCell<Option<Interp>> = const { RefCell::new(None) };
@@ -114,6 +127,10 @@ thread_local! {
     /// it, for the same reason. 0 = what the module read before there was a
     /// way to set it.
     static CLOCK_MS: Cell<i64> = const { Cell::new(0) };
+    /// The files `ps_add_virtual_file` registered, for every program begun
+    /// after (each `ps_begin` makes a new interpreter, so they are kept
+    /// here and handed to it). The buffers are shared, not copied.
+    static FILES: RefCell<VirtualFiles> = RefCell::new(VirtualFiles::default());
 }
 
 /// Largest magnitude `ps_set_clock_ms` takes: a JS Number holds integers up
@@ -232,6 +249,7 @@ fn install(mut it: Interp, source: &[u8]) {
         arm(&mut it, max_steps);
     }
     it.set_clock_source(ClockSource::fixed(CLOCK_MS.with(Cell::get)));
+    FILES.with(|f| it.virtual_files = f.borrow().clone());
     it.begin_source(source);
     INTERP.with(|s| *s.borrow_mut() = Some(it));
     ERROR.with(|e| e.borrow_mut().clear());
@@ -261,6 +279,62 @@ pub unsafe extern "C" fn ps_add_font(
             -2
         }
     }
+}
+
+/// # Safety
+/// `name..name+name_len` and `data..data+data_len` must be readable
+/// (`ps_alloc` buffers the caller filled).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ps_add_virtual_file(
+    name: *const u8,
+    name_len: usize,
+    data: *const u8,
+    data_len: usize,
+) -> i32 {
+    let name = unsafe { std::slice::from_raw_parts(name, name_len) };
+    let Ok(name) = std::str::from_utf8(name) else {
+        return -1;
+    };
+    // The sizes and the name are looked at before the bytes are copied
+    // (the copy is exact, so its capacity is its length), as the native
+    // registration does.
+    let checked = FILES.with(|f| f.borrow().check(name, data_len, data_len));
+    if let Err(e) = checked {
+        ERROR.with(|er| *er.borrow_mut() = e.name().as_bytes().to_vec());
+        return -2;
+    }
+    let data = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
+    let data = std::rc::Rc::new(data);
+    FILES.with(|f| {
+        // Cannot fail: `check` passed and nothing ran between.
+        let _ = f.borrow_mut().add_shared(name, data.clone());
+    });
+    // A program in progress sees the file now (the buffer is shared).
+    INTERP.with(|s| {
+        if let Some(it) = s.borrow_mut().as_mut() {
+            let _ = it.virtual_files.add_shared(name, data);
+        }
+    });
+    0
+}
+
+/// # Safety
+/// `name..name+name_len` must be readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ps_remove_virtual_file(name: *const u8, name_len: usize) -> i32 {
+    let name = unsafe { std::slice::from_raw_parts(name, name_len) };
+    let Ok(name) = std::str::from_utf8(name) else {
+        return -1;
+    };
+    let was = FILES.with(|f| f.borrow_mut().remove(name));
+    if was {
+        INTERP.with(|s| {
+            if let Some(it) = s.borrow_mut().as_mut() {
+                it.virtual_files.remove(name);
+            }
+        });
+    }
+    i32::from(was)
 }
 
 /// Cap the steps from now on, for the program in progress and every one

@@ -142,6 +142,40 @@ export class Pscat {
     if (rc !== 0) throw new Error(`pscat: addFont(${name}): ${this.error || 'invalid font name'}`);
   }
 
+  /**
+   * Serve `bytes` (or a string, as UTF-8) to programs as the file `name`, with no disk: `(name) run`,
+   * `(name) (r) file`, `readreals`, `status` and `filenameforall` all see it
+   * (a second call with the same name replaces it). The name is matched
+   * whole, after one leading './' is dropped, and wins over the built-in
+   * library of the same name, so a page can replace one; `..` parts and
+   * names starting with '%' are refused. Files stay registered for this
+   * module instance across programs, and one registered while a program is
+   * running is seen at once. Throws if the name is refused (empty, a '..'
+   * part, over 4096 bytes, a file over 64 MiB, more than 4096 files or
+   * 512 MiB together), leaving what was registered as it was.
+   */
+  addFile(name, bytes) {
+    const n = new TextEncoder().encode(name);
+    const data = typeof bytes === 'string' ? new TextEncoder().encode(bytes)
+      : bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const np = this.#copyIn(n);
+    const dp = this.#copyIn(data);
+    const rc = this.ex.ps_add_virtual_file(np, n.length, dp, data.length);
+    this.ex.ps_dealloc(np, n.length);
+    this.ex.ps_dealloc(dp, data.length);
+    if (rc !== 0) throw new Error(`pscat: addFile(${name}): ${rc === -2 ? this.error : 'invalid file name'}`);
+  }
+
+  /** Stop serving the file `name` (see addFile). Returns whether it was registered. */
+  removeFile(name) {
+    const n = new TextEncoder().encode(name);
+    const np = this.#copyIn(n);
+    const rc = this.ex.ps_remove_virtual_file(np, n.length);
+    this.ex.ps_dealloc(np, n.length);
+    if (rc < 0) throw new Error(`pscat: removeFile(${name}): invalid file name`);
+    return rc === 1;
+  }
+
   #copyIn(bytes) {
     const ptr = this.ex.ps_alloc(bytes.length);
     new Uint8Array(this.ex.memory.buffer, ptr, bytes.length).set(bytes);

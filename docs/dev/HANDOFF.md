@@ -1811,6 +1811,10 @@ exempt from the time limit).
   `Gfx::plan_raster`/`place_raster`).** `read_resource` (`run`, `file`, `readreals`) and
   `status_fields` ask `Interp::virtual_file` first; it is one `HashMap` lookup, skipped when nothing is
   registered, and it sits outside the search order and read roots on purpose (memory, not disk).
+  `filenameforall` lists them too (`filenames::matching_names_with`, before the roots' refusal of a
+  directory, charged per entry and per 256 files scanned): the rule is that every listed name opens.
+  The wasm build keeps them module-level (`FILES` in `src/wasm.rs`, `addFile` in `web/pscat.js`) and
+  clones the store into each new interpreter.
   `draw_page` charges before it paints (`plan.area / 1024` plus the recorders' pixels, through
   `host_poll`) and fills the clipped footprint polygon with a tiny-skia `Pattern` shader, never the raw
   unit square: tiny-skia panics on corners about 1e9 pixels away (`bbox_in_guard`'s reason). SVG and PDF
