@@ -485,7 +485,7 @@ pub(crate) fn snapshot(obj: &Object, budget: &mut usize) -> Option<Object> {
     Some(Object::array(items))
 }
 
-fn copy_deep(o: &Object, budget: &mut usize, depth: usize) -> Option<Object> {
+pub(crate) fn copy_deep(o: &Object, budget: &mut usize, depth: usize) -> Option<Object> {
     if *budget == 0 || depth > CALC_MAX_DEPTH {
         return None;
     }

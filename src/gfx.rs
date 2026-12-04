@@ -1864,6 +1864,13 @@ pub(crate) enum ColorSpace {
         base: Option<Box<ColorSpace>>,
         src: crate::object::Object,
     },
+    /// `[/CIEBasedABC dict]` or `[/CIEBasedA dict]` (#1698): its procedures
+    /// sampled, ready to convert (`crate::cie`). The components set are kept
+    /// as DeviceN's are (`GraphicsState::devn`).
+    Cie {
+        space: std::rc::Rc<crate::cie::Space>,
+        src: crate::object::Object,
+    },
 }
 
 /// A pattern's raster source (#1038): the pixmap a fill uses as its
@@ -1946,6 +1953,18 @@ impl IndexedTable {
 }
 
 impl ColorSpace {
+    /// Whether the colour readbacks (`currentgray`, `currentrgbcolor`,
+    /// `currenthsbcolor`, `currentcmykcolor`) give black, as gs gives them in
+    /// a CIE-based space and an Indexed space over one (#1698): the colour
+    /// still paints converted.
+    pub(crate) fn reads_black(&self) -> bool {
+        match self {
+            ColorSpace::Cie { .. } => true,
+            ColorSpace::Indexed { src, .. } => crate::cie::indexed_over_cie(src),
+            _ => false,
+        }
+    }
+
     /// Components per sample as image data sees it (Indexed samples
     /// are single indices; Separation samples are single tints).
     pub fn ncomp(&self) -> u32 {
@@ -1954,6 +1973,7 @@ impl ColorSpace {
             ColorSpace::Rgb => 3,
             ColorSpace::Cmyk => 4,
             ColorSpace::DeviceN { dn, .. } => dn.n as u32,
+            ColorSpace::Cie { space, .. } => space.n() as u32,
             // Never image data (the image operators refuse a pattern
             // space); one, so nothing sizes a buffer by zero.
             ColorSpace::Pattern { .. } => 1,
@@ -2217,7 +2237,7 @@ impl GraphicsState {
         let mut cs = std::mem::replace(&mut self.colorspace, ColorSpace::Gray);
         loop {
             match cs {
-                ColorSpace::Indexed { src, .. } => out.push(src),
+                ColorSpace::Indexed { src, .. } | ColorSpace::Cie { src, .. } => out.push(src),
                 ColorSpace::Separation { tint_proc, src, .. } => {
                     out.push(tint_proc);
                     out.push(src);
@@ -9962,6 +9982,8 @@ impl Gfx {
             ColorSpace::Indexed { table, .. } => (table.device_ncomp() == 1, true),
             ColorSpace::Separation { alt_ncomp, .. } => (*alt_ncomp == 1, true),
             ColorSpace::DeviceN { dn, .. } => (dn.alt_ncomp == 1, true),
+            // `currentcmykcolor` reads black here (`ColorSpace::reads_black`).
+            ColorSpace::Cie { .. } => (false, false),
             // An uncoloured pattern's components in its base space.
             ColorSpace::Pattern { base, .. } => match base.as_deref() {
                 Some(ColorSpace::Cmyk) => (false, true),

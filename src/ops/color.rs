@@ -13,7 +13,9 @@
 //!
 //! Documented gaps: Indexed lookup *procedures* (strings are what
 //! Photoshop-era EPS emits) and Indexed bases of an Indexed space are
-//! typecheck errors; CIE-based spaces are undefined; an Indexed space as a
+//! typecheck errors; `CIEBasedDEF` and `CIEBasedDEFG` are undefined
+//! (`CIEBasedABC` and `CIEBasedA` are `crate::cie`, #1698, also as an Indexed
+//! base, not yet as an alternate or a Pattern base); an Indexed space as a
 //! Pattern's base is `undefined`, and `setpattern` in a Separation or Indexed
 //! space paints with no base.
 
@@ -224,6 +226,10 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
             });
             Ok(())
         }
+        // gs: a CIE-based family alone, with no dictionary, is a `typecheck`.
+        Value::Name(n) if &**n == "CIEBasedABC" || &**n == "CIEBasedA" => {
+            Err(PsError::Typecheck)
+        }
         Value::Name(n) => {
             let cs = device_space(n).ok_or_else(|| PsError::Undefined(n.to_string()))?;
             set_device_space(it, cs);
@@ -260,6 +266,28 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     let base_obj = a.get(1).expect("len checked");
                     // A DeviceN or Separation base (#1275, #1639): its entries
                     // go through the tint transform's function once, now.
+                    // A CIE-based base (#1698): checked, then the lookup's
+                    // length; each entry is converted once the base is sampled.
+                    if let Some(fam) = crate::cie::family(&base_obj) {
+                        let spec = crate::cie::parse(&base_obj)?;
+                        let need = (hival as usize + 1) * fam.n();
+                        if lookup.len() < need {
+                            return Err(PsError::Rangecheck);
+                        }
+                        it.charge_copy(need)?;
+                        let lookup = lookup.borrow_bytes()[..need].to_vec();
+                        // The entries' conversion and table, charged now.
+                        it.poll_limits(walk_steps(hival as usize + 1))?;
+                        it.check_alloc(
+                            (hival as usize + 1).saturating_mul(3 * std::mem::size_of::<f32>()),
+                        )?;
+                        let then = crate::cie::Then::Indexed {
+                            hival,
+                            lookup,
+                            src: obj.clone(),
+                        };
+                        return set_cie(it, &base_obj, spec, then);
+                    }
                     let devn = if crate::tint::is_devicen(&base_obj) {
                         Some((
                             crate::tint::parse(&base_obj, 0)?,
@@ -310,6 +338,11 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     Ok(())
                 }
                 "DeviceN" => set_devicen(it, obj),
+                "CIEBasedABC" | "CIEBasedA" => {
+                    let spec = crate::cie::parse(&obj)?;
+                    let then = crate::cie::Then::Space { src: obj.clone() };
+                    set_cie(it, &obj, spec, then)
+                }
                 // `[/Pattern]` or `[/Pattern base]` (#1038): the colour is
                 // the null pattern until `setcolor` gives one. The base,
                 // an uncoloured pattern's component space, is a device
@@ -384,6 +417,112 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
     }
 }
 
+/// `setcolorspace` of a CIE-based space `obj`, read into `spec` (#1698), or
+/// of an Indexed space over one (`then`). The space in force, when `obj` is
+/// the very array it was set from, is not looked at again (gs: even if the
+/// array has changed since); one equal by content to a space already sampled
+/// is taken from `Interp::cie_cache`; any other has its procedures sampled,
+/// through the machine, and is installed when the last call is in.
+fn set_cie(
+    it: &mut Interp,
+    obj: &Object,
+    spec: crate::cie::Spec,
+    then: crate::cie::Then,
+) -> Result<(), PsError> {
+    if let (ColorSpace::Cie { space, src }, Value::Array(a)) = (it.gfx.colorspace(), &obj.value)
+        && let Value::Array(b) = &src.value
+        && a.same_object(b)
+    {
+        let space = space.clone();
+        return install_cie(it, space, then);
+    }
+    let mut budget = crate::cie::KEY_BUDGET;
+    let found = it
+        .cie_cache
+        .iter()
+        .rposition(|(key, _)| key.matches(&spec, &mut budget));
+    it.poll_limits(walk_steps(crate::cie::KEY_BUDGET - budget))?;
+    if let Some(i) = found {
+        let entry = it.cie_cache.remove(i);
+        let space = entry.1.clone();
+        it.cie_cache.push(entry);
+        return install_cie(it, space, then);
+    }
+    // The key copies the procedures (at most `KEY_BUDGET` elements), and the
+    // space holds a table per procedure: both asked of the memory cap first.
+    let mut budget = crate::cie::KEY_BUDGET;
+    let key = spec.key(&mut budget);
+    let copied = crate::cie::KEY_BUDGET - budget;
+    it.check_alloc(
+        copied
+            .saturating_mul(std::mem::size_of::<Object>())
+            .saturating_add(crate::cie::Space::bytes()),
+    )?;
+    it.poll_limits(walk_steps(copied))?;
+    if let Some(space) = spec.build_plain() {
+        let space = Rc::new(space);
+        if let Some(key) = key {
+            it.remember_cie(key, space.clone());
+        }
+        return install_cie(it, space, then);
+    }
+    it.begin_cie(crate::cie::Run::new(spec, key, then))
+}
+
+/// Install a sampled CIE-based space, with its initial colour (each
+/// component 0, clamped into its range), or the Indexed space over it, each
+/// entry converted (a lookup byte maps onto its component's range, per the
+/// PLRM), with index 0 as its colour.
+pub(crate) fn install_cie(
+    it: &mut Interp,
+    space: Rc<crate::cie::Space>,
+    then: crate::cie::Then,
+) -> Result<(), PsError> {
+    match then {
+        crate::cie::Then::Space { src } => {
+            let initial = space.initial();
+            set_cie_color(it, &space, &initial);
+            it.gfx.set_colorspace(ColorSpace::Cie { space, src });
+        }
+        crate::cie::Then::Indexed { hival, lookup, src } => {
+            let n = space.n();
+            let mut alt = Vec::new();
+            alt.try_reserve_exact((hival as usize + 1) * 3)
+                .map_err(|_| PsError::Limitcheck)?;
+            let lo_hi: Vec<(f64, f64)> = (0..n)
+                .map(|k| (space.clamp(k, f64::NEG_INFINITY), space.clamp(k, f64::INFINITY)))
+                .collect();
+            for entry in lookup.chunks_exact(n) {
+                let mut c = [0.0; 3];
+                for (k, (&byte, &(lo, hi))) in entry.iter().zip(&lo_hi).enumerate() {
+                    c[k] = lo + f64::from(byte) / 255.0 * (hi - lo);
+                }
+                let (r, g, b) = space.rgb(&c[..n]);
+                alt.extend([r as f32, g as f32, b as f32]);
+            }
+            let table = Rc::new(IndexedTable {
+                base_ncomp: n as u32,
+                hival,
+                lookup,
+                alt: Some((3, alt)),
+                no_ink: false,
+            });
+            crate::tint::install_indexed(&mut it.gfx, table, src);
+        }
+    }
+    Ok(())
+}
+
+/// Make `c` (already in range) the current colour of a CIE-based space: kept
+/// for `currentcolor`, painted converted.
+fn set_cie_color(it: &mut Interp, space: &crate::cie::Space, c: &[f64]) {
+    let (r, g, b) = space.rgb(c);
+    it.gfx.set_rgb(r, g, b);
+    // alloc-checked: at most three components.
+    it.gfx
+        .set_devn(c.iter().map(|&v| v as f32).collect::<Vec<_>>().into());
+}
+
 /// A device space comes with its initial colour in gs; pscat leaves the
 /// painting colour alone (changing it would move renders), but a CMYK
 /// space reads back the PLRM's initial `0 0 0 1` (#513).
@@ -416,6 +555,16 @@ fn currentcolor(it: &mut Interp) -> Result<(), PsError> {
             .collect(),
         ColorSpace::Indexed { .. } => vec![Object::int(it.gfx.spot() as i64)],
         ColorSpace::Separation { .. } => vec![Object::real(f32_readback(f64::from(it.gfx.spot())))],
+        ColorSpace::Cie { space, .. } => {
+            let n = space.n();
+            let comps = it.gfx.devn();
+            (0..n)
+                .map(|k| {
+                    let v = comps.and_then(|c| c.get(k)).copied().unwrap_or(0.0);
+                    Object::real(f32_readback(f64::from(v)))
+                })
+                .collect()
+        }
         ColorSpace::DeviceN { dn, .. } => {
             let n = dn.n;
             let comps = it.gfx.devn().cloned();
@@ -460,6 +609,7 @@ fn currentcolorspace(it: &mut Interp) -> Result<(), PsError> {
         ColorSpace::Indexed { src, .. }
         | ColorSpace::Separation { src, .. }
         | ColorSpace::DeviceN { src, .. }
+        | ColorSpace::Cie { src, .. }
         | ColorSpace::Pattern { src, .. } => src.clone(),
     };
     it.push(obj);
@@ -522,6 +672,24 @@ fn setcolor(it: &mut Interp) -> Result<(), PsError> {
         }
         ColorSpace::DeviceN { dn, .. } => set_devicen_color(it, dn),
         ColorSpace::Pattern { base, .. } => set_pattern_color(it, base.as_deref()),
+        // n numbers, checked before any is taken (gs: `stackunderflow`,
+        // `typecheck`, the operands left), each clamped into its range.
+        ColorSpace::Cie { space, .. } => {
+            let n = space.n();
+            let len = it.ostack.len();
+            if len < n {
+                return Err(PsError::StackUnderflow);
+            }
+            let mut c = [0.0; 3];
+            for (k, o) in it.ostack[len - n..].iter().enumerate() {
+                c[k] = space.clamp(k, o.num().ok_or(PsError::Typecheck)?.to_f64());
+            }
+            for _ in 0..n {
+                it.pop()?;
+            }
+            set_cie_color(it, &space, &c[..n]);
+            Ok(())
+        }
     }
 }
 
