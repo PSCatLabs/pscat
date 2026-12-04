@@ -518,6 +518,7 @@ pub(crate) fn install_cie(
                 lookup,
                 alt: Some((3, alt)),
                 no_ink: false,
+                cmyk: it.gfx.cmyk_model(),
             });
             crate::tint::install_indexed(&mut it.gfx, table, src);
         }
