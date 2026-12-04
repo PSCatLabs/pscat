@@ -546,6 +546,10 @@ fn shown_text_comes_back_as_json_per_call() {
     assert_eq!(strings.len(), 1);
     assert_eq!(strings[0]["text"], "Hello");
     assert_eq!(strings[0]["font"], "Helvetica");
+    // The shared builder (#1652): angle, ink and the pages beside the strings.
+    assert_eq!(strings[0]["angle"], 0.0);
+    assert_eq!(strings[0]["ink"].as_array().map(Vec::len), Some(4));
+    assert_eq!(doc["pages"][0]["strings"], doc["strings"]);
     let b: Vec<f64> = strings[0]["box"]
         .as_array()
         .unwrap()

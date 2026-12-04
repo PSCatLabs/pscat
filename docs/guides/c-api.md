@@ -90,7 +90,7 @@ calls `pscat_define_*` and `pscat_call`. It reads the canvas in place with
 | `pscat_width`, `pscat_height`, `pscat_pixels`, `pscat_copy_pixels` | the canvas |
 | `pscat_error`, `pscat_error_text` | the last error as JSON and as text |
 | `pscat_output` | what the program printed, with `PSCAT_CAPTURE_OUTPUT` |
-| `pscat_set_text_recording`, `pscat_shown_text`, `pscat_clear_shown_text` | the strings the picture shows, with device boxes, as JSON (the keys of `pscat --text-json`) |
+| `pscat_set_text_recording`, `pscat_shown_text`, `pscat_clear_shown_text` | the strings the picture shows, with angle, line box and ink box, and each page's strings, as JSON (the keys of `pscat --text-json`) |
 | `pscat_poisoned`, `pscat_version`, `pscat_open_error` | the rest |
 
 Options (`pscat_options`, all zeros for the defaults):

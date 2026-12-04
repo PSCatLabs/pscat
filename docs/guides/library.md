@@ -370,11 +370,15 @@ for a raster render as for SVG and PDF; recording is off until asked:
 ```rust
 interp.set_text_recording(true);                    // before the program runs
 interp.run_str("/Helvetica 20 selectfont 10 60 moveto (Hello) show")?;
-let text = interp.shown_text()?;                    // [ShownText { text: "Hello", font: "Helvetica", size: 20.0, bbox: [..] }]
+let text = interp.shown_text()?;                    // [ShownText { text: "Hello", font: "Helvetica", size: 20.0, bbox: [..], ink: Some([..]), angle: 0.0 }]
+let pages = interp.shown_text_pages()?;             // one list per page, parallel to interp.pages()
+let json = interp.shown_text_json()?;               // what `pscat --text-json` writes
 ```
 
-Each `ShownText` has its characters, font name, size and device-pixel box
-(y down, the space `hit_regions_at` takes). `shown_text_count` and
+Each `ShownText` has its characters, font name, size, direction (`angle`, degrees
+counterclockwise), line box and exact ink box (`ink`, `None` for spaces and Type 3
+text) in device pixels (y down, the space `hit_regions_at` takes). Text the clip
+hides, or that is off the page, is not listed. `shown_text_count` and
 `clear_shown_text` go with it; the text belongs to the page, and each `redraw`
 call starts with none ([Interactive programs](interactive-programs.md), "Shown
 text").

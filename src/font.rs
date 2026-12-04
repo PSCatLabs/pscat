@@ -3138,6 +3138,8 @@ impl ShowCtx {
         }
         let ch = ch(self);
         gfx.shown_text_show(&mut self.text_show);
+        gfx.shown_text_ink_reset();
+        gfx.shown_text_clip(&self.probe, &mut self.work)?;
         let (lo, hi, unit) = line_extent(gfx, fs);
         let fm = fs.matrix;
         // Glyph space → user space → device offset from the pen.
@@ -3157,7 +3159,10 @@ impl ShowCtx {
             },
         );
         let frame = [em_x.0, em_x.1, em_y.0, em_y.1];
-        gfx.shown_text_reserve(self.text_show, font, frame, ch, &self.probe)?;
+        // A procedural font's glyph can run user code (a Type 3 `BuildGlyph`)
+        // between this look and the push.
+        let runs_code = fs.fid == FID_NONE;
+        gfx.shown_text_reserve(self.text_show, font, frame, ch, runs_code, &self.probe)?;
         self.shown_pre = Some(ShownPre {
             fs: fs.clone(),
             font,
@@ -3223,6 +3228,17 @@ impl ShowCtx {
                 bbox[3].max(y),
             ];
         }
+        // The glyph reaches the page if its line box or its ink does (an
+        // italic overhang can leave the line box; a space has no ink).
+        let ink = gfx.shown_text_ink_take();
+        let reach = ink.map_or(bbox, |i| {
+            [
+                bbox[0].min(i[0]),
+                bbox[1].min(i[1]),
+                bbox[2].max(i[2]),
+                bbox[3].max(i[3]),
+            ]
+        });
         let glyph = crate::gfx::ShownGlyph {
             show: self.text_show,
             font: pre.font,
@@ -3230,6 +3246,8 @@ impl ShowCtx {
             ch: pre.ch,
             size: pre.size,
             bbox,
+            ink,
+            visible: gfx.shown_text_visible(reach),
         };
         self.work += gfx.shown_text_push(&glyph, || font_name_up_to(&fs, UTF8_FONT_NAME_MAX));
     }

@@ -188,7 +188,12 @@
 //! off by default and then costs nothing a render could notice. The page
 //! owns it as it owns its pixels and hit regions: an erase clears it, so
 //! with the `/redraw` convention each call's text is that call's picture's.
-//! `pscat --text-json FILE` writes it from the command line.
+//! A string no part of which reaches the page the clip leaves (#1652) is not
+//! shown; each string has its direction ([`ShownText::angle`]) and the exact
+//! box of its ink ([`ShownText::ink`]) beside its line box; and
+//! [`Interp::shown_text_pages`] keeps the text of each page a multi-page
+//! program emitted. [`Interp::shown_text_json`] and `pscat --text-json FILE`
+//! write it all as JSON.
 //!
 //! # Panics
 //!
@@ -1951,6 +1956,24 @@ pub struct ShownText {
     /// leave it by a tall accent or a slanted overhang. Rotated text gets
     /// the axis-aligned box of its rotated glyph boxes.
     pub bbox: [f64; 4],
+    /// The exact box of the ink the string painted, `[x0, y0, x1, y1]` in the
+    /// same device pixels as `bbox`: the tight bounds of its glyph outlines
+    /// (the extremes of their curves, not the pixels antialiasing touched),
+    /// before the clip. It is tighter than `bbox` where a glyph reaches
+    /// beyond its advance or stops short of the face's ascent and descent,
+    /// and can be wider where an italic overhangs. `None` where nothing was
+    /// painted from an outline: a string of spaces, and text set in a Type 3
+    /// font, whose glyph procedures paint with any operator.
+    pub ink: Option<[f64; 4]>,
+    /// The direction the text runs, in degrees counterclockwise as seen on
+    /// the page, from `-180` (exclusive) to `180`: 0 for text that reads left
+    /// to right, 90 for text that reads upward, 180 for text drawn upside
+    /// down or mirrored in `x`. It is the direction of the font's x axis
+    /// after the font matrix and the CTM (a mirror in `y` alone does not
+    /// change it), rounded to four decimals so a quarter turn is exactly
+    /// 90. A host that sees a nonzero angle knows `bbox` is the box of a
+    /// rotated rectangle, not the rectangle.
+    pub angle: f64,
 }
 
 impl Interp {
@@ -1960,8 +1983,16 @@ impl Interp {
     ///
     /// Recording is of the page that `show` paints to: not under
     /// `nulldevice`, not inside a pattern's `PaintProc`, and not for a glyph
-    /// whose paint is suppressed. The clip is not applied, so text clipped
-    /// away is still listed, as a hit region ignores the clip. Charpath and
+    /// whose paint is suppressed. Text the clip hides is not listed (#1652):
+    /// a string is shown when any of its glyphs reaches the part of the page
+    /// the clip leaves (the page itself when there is no clip, so text off the
+    /// page is not shown either). Each glyph is tested by its line box and
+    /// its ink box against the tight box of the clip's nonzero pixels, so a
+    /// circular clip still shows text in its box's corners. A string
+    /// that is partly visible keeps all its characters and its whole box: a
+    /// host that wants the visible part intersects it with the clip it
+    /// drew under. A space counts by its line box, so a string of spaces on
+    /// the page is listed. Charpath and
     /// `stringwidth` draw nothing and record nothing. A glyph that is blank
     /// when a `showpage` erase is still pending is dropped (the page it
     /// would belong to has not started), as SVG and PDF text drop it.
@@ -1981,7 +2012,9 @@ impl Interp {
     /// the erase `showpage` arms (done when the next page starts, so the text
     /// of the page a program ended with stays, as its picture does), by a new
     /// page device and at the start of each [`redraw`](Self::redraw) call;
-    /// `restore` and `grestore` leave it. A host that draws again without
+    /// `restore` and `grestore` leave it. What it clears is the page in
+    /// progress's: the text of pages already emitted stays, for
+    /// [`shown_text_pages`](Self::shown_text_pages). A host that draws again without
     /// erasing calls [`clear_shown_text`](Self::clear_shown_text).
     /// [`swap_canvas`](crate::Interp::swap_canvas) leaves it alone.
     ///
@@ -2010,6 +2043,92 @@ impl Interp {
         self.gfx().shown_text(&probe)
     }
 
+    /// The text of every page the document has so far (#1652), parallel to
+    /// [`pages`](Self::pages): one list for each page `showpage` or
+    /// `copypage` emitted, then the page in progress if it holds art or is
+    /// the only one, as `pages` counts them. A page's list is the strings
+    /// drawn on it, each as [`shown_text`](Self::shown_text) gives them; the
+    /// last list is what `shown_text` returns while the program has not
+    /// erased that page. A page emitted by `copypage` keeps what it showed
+    /// when it was emitted; the page the program goes on drawing has all of
+    /// it, as its picture does.
+    ///
+    /// Text of a page that is emitted stays, in a copy-free form, for as
+    /// long as recording is on; [`clear_shown_text`](Self::clear_shown_text),
+    /// `erasepage` and a new page device clear the page in progress only.
+    /// Recording turned on part way gives the pages emitted before it empty
+    /// lists. Off, every list is empty.
+    ///
+    /// A pure read, with the memory limit asked as the copy grows (a
+    /// refusal is [`PsError::MemoryExceeded`], before any of it is made).
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::with_page(100, 50).expect("valid page size");
+    /// interp.set_text_recording(true);
+    /// interp.run_str("/Helvetica 12 selectfont 5 30 moveto (one) show showpage
+    ///                 5 30 moveto (two) show showpage")?;
+    /// let pages = interp.shown_text_pages()?;
+    /// assert_eq!(pages.len(), interp.pages().len());
+    /// assert_eq!(pages[0][0].text, "one");
+    /// assert_eq!(pages[1][0].text, "two");
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn shown_text_pages(&self) -> Result<Vec<Vec<ShownText>>, PsError> {
+        let mut probe = self.limit_probe();
+        probe.steps_left = None;
+        probe.deadline_ns = None;
+        self.gfx().shown_text_pages(&probe)
+    }
+
+    /// The page's text, and every page's, as JSON (#1652): what `pscat
+    /// --text-json` writes, what the C interface and the wasm module hand
+    /// out. One object, compact, with `width` and `height` (the canvas, in
+    /// device pixels), `strings` (the page in progress, as
+    /// [`shown_text`](Self::shown_text)) and `pages`, one object per page as
+    /// [`shown_text_pages`](Self::shown_text_pages) lists them, each with its
+    /// own `width`, `height` and `strings`. A string is `{"text", "font",
+    /// "size", "angle", "box": [x0, y0, x1, y1], "ink": [x0, y0, x1, y1] or
+    /// null}`. The memory limit is asked for the lists and for the document
+    /// before either is made.
+    pub fn shown_text_json(&self) -> Result<String, PsError> {
+        let mut probe = self.limit_probe();
+        probe.steps_left = None;
+        probe.deadline_ns = None;
+        // Everything that exists at once, asked of the limit before any of it
+        // is made: the copy of every page, the copy of the live page and the
+        // document (every character escaped to six bytes, and the keys and
+        // numbers of each string), so the three are not each checked against
+        // the same unspent room.
+        let bytes = self.gfx().shown_text_json_bytes(&probe)?;
+        let pages = self.gfx().shown_text_pages(&probe)?;
+        let live = self.gfx().shown_text(&probe)?;
+        let (width, height) = self.canvas_size();
+        let gfx = self.gfx();
+        let sizes: Vec<(u32, u32)> = gfx
+            .pages()
+            .iter()
+            .map(|p| (p.width(), p.height()))
+            .chain(std::iter::once((width, height)))
+            .collect();
+        let mut out = String::with_capacity(bytes.min(1 << 20));
+        out.push_str(&format!(
+            "{{\"width\":{width},\"height\":{height},\"strings\":"
+        ));
+        json_strings(&mut out, &live);
+        out.push_str(",\"pages\":[");
+        for (i, page) in pages.iter().enumerate() {
+            let (w, h) = sizes.get(i).copied().unwrap_or((width, height));
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&format!("{{\"width\":{w},\"height\":{h},\"strings\":"));
+            json_strings(&mut out, page);
+            out.push('}');
+        }
+        out.push_str("]}");
+        Ok(out)
+    }
+
     /// How many strings the page's text holds. See [`shown_text`](Self::shown_text).
     pub fn shown_text_count(&self) -> usize {
         self.gfx().shown_text_count()
@@ -2020,6 +2139,36 @@ impl Interp {
     pub fn clear_shown_text(&mut self) {
         self.gfx_mut().clear_shown_text();
     }
+}
+
+/// `list` as a JSON array of strings (#1652), appended to `out`.
+fn json_strings(out: &mut String, list: &[ShownText]) {
+    let number = |x: f64| serde_json::Number::from_f64(x).map_or("null".into(), |n| n.to_string());
+    let boxed = |b: [f64; 4]| {
+        format!(
+            "[{},{},{},{}]",
+            number(b[0]),
+            number(b[1]),
+            number(b[2]),
+            number(b[3])
+        )
+    };
+    out.push('[');
+    for (i, t) in list.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&format!(
+            "{{\"text\":{},\"font\":{},\"size\":{},\"angle\":{},\"box\":{},\"ink\":{}}}",
+            serde_json::Value::from(t.text.as_str()),
+            serde_json::Value::from(t.font.as_str()),
+            number(t.size),
+            number(t.angle),
+            boxed(t.bbox),
+            t.ink.map_or("null".to_string(), boxed),
+        ));
+    }
+    out.push(']');
 }
 
 /// The name a program's drawing procedure has by the `/redraw` convention.

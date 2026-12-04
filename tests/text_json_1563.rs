@@ -125,3 +125,37 @@ fn text_json_reports_a_bad_path_and_refuses_the_modes_that_never_reach_it() {
     let (ok, _, err) = pscat(&["--text-json"]);
     assert!(!ok && err.contains("missing FILE"), "{err}");
 }
+
+/// Every page's text, and the text a clip hides is not there (#1652): `strings`
+/// is the last page's, `pages` has each page with its own size.
+#[test]
+fn text_json_has_each_pages_text_angle_and_ink_and_leaves_out_clipped_text() {
+    let dir = common::scratch_dir("text_json_pages");
+    let json = dir.join("pages.json");
+    let (ok, _, err) = pscat(&[
+        "--page",
+        "200x100",
+        "--headless",
+        "--text-json",
+        json.to_str().unwrap(),
+        "-e",
+        "/Helvetica 20 selectfont 10 60 moveto (one) show showpage
+         gsave 0 0 20 100 rectclip 100 50 moveto (hidden) show grestore
+         gsave 150 20 translate 90 rotate 0 0 moveto (two) show grestore",
+    ]);
+    assert!(ok, "{err}");
+    let v = json_of(&json);
+    let pages = v["pages"].as_array().expect("pages");
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0]["strings"][0]["text"], "one");
+    assert_eq!(pages[0]["strings"][0]["angle"], 0.0);
+    assert_eq!(
+        pages[0]["strings"][0]["ink"].as_array().map(Vec::len),
+        Some(4)
+    );
+    assert_eq!(pages[1]["strings"].as_array().map(Vec::len), Some(1));
+    assert_eq!(pages[1]["strings"][0]["text"], "two");
+    assert_eq!(pages[1]["strings"][0]["angle"], 90.0);
+    assert_eq!(pages[1]["width"], 200);
+    assert_eq!(v["strings"], pages[1]["strings"]);
+}

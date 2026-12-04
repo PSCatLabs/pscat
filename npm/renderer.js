@@ -224,6 +224,39 @@ export class Renderer {
   }
 
   /**
+   * Record the text the program draws, from now on: off by default, held
+   * across programs (begin() does not reset it, as with setClock), the
+   * page's pixels, SVG and PDF the same on and off. Turning it off drops
+   * what was recorded. Read it with shownText().
+   */
+  setTextRecording(on) {
+    this.#ps.setTextRecording(on);
+  }
+
+  /**
+   * The text the page drew: `{width, height, strings, pages}`. `strings` is
+   * the page in progress; `pages` has one `{width, height, strings}` for
+   * each page pageCount() counts. A string is `{text, font, size, angle,
+   * box, ink}`: `box` is its line box and `ink` the exact box of its glyph
+   * outlines (null where it has none: spaces, Type 3 text), `[x0, y0, x1,
+   * y1]` in device pixels with y down; `angle` is degrees counterclockwise
+   * (0 for text that reads left to right). Text clipped away, or off the
+   * page, is not listed. The lists are empty until setTextRecording(true).
+   * Null before any begin() or render().
+   */
+  shownText() {
+    return this.#ps.shownText();
+  }
+
+  /**
+   * Forget the page in progress's text without erasing the page, for a
+   * program that draws again over it. Pages already emitted keep theirs.
+   */
+  clearShownText() {
+    this.#ps.clearShownText();
+  }
+
+  /**
    * Steps run since the cap was last armed: begin() (the whole program, under
    * `maxSteps`) or the start of the latest frame (under `frameMaxSteps`).
    * Counted only while a cap is set, so it reads 0 without one, and 0 before

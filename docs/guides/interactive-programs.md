@@ -238,7 +238,11 @@ interp.set_text_recording(true);                 // before the program runs
 interp.run_source(&std::fs::read("examples/gauge.ps")?)?;
 interp.redraw(&[("value", Value::Real(0.7))])?;
 for t in interp.shown_text()? {
-    println!("{:?} in {} at {}px, box {:?}", t.text, t.font, t.size, t.bbox);
+    println!("{:?} in {} at {}px, {} degrees, box {:?}, ink {:?}",
+             t.text, t.font, t.size, t.angle, t.bbox, t.ink);
+}
+for (n, page) in interp.shown_text_pages()?.iter().enumerate() {
+    println!("page {n}: {} strings", page.len());      // parallel to interp.pages()
 }
 ```
 
@@ -247,16 +251,14 @@ out.json --png out.png examples/gauge.ps` writes the same list next to the
 picture (boxes shortened here):
 
 ```json
-{
-  "width": 260,
-  "height": 176,
-  "strings": [
-    {"text": "70", "font": "Helvetica-Bold", "size": 30, "box": [99.98, 126.84, 133.35, 160.36]},
-    {"text": "%", "font": "Helvetica-Bold", "size": 30, "box": [133.35, 126.84, 160.02, 160.36]},
-    {"text": "LOAD", "font": "Helvetica", "size": 12, "box": [113.66, 159.14, 146.34, 172.54]}
-  ]
-}
+{"width":260,"height":176,"strings":[
+  {"text":"70","font":"Helvetica-Bold","size":30.0,"angle":0.0,"box":[99.98,126.84,133.35,160.36],"ink":[101.27,133.05,132.12,154.29]},
+  {"text":"%","font":"Helvetica-Bold","size":30.0,"angle":0.0,"box":[133.35,126.84,160.02,160.36],"ink":[134.09,133.13,159.23,154.23]},
+  {"text":"LOAD","font":"Helvetica","size":12.0,"angle":0.0,"box":[113.66,159.14,146.34,172.54],"ink":[114.65,161.62,145.76,170.12]}
+],"pages":[{"width":260,"height":176,"strings":[ ...the same list... ]}]}
 ```
+
+(The file is one line; it is wrapped here, and the numbers are rounded to two decimals.)
 
 Each entry is one `show` (or `ashow`, `kshow`, `xshow`, `glyphshow` ...) in
 one font at one size, in drawing order; a `kshow` whose proc changes the font
@@ -271,17 +273,36 @@ survives `scalefont`, the height of its `FontBBox`). `box` is `[x0, y0, x1, y1]`
 advances by the face's ascent and descent (a Type 1 or Type 3 font's
 `FontBBox`), so a space has a box and a click on a word's gap lands in it.
 Ink can leave the box by a tall accent or a slanted overhang; rotated text
-gets the axis-aligned box of its rotated glyph boxes.
+gets the axis-aligned box of its rotated glyph boxes. `ink` is the exact box
+of the outlines the string painted (the extremes of its curves, before the
+clip): `null` for a string of spaces and for a Type 3 font, whose glyph
+procedures paint with any operator. `angle` is the direction the text runs,
+in degrees counterclockwise as seen on the page (0 reads left to right, 90
+reads upward, 180 is upside down or mirrored in x), so a host can tell
+rotated text apart and draw its box.
+
+**The clip decides what is shown.** A string is listed when any of its
+glyphs reaches the part of the page the clip leaves, tested by the glyph's
+line box and ink box against the tight box of the clip mask's nonzero pixels
+(the page itself without a clip, so text off the page is not shown either).
+A string a rectangle clip hides is dropped, as is one under an empty clip. A
+string that is partly visible is listed whole, with its whole box. A
+circular clip counts its bounding box, not its curve.
 
 **The text belongs to the page**, as hit regions do: `erasepage` clears it,
 each `redraw` call starts with none and ends with its picture's, a `showpage`
-keeps it until the next page starts (so `--text-json` of a program that ends
-with `showpage` still has the last page's text; a multi-page run gives the
-last page's), and `restore` and `grestore` leave it. Not recorded: text under
+keeps it until the next page starts (so the top-level `strings` of
+`--text-json` for a program that ends with `showpage` is the last page's), and
+`restore` and `grestore` leave it. **Each page keeps its text** (#1652):
+`shown_text_pages()` and the `pages` array of `--text-json` have a list for each page
+`showpage` or `copypage` emitted, parallel to `pages()` (so two `showpage`s
+with nothing between give the same text twice, as they give the same picture
+twice), each with its own `width` and `height`. A `copypage`d page keeps what
+it had drawn when it was emitted. An erase, a clear and a new page device
+take the page in progress's text only. Not recorded: text under
 `nulldevice`, in a pattern's `PaintProc`, inside a Type 3 glyph procedure (its text is part of
 that glyph), `charpath` and `stringwidth` (they draw nothing), and a blank glyph that would open a page whose erase is still
-pending. The clip is not applied: text clipped away is still listed. A host
-that draws again without erasing calls `clear_shown_text()`.
+pending. A host that draws again without erasing calls `clear_shown_text()`.
 
 **Limits.** Recording is held to them. The memory a glyph's record may take
 is asked of `--max-memory` before the glyph is painted, so a refusal leaves

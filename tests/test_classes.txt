@@ -249,6 +249,8 @@ interpreter  sheet.rs
 interpreter  shfill_extreme_bbox.rs
 postscript   shown_text_1563.rs
 interpreter  shown_text_memory_1563.rs
+postscript   shown_text_pages_1652.rs
+interpreter  shown_text_pages_memory_1652.rs
 postscript   site.rs
 postscript   skill_blocks.rs
 interpreter  source_positions.rs

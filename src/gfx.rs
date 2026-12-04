@@ -556,6 +556,58 @@ impl PsPath {
         b
     }
 
+    /// The exact box `[x0, y0, x1, y1]` of what the path draws, in device
+    /// space (#1652): the extremes of each curve (not its control points) and
+    /// of each line, and nothing for a `moveto` no segment leaves. `None` for
+    /// a path that draws nothing. One pass over the segments, no allocation.
+    pub(crate) fn tight_bounds(&self) -> Option<[f64; 4]> {
+        let mut b = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let mut grow = |x: f64, y: f64| {
+            b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        };
+        let at = |p: DevPoint| (f64::from(p.x), f64::from(p.y));
+        let (mut cur, mut start, mut open) = ((0.0, 0.0), (0.0, 0.0), false);
+        for seg in &self.segs {
+            match *seg {
+                Seg::Move(p) => {
+                    cur = at(p);
+                    start = cur;
+                    open = false;
+                }
+                Seg::Line(p) => {
+                    if !open {
+                        grow(cur.0, cur.1);
+                        open = true;
+                    }
+                    cur = at(p);
+                    grow(cur.0, cur.1);
+                }
+                Seg::Curve(c1, c2, p) => {
+                    if !open {
+                        grow(cur.0, cur.1);
+                        open = true;
+                    }
+                    let (c1, c2, end) = (at(c1), at(c2), at(p));
+                    for t in cubic_extrema(cur.0, c1.0, c2.0, end.0) {
+                        grow(cubic_at(cur.0, c1.0, c2.0, end.0, t), cur.1);
+                    }
+                    for t in cubic_extrema(cur.1, c1.1, c2.1, end.1) {
+                        grow(cur.0, cubic_at(cur.1, c1.1, c2.1, end.1, t));
+                    }
+                    cur = end;
+                    grow(cur.0, cur.1);
+                }
+                Seg::Close => cur = start,
+            }
+        }
+        (b[0] <= b[2] && b[1] <= b[3]).then_some(b)
+    }
+
     pub(crate) fn curve_to(&mut self, c1: DevPoint, c2: DevPoint, p: DevPoint) {
         self.segs.push(Seg::Curve(c1, c2, p));
         self.current = Some(p);
@@ -2371,6 +2423,9 @@ struct HitRegion {
 /// What a page's `show`s drew, for a host that reads it (#1563).
 #[derive(Default)]
 struct ShownTextLog {
+    /// Every string recorded and not yet cleared, oldest first. The pages a
+    /// program emitted (`showpage`, `copypage`) own ranges of it (`pages`),
+    /// so the text of a finished page is kept without a copy (#1652).
     entries: Vec<ShownTextEntry>,
     /// The serial of the latest show that took one (`ShowCtx` asks for its
     /// own at its first recorded glyph). Never reset, so no serial repeats
@@ -2380,6 +2435,39 @@ struct ShownTextLog {
     /// work only, so a page of one-glyph shows would round every entry down
     /// to nothing; the remainder waits here for the next glyph.
     uncharged: u64,
+    /// Where the current page's strings start in `entries`: everything
+    /// before it belongs to pages that were emitted and then erased.
+    live_from: usize,
+    /// For each page the program emitted, parallel to `Gfx::completed`: the
+    /// range of `entries` it drew. Ranges only grow forward, and a clear
+    /// keeps what the last one reaches, so a clear never takes text from a
+    /// finished page.
+    pages: Vec<(usize, usize)>,
+    /// A page was emitted since the last string started: the next glyph
+    /// starts a string of its own rather than joining the emitted page's
+    /// last one (a `kshow` procedure can emit a page between two glyphs).
+    sealed: bool,
+    /// Paint operations seen, for telling whether a glyph's procedure painted
+    /// before it emitted a page (a Type 3 `BuildGlyph` can do both).
+    paints: u64,
+    /// `paints` when the glyph being drawn began.
+    glyph_paints: u64,
+    /// The first page a procedure emitted after painting, since the glyph
+    /// being drawn began: the glyph's ink is on it and on every later one,
+    /// so the glyph's string is part of them (#1652).
+    glyph_page: Option<usize>,
+    /// The ink box of the glyph being painted: the union of the outlines
+    /// the raster took for it, in device pixels, `None` while nothing has
+    /// been painted (a space, a Type 3 glyph, a glyph under a null device).
+    ink: Option<[f64; 4]>,
+    /// The part of the page the clip leaves visible, for the glyph about to
+    /// paint: `[x0, y0, x1, y1]`, the page's rectangle cut to the tight box
+    /// of the clip mask's nonzero pixels (`Gfx::shown_text_clip`).
+    visible: [f64; 4],
+    /// The clip mask `visible` was measured for, so a run of glyphs under
+    /// one clip scans the mask once. Weak, so a clip that is gone is not
+    /// kept alive for it.
+    measured: Option<std::rc::Weak<tiny_skia::Mask>>,
 }
 
 impl ShownTextLog {
@@ -2390,6 +2478,26 @@ impl ShownTextLog {
         self.uncharged -= whole;
         whole
     }
+
+    /// Whether a glyph of this show, font and orientation joins the last
+    /// string. The one test both `shown_text_reserve` (which asks for the
+    /// room) and `shown_text_push` (which uses it) apply, so what is asked
+    /// for is what is spent.
+    fn extends(&self, show: u64, font: (i64, usize), frame: [f64; 4]) -> bool {
+        !self.sealed
+            && self
+                .entries
+                .last()
+                .is_some_and(|e| e.show == show && e.font_key == font && e.frame == frame)
+    }
+
+    /// The strings of the page being drawn, oldest first. A string no glyph
+    /// of which reaches the visible page is not one (#1652).
+    fn live(&self) -> impl Iterator<Item = &ShownTextEntry> + Clone {
+        self.entries[self.live_from.min(self.entries.len())..]
+            .iter()
+            .filter(|e| e.visible)
+    }
 }
 
 /// One run of glyphs of one show in one font at one size and orientation.
@@ -2398,6 +2506,11 @@ struct ShownTextEntry {
     font: String,
     size: f64,
     bbox: [f64; 4],
+    /// The exact box of the glyphs' outlines, where there are any.
+    ink: Option<[f64; 4]>,
+    /// Whether any glyph of it reaches the visible page: its line box or its
+    /// ink meets what the clip (and the page's edge) leaves.
+    visible: bool,
     show: u64,
     /// The font (see `ShownGlyph::font`) and the glyph-unit to device
     /// matrix: what makes the next glyph a continuation.
@@ -2417,6 +2530,84 @@ pub(crate) struct ShownGlyph {
     pub(crate) ch: char,
     pub(crate) size: f64,
     pub(crate) bbox: [f64; 4],
+    /// The box of the outlines it painted, if it painted any.
+    pub(crate) ink: Option<[f64; 4]>,
+    /// Whether any of it reaches the page the clip leaves visible.
+    pub(crate) visible: bool,
+}
+
+/// The parameters in (0, 1) where one coordinate of a cubic Bezier with
+/// control values `a0..a3` has zero slope: the roots of its derivative, a
+/// quadratic. At most two.
+fn cubic_extrema(a0: f64, a1: f64, a2: f64, a3: f64) -> impl Iterator<Item = f64> {
+    let (p, q, r) = (a1 - a0, a2 - a1, a3 - a2);
+    // d/dt / 3 = A t^2 + B t + C
+    let (a, b, c) = (p - 2.0 * q + r, 2.0 * (q - p), p);
+    let mut roots = [f64::NAN; 2];
+    if a.abs() < 1e-12 {
+        if b.abs() > 1e-12 {
+            roots[0] = -c / b;
+        }
+    } else {
+        let disc = b * b - 4.0 * a * c;
+        if disc >= 0.0 {
+            let root = crate::fmath::sqrt(disc);
+            roots = [(-b + root) / (2.0 * a), (-b - root) / (2.0 * a)];
+        }
+    }
+    roots.into_iter().filter(|t| *t > 0.0 && *t < 1.0)
+}
+
+/// One coordinate of a cubic Bezier at `t`.
+fn cubic_at(a0: f64, a1: f64, a2: f64, a3: f64, t: f64) -> f64 {
+    let m = 1.0 - t;
+    a0 * m * m * m + 3.0 * a1 * m * m * t + 3.0 * a2 * m * t * t + a3 * t * t * t
+}
+
+/// What a copy of these entries takes of the heap, for `check_alloc`.
+fn copy_bytes<'a>(entries: impl Iterator<Item = &'a ShownTextEntry>) -> usize {
+    entries.fold(0usize, |n, e| {
+        n.saturating_add(std::mem::size_of::<crate::host::ShownText>())
+            .saturating_add(e.text.len())
+            .saturating_add(e.font.len())
+    })
+}
+
+/// A copy of these entries in a list made at its final size.
+fn copy_list<'a>(
+    entries: impl Iterator<Item = &'a ShownTextEntry> + Clone,
+) -> Vec<crate::host::ShownText> {
+    // alloc-checked: every caller asks `check_alloc(copy_bytes(..))` first.
+    let mut list = Vec::with_capacity(entries.clone().count());
+    list.extend(entries.map(copy_entry));
+    list
+}
+
+fn copy_entry(e: &ShownTextEntry) -> crate::host::ShownText {
+    crate::host::ShownText {
+        text: e.text.clone(),
+        font: e.font.clone(),
+        size: e.size,
+        bbox: e.bbox,
+        ink: e.ink,
+        angle: frame_angle(e.frame),
+    }
+}
+
+/// The direction a glyph frame's x axis points, in degrees counterclockwise
+/// as seen on the page (device y runs down, so the sign of its y flips), in
+/// `(-180, 180]` and rounded as `size` is: a quarter turn is exactly 90, and
+/// no `-0` or `1e-15` reaches a host.
+fn frame_angle(frame: [f64; 4]) -> f64 {
+    let degrees = crate::fmath::atan2(-frame[1], frame[0]).to_degrees();
+    let rounded = (degrees * 1e4).round() / 1e4;
+    if rounded == 0.0 {
+        0.0
+    } else if rounded <= -180.0 {
+        180.0
+    } else {
+        rounded
+    }
 }
 
 /// Bytes a font name in an entry is cut to (as the lint's findings are).
@@ -3695,6 +3886,9 @@ impl Gfx {
     pub(crate) fn prepare_paint(&mut self) {
         self.consume_pending_erase();
         self.painted_since_page = true;
+        if let Some(log) = &mut self.shown_text {
+            log.paints = log.paints.wrapping_add(1);
+        }
     }
 
     /// Do a pending showpage erase now, without marking the page painted:
@@ -6183,6 +6377,7 @@ impl Gfx {
         self.end_page_groups();
         self.completed.push(self.pixmap.clone());
         self.completed_had_ink.push(self.painted_since_page);
+        self.note_page_text();
         if let Some(svg) = &mut self.svg {
             svg.end_page();
         }
@@ -6203,6 +6398,7 @@ impl Gfx {
         self.end_page_groups();
         self.completed.push(self.pixmap.clone());
         self.completed_had_ink.push(self.painted_since_page);
+        self.note_page_text();
         if let Some(svg) = &mut self.svg {
             svg.end_page();
         }
@@ -6312,7 +6508,15 @@ impl Gfx {
     /// what is already recorded; turning it off drops it.
     pub(crate) fn set_text_recording(&mut self, on: bool) {
         match (on, self.shown_text.is_some()) {
-            (true, false) => self.shown_text = Some(ShownTextLog::default()),
+            (true, false) => {
+                // Pages emitted before recording began have no text, but keep
+                // their place: the per-page list runs parallel to the pages.
+                self.shown_text = Some(ShownTextLog {
+                    // alloc-checked: 16 bytes for each page already held, each a pixmap.
+                    pages: vec![(0, 0); self.completed.len()],
+                    ..ShownTextLog::default()
+                });
+            }
             (false, true) => self.shown_text = None,
             _ => {}
         }
@@ -6338,6 +6542,120 @@ impl Gfx {
         } else {
             self.glyph_procs_open.saturating_sub(1)
         };
+    }
+
+    /// Measure what the clip leaves visible, before a glyph paints (#1652):
+    /// the page's rectangle cut to the tight box of the clip mask's nonzero
+    /// pixels. A mask is scanned once, however many glyphs follow under it;
+    /// the scan's bytes are added to `work` for the show to charge, and the
+    /// glyph's own look at the limits follows. The mask is the exact clip, so
+    /// a circular clip leaves its corners "visible" (the box is a box);
+    /// a clip that leaves nothing leaves an empty box.
+    pub(crate) fn shown_text_clip(
+        &mut self,
+        probe: &crate::limits::LimitProbe,
+        work: &mut u64,
+    ) -> Result<(), PsError> {
+        let (w, h) = (self.pixmap.width(), self.pixmap.height());
+        let page = [0.0, 0.0, f64::from(w), f64::from(h)];
+        let mask = self
+            .state
+            .clip
+            .as_ref()
+            .map(|c| c.mask.clone())
+            .filter(|m| m.width() == w && m.height() == h);
+        let Some(log) = &mut self.shown_text else {
+            return Ok(());
+        };
+        let Some(mask) = mask else {
+            log.visible = page;
+            log.measured = None;
+            return Ok(());
+        };
+        if log
+            .measured
+            .as_ref()
+            .and_then(std::rc::Weak::upgrade)
+            .is_some_and(|m| std::rc::Rc::ptr_eq(&m, &mask))
+        {
+            return Ok(());
+        }
+        // The scan's cost is held against the step and time limits before it
+        // is made, with the work the show already owes, so a glyph that would
+        // pass the cap is refused before anything is scanned or painted.
+        let scan = u64::from(w) * u64::from(h);
+        probe.check(work.saturating_add(scan) / 1024)?;
+        *work = work.saturating_add(scan);
+        let width = w as usize;
+        let (mut x0, mut x1, mut y0, mut y1) = (width, 0usize, usize::MAX, 0usize);
+        for (y, row) in mask.data().chunks_exact(width.max(1)).enumerate() {
+            if let Some(first) = row.iter().position(|&a| a != 0) {
+                let last = row.iter().rposition(|&a| a != 0).unwrap_or(first);
+                x0 = x0.min(first);
+                x1 = x1.max(last + 1);
+                y0 = y0.min(y);
+                y1 = y + 1;
+            }
+        }
+        log.visible = if y0 == usize::MAX {
+            [0.0; 4]
+        } else {
+            [x0 as f64, y0 as f64, x1 as f64, y1 as f64]
+        };
+        log.measured = Some(std::rc::Rc::downgrade(&mask));
+        Ok(())
+    }
+
+    /// Whether a glyph whose box is `b` reaches the page the clip leaves
+    /// visible (as measured by [`shown_text_clip`](Self::shown_text_clip)).
+    /// A box with no width or height still counts where it lies.
+    pub(crate) fn shown_text_visible(&self, b: [f64; 4]) -> bool {
+        let Some(log) = &self.shown_text else {
+            return false;
+        };
+        let v = log.visible;
+        v[0] < v[2] && v[1] < v[3] && b[0] < v[2] && b[2] >= v[0] && b[1] < v[3] && b[3] >= v[1]
+    }
+
+    /// Start a glyph's ink box afresh.
+    pub(crate) fn shown_text_ink_reset(&mut self) {
+        if let Some(log) = &mut self.shown_text {
+            log.ink = None;
+            log.glyph_paints = log.paints;
+            log.glyph_page = None;
+        }
+    }
+
+    /// The ink box of the glyph just painted, and forget it.
+    pub(crate) fn shown_text_ink_take(&mut self) -> Option<[f64; 4]> {
+        self.shown_text.as_mut().and_then(|log| log.ink.take())
+    }
+
+    /// A glyph outline was painted: grow the glyph's ink box by it. One pass
+    /// over the segments of the path the rasteriser has just walked, which
+    /// it charged for by the pixels it covered as well as the segments, so
+    /// the pass is not charged again: it is a few operations a segment, the
+    /// outline of one glyph, and only when text is recorded. Text a Type 3
+    /// glyph procedure shows, and a pattern's tile, are not recorded, so
+    /// they are not ink of the glyph either.
+    fn note_glyph_ink(&mut self, path: &PsPath) {
+        if !self.shown_text_wanted() {
+            return;
+        }
+        let Some(b) = path.tight_bounds() else {
+            return;
+        };
+        if let Some(log) = &mut self.shown_text {
+            log.ink = Some(match log.ink {
+                None => b,
+                Some(a) => [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ],
+            });
+        }
     }
 
     /// Whether the erase a `showpage` armed has not been done yet.
@@ -6371,42 +6689,54 @@ impl Gfx {
         font: (i64, usize),
         frame: [f64; 4],
         ch: char,
+        runs_code: bool,
         probe: &crate::limits::LimitProbe,
     ) -> Result<(), PsError> {
         let Some(log) = &mut self.shown_text else {
             return Ok(());
         };
+        let extends = log.extends(show, font, frame);
         let table = &mut log.entries;
-        let extends = table
-            .last()
-            .is_some_and(|e| e.show == show && e.font_key == font && e.frame == frame);
-        let bytes = if extends {
-            let e = table.last().expect("extends names the last entry");
-            let need = e.text.len() + ch.len_utf8();
-            if need > e.text.capacity() {
-                e.text.capacity().saturating_mul(2).max(need).max(8)
-            } else {
-                0
+        // What a string that grows needs, and what a table with no free slot
+        // needs. A glyph that runs user code (`runs_code`: a Type 3 glyph
+        // procedure) asks for both whichever way it goes: the procedure can
+        // emit a page between this look and the push, which seals the log
+        // (`extends` turns false), and the push then starts an entry the look
+        // did not count. The slot is secured here, and the entry's small
+        // strings are asked for, so the push stays inside what was looked at.
+        // Any other glyph that continues a string asks for the string alone.
+        let grow_string = match table.last() {
+            Some(e) if extends => {
+                let need = e.text.len() + ch.len_utf8();
+                if need > e.text.capacity() {
+                    e.text.capacity().saturating_mul(2).max(need).max(8)
+                } else {
+                    0
+                }
             }
-        } else {
-            let grow = if table.len() == table.capacity() {
-                table
-                    .capacity()
-                    .saturating_mul(2)
-                    .max(4)
-                    .saturating_mul(std::mem::size_of::<ShownTextEntry>())
-            } else {
-                0
-            };
-            grow.saturating_add(SHOWN_TEXT_FONT_BYTES + 16)
+            _ => 0,
         };
-        probe.check_alloc(bytes)?;
-        if extends {
-            if let Some(e) = table.last_mut() {
-                e.text.reserve(ch.len_utf8());
-            }
+        let grow_table = if (!extends || runs_code) && table.len() == table.capacity() {
+            table
+                .capacity()
+                .saturating_mul(2)
+                .max(4)
+                .saturating_mul(std::mem::size_of::<ShownTextEntry>())
         } else {
+            0
+        };
+        probe.check_alloc(grow_string.saturating_add(grow_table).saturating_add(
+            if !extends || runs_code {
+                SHOWN_TEXT_FONT_BYTES + 16
+            } else {
+                0
+            },
+        ))?;
+        if !extends || runs_code {
             table.reserve(1);
+        }
+        if extends && let Some(e) = table.last_mut() {
+            e.text.reserve(ch.len_utf8());
         }
         Ok(())
     }
@@ -6420,26 +6750,42 @@ impl Gfx {
         let Some(log) = &mut self.shown_text else {
             return 0;
         };
-        if g.bbox.iter().chain([g.size].iter()).any(|v| !v.is_finite()) {
+        let finite = |b: &[f64; 4]| b.iter().all(|v| v.is_finite());
+        if !finite(&g.bbox) || !g.size.is_finite() || g.ink.as_ref().is_some_and(|b| !finite(b)) {
             return 0;
         }
         // The em is a product of matrices: keep its rounding noise
         // (`18.000000000000004`) out of what a host prints.
         let size = (g.size * 1e4).round() / 1e4;
-        if let Some(last) = log.entries.last_mut()
-            && last.show == g.show
-            && last.font_key == g.font
-            && last.frame == g.frame
+        let union = |a: [f64; 4], b: [f64; 4]| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        };
+        if log.extends(g.show, g.font, g.frame)
+            && let Some(last) = log.entries.last_mut()
         {
             last.text.push(g.ch);
-            last.bbox = [
-                last.bbox[0].min(g.bbox[0]),
-                last.bbox[1].min(g.bbox[1]),
-                last.bbox[2].max(g.bbox[2]),
-                last.bbox[3].max(g.bbox[3]),
-            ];
+            last.bbox = union(last.bbox, g.bbox);
+            last.ink = match (last.ink, g.ink) {
+                (Some(a), Some(b)) => Some(union(a, b)),
+                (a, b) => a.or(b),
+            };
+            last.visible |= g.visible;
             return log.take_work(g.ch.len_utf8());
         }
+        // A string no glyph of which reached the page is not shown: the last
+        // one, if it was such and no emitted page owns it, is dropped as the
+        // next string starts, so a list scrolled far off the page holds one
+        // dead string, not all of them.
+        let owned = log.pages.last().map_or(0, |p| p.1);
+        if log.entries.len() > owned && log.entries.last().is_some_and(|e| !e.visible) {
+            log.entries.pop();
+        }
+        log.sealed = false;
         let mut text = String::new();
         text.push(g.ch);
         log.entries.push(ShownTextEntry {
@@ -6447,23 +6793,53 @@ impl Gfx {
             font: font(),
             size,
             bbox: g.bbox,
+            ink: g.ink,
+            visible: g.visible,
             show: g.show,
             font_key: g.font,
             frame: g.frame,
         });
+        // A glyph procedure painted and then emitted a page (a Type 3
+        // `copypage`): the page has the glyph's ink, so it owns the string,
+        // and so does every page emitted after it. No later glyph joins it.
+        if let Some(first) = log.glyph_page.take() {
+            let end = log.entries.len();
+            for page in log.pages.iter_mut().skip(first) {
+                page.1 = end;
+            }
+            log.sealed = true;
+        }
         log.take_work(std::mem::size_of::<ShownTextEntry>() + SHOWN_TEXT_FONT_BYTES)
     }
 
-    /// Forget the page's recorded text (recording stays as it was).
+    /// Forget the current page's recorded text (recording stays as it was).
+    /// What a page that was emitted drew stays with it.
     pub(crate) fn clear_shown_text(&mut self) {
         if let Some(log) = &mut self.shown_text {
-            log.entries.clear();
+            let keep = log.pages.last().map_or(0, |p| p.1);
+            log.entries.truncate(keep);
+            log.live_from = log.entries.len();
+            log.ink = None;
+            // What is left is owned by an emitted page: no glyph joins it.
+            log.sealed = keep > 0;
+        }
+    }
+
+    /// A page was emitted (`showpage`, `copypage`): it owns what the current
+    /// page has drawn so far, and no later glyph joins its last string.
+    fn note_page_text(&mut self) {
+        if let Some(log) = &mut self.shown_text {
+            if log.glyph_page.is_none() && log.paints != log.glyph_paints {
+                log.glyph_page = Some(log.pages.len());
+            }
+            log.pages.push((log.live_from, log.entries.len()));
+            log.sealed = true;
         }
     }
 
     /// How many strings the page holds.
     pub(crate) fn shown_text_count(&self) -> usize {
-        self.shown_text.as_ref().map_or(0, |l| l.entries.len())
+        self.shown_text.as_ref().map_or(0, |l| l.live().count())
     }
 
     /// The page's recorded strings, oldest first: a copy, asked of the memory
@@ -6475,22 +6851,93 @@ impl Gfx {
         let Some(log) = &self.shown_text else {
             return Ok(Vec::new());
         };
-        let bytes = log.entries.iter().fold(0usize, |n, e| {
-            n.saturating_add(std::mem::size_of::<crate::host::ShownText>())
-                .saturating_add(e.text.len())
-                .saturating_add(e.font.len())
-        });
+        probe.check_alloc(copy_bytes(log.live()))?;
+        Ok(copy_list(log.live()))
+    }
+
+    /// The strings of every page the document has, parallel to
+    /// `Interp::pages` (#1652): each page emitted, then the page being drawn
+    /// if it holds art or is the only one. A copy, asked of the memory limit
+    /// as it grows, so a refusal comes before the copy is made.
+    pub(crate) fn shown_text_pages(
+        &self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<Vec<Vec<crate::host::ShownText>>, PsError> {
+        let Some(log) = &self.shown_text else {
+            let n = self.completed.len()
+                + usize::from(self.completed.is_empty() || self.painted_since_page);
+            probe.check_alloc(
+                n.saturating_mul(std::mem::size_of::<Vec<crate::host::ShownText>>()),
+            )?;
+            return Ok(vec![Vec::new(); n]);
+        };
+        let page = |a: usize, b: usize| {
+            let end = b.min(log.entries.len());
+            log.entries[a.min(end)..end].iter().filter(|e| e.visible)
+        };
+        let trailing = self.completed.is_empty() || self.painted_since_page;
+        let mut bytes =
+            std::mem::size_of::<Vec<crate::host::ShownText>>().saturating_mul(log.pages.len() + 1);
+        for &(a, b) in &log.pages {
+            bytes = bytes.saturating_add(copy_bytes(page(a, b)));
+            probe.check_alloc(bytes)?;
+        }
+        bytes = bytes.saturating_add(copy_bytes(log.live()));
         probe.check_alloc(bytes)?;
-        Ok(log
-            .entries
-            .iter()
-            .map(|e| crate::host::ShownText {
-                text: e.text.clone(),
-                font: e.font.clone(),
-                size: e.size,
-                bbox: e.bbox,
+        // Made at the sizes that were asked for (a filtered iterator's
+        // `collect` grows by doubling, and a push past the last page doubles
+        // the outer list), so what is allocated is what `check_alloc` saw.
+        let mut pages = Vec::with_capacity(log.pages.len() + usize::from(trailing));
+        pages.extend(log.pages.iter().map(|&(a, b)| copy_list(page(a, b))));
+        if trailing {
+            pages.push(copy_list(log.live()));
+        }
+        Ok(pages)
+    }
+
+    /// What `Interp::shown_text_json` holds at once, asked of the memory
+    /// limit as it is counted (so a document past the cap stops the count at
+    /// the first page that passes it): the copy of every page, the copy of the
+    /// live page, and the document. A string costs its copy once and its JSON
+    /// twice (a `String` grows by doubling, so its peak is up to twice what
+    /// it ends at), worst-cased at six bytes a character and its keys and
+    /// numbers. The page in progress is in `pages` and again as the top-level
+    /// `strings`, so with a trailing page it counts twice.
+    pub(crate) fn shown_text_json_bytes(
+        &self,
+        probe: &crate::limits::LimitProbe,
+    ) -> Result<usize, PsError> {
+        let per = |entries: &mut dyn Iterator<Item = &ShownTextEntry>| {
+            entries.fold(0usize, |n, e| {
+                let text = e.text.len().saturating_add(e.font.len());
+                n.saturating_add(std::mem::size_of::<crate::host::ShownText>())
+                    .saturating_add(text)
+                    .saturating_add(text.saturating_mul(12))
+                    .saturating_add(700)
             })
-            .collect())
+        };
+        let trailing = self.completed.is_empty() || self.painted_since_page;
+        let n = self.completed.len() + 1;
+        // A page costs its list, its size and its object's keys whether or
+        // not any text was recorded for it (recording off still lists every
+        // page).
+        let mut bytes =
+            (std::mem::size_of::<Vec<crate::host::ShownText>>() + 8 + 96).saturating_mul(n);
+        if let Some(log) = &self.shown_text {
+            for &(a, b) in &log.pages {
+                let end = b.min(log.entries.len());
+                let mut page = log.entries[a.min(end)..end].iter().filter(|e| e.visible);
+                bytes = bytes.saturating_add(per(&mut page));
+                probe.check_alloc(bytes)?;
+            }
+            let live = per(&mut log.live()).saturating_add(96);
+            bytes = bytes.saturating_add(live);
+            if trailing {
+                bytes = bytes.saturating_add(live);
+            }
+        }
+        probe.check_alloc(bytes)?;
+        Ok(bytes)
     }
 
     /// Completed page snapshots, oldest first.
@@ -7560,6 +8007,7 @@ impl Gfx {
                 }
             }
             self.dirty = true;
+            self.note_glyph_ink(path);
         }
         Ok(())
     }
@@ -7683,6 +8131,7 @@ impl Gfx {
         }
         if skia.is_some() {
             self.dirty = true;
+            self.note_glyph_ink(path);
         }
         Ok(())
     }
@@ -10347,6 +10796,26 @@ fn sh_kind(kind: crate::shading::ShadingKind, k: f32) -> crate::svg::ShKind {
 
 #[cfg(test)]
 mod tests {
+    /// `PsPath::tight_bounds` (#1652) is the curve's extremes, not its
+    /// control points', and a `moveto` nothing leaves draws nothing.
+    #[test]
+    fn tight_bounds_are_the_extremes_of_a_curve() {
+        let p = |x: f32, y: f32| DevPoint { x, y };
+        let mut path = PsPath::default();
+        path.move_to(p(0.0, 0.0));
+        path.curve_to(p(0.0, 10.0), p(10.0, 10.0), p(10.0, 0.0));
+        let b = path.tight_bounds().expect("a curve draws");
+        assert!((b[0], b[1], b[2]) == (0.0, 0.0, 10.0), "{b:?}");
+        // The curve peaks at 7.5 (t = 1/2), not at its control points' 10.
+        assert!((b[3] - 7.5).abs() < 1e-9, "{b:?}");
+        let mut lone = PsPath::default();
+        lone.move_to(p(3.0, 4.0));
+        assert_eq!(lone.tight_bounds(), None);
+        lone.move_to(p(5.0, 6.0));
+        lone.line_to(p(7.0, 6.5));
+        assert_eq!(lone.tight_bounds(), Some([5.0, 6.0, 7.0, 6.5]));
+    }
+
     use super::*;
 
     fn pt(x: f32, y: f32) -> DevPoint {

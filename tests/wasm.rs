@@ -1133,3 +1133,56 @@ if (more !== -1 || !ps.error.includes('limitexceeded (steps)')) fail('listing lo
 "#,
     );
 }
+
+/// The text a program draws (#1652): `ps_set_text_recording` turns it on for
+/// this program and every one begun after it, `ps_shown_text` hands back the
+/// JSON `pscat --text-json` writes (page and every page), and
+/// `ps_clear_shown_text` forgets the page in progress. The page's pixels are
+/// the same on and off, and the JSON is the native binary's, key for key.
+#[test]
+fn wasm_shown_text_is_recorded_per_page_and_changes_no_pixel() {
+    if !wasm_ready() {
+        return;
+    }
+    run_cap_driver(
+        "pscat-wasm-text",
+        r#"
+const draw = '/Helvetica 20 selectfont 10 60 moveto (Hello) show showpage gsave 0 0 30 100 rectclip 100 50 moveto (clipped) show grestore 5 30 moveto (two) show';
+// Off by default; null before any program.
+if (ps.shownText() !== null) fail('text before a program');
+ps.run(draw, 200, 100);
+const plain = ps.pixels().slice();
+if (ps.shownText().strings.length !== 0) fail('text recorded by default');
+
+ps.setTextRecording(true);
+ps.run(draw, 200, 100);
+if (Buffer.compare(Buffer.from(plain), Buffer.from(ps.pixels())) !== 0) fail('recording changed a pixel');
+const doc = ps.shownText();
+if (doc.width !== 200 || doc.height !== 100) fail('size ' + JSON.stringify(doc));
+const names = doc.pages.map((p) => p.strings.map((s) => s.text).join('|'));
+if (JSON.stringify(names) !== JSON.stringify(['Hello', 'two'])) fail('pages: ' + JSON.stringify(names));
+if (doc.pages.length !== ps.pageCount()) fail('page count');
+const s = doc.pages[0].strings[0];
+if (s.font !== 'Helvetica' || s.size !== 20 || s.angle !== 0 || s.box[0] !== 10 || s.ink.length !== 4) fail('string: ' + JSON.stringify(s));
+if (JSON.stringify(doc.strings) !== JSON.stringify(doc.pages[1].strings)) fail('strings is the page in progress');
+
+// Mid-run, and a clear that keeps the emitted pages.
+ps.begin(draw, 200, 100);
+ps.step(1 << 20);
+ps.clearShownText();
+const after = ps.shownText();
+if (after.strings.length !== 0 || after.pages[0].strings[0].text !== 'Hello') fail('clear: ' + JSON.stringify(after));
+
+// Off again drops it, and the flag held across begin().
+ps.setTextRecording(false);
+ps.run(draw, 200, 100);
+if (ps.shownText().pages.some((p) => p.strings.length !== 0)) fail('recording did not stop');
+ps.setTextRecording(true);
+ps.begin('1 pop', 10, 10);
+ps.step(100);
+ps.begin('/Helvetica 8 selectfont 1 1 moveto (a) show', 20, 20);
+ps.step(1000);
+if (ps.shownText().strings.length !== 1) fail('the flag did not survive begin()');
+"#,
+    );
+}

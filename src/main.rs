@@ -238,7 +238,8 @@ struct Options {
     /// printed after the run (and after `--call`).
     hits: Vec<(f64, f64)>,
     /// `--text-json FILE` (#1563): after the run (and `--call`), write the
-    /// text the page drew, with device boxes, to FILE as JSON.
+    /// text the page drew, with device boxes, to FILE as JSON (#1652: with
+    /// each page's text too).
     text_json: Option<PathBuf>,
     /// `--allow-write DIR`, repeatable (issue #740): the directories a
     /// program may write files in. None by default.
@@ -1534,43 +1535,20 @@ fn run_headless(interp: &mut Interp, source: &[u8], options: &Options) -> bool {
     ok && flushed && profiled && hit && text
 }
 
-/// `--text-json FILE` (#1563): the page's shown text as JSON, written after
-/// the run. One object: the canvas's `width` and `height` in device pixels
-/// and `strings`, in drawing order, each with `text`, `font`, `size` and
-/// `box` (`[x0, y0, x1, y1]`, y down). False if it could not be read or
-/// written, which is reported.
+/// `--text-json FILE` (#1563): the shown text as JSON, written after the
+/// run: the library's [`Interp::shown_text_json`], which says what is in it
+/// (the page in progress as `strings`, and every page under `pages`, #1652),
+/// and a newline. False if it could not be read or written, which is
+/// reported.
 fn write_text_json(interp: &Interp, path: &Path) -> bool {
-    let strings = match interp.shown_text() {
-        Ok(strings) => strings,
+    let mut out = match interp.shown_text_json() {
+        Ok(out) => out,
         Err(e) => {
             eprintln!("pscat: --text-json: {}", e.name());
             return false;
         }
     };
-    let pixmap = &interp.gfx().pixmap;
-    let mut out = format!(
-        "{{\n  \"width\": {},\n  \"height\": {},\n  \"strings\": [",
-        pixmap.width(),
-        pixmap.height()
-    );
-    for (i, t) in strings.iter().enumerate() {
-        out.push_str(if i == 0 { "\n" } else { ",\n" });
-        out.push_str(&format!(
-            "    {{\"text\": {}, \"font\": {}, \"size\": {}, \"box\": [{}, {}, {}, {}]}}",
-            json_text(&t.text),
-            json_text(&t.font),
-            t.size,
-            t.bbox[0],
-            t.bbox[1],
-            t.bbox[2],
-            t.bbox[3]
-        ));
-    }
-    out.push_str(if strings.is_empty() {
-        "]\n}\n"
-    } else {
-        "\n  ]\n}\n"
-    });
+    out.push('\n');
     match std::fs::write(path, out) {
         Ok(()) => {
             eprintln!("pscat: wrote {}", path.display());
@@ -1581,12 +1559,6 @@ fn write_text_json(interp: &Interp, path: &Path) -> bool {
             false
         }
     }
-}
-
-/// `s` as a JSON string literal (serde_json's escaping: quotes, backslashes
-/// and control characters; any other Unicode as itself).
-fn json_text(s: &str) -> String {
-    serde_json::Value::from(s).to_string()
 }
 
 /// Frames of a backtrace `print_error` shows.
@@ -3268,10 +3240,11 @@ fn print_usage() {
         "                      first. Repeatable; needs --png, --svg, --pdf, --headless or -e"
     );
     println!("      --text-json FILE  after the run (and --call), write the text the page");
-    println!("                      drew to FILE as JSON: each string with its font, size and");
-    println!("                      device box [x0,y0,x1,y1] (pixels, y down), in drawing");
-    println!("                      order. Of the last page; needs --png, --svg, --pdf,");
-    println!("                      --headless or -e");
+    println!("                      drew to FILE as JSON: each string with its font, size,");
+    println!("                      angle, line box and ink box [x0,y0,x1,y1] (pixels, y");
+    println!("                      down), in drawing order; \"strings\" is the last page,");
+    println!("                      \"pages\" every page. Text clipped away is not listed.");
+    println!("                      Needs --png, --svg, --pdf, --headless or -e");
     println!("      --max-pixels N  refuse a page of more than N device pixels, the first one");
     println!("                      or one the program's setpagedevice asks for (0 = no limit)");
     println!("      --max-memory MIB  stop a program that grows the heap by more than MIB");
