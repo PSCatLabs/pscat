@@ -307,7 +307,7 @@ pub fn filters(data: &[u8]) {
 /// (the seeds are the `selftest/drivers/image_*.ps` programs). Anything
 /// else is a recipe: the first bytes choose an operator form (`image`,
 /// `imagemask`, `colorimage` single and multi-source, the dictionary forms,
-/// `ImageType 3`), a colour space, sample depth (1 to 16 bits), dimensions,
+/// `ImageType 3` in all three interleavings, `ImageType 4`), a colour space, sample depth (1 to 16 bits), dimensions,
 /// a Decode array and how the samples arrive (a string, a procedure, an
 /// inline `currentfile`, or any decode filter), and the rest is sample data.
 pub fn image(data: &[u8]) {
@@ -372,7 +372,7 @@ const MAX_RECIPE_DATA: usize = 1 << 16;
 fn image_recipe(data: &[u8]) -> Vec<u8> {
     use std::fmt::Write;
     let mut c = Cursor::new(data);
-    let form = c.u8() % 8;
+    let form = c.u8() % 11;
     let bits = [1u32, 2, 4, 8, 12, 16][usize::from(c.u8() % 6)];
     let space = c.u8() % 8;
     let big = c.u8() & 1 == 1;
@@ -511,6 +511,38 @@ fn image_recipe(data: &[u8]) -> Vec<u8> {
                 mw.max(1),
                 mh.max(1),
                 mh.max(1),
+            );
+        }
+        // `InterleaveType 1` and 2 (#765): the mask rides in the image's own data. The mask
+        // dictionary is the image's size (type 1, at the image's depth) or any width over
+        // the image's height or a multiple of it (type 2, 1 bit).
+        8 => {
+            let _ = write!(
+                p,
+                "<< /ImageType 3 /InterleaveType 1 /DataDict {dict} /MaskDict << /ImageType 1 \
+                 /Width {w} /Height {h} /BitsPerComponent {bits} /ImageMatrix {image_matrix} >> >> image"
+            );
+        }
+        9 => {
+            let mh = ih * (mh % 3 + 1);
+            let _ = write!(
+                p,
+                "<< /ImageType 3 /InterleaveType 2 /DataDict {dict} /MaskDict << /ImageType 1 \
+                 /Width {mw} /Height {mh} /BitsPerComponent 1 /ImageMatrix {image_matrix} >> >> image"
+            );
+        }
+        // `ImageType 4` (#765): a colour key, one value a component or a range each.
+        10 => {
+            let key = if decode & 1 == 0 {
+                "1 ".repeat(ncomp)
+            } else {
+                "0 1 ".repeat(ncomp)
+            };
+            let _ = write!(
+                p,
+                "{} /MaskColor [{key}] >> image",
+                dict.replace("/ImageType 1", "/ImageType 4")
+                    .trim_end_matches(">>")
             );
         }
         _ => {

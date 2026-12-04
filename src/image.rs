@@ -98,6 +98,208 @@ pub(crate) enum ImageStep {
     Done,
 }
 
+/// How an `ImageType 3` image carries its mask in its own data source (#765).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Interleave {
+    /// `InterleaveType 1`: every cell is its mask sample, then its colour
+    /// components, all `BitsPerComponent` wide; rows pad to a byte.
+    Cells,
+    /// `InterleaveType 2`: the mask's rows (1 bit a sample, padded to a
+    /// byte) and the image's rows alternate, in blocks. When the two
+    /// heights differ, one divides the other: each block is `mh / g` mask
+    /// rows then `dh / g` image rows, `g` the smaller height. gs takes the
+    /// mask over the image's footprint whatever its own ImageMatrix says.
+    Rows,
+}
+
+/// Bytes in a row of `width` cells of `comps` components of `bits` bits,
+/// padded to a byte, saturating (a hostile width must not wrap).
+fn bytes_for(width: usize, comps: usize, bits: usize) -> usize {
+    width.saturating_mul(comps).saturating_mul(bits).div_ceil(8)
+}
+
+/// `bits` (at most 16) bits of `data` from bit `pos`, most significant
+/// first; bits past the end of the data read as 0, as a short image's do.
+fn read_bits(data: &[u8], pos: usize, bits: usize) -> u32 {
+    let (mut v, mut at, end) = (0u32, pos, pos + bits);
+    while at < end {
+        let byte = u32::from(data.get(at / 8).copied().unwrap_or(0));
+        let off = at % 8;
+        let take = (8 - off).min(end - at);
+        v = (v << take) | ((byte >> (8 - off - take)) & ((1 << take) - 1));
+        at += take;
+    }
+    v
+}
+
+/// Write the low `bits` bits of `v` at bit `pos` of `out`, which holds zeros
+/// there (the bits are ORed in).
+fn write_bits(out: &mut [u8], pos: usize, bits: usize, v: u32) {
+    for i in 0..bits {
+        if (v >> (bits - 1 - i)) & 1 != 0 {
+            let at = pos + i;
+            out[at / 8] |= 0x80 >> (at % 8);
+        }
+    }
+}
+
+/// The work of one pass over `bytes` of data as the interpreter charges it:
+/// a step per KiB, as a scan of a string is (`charge_scan`). `layer_work` is
+/// kept in 1/1024ths of a step.
+fn scan_steps(bytes: usize) -> u64 {
+    (bytes / 1024) as u64
+}
+
+/// A buffer of `len` zero bytes, its size asked of the memory cap first
+/// (`also` is other buffers made in the same step, counted with it).
+fn zeroed(probe: &crate::limits::LimitProbe, len: usize, also: usize) -> Result<Vec<u8>, PsError> {
+    probe.check_alloc(len.saturating_add(also))?;
+    let mut v = Vec::new();
+    // alloc-checked: `check_alloc` just above, for this buffer and its twin.
+    v.try_reserve_exact(len).map_err(|_| PsError::Limitcheck)?;
+    v.resize(len, 0);
+    Ok(v)
+}
+
+/// The image's samples and the stencil's rows of `InterleaveType 1` data
+/// (#765): each cell is a mask sample, then its `n` components, `bits`
+/// wide, rows padded to a byte. A mask sample that is not 0 is a 1 (gs).
+/// Only the rows the data reaches are made; what the data lacks reads 0.
+fn split_cells(
+    data: &[u8],
+    (w, h): (usize, usize),
+    (bits, n): (usize, usize),
+    probe: &crate::limits::LimitProbe,
+) -> Result<(Vec<u8>, Vec<u8>), PsError> {
+    let in_row = bytes_for(w, n + 1, bits);
+    if in_row == 0 || h == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let rows = h.min(data.len().div_ceil(in_row));
+    if rows == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    // The cells of the last row the data reaches: every row before it is whole.
+    let cell_bits = (n + 1) * bits;
+    let last = (data
+        .len()
+        .saturating_sub((rows - 1) * in_row)
+        .saturating_mul(8))
+    .div_ceil(cell_bits)
+    .min(w);
+    let (img_row, mask_row) = (bytes_for(w, n, bits), bytes_for(w, 1, 1));
+    // Sized by the data, a row the data stops inside included: no more than
+    // the declared width would say for a row of a few cells.
+    let mask_len = ((rows - 1).saturating_mul(mask_row)).saturating_add(last.div_ceil(8));
+    let image_len = ((rows - 1).saturating_mul(img_row)).saturating_add(bytes_for(last, n, bits));
+    let mut image = zeroed(probe, image_len, mask_len)?;
+    let mut mask = zeroed(probe, mask_len, 0)?;
+    for y in 0..rows {
+        probe.check(scan_steps(y.saturating_mul(in_row)))?;
+        for x in 0..if y + 1 == rows { last } else { w } {
+            if x % 65536 == 65535 {
+                probe.check(scan_steps(
+                    y.saturating_mul(in_row) + x * (n + 1) * bits / 8,
+                ))?;
+            }
+            let at = (y * in_row * 8) + x * cell_bits;
+            if read_bits(data, at, bits) != 0 {
+                mask[y * mask_row + x / 8] |= 0x80 >> (x % 8);
+            }
+            for c in 0..n {
+                let v = read_bits(data, at + (1 + c) * bits, bits);
+                write_bits(&mut image, y * img_row * 8 + (x * n + c) * bits, bits, v);
+            }
+        }
+    }
+    probe.check(scan_steps(data.len()))?;
+    Ok((image, mask))
+}
+
+/// The image's rows and the stencil's rows of `InterleaveType 2` data
+/// (#765): blocks of `mh / g` mask rows then `dh / g` image rows, `g` the
+/// smaller of the two heights (one divides the other). No row is made past
+/// the end of the data, and the row it ends in is only as long as the data
+/// that reached it.
+fn split_rows(
+    data: &[u8],
+    (drow, dh): (usize, usize),
+    (mw, mh): (usize, usize),
+    probe: &crate::limits::LimitProbe,
+) -> Result<(Vec<u8>, Vec<u8>), PsError> {
+    let mrow = bytes_for(mw, 1, 1);
+    if dh == 0 || mh == 0 || drow == 0 || mrow == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let g = dh.min(mh);
+    let (mpg, dpg) = (mh / g, dh / g);
+    // The rows the data reaches and the bytes of each kind, counted before
+    // anything is made. Only the last row of all can be a short one.
+    let (mut off, mut seen) = (0usize, 0usize);
+    let (mut mrows, mut drows, mut mask_len, mut image_len) = (0usize, 0usize, 0usize, 0usize);
+    'count: for _ in 0..g {
+        for _ in 0..mpg {
+            if off >= data.len() {
+                break 'count;
+            }
+            let take = mrow.min(data.len() - off);
+            (mrows, off, seen) = (mrows + 1, off + take, seen + 1);
+            mask_len += take;
+            if seen % 4096 == 0 {
+                probe.check(scan_steps(off))?;
+            }
+        }
+        for _ in 0..dpg {
+            if off >= data.len() {
+                break 'count;
+            }
+            let take = drow.min(data.len() - off);
+            (drows, off, seen) = (drows + 1, off + take, seen + 1);
+            image_len += take;
+            if seen % 4096 == 0 {
+                probe.check(scan_steps(off))?;
+            }
+        }
+    }
+    let mut image = zeroed(probe, image_len, mask_len)?;
+    let mut mask = zeroed(probe, mask_len, 0)?;
+    let copy = |at: usize, row: usize, out: &mut [u8], i: usize| {
+        let len = out.len();
+        let dst = &mut out[(i * row).min(len)..((i + 1) * row).min(len)];
+        let src = data.get(at..).unwrap_or(&[]);
+        let n = src.len().min(dst.len());
+        dst[..n].copy_from_slice(&src[..n]);
+    };
+    let (mut off, mut mi, mut di) = (0usize, 0usize, 0usize);
+    'fill: for _ in 0..g {
+        // A block can hold millions of rows (a one-row image under a very tall
+        // mask): look inside it, as the counting pass does.
+        for _ in 0..mpg {
+            if mi == mrows {
+                break 'fill;
+            }
+            copy(off, mrow, &mut mask, mi);
+            (mi, off) = (mi + 1, off + mrow);
+            if (mi + di) % 4096 == 0 {
+                probe.check(scan_steps(off))?;
+            }
+        }
+        for _ in 0..dpg {
+            if di == drows {
+                break 'fill;
+            }
+            copy(off, drow, &mut image, di);
+            (di, off) = (di + 1, off + drow);
+            if (mi + di) % 4096 == 0 {
+                probe.check(scan_steps(off))?;
+            }
+        }
+        probe.check(scan_steps(off))?;
+    }
+    probe.check(scan_steps(data.len()))?;
+    Ok((image, mask))
+}
+
 /// Upper bounds on the stencil composite's expansion (#739): at most 64x
 /// per axis and 16 Mpixel in all, so a tiny image under a huge mask cannot
 /// blow up memory; past that the stencil is sampled at the image's cells.
@@ -155,6 +357,17 @@ pub(crate) struct ImageCtx {
     /// pixels, with its own source, resolution and ImageMatrix. Fed after
     /// this image's own data (InterleaveType 3: separate sources).
     pub stencil: Option<Box<ImageCtx>>,
+    /// `ImageType 3` with `InterleaveType` 1 or 2 (#765): the mask samples
+    /// travel in this image's own source, which [`ImageCtx::deinterleave`]
+    /// splits into the image's samples and the stencil's once the data is
+    /// complete. `None` for every other image.
+    interleave: Option<Interleave>,
+    /// `ImageType 4` (#765): the `/MaskColor` ranges, one `(min, max)` per
+    /// component, on the raw sample values (before Decode). A cell whose
+    /// every component lies in its range is left unpainted:
+    /// [`ImageCtx::build_key_stencil`] marks those cells in the stencil
+    /// the image already knows how to gate by.
+    key: Option<Vec<(u32, u32)>>,
     /// Separate per-component sources (`colorimage` with `multi true`, or
     /// `/MultipleDataSources true`; #781): one single-component plane per
     /// component, in component order (red before green before blue, cyan
@@ -239,6 +452,8 @@ impl ImageCtx {
             source,
             data: Vec::new(),
             stencil: None,
+            interleave: None,
+            key: None,
             planes: Vec::new(),
             executing: Vec::new(),
             plane_next: 0,
@@ -288,12 +503,52 @@ impl ImageCtx {
         self
     }
 
-    fn row_bytes(&self) -> usize {
-        (self.width * self.ncomp as usize * self.bits as usize).div_ceil(8)
+    /// Read the mask's samples from this image's own source (#765). The
+    /// stencil (whose own source stays empty) must already be attached.
+    pub(crate) fn with_interleave(mut self, how: Interleave) -> Self {
+        self.interleave = Some(how);
+        self
     }
 
+    /// Leave unpainted the cells whose samples fall in `ranges` (#765).
+    pub(crate) fn with_key(mut self, ranges: Vec<(u32, u32)>) -> Self {
+        let (w, h, matrix) = (self.width, self.height, self.matrix);
+        let mut stencil = ImageCtx::new(
+            w,
+            h,
+            1,
+            1,
+            vec![0.0, 1.0],
+            matrix,
+            Some(false),
+            ImageColor::Direct,
+            ImageSource::Bytes(Vec::new()),
+        );
+        stencil.eod = true;
+        self.stencil = Some(Box::new(stencil));
+        self.key = Some(ranges);
+        self
+    }
+
+    fn row_bytes(&self) -> usize {
+        bytes_for(self.width, self.ncomp as usize, self.bits as usize)
+    }
+
+    /// The bytes this image's source holds in all: its samples, with the
+    /// mask's interleaved among them for `InterleaveType` 1 and 2 (#765).
     fn needed(&self) -> usize {
-        self.row_bytes() * self.height
+        match (&self.interleave, &self.stencil) {
+            // A mask sample, then the cell's components, in every cell.
+            (Some(Interleave::Cells), _) => {
+                bytes_for(self.width, self.ncomp as usize + 1, self.bits as usize)
+                    .saturating_mul(self.height)
+            }
+            // A mask row ahead of its image rows.
+            (Some(Interleave::Rows), Some(st)) => bytes_for(st.width, 1, 1)
+                .saturating_mul(st.height)
+                .saturating_add(self.row_bytes().saturating_mul(self.height)),
+            _ => self.row_bytes().saturating_mul(self.height),
+        }
     }
 
     /// The bytes the SVG and PDF recorders build for this image, beyond its
@@ -404,15 +659,21 @@ impl ImageCtx {
         if let Some(st) = &mut self.stencil {
             st.drain_filters(&self.executing)?;
         }
-        // Premature EOD renders what arrived; missing samples read as 0.
-        self.build_decode_lut();
         // The SVG and PDF recorders look at the limits once a row (#1188).
         let probe = self.probe;
+        // Nothing is painted under `nulldevice` or a singular CTM
+        // (`rasterize` returns at once), so nothing is split, keyed or
+        // converted either.
+        let paints = !gfx.is_null_device() && gfx.ctm().invert().is_some();
+        if paints {
+            self.deinterleave(&probe)?;
+        }
+        // Premature EOD renders what arrived; missing samples read as 0.
+        self.build_decode_lut();
         self.transfer = gfx.transfer().cloned();
         self.cmyk = gfx.cmyk_model();
-        // Nothing is painted under `nulldevice` or a singular CTM
-        // (`rasterize` returns at once), so nothing is converted either.
-        if !gfx.is_null_device() && gfx.ctm().invert().is_some() {
+        if paints {
+            self.build_key_stencil(&probe)?;
             self.convert_devicen(&probe)?;
         }
         self.rasterize(gfx, &probe)?;
@@ -548,6 +809,114 @@ impl ImageCtx {
         let exec = proc.clone();
         self.planes[i].waiting = true;
         Ok(Some(ImageStep::Exec(exec)))
+    }
+
+    /// Split the interleaved data of an `ImageType 3` image (#765) into the
+    /// image's own samples and the stencil's packed 1-bit rows, once the
+    /// source has given all it will. Both buffers are sized by the data that
+    /// arrived, not by the size the dictionaries declare, and the memory
+    /// cap is asked for them before they are made; the work is held against
+    /// the step limit and the clock a row at a time.
+    fn deinterleave(&mut self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
+        let Some(how) = self.interleave else {
+            return Ok(());
+        };
+        let row = self.row_bytes();
+        let Some(st) = self.stencil.as_deref_mut() else {
+            return Ok(());
+        };
+        let (image, mask) = match how {
+            Interleave::Cells => split_cells(
+                &self.data,
+                (self.width, self.height),
+                (self.bits as usize, self.ncomp as usize),
+                probe,
+            )?,
+            Interleave::Rows => {
+                split_rows(&self.data, (row, self.height), (st.width, st.height), probe)?
+            }
+        };
+        self.layer_work
+            .set(self.layer_work.get().saturating_add(self.data.len() as u64));
+        // Only now: a refused split leaves the data as it was, to be split again.
+        self.data = image;
+        st.data = mask;
+        self.interleave = None;
+        Ok(())
+    }
+
+    /// `ImageType 4` (#765): mark the cells whose raw samples all lie in the
+    /// `/MaskColor` ranges in the stencil the image is gated by. A cell no
+    /// data reached has every sample 0 (missing samples read as 0), so the
+    /// stencil holds a bit only where a cell's answer differs from that one,
+    /// and its polarity says what a cell it holds nothing for gets: the
+    /// table follows the data, not the size the dictionary declares. The
+    /// cells are tested once each, before anything is painted, with the
+    /// memory cap asked first and the limits looked at as it goes; painting,
+    /// the SVG and the PDF read only the stencil.
+    fn build_key_stencil(&mut self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
+        let Some(ranges) = self.key.clone() else {
+            return Ok(());
+        };
+        let total = self.width.saturating_mul(self.height);
+        if total == 0 {
+            return Ok(());
+        }
+        let comps = ranges.len();
+        // Whether the all-zero cell is keyed: every range holds 0.
+        let zero_keyed = ranges.iter().all(|&(lo, _)| lo == 0);
+        let reached = if self.planes.is_empty() {
+            self.cells_reached(self.data.len(), comps)
+        } else {
+            self.planes
+                .iter()
+                .map(|p| p.cells_reached(p.data.len(), 1))
+                .max()
+                .unwrap_or(0)
+        }
+        .min(total);
+        let row = bytes_for(self.width, 1, 1);
+        let rows = reached.div_ceil(self.width);
+        // Only as long as the cells the data reached, the last row included.
+        let last = reached - (rows.saturating_sub(1)) * self.width;
+        let len = rows
+            .saturating_sub(1)
+            .saturating_mul(row)
+            .saturating_add(last.div_ceil(8));
+        let mut mask = zeroed(probe, len, 0)?;
+        let keyed = |ix: usize, iy: usize| {
+            ranges
+                .iter()
+                .enumerate()
+                .all(|(c, &(lo, hi))| (lo..=hi).contains(&self.sample(ix, iy, c)))
+        };
+        for iy in 0..rows {
+            probe.check(scan_steps(
+                iy.saturating_mul(self.width).saturating_mul(comps),
+            ))?;
+            for ix in 0..self.width.min(reached - iy * self.width) {
+                // A long row looks again, whatever the rows are worth.
+                if ix % 65536 == 65535 {
+                    probe.check(scan_steps((iy * self.width + ix).saturating_mul(comps)))?;
+                }
+                if keyed(ix, iy) != zero_keyed {
+                    mask[iy * row + ix / 8] |= 0x80 >> (ix % 8);
+                }
+            }
+        }
+        probe.check(scan_steps(reached.saturating_mul(comps)))?;
+        self.layer_work.set(
+            self.layer_work
+                .get()
+                .saturating_add(reached.saturating_mul(comps) as u64),
+        );
+        // Only now: a refused look leaves the key to be looked at again.
+        self.key = None;
+        if let Some(st) = self.stencil.as_deref_mut() {
+            st.data = mask;
+            st.mask = Some(zero_keyed);
+        }
+        Ok(())
     }
 
     /// A filter source is drained to its own EOD marker — every
@@ -729,7 +1098,7 @@ impl ImageCtx {
     /// How many cells, in row-major order, `bytes` of interleaved data with
     /// `comps` components a cell reach (a cell partly reached counts).
     fn cells_reached(&self, bytes: usize, comps: usize) -> usize {
-        let row = (self.width * comps * self.bits as usize).div_ceil(8);
+        let row = bytes_for(self.width, comps, self.bits as usize);
         if row == 0 {
             return 0;
         }
@@ -938,7 +1307,7 @@ impl ImageCtx {
             want = want.max(4.0);
         }
         let k = expansion(self.width, self.height, want as usize);
-        let (w, h) = (self.width * k, self.height * k);
+        let (w, h) = (self.width.saturating_mul(k), self.height.saturating_mul(k));
         if w == 0 || h == 0 {
             return None;
         }
@@ -965,7 +1334,14 @@ impl ImageCtx {
         let Some((w, h, k)) = self.composite_size(st) else {
             return Ok(None);
         };
-        let mut rgba = Vec::with_capacity(w * h * 4);
+        // A hostile size must not wrap: the buffer is asked of the cap, then of
+        // the allocator, and a refusal is `limitcheck`, not a panic.
+        let bytes = w.saturating_mul(h).saturating_mul(4);
+        probe.check_alloc(bytes)?;
+        let mut rgba = Vec::new();
+        // alloc-checked: `check_alloc` just above, with the saturated size.
+        rgba.try_reserve_exact(bytes)
+            .map_err(|_| PsError::Limitcheck)?;
         for cy in 0..h {
             probe.check(0)?;
             for cx in 0..w {
@@ -1516,8 +1892,12 @@ pub(crate) fn invert6(m: [f64; 6]) -> Option<[f64; 6]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ImageColor, ImageCtx, ImageSource, blend_pixel, expansion};
+    use super::{
+        ImageColor, ImageCtx, ImageSource, blend_pixel, expansion, split_cells, split_rows,
+    };
+    use crate::error::PsError;
     use crate::gfx::BlendMode;
+    use crate::limits::{InterpMeter, LimitProbe, MemBudget};
 
     /// An image pixel must composite as a fill of the same colour does
     /// (#766): same ground, same alpha, same blend, within one level.
@@ -1677,6 +2057,225 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A probe with only an interpreter-heap cap of `bytes` (no allocator needed).
+    fn capped(bytes: usize) -> LimitProbe {
+        LimitProbe {
+            steps_left: None,
+            deadline_ns: None,
+            memory: MemBudget {
+                process: None,
+                interp: Some((InterpMeter::Parked { used: 0 }, bytes)),
+            },
+        }
+    }
+
+    /// A probe with only a step budget of `steps`.
+    fn stepped(steps: u64) -> LimitProbe {
+        LimitProbe {
+            steps_left: Some(steps),
+            deadline_ns: None,
+            memory: MemBudget::default(),
+        }
+    }
+
+    #[test]
+    fn interleaved_data_is_split_cell_by_cell_and_row_by_row() {
+        // 2x1 gray, 8 bits: a cell is its mask sample, then its gray.
+        let (image, mask) =
+            split_cells(&[0x01, 0x20, 0x00, 0x80], (2, 1), (8, 1), &LimitProbe::NONE).unwrap();
+        assert_eq!((image, mask), (vec![0x20, 0x80], vec![0b1000_0000]));
+        // 3x2 RGB, 4 bits: a cell is 16 bits, a row 6 bytes.
+        let data = [
+            0x2f, 0x12, 0x30, 0x00, 0x45, 0x6f, // row 0
+            0x17, 0x89, 0x1a, 0xbc, 0x00, 0xde,
+        ];
+        let (image, mask) = split_cells(&data, (3, 2), (4, 3), &LimitProbe::NONE).unwrap();
+        // Row 0: (mask 2, rgb f 1 2) (3, 0 0 0) (4, 5 6 f); row 1: (1, 7 8 9) (1, a b c) (0, 0 d e).
+        assert_eq!(
+            image,
+            vec![0xf1, 0x20, 0x00, 0x56, 0xf0, 0x78, 0x9a, 0xbc, 0x0d, 0xe0]
+        );
+        assert_eq!(mask, vec![0b1110_0000, 0b1100_0000]);
+        // Rows of mask+gray 1-bit: 5 cells of 2 bits a row, 10 bits, 2 bytes.
+        let (image, mask) = split_cells(
+            &[0b1001_1100, 0b0100_0000],
+            (5, 1),
+            (1, 1),
+            &LimitProbe::NONE,
+        )
+        .unwrap();
+        // cells (mask, gray): (1 0) (0 1) (1 1) (0 0) (0 1)
+        assert_eq!(mask, vec![0b1010_0000]);
+        assert_eq!(image, vec![0b0110_1000]);
+        // Type 2: a mask row then image rows, in blocks.
+        let (image, mask) = split_rows(
+            &[0x80, 0x30, 0x40, 0x40, 0x50, 0x60],
+            (2, 2),
+            (2, 2),
+            &LimitProbe::NONE,
+        )
+        .unwrap();
+        assert_eq!(
+            (image, mask),
+            (vec![0x30, 0x40, 0x50, 0x60], vec![0x80, 0x40])
+        );
+        // Two mask rows per image row, and two image rows per mask row.
+        let (image, mask) = split_rows(
+            &[0x80, 0x40, 0x30, 0x40, 0x20, 0x10, 0x50, 0x60],
+            (2, 2),
+            (2, 4),
+            &LimitProbe::NONE,
+        )
+        .unwrap();
+        assert_eq!(
+            (image, mask),
+            (vec![0x30, 0x40, 0x50, 0x60], vec![0x80, 0x40, 0x20, 0x10])
+        );
+        let (image, mask) = split_rows(
+            &[0xc0, 0x11, 0x22, 0x33, 0x44, 0xc0, 0x55, 0x66, 0x77, 0x88],
+            (2, 4),
+            (2, 2),
+            &LimitProbe::NONE,
+        )
+        .unwrap();
+        assert_eq!(mask, vec![0xc0, 0xc0]);
+        assert_eq!(image, (0x11..=0x88).step_by(0x11).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn the_split_looks_at_the_limits_inside_a_block_of_many_rows() {
+        // One image row under a mask a million rows tall (one byte a row): the block is a million
+        // rows, and each pass looks once every 4096 of them, not once a block (Codex, PR #1759).
+        let rows = 1usize << 20;
+        let data = vec![0u8; rows + 4];
+        let before = crate::limits::CHECKS.with(std::cell::Cell::get);
+        split_rows(&data, (4, 1), (1, rows), &LimitProbe::NONE).unwrap();
+        let looks = crate::limits::CHECKS.with(std::cell::Cell::get) - before;
+        // The counting pass and the copying pass: 256 each.
+        assert!(
+            looks >= 2 * (rows as u64 / 4096),
+            "{looks} looks at the limits"
+        );
+    }
+
+    #[test]
+    fn a_huge_declared_size_with_little_data_makes_little() {
+        // The buffers follow the data that arrived, whatever width the dictionary declares.
+        for w in [1usize << 28, 1 << 40, usize::MAX / 3] {
+            let (image, mask) = split_cells(&[1, 2, 3], (w, 5), (8, 1), &LimitProbe::NONE).unwrap();
+            assert!(
+                image.len() <= 3 && mask.len() <= 1,
+                "w {w}: {} {}",
+                image.len(),
+                mask.len()
+            );
+            let (image, mask) =
+                split_rows(&[0x80, 1, 2], (w / 2, 4), (w, 4), &LimitProbe::NONE).unwrap();
+            assert!(image.len() + mask.len() <= 3, "w {w}");
+        }
+        // No data at all, and no rows.
+        assert_eq!(
+            split_cells(&[], (4, 4), (8, 1), &LimitProbe::NONE).unwrap(),
+            (vec![], vec![])
+        );
+        assert_eq!(
+            split_rows(&[], (4, 4), (4, 4), &LimitProbe::NONE).unwrap(),
+            (vec![], vec![])
+        );
+    }
+
+    #[test]
+    fn the_split_asks_the_memory_cap_before_it_makes_its_buffers() {
+        let data = vec![0u8; 64 * 1024];
+        let tiny = capped(100);
+        assert_eq!(
+            split_cells(&data, (256, 128), (8, 1), &tiny),
+            Err(PsError::MemoryExceeded)
+        );
+        assert_eq!(
+            split_rows(&data, (256, 128), (256, 128), &tiny),
+            Err(PsError::MemoryExceeded)
+        );
+        assert!(split_cells(&data, (256, 128), (8, 1), &capped(1 << 20)).is_ok());
+        assert!(split_rows(&data, (256, 128), (256, 128), &capped(1 << 20)).is_ok());
+    }
+
+    #[test]
+    fn the_split_looks_at_the_step_limit_in_proportion_to_the_data() {
+        // 64 KiB is 64 steps (one a KiB): a budget of 5 stops it, a budget of 1000 does not.
+        let data = vec![0u8; 64 * 1024];
+        assert_eq!(
+            split_cells(&data, (128, 256), (8, 1), &stepped(5)),
+            Err(PsError::StepsExceeded)
+        );
+        assert_eq!(
+            split_rows(&data, (128, 256), (128, 256), &stepped(5)),
+            Err(PsError::StepsExceeded)
+        );
+        assert!(split_cells(&data, (128, 256), (8, 1), &stepped(1000)).is_ok());
+        assert!(split_rows(&data, (128, 256), (128, 256), &stepped(1000)).is_ok());
+    }
+
+    /// A gray 8-bit `w x h` image with `data`, keyed by `[lo, hi]`.
+    fn keyed(w: usize, h: usize, data: Vec<u8>, lo: u32, hi: u32) -> ImageCtx {
+        let mut img = ImageCtx::new(
+            w,
+            h,
+            8,
+            1,
+            vec![0.0, 1.0],
+            [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            None,
+            ImageColor::Direct,
+            ImageSource::Bytes(vec![]),
+        )
+        .with_key(vec![(lo, hi)]);
+        img.data = data;
+        img
+    }
+
+    #[test]
+    fn the_key_stencil_marks_the_cells_in_range_and_holds_only_the_reached_ones() {
+        // Cells 10 20 30 | 20 (the rest of row 1 never arrived).
+        let mut img = keyed(3, 3, vec![10, 20, 30, 20], 20, 25);
+        img.build_key_stencil(&LimitProbe::NONE).unwrap();
+        let st = img.stencil.as_ref().unwrap();
+        // The zero cell (not in 20..25) is painted: bit 1 means keyed, paint where 0.
+        assert_eq!(st.mask, Some(false));
+        assert_eq!(st.data, vec![0b0100_0000, 0b1000_0000]);
+        // Key 0..5: the zero cell is keyed, so a bit means painted and the unreached are keyed.
+        let mut img = keyed(3, 3, vec![10, 2, 30, 4], 0, 5);
+        img.build_key_stencil(&LimitProbe::NONE).unwrap();
+        let st = img.stencil.as_ref().unwrap();
+        assert_eq!(st.mask, Some(true));
+        assert_eq!(st.data, vec![0b1010_0000, 0b0000_0000]);
+        // A huge declared size, a little data: a little mask.
+        let mut img = keyed(1 << 40, 1 << 20, vec![1, 2, 3], 2, 2);
+        img.build_key_stencil(&LimitProbe::NONE).unwrap();
+        assert_eq!(img.stencil.as_ref().unwrap().data.len(), 1);
+    }
+
+    #[test]
+    fn the_key_stencil_is_asked_of_the_memory_cap_and_charged_by_the_cell() {
+        let mut img = keyed(256, 256, vec![0u8; 64 * 1024], 1, 2);
+        assert_eq!(
+            img.build_key_stencil(&capped(10)),
+            Err(PsError::MemoryExceeded)
+        );
+        let mut img = keyed(256, 256, vec![0u8; 64 * 1024], 1, 2);
+        assert_eq!(
+            img.build_key_stencil(&stepped(5)),
+            Err(PsError::StepsExceeded)
+        );
+        let mut img = keyed(256, 256, vec![0u8; 64 * 1024], 1, 2);
+        assert!(img.build_key_stencil(&stepped(1000)).is_ok());
+        assert_eq!(
+            img.layer_work.get(),
+            64 * 1024,
+            "a step a KiB reaches the interpreter"
+        );
     }
 
     #[test]

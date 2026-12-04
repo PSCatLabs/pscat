@@ -26,8 +26,7 @@ Found by ArtColony/fractal_clouds (a ray-marched landscape library): an
 
 ### ImageType 3
 
-- `ops::image::image_type3` reads `InterleaveType` (3 only: 1 and 2 are
-  `limitcheck`, other integers `rangecheck`), `DataDict` and `MaskDict`,
+- `ops::image::image_type3` reads `InterleaveType` (1 and 2 are #765's, other integers `rangecheck`), `DataDict` and `MaskDict`,
   builds one `ImageCtx` per dict (`image_ctx`, the old `dict_image` body)
   and attaches the mask as `ImageCtx::stencil`. The two sources are
   filled one after the other (`fill`, `drain_filters`); `waiting`/
@@ -67,7 +66,7 @@ Found by ArtColony/fractal_clouds (a ray-marched landscape library): an
   least 4x, so a mask edge inside an image cell survives to quarter-cell
   accuracy.
 - A MaskDict `/BitsPerComponent` other than 1 is `rangecheck`.
-- Limits: no `InterleaveType` 1/2, no `ImageType 4`, the stencil does not
+- Limits: `InterleaveType` 1/2 and `ImageType 4` came with #765 (`notes/765-*`); the stencil does not
   extend the image's footprint (it only removes pixels), and
   `setalpha`/blend still do not reach images.
 

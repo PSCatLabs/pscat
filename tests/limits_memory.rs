@@ -195,6 +195,70 @@ fn memory_growth_is_capped() {
         it.run_str(&stencil(64)).unwrap();
     }
 
+    // The same with the mask in the image's own data (#765): InterleaveType 2 under a 4096 x 4096
+    // mask. The mask's geometry is known from the dictionary, so the composite is asked of the cap
+    // before any data is read, as for InterleaveType 3.
+    let interleaved = |w: usize| {
+        format!(
+            "/DeviceRGB setcolorspace 100 100 scale \
+             << /ImageType 3 /InterleaveType 2 \
+             /DataDict << /ImageType 1 /Width 64 /Height 64 /BitsPerComponent 8 \
+               /Decode [0 1 0 1 0 1] /ImageMatrix [64 0 0 -64 0 64] /DataSource {{()}} >> \
+             /MaskDict << /ImageType 1 /Width {w} /Height {w} /BitsPerComponent 1 \
+               /ImageMatrix [{w} 0 0 -{w} 0 {w}] >> >> image"
+        )
+    };
+    for svg in [true, false] {
+        let mut it = limited(50);
+        if svg {
+            it.enable_svg();
+        } else {
+            it.enable_pdf();
+        }
+        assert_eq!(
+            it.run_str(&interleaved(4096)),
+            Err(PsError::MemoryExceeded),
+            "interleaved, svg {svg}"
+        );
+        let mut it = limited(50);
+        if svg {
+            it.enable_svg();
+        } else {
+            it.enable_pdf();
+        }
+        it.run_str(&interleaved(64)).unwrap();
+    }
+
+    // An ImageType 4 colour key is a stencil of the image's own size: the recorders' buffers
+    // are refused before the image starts (#765), as for a plain image of that size.
+    let keyed = |w: usize| {
+        format!(
+            "/DeviceGray setcolorspace 100 100 scale \
+             << /ImageType 4 /Width {w} /Height {w} /BitsPerComponent 8 /Decode [0 1] \
+             /ImageMatrix [{w} 0 0 -{w} 0 {w}] /MaskColor [0] /DataSource {{()}} >> image"
+        )
+    };
+    for svg in [true, false] {
+        let mut it = limited(100);
+        if svg {
+            it.enable_svg();
+        } else {
+            it.enable_pdf();
+        }
+        assert_eq!(
+            it.run_str(&keyed(30000)),
+            Err(PsError::MemoryExceeded),
+            "keyed, svg {svg}"
+        );
+        let mut it = limited(100);
+        if svg {
+            it.enable_svg();
+        } else {
+            it.enable_pdf();
+        }
+        it.run_str(&keyed(64)).unwrap();
+    }
+
     // `fill` and `flattenpath` look at the cap as their edge lists grow
     // (#1188). The fill's 10^8 edges were freed again before the next look
     // at the limits, so a 100 MiB cap never saw them; the flattened path

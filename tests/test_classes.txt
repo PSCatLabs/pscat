@@ -170,6 +170,8 @@ interpreter  image_interpolate.rs
 interpreter  image_planes.rs
 interpreter  images.rs
 interpreter  imagetype3.rs
+interpreter  imagetype3_interleave.rs
+interpreter  imagetype4.rs
 postscript   interp_memory_1567.rs
 interpreter  interp_thread_local_drop.rs
 postscript   jersey.rs

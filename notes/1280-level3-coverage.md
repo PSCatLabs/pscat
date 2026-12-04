@@ -39,8 +39,8 @@ on pscat main and on gs 10.07.1 (`tests/data/level3_features.txt` has the probes
 | FlateDecode, FlateEncode (to a file), `CloseSource`, CCITTFaxDecode, HalftoneType 10 | runs | runs | present |
 | **`ReusableStreamDecode` filter** | `undefined` | runs | **missing, untracked** |
 | **CIEBasedDEF, CIEBasedDEFG** colour spaces | `undefined` | run | **missing, #1274** |
-| **ImageType 3 InterleaveType 1 and 2** | `limitcheck` | run | **missing, #765** |
-| **ImageType 4 colour-key** (`/MaskColor` accepted, ignored: the key pixel is painted) | painted | unpainted | **missing, #765** |
+| ImageType 3 InterleaveType 1 and 2 | runs (#765) | run | present |
+| ImageType 4 colour-key (`/MaskColor`; a pixel row, because the mask is silent) | unpainted (#765) | unpainted | present |
 | **`composefont` with a Type 1 base font** (`/Foo /Identity-H [/Helvetica] composefont`; PLRM 8.2 allows fonts as well as CIDFonts in the array) | `invalidfont` | runs | **missing, #1693** |
 | **Resource categories** IdiomSet, ControlLanguage, OutputDevice, Localization, PDL, HWOptions, FontSet (PLRM Table A.2; 3.9 calls their *instances* product-dependent, not the categories) | `undefinedresource` | has them | **missing, untracked** |
 | **FontSetInit procedure set** (loads FontSet resources, FontType 2) | `undefinedresource` | has it | **missing, untracked** |
@@ -96,7 +96,7 @@ In rough size order, each a ticket-sized change; the proposed follow-ups in the 
    the FontSetInit procedure set: small for the categories (empty or one-instance), larger for FontSet loading.
    `bind` idiom recognition stays optional.
 3. `ReusableStreamDecode` filter: medium (reads its source to the end into a reusable stream; PLRM 3.13.3).
-4. ImageType 3 InterleaveType 1 and 2, and ImageType 4 `/MaskColor` (#765): medium, with gs raster checks.
+4. ImageType 3 InterleaveType 1 and 2, and ImageType 4 `/MaskColor` (#765): done, `notes/765-imagetype3-interleave-imagetype4-colour-key.md`.
 5. CIEBasedDEF and CIEBasedDEFG (#1274): medium to large; the PLRM CIE pipeline plus the table lookup.
 6. `composefont` with a font in the array (#1693 item 2).
 

@@ -682,9 +682,10 @@ renders eight examples in both and compares block-downsampled output).
   `notes/730-image-interpolate.md`). Samples are 1, 2, 4, 8, 12 or 16
   bits, `colorimage` `multi true` and `/MultipleDataSources true` read one
   source per component (#781, `notes/781-image-wide-samples-multi-source.md`);
-  wide samples are reduced to 8 bits in PNG, SVG and PDF alike. `ImageType 3` has
-  `InterleaveType 3` only (types 1 and 2 are limitcheck) and no
-  `ImageType 4` (#739, `notes/739-imagetype3-nulldevice.md`). DCTDecode buffers one
+  wide samples are reduced to 8 bits in PNG, SVG and PDF alike. `ImageType 3` has all three
+  `InterleaveType`s (#739, `notes/739-imagetype3-nulldevice.md`; 1 and 2 split the mask out
+  of the image's own data, #765) and `ImageType 4` keys `/MaskColor` pixels out
+  (#765, `notes/765-imagetype3-interleave-imagetype4-colour-key.md`). DCTDecode buffers one
   whole JPEG (marker-aware, stops exactly at EOI); CCITTFaxDecode is `src/ccitt.rs` (G3 1D and 2D, G4, mixed; a bit-serial reader, so the source is left just after the last bit used);
   Adobe inverted-CMYK JPEGs untested.
   `ImageCtx::rgb_at` is the one place a sample becomes a colour; for 8 bits
