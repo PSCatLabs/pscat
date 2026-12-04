@@ -1052,3 +1052,24 @@ fn the_pdf_samples_of_a_calculator_function_are_limited() {
     // operations) ran.
     assert!(it.steps_used() < 1_000_000, "{}", it.steps_used());
 }
+
+/// A wave whose 63 cycles fit the 64 uniform samples exactly still paints
+/// its cycles, not their mean (Codex round 2), as gs does.
+#[test]
+fn a_wave_that_fits_the_sample_grid_still_paints_its_cycles() {
+    let program = axial(
+        "/DeviceGray",
+        400,
+        "<< /FunctionType 4 /Domain [0 1] /Range [0 1] /Function { 22680 mul sin 1 add 2 div } >>",
+    );
+    let ours = our_pixels(&program, 400, 1);
+    let row: Vec<u8> = ours.chunks(3).map(|p| p[0]).collect();
+    let (min, max) = (row.iter().min().copied(), row.iter().max().copied());
+    assert!(min < Some(40) && max > Some(215), "{min:?} {max:?}");
+    if common::gs_available() {
+        let theirs = gs_pixels(&program, 400, 20);
+        let ours = our_pixels(&program, 400, 20);
+        let (over, worst) = compare(&ours, &theirs, 400, 12 + CI_LEVELS);
+        assert!(over <= 40, "{over} pixels: {worst}");
+    }
+}

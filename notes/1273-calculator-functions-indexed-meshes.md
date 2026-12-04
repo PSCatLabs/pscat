@@ -37,8 +37,10 @@ array-of-functions form (#1039) and Separation (#1654) already ran. Three things
   use, now returning gs's error classes) and run by `Calc::eval_function` with no 0..1 input clamp and any number of
   outputs. A procedure is compiled once per shading by array identity (`CALC_DATA`, as `SAMPLE_DATA` shares sample
   bytes), and a shading may hold at most 65536 elements of calculator procedures (`limitcheck`).
-- An axial or radial ramp is 64 uniform samples, then refined (`refine_stops`): a gap whose midpoint colour is more than
-  half a level off the blend of its ends is split, down to 1/8192 of the axis and up to 1024 stops. Without it a step
+- An axial or radial ramp is 64 uniform samples, then refined (`refine_stops`): a gap whose colour is more than
+  half a level off the blend of its ends at a third or two thirds of the way is split there, down to 1/8192 of
+  the axis and up to 1024 stops (thirds, not the midpoint: a wave whose cycles fit the 64-sample grid reads as its mean
+  at every sample and midpoint, Codex round 2). Without it a step
   function smeared over 6 pixels at 400 px and a ten-cycle sine wave was 16 levels off gs. Only ramps with a calculator
   function are refined, so every existing render is unchanged. SVG and PDF are written from the same stops, so all
   three outputs agree (`a_calculator_ramp_agrees_in_png_svg_and_pdf`: PNG, resvg's raster of the SVG, gs's raster of

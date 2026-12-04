@@ -1425,18 +1425,23 @@ const MAX_REFINED_STOPS: usize = MAX_RASTER_STOPS;
 /// ends up this wide, a twentieth of a pixel on an axis 400 pixels long.
 const MIN_REFINED_GAP: f64 = 1.0 / 8192.0;
 
-/// How far, in any of R, G and B, the colour halfway between two stops may
-/// be from their blend before refining splits them: half an 8-bit level.
+/// How far, in any of R, G and B, the colour a third and two thirds of the
+/// way between two stops may be from their blend before refining splits
+/// them: half an 8-bit level.
 const REFINE_TOLERANCE: f32 = 0.5 / 255.0;
 
 /// A calculator function's ramp (#1273), refined where its uniform samples
-/// miss what it does: each gap whose midpoint colour is off the blend of
-/// its ends by more than [`REFINE_TOLERANCE`] is split, again and again,
+/// miss what it does: each gap whose colour at a third or two thirds of the
+/// way is off the blend of its ends by more than [`REFINE_TOLERANCE`] is
+/// split there, again and again,
 /// down to [`MIN_REFINED_GAP`] and up to [`MAX_REFINED_STOPS`] stops in
 /// all. gs subdivides a shading until its colour is smooth to a tolerance
 /// in the same way, so a step function gets a hard edge and a fast wave
 /// its peaks. Gaps between equal positions (a stitching bound's straddle
-/// pair) are left alone. Positions are in order before and after.
+/// pair) are left alone. Positions are in order before and after. Thirds,
+/// not the midpoint: a wave whose cycles fit the uniform grid exactly reads
+/// as its mean at every sample and every midpoint (Codex round 2: 63 cycles
+/// of a sine painted flat gray), but not at both thirds.
 fn refine_stops(
     stops: &mut Vec<(f32, f32, f32, f32)>,
     stop_at: &dyn Fn(f64) -> Result<(f32, f32, f32, f32), PsError>,
@@ -1462,12 +1467,19 @@ fn refine_stops(
                 continue;
             }
             crate::mesh::check(probe, 0)?;
-            let mid = stop_at((f64::from(a.0) + f64::from(b.0)) / 2.0)?;
-            let off = |x: f32, y: f32, m: f32| ((x + y) / 2.0 - m).abs() > REFINE_TOLERANCE;
-            if off(a.1, b.1, mid.1) || off(a.2, b.2, mid.2) || off(a.3, b.3, mid.3) {
-                next.push(mid);
-                next_open.extend([true, true]);
-                count += 1;
+            let (lo, hi) = (f64::from(a.0), f64::from(b.0));
+            let p1 = stop_at(lo + (hi - lo) / 3.0)?;
+            let p2 = stop_at(lo + 2.0 * (hi - lo) / 3.0)?;
+            let off = |m: (f32, f32, f32, f32), w: f32| {
+                let at = |x: f32, y: f32| x + (y - x) * w;
+                (at(a.1, b.1) - m.1).abs() > REFINE_TOLERANCE
+                    || (at(a.2, b.2) - m.2).abs() > REFINE_TOLERANCE
+                    || (at(a.3, b.3) - m.3).abs() > REFINE_TOLERANCE
+            };
+            if off(p1, 1.0 / 3.0) || off(p2, 2.0 / 3.0) {
+                next.extend([p1, p2]);
+                next_open.extend([true, true, true]);
+                count += 2;
                 split = true;
             } else {
                 next_open.push(false);
