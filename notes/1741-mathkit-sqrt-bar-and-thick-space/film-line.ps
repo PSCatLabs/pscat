@@ -1,0 +1,9 @@
+%!PS-Adobe-3.0
+%%BoundingBox: 0 0 820 260
+%%EndComments
+% The psanim quadratic-formula film's last line (PSCatLabs/psanim#280), with its options:
+% pscat draws the root's own bar (the upper one) and the \overline bar below it.
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/mathkit.ps) run
+/o << /Irregular 0 /Jitter 0 /Seed 1 /MathHand false /Size 96 >> def
+/row { /y exch def /t exch def newpath t 20 y o mkpath 5.8 setlinewidth 1 setlinecap 1 setlinejoin stroke } def
+(x = \\frac{-b\\pm\\sqrt{\\overline{b^2-4ac}}}{2a}) 60 row

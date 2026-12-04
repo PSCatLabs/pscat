@@ -262,6 +262,125 @@ fn row_widths(tex: &str, cfg: &Config) -> Vec<f64> {
         .collect()
 }
 
+/// TeX's spaces (issue #1742) through the chalkboard path, which doubles the
+/// backslash for the PostScript string: a user types `a\;b` and gets 5 mu of
+/// space and no mark. mu is 1/18 of the writing size (a clean layout).
+#[test]
+fn math_spaces_are_tex_glue_and_draw_nothing_on_the_board() {
+    let mut clean = small();
+    clean.irregular = 0.0;
+    let em = clean.size;
+    let width = |tex: &str| row_widths(tex, &clean)[0];
+    // pathforall elements in the row's path: a space adds none
+    let marks = |tex: &str| {
+        let d = chalk::driver(tex, &clean).unwrap();
+        let cut = d.source.find("(lib/artkit.ps) run").expect("board half");
+        let mut src = d.source[..cut].to_string();
+        src.push_str(
+            "ckdict begin newpath cklines ckox ckoy ckopts mkalign pop end
+             /n 0 def { pop pop /n n 1 add def } { pop pop /n n 1 add def }
+             { 6 { pop } repeat /n n 1 add def } { } pathforall n =",
+        );
+        let mut it = Interp::new();
+        it.capture_stdout();
+        it.run_str(&src)
+            .unwrap_or_else(|e| panic!("{}", it.error_report(&e)));
+        String::from_utf8_lossy(it.captured_stdout())
+            .trim()
+            .parse::<u32>()
+            .unwrap()
+    };
+    let (w0, n0) = (width("ab"), marks("ab"));
+    assert!(n0 > 0, "the reference row has no marks");
+    for (tex, mu) in [
+        (r"a\,b", 3.0),
+        (r"a\:b", 4.0),
+        (r"a\;b", 5.0),
+        (r"a\!b", -3.0),
+        (r"a\ b", 6.0),
+        (r"a~b", 6.0),
+        (r"a\quad b", 18.0),
+        (r"a\qquad b", 36.0),
+        (r"a\;\;b", 10.0),
+    ] {
+        let got = width(tex) - w0;
+        let want = mu / 18.0 * em;
+        assert!(
+            (got - want).abs() < 1e-6,
+            "{tex} is {got} wide, TeX's {mu} mu is {want}"
+        );
+        assert_eq!(marks(tex), n0, "{tex} drew something");
+    }
+}
+
+/// A root's bar (issue #1741) through the chalkboard path: the radical's
+/// stroke runs on from the hook's apex over the whole radicand, clearing it
+/// by TeX's rule 11 (0.1475 em in display style). Read off the row's path,
+/// with no jitter and no slope: subpath 0 is the radical, the rest is the
+/// radicand (and an index, left of the hook).
+#[test]
+fn a_root_draws_its_bar_over_the_radicand_on_the_board() {
+    let mut clean = small();
+    clean.irregular = 0.0;
+    let em = clean.size;
+    for tex in [
+        r"\sqrt{x}",
+        r"\sqrt{ab+c}",
+        r"\sqrt{x^2+y^2}",
+        r"\sqrt[3]{x}",
+        r"\sqrt[n]{ab+c}",
+    ] {
+        let d = chalk::driver(tex, &clean).unwrap();
+        let cut = d.source.find("(lib/artkit.ps) run").expect("board half");
+        let mut src = d.source[..cut].to_string();
+        src.push_str(
+            "ckdict begin
+             /ckopts { << /Size cksize /Seed 1 /Irregular 0 /Jitter 0 /Slope 0 >> } def
+             newpath cklines ckox ckoy ckopts mkalign pop end
+             /pass { /vis exch def /n -1 def
+               { /n n 1 add def vis } { vis }
+               { 6 array astore /a exch def
+                 0 2 4 { /i exch def a i 2 getinterval aload pop vis } for }
+               { } pathforall } def
+             /ty -1e9 def /bl 1e9 def /br -1e9 def
+             /cl 1e9 def /cr -1e9 def /ct -1e9 def
+             { /y exch def pop n 0 eq { y ty max /ty exch def } if } pass
+             { /y exch def /x exch def
+               n 0 eq y ty sub abs 1e-6 lt and {
+                 x bl min /bl exch def x br max /br exch def } if } pass
+             { /y exch def /x exch def
+               n 0 gt x bl ge and {
+                 x cl min /cl exch def x cr max /cr exch def y ct max /ct exch def
+               } if } pass
+             ty = bl = br = cl = cr = ct =",
+        );
+        let mut it = Interp::new();
+        it.capture_stdout();
+        it.run_str(&src)
+            .unwrap_or_else(|e| panic!("{}", it.error_report(&e)));
+        let v: Vec<f64> = String::from_utf8_lossy(it.captured_stdout())
+            .split_whitespace()
+            .map(|t| t.parse().unwrap())
+            .collect();
+        let (ty, bl, br, cl, cr, ct) = (v[0], v[1], v[2], v[3], v[4], v[5]);
+        assert!(
+            bl <= cl && br >= cr,
+            "{tex}: the bar {bl}..{br} misses the radicand {cl}..{cr}"
+        );
+        assert!(
+            br - bl > cr - cl,
+            "{tex}: the bar is not longer than the radicand"
+        );
+        // TeX's psi in display style (0.1475 em) is the least; a little over
+        // it is the hand's, and 0.4 em would be a gap
+        let clearance = ty - ct;
+        assert!(
+            clearance >= 0.1475 * em && clearance <= 0.4 * em,
+            "{tex}: the bar clears the radicand by {clearance} (em {em})"
+        );
+    }
+}
+
 /// A row that starts with a bracket after `\\` is written in full: the
 /// bracket is TeX's row spacing only when it holds a length (issue #936).
 /// Before the fix `[x,y]` was swallowed and the row read `= 0`.

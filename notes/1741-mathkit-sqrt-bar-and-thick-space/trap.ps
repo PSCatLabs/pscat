@@ -1,0 +1,11 @@
+%!PS-Adobe-3.0
+%%BoundingBox: 0 0 360 150
+%%EndComments
+% Issue #1742: a lone backslash in a PostScript string is the string's own
+% escape, so (a\;b) is a;b. The top row writes it as TeX needs (a\\;b); the
+% bottom row is what a tool that rewrites \\; to \; delivers.
+(lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/mathkit.ps) run
+/o << /Size 44 /Irregular 0 >> def
+2 setlinewidth 1 setlinecap 1 setlinejoin
+newpath (a\\;b + c\\,d) 20 95 o mkpath stroke
+newpath (a\;b + c\,d) 20 30 o mkpath stroke
