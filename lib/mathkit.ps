@@ -547,7 +547,7 @@
   6 dict begin
   /mkmode exch def
   [
-  { mkparseone dup /none eq { pop } { exit } ifelse } loop
+  { mkpone dup /none eq { pop } { exit } ifelse } loop
   /mkterm exch def
   ] mkterm
   end
@@ -561,6 +561,37 @@
   dup 0 lt { pop mkateof } {
     mkbytes 1 index known { mkbytes 1 index get load exec } { mkchar } ifelse
   } ifelse
+} bind def
+
+% - -> /none or a terminator   mkparseone; for mkatoms it also records
+% where in the source each atom came from (/Src [start end]), and a script
+% or prime that attaches to the atom before it stretches that atom's end.
+% The start and the stack depth wait in mkSS (a list in mkscratch), since
+% the operand stack holds the atoms being parsed.
+% @internal
+/mkpone {
+  mkTag {
+    mkskip
+    count mkpos mkSS 3 array astore /mkSS exch mkset
+    mkparseone
+    mkSS aload pop /mkSS exch mkset /mkp0 exch mkset /mkc0 exch mkset
+    dup /none eq {
+      count 1 sub mkc0 sub
+      dup 1 eq {
+        pop 1 index type /dicttype eq { 1 index /Src [ mkp0 mkpos ] put } if
+      } {
+        0 eq {
+          mksrc mkp0 get dup 94 eq 1 index 95 eq or exch 39 eq or {
+            1 index type /dicttype eq {
+              1 index /Src known {
+                1 index /Src get 0 get [ exch mkpos ] 2 index /Src 3 -1 roll put
+              } if
+            } if
+          } if
+        } if
+      } ifelse
+    } if
+  } { mkparseone } ifelse
 } bind def
 
 % Bytes with a meaning of their own -> their handler (byte -> term)
@@ -690,7 +721,7 @@
   mkpeek 123 eq { pop mkadv /group mkparse pop } {
     mkCollect { mkpn } { -1 } ifelse exch
     dup 4 dict begin /mkarglabel exch def /mkmode /arg def
-    [ mkparseone pop ]
+    [ mkpone pop ]
     end
     dup length 0 eq {
       2 index 0 ge { mkpn 3 index gt } { false } ifelse
@@ -1307,6 +1338,42 @@
 % of its own (`N dict begin ... end`); the public procedures unwind the
 % dictionary stack if anything raises.
 
+% For mkatoms (mkTag true) a placed box or a lone mark can carry a tag, a
+% fifth element [kind llx lly urx ury extras] that names the part it is
+% (an atom's class, frac-num, sup ...), its box in the placed box's own
+% coordinates, and extras (null or a dict of keys for the record). The
+% drawing never reads it; mkpath lays out with mkTag false and builds no tag.
+%
+% x y box kind -> item   a box placed at x y, tagged with kind and its
+% own width, height and depth when mkatoms is laying out
+% @internal
+/mkbi {
+  mkTag {
+    1 index 0 get 2 index 1 get 3 index 2 get neg 0 exch 4 2 roll null
+    6 array astore exch 3 get exch /b 5 1 roll 5 array astore
+  } { pop 3 get /b 4 1 roll 4 array astore } ifelse
+} bind def
+
+% x y box kind extras -> item   mkbi with extras for the record
+% @internal
+/mkbix {
+  mkTag {
+    2 index 0 get 3 index 1 get 4 index 2 get neg 0 exch 4 2 roll 5 -1 roll
+    6 array astore exch 3 get exch /b 5 1 roll 5 array astore
+  } { pop mkbi } ifelse
+} bind def
+
+% item llx lly urx ury kind extras -> item   a lone mark (a fraction bar,
+% a radical sign, a grown delimiter, an accent) as a part of its own: put
+% in a box at 0 0 with that tag when mkatoms is laying out, else as it was
+% @internal
+/mkwi {
+  mkTag {
+    exch 6 1 roll 6 array astore exch 1 array astore exch
+    /b 0 0 5 3 roll 5 array astore
+  } { 6 { pop } repeat } ifelse
+} bind def
+
 % atom -> class or null (spaces, alignment and style markers have none)
 % @internal
 /mkclass {
@@ -1415,7 +1482,7 @@
         mla mls mlc mkatom
         dup 1 get mlh max /mlh exch def
         dup 2 get mld max /mld exch def
-        [ /b mlx 0 4 index 3 get ] exch
+        mlx 0 2 index mlcl mkTag { mla mkatomx } { null } ifelse mkbix exch
         0 get mlx add /mlx exch def
         /mlpc mlcl def
         /mlni mlni 1 add def
@@ -1426,6 +1493,17 @@
   ] /mlit exch def
   [ mlx mlh mld mlit ]
   end
+} bind def
+
+% atom -> dict   (for mkatoms) what the record of a parsed atom names: its
+% source (/Tex) and, for a glyph or a large operator, the glyph (/Name)
+% @internal
+/mkatomx {
+  4 dict begin
+  dup /Src known { dup /Src get aload pop 1 index sub mksrc 3 1 roll getinterval
+    dup length string copy /Tex exch def } if
+  dup /T get dup /sym eq exch /op eq or { dup /G get /Name exch def } if
+  pop currentdict end
 } bind def
 
 % left-class right-class style right-atom -> points   the space between
@@ -1568,9 +1646,12 @@
   [ x1 nd add
     u nb 1 get add yL yR max th add max
     v db 2 get add
-    [ [ /b cx nb 0 get 2 div sub r 6 get 0.05 mul fe mul add u nb 3 get ]
-      [ /b cx db 0 get 2 div sub r 7 get 0.05 mul fe mul add v neg db 3 get ]
-      at /Bar get { [ /r nd yL x1 yR fe at /K get 3 mul ] } if ] ]
+    [ cx nb 0 get 2 div sub r 6 get 0.05 mul fe mul add u nb /frac-num mkbi
+      cx db 0 get 2 div sub r 7 get 0.05 mul fe mul add v neg db /frac-den mkbi
+      at /Bar get {
+        [ /r nd yL x1 yR fe at /K get 3 mul ]
+        nd yL yR min th 2 div sub x1 yL yR max th 2 div add /frac-bar null mkwi
+      } if ] ]
   at /Paren get { /parenleft /parenright fs mkdelimwrap } if
 } bind def
 
@@ -1588,9 +1669,16 @@
   [ dwl dbx 0 get add dwr add
     dbx 1 get dH max
     dbx 2 get dD max
-    [ dld null ne { [ /w 0 0 dH dD de dld dk 1 add 0 ] } if
+    [ dld null ne {
+        [ /w 0 0 dH dD de dld dk 1 add 0 ]
+        0 dD neg dwl dH /open mkTag { << /Name dld >> } { null } ifelse mkwi
+      } if
       [ /b dwl 0 dbx 3 get ]
-      drd null ne { [ /w dwl dbx 0 get add 0 dH dD de drd dk 2 add 0 ] } if ] ]
+      drd null ne {
+        [ /w dwl dbx 0 get add 0 dH dD de drd dk 2 add 0 ]
+        dwl dbx 0 get add dD neg dwl dbx 0 get add dwr add dH
+        /close mkTag { << /Name drd >> } { null } ifelse mkwi
+      } if ] ]
 } bind def
 
 % - -> box   (in mkatom) \left ... \right
@@ -1632,8 +1720,9 @@
     qh s 0.03 mul add
     qD
     [ [ /w xs 0 qH qD s /radical at /K get 3 mul span ]
-      [ /b xs xv add gap add 0 cb 3 get ]
-      at /I get null ne { [ /b xs ix add ib 0 get sub iy ib 3 get ] } if ] ]
+      xs qD neg xs xv add gap add cb 0 get add pad add qH /rad-sign null mkwi
+      xs xv add gap add 0 cb /radicand mkbi
+      at /I get null ne { xs ix add ib 0 get sub iy ib /rad-index mkbi } if ] ]
 } bind def
 
 % - -> box   (in mkatom) a matrix or cases: cells in text style, columns
@@ -1686,11 +1775,11 @@
           /j exch def
           /cb bxs i get j get def
           at /K get i 8 mul j add 2 add mkseedk
-          [ /b pd cx j get add
+          pd cx j get add
                env 2 get /c eq { cw j get cb 0 get sub 2 div add } if
                1 mkjit mkIrr mul 0.05 mul ce mul add
                by i get sh add 1 mkjit mkIrr mul 0.04 mul ce mul add
-               cb 3 get ]
+               cb /cell mkTag { << /Row i /Col j >> } { null } ifelse mkbix
         } for
       } for ] ]
   env 0 get null ne env 1 get null ne or { env 0 get env 1 get st mkdelimwrap } if
@@ -1707,14 +1796,18 @@
     [ nb 0 get pd mg add 2 mul add nb 1 get pd add mg add nb 2 get pd add mg add
       [ [ /b pd mg add 0 nb 3 get ]
         [ /f mg nb 2 get pd add neg nb 0 get pd 2 mul add mg add nb 1 get pd add
-          s at /K get 3 mul ] ] ]
+          s at /K get 3 mul ]
+        mg nb 2 get pd add neg nb 0 get pd 2 mul add mg add nb 1 get pd add
+        /accent mkTag { << /Accent /boxed >> } { null } ifelse mkwi ] ]
   } {
     ak /underline eq {
       /uy nb 2 get s 0.14 mul add neg def
       [ nb 0 get nb 1 get uy neg s 0.04 mul add
         [ [ /b 0 0 nb 3 get ]
           [ /r s -0.03 mul uy nb 0 get s 0.03 mul add
-            uy r 2 get 0.03 mul s mul add s at /K get 3 mul ] ] ]
+            uy r 2 get 0.03 mul s mul add s at /K get 3 mul ]
+          s -0.03 mul uy s 0.04 mul sub nb 0 get s 0.03 mul add uy s 0.04 mul add
+          /accent mkTag { << /Accent /underline >> } { null } ifelse mkwi ] ]
     } {
       % over the ink of a single glyph, else over the whole box
       at /L get length 1 eq { at /L get 0 get /T get /sym eq } { false } ifelse {
@@ -1735,7 +1828,10 @@
       ak /dot eq { /aw 0 def /ah s 0.05 mul def } if
       ak /ddot eq { /aw s 0.2 mul def /ah s 0.05 mul def } if
       [ nb 0 get ay ah add nb 2 get
-        [ [ /b 0 0 nb 3 get ] [ /a ak icx ay aw s at /K get 3 mul ] ] ]
+        [ [ /b 0 0 nb 3 get ]
+          [ /a ak icx ay aw s at /K get 3 mul ]
+          icx aw 2 div sub ay icx aw 2 div add ay ah add
+          /accent mkTag { << /Accent ak >> } { null } ifelse mkwi ] ]
     } ifelse
   } ifelse
 } bind def
@@ -1757,13 +1853,17 @@
     /bmy cb 1 get bg add bth 2 div add def
     [ bw cb 1 get bg add bth add cb 2 get
       [ [ /b bw cb 0 get sub 2 div 0 cb 3 get ]
-        [ /h bw bl sub 2 div bmy tn mul add by bl 0 s at /K get 3 mul -90 ] ] ]
+        [ /h bw bl sub 2 div bmy tn mul add by bl 0 s at /K get 3 mul -90 ]
+        0 cb 1 get bg add bw cb 1 get bg add bth add
+        /accent mkTag { << /Accent /overbrace >> } { null } ifelse mkwi ] ]
   } {
     /by cb 2 get bg add bur add neg def
     /bmy cb 2 get bg add bth 2 div add neg def
     [ bw cb 1 get cb 2 get bg add bth add
       [ [ /b bw cb 0 get sub 2 div 0 cb 3 get ]
-        [ /h bw bl sub 2 div bmy tn mul add by 0 bl s at /K get 3 mul 90 ] ] ]
+        [ /h bw bl sub 2 div bmy tn mul add by 0 bl s at /K get 3 mul 90 ]
+        0 cb 2 get bg add bth add neg bw cb 2 get bg add neg
+        /accent mkTag { << /Accent /underbrace >> } { null } ifelse mkwi ] ]
   } ifelse
 } bind def
 
@@ -1781,12 +1881,12 @@
     /oy cb 1 get og add ab 2 get add def
     [ ow oy ab 1 get add cb 2 get
       [ [ /b ow cb 0 get sub 2 div 0 cb 3 get ]
-        [ /b ow ab 0 get sub 2 div r 3 get 0.04 mul s mul add oy tn mul add oy ab 3 get ] ] ]
+        ow ab 0 get sub 2 div r 3 get 0.04 mul s mul add oy tn mul add oy ab /sup mkbi ] ]
   } {
     /oy cb 2 get og add ab 1 get add neg def
     [ ow cb 1 get oy neg ab 2 get add
       [ [ /b ow cb 0 get sub 2 div 0 cb 3 get ]
-        [ /b ow ab 0 get sub 2 div r 3 get 0.04 mul s mul add oy tn mul add oy ab 3 get ] ] ]
+        ow ab 0 get sub 2 div r 3 get 0.04 mul s mul add oy tn mul add oy ab /sub mkbi ] ]
   } ifelse
 } bind def
 
@@ -1815,8 +1915,8 @@
     [ 0 1 nr 1 sub {
         /i exch def
         at /K get i 8 mul 2 add mkseedk
-        [ /b sw bxs i get 0 get sub 2 div 1 mkjit mkIrr mul 0.04 mul qs mul add
-             by i get sh add bxs i get 3 get ]
+        sw bxs i get 0 get sub 2 div 1 mkjit mkIrr mul 0.04 mul qs mul add
+             by i get sh add bxs i get /row mkTag { << /Row i >> } { null } ifelse mkbix
       } for ] ]
 } bind def
 
@@ -1867,8 +1967,8 @@
     nb 1 get pb null ne { u pb 1 get add max } if
     nb 2 get bb null ne { v bb 2 get add max } if
     [ [ /b 0 0 nb 3 get ]
-      pb null ne { [ /b spx u pb 3 get ] } if
-      bb null ne { [ /b sbx v neg bb 3 get ] } if ] ]
+      pb null ne { spx u pb /sup mkbi } if
+      bb null ne { sbx v neg bb /sub mkbi } if ] ]
 } bind def
 
 % box -> box   (in mkatom) TeX rule 13: limits centred over and under
@@ -1891,12 +1991,12 @@
   [ lw lh ld
     [ [ /b lw nb 0 get sub 2 div 0 nb 3 get ]
       pb null ne {
-        [ /b lw pb 0 get sub 2 div r 5 get 0.04 mul s mul add nb 1 get tn mul add
-          pyy pb 3 get ]
+        lw pb 0 get sub 2 div r 5 get 0.04 mul s mul add nb 1 get tn mul add
+          pyy pb /sup mkbi
       } if
       bb null ne {
-        [ /b lw bb 0 get sub 2 div r 6 get 0.04 mul s mul add nb 2 get tn mul sub
-          byy neg bb 3 get ]
+        lw bb 0 get sub 2 div r 6 get 0.04 mul s mul add nb 2 get tn mul sub
+          byy neg bb /sub mkbi
       } if ] ]
 } bind def
 
@@ -2161,6 +2261,8 @@
   /mkHand exch def
   % only mkproblems steps over an error (see mkrecover)
   /mkCollect false mkset
+  % only mkatoms tags the layout with its atoms (see mkbi)
+  /mkTag false mkset
 } bind def
 
 % x y -> int   a device-space position, quantized (sgpath's rule)
@@ -2257,6 +2359,153 @@
   mkx0 mky0 translate mkslopeA rotate
   3 get 0 0 mkrender
   setmatrix
+} bind def
+
+% tex x y opts -> [records]   mkpath's layout, cut into its atoms
+% @internal
+/mkatomsbody {
+  mkreadopts
+  2 copy mkisnum exch mkisnum and not { mk-xy-must-be-numbers } if
+  /mky0 exch def /mkx0 exch def
+  dup type /stringtype ne { mk-tex-must-be-a-string } if
+  dup mkx0 mky0 mkseeds
+  /mkTag true mkset /mkSS null mkset
+  mkparsetop mkStyle false mklisttop
+  /mkTag false mkset
+  mkglobals
+  /mkab exch mkset
+  % everything a record's /Path needs to draw as mkpath would, later and
+  % after other mathkit calls have changed mkscratch
+  /mkactx [ mkx0 mky0 mkslopeA mkG mkJitter mkSlant mkIrr mkdA mkdF mkdP ] mkset
+  /mkarecs 64 dict mkset /mkan 0 mkset
+  mkab 3 get 0 0 -1 mkawalk
+  % each record's own ink, in the caller's user space
+  matrix currentmatrix /mkacm exch mkset
+  0 1 mkan 1 sub {
+    mkarecs exch get /mkar exch mkset
+    mkar /Ink null put
+    mkar /M get length 0 gt {
+      gsave newpath
+      mkx0 mky0 translate mkslopeA rotate
+      mkar /M get { aload pop mkrender } forall
+      mkacm setmatrix
+      { pathbbox 4 array astore } stopped { null } if
+      grestore
+      mkar /Ink 3 -1 roll put
+    } if
+  } for
+  % children follow their parent, so walking back up unites each subtree
+  mkan 1 sub -1 1 {
+    mkarecs exch get /mkar exch mkset
+    mkar /Parent get dup 0 ge {
+      mkarecs exch get dup /Ink get mkar /Ink get mkinkunion /Ink exch put
+    } { pop } ifelse
+  } for
+  [ 0 1 mkan 1 sub { mkarecs exch get mkarecord } for ]
+} bind def
+
+% a b -> the box that holds both (either may be null)
+% @internal
+/mkinkunion {
+  dup null eq { pop } {
+    1 index null eq { exch pop } {
+      2 copy 0 get exch 0 get min 3 1 roll
+      2 copy 1 get exch 1 get min 3 1 roll
+      2 copy 2 get exch 2 get max 3 1 roll
+      3 get exch 3 get max
+      4 array astore
+    } ifelse
+  } ifelse
+} bind def
+
+% items ox oy parent -> -   (in mkatomsbody) walk the layout as mkrender
+% does, offsets summed in its order; a tagged box becomes a record (a
+% child of parent), an untagged one belongs to the record it is in, and
+% every mark is kept, with its offsets, by the record it is in
+% @internal
+/mkawalk {
+  8 dict begin
+  /wp exch def /wy exch def /wx exch def
+  {
+    /wi exch def
+    wi 0 get /b eq {
+      wi 1 get wx add wi 2 get wy add
+      wi length 5 ge {
+        2 copy wi 4 get mkanew
+        wi 3 get 4 1 roll mkawalk
+      } {
+        wi 3 get 3 1 roll wp mkawalk
+      } ifelse
+    } {
+      wp 0 ge {
+        mkarecs wp get dup /M get
+        [ exch aload pop [ [ wi ] wx wy ] ] /M exch put
+      } if
+    } ifelse
+  } forall
+  end
+} bind def
+
+% ox oy tag -> id   (in mkawalk, where wp is the parent) a new record
+% @internal
+/mkanew {
+  /mkat exch mkset
+  mkan /mkaid exch mkset
+  /mkan mkan 1 add mkset
+  mkarecs mkaid 12 dict
+  dup /Id mkaid put
+  dup /Parent wp put
+  dup /Depth wp 0 ge { mkarecs wp get /Depth get 1 add } { 0 } ifelse put
+  dup /Kind mkat 0 get put
+  dup /Local [ mkat 1 get mkat 2 get mkat 3 get mkat 4 get ] put
+  dup /At [ 7 index 7 index ] put
+  dup /M [ ] put
+  mkat 5 get dup null ne { { 2 index 3 1 roll put } forall } { pop } ifelse
+  put
+  pop pop mkaid
+} bind def
+
+% record -> the public record (in mkatomsbody)
+% @internal
+/mkarecord {
+  /mkar exch mkset
+  /mkaw mkar /Local get def
+  % the box's lower left corner, in the formula's own (unrotated) frame
+  /mkalx mkar /At get 0 get mkaw 0 get add def
+  /mkaly mkar /At get 1 get def
+  12 dict
+  mkar { 2 index 3 1 roll put } forall
+  dup /Local undef dup /At undef dup /M undef
+  dup /Path
+    mkar /M get length 0 gt {
+      [ mkar /M get mkactx /mkatomdraw load /exec load ] cvx
+    } { { } } ifelse put
+  dup /Box
+    mkaw 2 get mkaw 0 get sub mkaw 3 get mkaw 1 get neg mkslopeA
+    mkalx mkslopeA cos mul mkaly mkslopeA sin mul sub mkx0 add
+    mkalx mkslopeA sin mul mkaly mkslopeA cos mul add mky0 add
+    mkdA mkrotbox put
+} bind def
+
+% [[[item] ox oy] ...] ctx -> -   a record's /Path: its marks, drawn as
+% mkpath draws them, from the seeds, slope and drift the record kept
+% @internal
+/mkatomdrawbody {
+  % put back afterwards what the replay sets, so a /Path run inside
+  % another mathkit call leaves that call as it was
+  [ mkx0 mky0 mkslopeA mkG mkJitter mkSlant mkIrr mkdA mkdF mkdP ] /mkasave exch def
+  aload pop
+  /mkdP exch mkset /mkdF exch mkset /mkdA exch mkset /mkIrr exch mkset
+  /mkSlant exch mkset /mkJitter exch mkset /mkG exch mkset
+  /mkslopeA exch mkset /mky0 exch mkset /mkx0 exch mkset
+  matrix currentmatrix exch
+  mkx0 mky0 translate mkslopeA rotate
+  { aload pop mkrender } forall
+  setmatrix
+  mkasave aload pop
+  /mkdP exch mkset /mkdF exch mkset /mkdA exch mkset /mkIrr exch mkset
+  /mkSlant exch mkset /mkJitter exch mkset /mkG exch mkset
+  /mkslopeA exch mkset /mky0 exch mkset /mkx0 exch mkset
 } bind def
 
 % tex opts -> dict
@@ -3436,6 +3685,112 @@
 % @param: /Slant [degrees] As for mkpath (default 0)
 % @param: /MathHand [boolean] As for mkpath (default true)
 /mkmetrics { 2 { mkmetricsbody } mkentry } bind def
+
+%%SelfTest: mkatoms-is-mkpath-cut-into-atoms
+%   % issue #1743: every record's /Path, run in order, appends exactly the
+%   % path mkpath appends (pathforall, element by element), with or without
+%   % a /Seed, irregular or clean, under a scaled and turned CTM, even after
+%   % another mathkit call changed mathkit's state in between; and each
+%   % record draws the same marks alone as in the whole, in any order
+%   /mkt-dump { [ { /m } { /l } { /c } { /h } pathforall ] } def
+%   /mkt-same {
+%     2 copy length exch length eq {
+%       true 0 1 3 index length 1 sub {
+%         dup 3 index exch get exch 4 index exch get ne { pop false exit } if
+%       } for 3 1 roll pop pop
+%     } { pop pop false } ifelse
+%   } def
+%   gsave 1.3 0.9 scale 7 rotate
+%   [ (x = \\frac{-b \\pm \\sqrt[3]{b^2-4ac}}{2a})
+%     (\\left( \\sum_{i=1}^{n} x_i' \\right)^2 \\le \\binom{n}{k} \;\\vec{v})
+%     (\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix} \\boxed{x} \\overbrace{a+b}^{n} \\not= \\text{if})
+%   ] {
+%     /mkt-f exch def
+%     [ << /Size 30 /Seed 5 /Irregular 0 /Jitter 0 >> << /Size 24 >>
+%       << /Size 28 /Slant 12 /Irregular 2 /Style /text >> ] {
+%       /mkt-o exch def
+%       newpath mkt-f 40 300 mkt-o mkpath mkt-dump /mkt-want exch def
+%       newpath mkt-f 40 300 mkt-o mkatoms /mkt-r exch def
+%       { currentpoint } stopped { true } { pop pop false } ifelse
+%       (mkatoms leaves the current path alone) mustbe
+%       newpath (q^{2} \\sqrt{w}) 10 10 << /Size 50 /Seed 77 /Jitter 0.1 /Slant -10 >> mkpath
+%       newpath mkt-r { /Path get exec } forall mkt-dump
+%       mkt-want mkt-same (the records' paths are mkpath's path) mustbe
+%       % alone, last record first, then joined in order
+%       /mkt-parts mkt-r length array def
+%       mkt-r length 1 sub -1 0 {
+%         /mkt-i exch def newpath mkt-r mkt-i get /Path get exec
+%         mkt-parts mkt-i mkt-dump put
+%       } for
+%       [ mkt-parts { aload pop } forall ] mkt-want mkt-same
+%       (each record draws alone what it draws in the whole) mustbe
+%     } forall
+%   } forall
+%   grestore newpath
+%%EndSelfTest
+%
+%%SelfTest: mkatoms-names-the-parts
+%   % TeX's atoms and the parts of a fraction, a root and a script, in
+%   % depth-first (drawing) order, with their parents
+%   /mkt-o << /Size 100 /Irregular 0 /Jitter 0 /Slope 0 >> def
+%   /mkt-kinds { [ exch { dup /Kind get exch /Parent get } forall ] } def
+%   /mkt-is { 2 copy length exch length eq {
+%       true 0 1 3 index length 1 sub {
+%         dup 3 index exch get exch 4 index exch get ne { pop false exit } if
+%       } for 3 1 roll pop pop } { pop pop false } ifelse } def
+%   (\\frac{a}{b}) 0 0 mkt-o mkatoms mkt-kinds
+%   [ /inner -1 /frac-num 0 /ord 1 /frac-den 0 /ord 3 /frac-bar 0 ] mkt-is
+%   (a fraction is its numerator, denominator and bar) mustbe
+%   (\\sqrt[3]{x} + y) 0 0 mkt-o mkatoms mkt-kinds
+%   [ /ord -1 /rad-sign 0 /radicand 0 /ord 2 /rad-index 0 /ord 4 /bin -1 /ord -1 ] mkt-is
+%   (a root is its sign, radicand and index; + between atoms is binary) mustbe
+%   (- x_i^2) 0 0 mkt-o mkatoms dup mkt-kinds
+%   [ /ord -1 /ord -1 /sup 1 /ord 2 /sub 1 /ord 4 ] mkt-is
+%   (a leading minus is ordinary; scripts are children of their atom) mustbe
+%   dup 1 get /Tex get (x_i^2) eq (an atom's /Tex takes in its scripts) mustbe
+%   dup 1 get /Name get /x.curly eq (a glyph's /Name) mustbe
+%   0 get /Depth get 0 eq (top-level atoms are at depth 0) mustbe
+%   (\\left( x \\right) = 1) 0 0 mkt-o mkatoms dup mkt-kinds
+%   [ /inner -1 /open 0 /ord 0 /close 0 /rel -1 /ord -1 ] mkt-is
+%   (\\left \\right is inner, its delimiters open and close) mustbe
+%   % at /Irregular 0 and /Slope 0 a top-level box is the TeX box
+%   (\\left( x \\right) = 1) << /Size 100 /Irregular 0 >> mkmetrics /mkt-m exch def
+%   dup 0 get /Box get 0 get 0 eq (the first box starts at x) mustbe
+%   dup 0 get /Box get 1 get mkt-m /Depth get neg sub abs 1e-9 lt
+%   (the delimiters give the formula its depth) mustbe
+%   dup length 1 sub get /Box get 2 get mkt-m /Width get sub abs 1e-9 lt
+%   (the last box ends at the formula's width) mustbe
+%   (\\begin{pmatrix} a & b \\end{pmatrix}) 0 0 mkt-o mkatoms
+%   [ exch { dup /Kind get /cell eq { dup /Row get exch /Col get } { pop } ifelse } forall ]
+%   [ 0 0 0 1 ] mkt-is (a matrix's cells know their row and column) mustbe
+%   (\\vec{x} \\boxed{y}) 0 0 mkt-o mkatoms
+%   [ exch { dup /Kind get /accent eq { /Accent get } { pop } ifelse } forall ]
+%   [ /vec /boxed ] mkt-is (accents and frames are parts of their own) mustbe
+%   { 5 0 0 << >> mkatoms } /mk-tex-must-be-a-string (mkatoms with a number as text) mustguard
+%   { (x) (a) 0 << >> mkatoms } /mk-xy-must-be-numbers (mkatoms with a string as x) mustguard
+%   { (x^) 0 0 << >> mkatoms } /mk-missing-argument:^ (mkatoms on bad TeX) mustguard
+%   { newpath (x) 0 0 << >> mkatoms 0 get /Path get exec newpath }
+%   (a record's path runs from no current point) mustpass
+%%EndSelfTest
+%
+% (tex) x y opts mkatoms -> [record ...]
+% @kind: Procedure
+% @summary: Lays out a TeX math string exactly as mkpath does (same options, same seeds, same marks) and returns it cut into its atoms instead of drawing it, so a host can move a formula's parts separately. One record per TeX atom (its class as /Kind: /ord /op /bin /rel /open /close /punct /inner) and per part of one (/frac-num /frac-bar /frac-den, /rad-sign /radicand /rad-index, /sup /sub (limits too), /open /close (grown delimiters), /accent, /cell, /row), in a flat array in depth-first order: /Id (its index), /Parent (an /Id, -1 at the top), /Depth, /Kind, /Path (a procedure appending only the marks this record owns, never its children's), /Box [llx lly urx ury] (the laid-out box of the record and everything under it, in the user space mkatoms was called in) and /Ink (the bounding box of that subtree's marks, or null). An atom read from the source has /Tex (its source, scripts included); a glyph or large operator has /Name; a cell has /Row and /Col. Every mark belongs to exactly one record: running every /Path in order appends the very path mkpath appends.
+% @example: (lib/handscript.ps) run (lib/strokeglyphs.ps) run (lib/mathkit.ps) run (\\frac{a+b}{2} = c) 40 120 << /Size 30 /Seed 3 >> mkatoms { dup /Parent get -1 eq { newpath /Path get exec 1.5 setlinewidth stroke } { pop } ifelse } forall
+% @param: /Size [points] As for mkpath (default 36)
+% @param: /Style [name] As for mkpath (default /display)
+% @param: /Seed [integer] As for mkpath; with none the glyph jitter comes from x y in device space when mkatoms runs, and the records keep it (default a hash of the text, plus the position)
+% @param: /Irregular [ratio] As for mkpath (default 1)
+% @param: /Slope [degrees] As for mkpath (default a random tilt within 0.8 degrees times /Irregular)
+% @param: /Jitter [fraction of /Size] As for mkpath (default 0.016)
+% @param: /Slant [degrees] As for mkpath (default 0)
+% @param: /Spacing [ratio] As for mkpath (default 1)
+% @param: /MathHand [boolean] As for mkpath (default true)
+/mkatoms { 4 { mkatomsbody } mkentry } bind def
+
+% [marks] ctx mkatomdraw -   the body of an mkatoms record's /Path
+% @internal
+/mkatomdraw { 2 { mkatomdrawbody } mkentry } bind def
 
 % [(line) ...] x y opts mkalign -> [record ...]
 % @kind: Procedure
