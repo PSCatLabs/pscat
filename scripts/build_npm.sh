@@ -33,9 +33,15 @@ NPM="$ROOT/npm"
 # #1425 compiled in the Twemoji colour emoji face (1.47 MB): measured
 # tarball 5,952,081 -> 6,716,026 bytes, unpacked 13,667,989 -> 15,218,105.
 # The caps are now 7 MiB and 15.5 MiB (an owner decision on that PR).
-# A breach means something new got embedded; decide on purpose, then raise it.
+# 0.8.0 and early 0.9.0 grew the wasm by code alone (composite fonts, DeviceN,
+# encodings, the encode filters, host files, about 25,000 lines of Rust):
+# #1711 took the unpacked size to 16,260,198 bytes with nothing new embedded.
+# The unpacked cap is now 20 MiB (an owner decision, 2026-12-03); a pruned
+# npm/wasm build is #1715.
+# A breach means something new got embedded or the code grew a lot; decide on
+# purpose, then raise it.
 MAX_TARBALL=$((7 * 1024 * 1024))
-MAX_UNPACKED=$((31 * 512 * 1024))
+MAX_UNPACKED=$((20 * 1024 * 1024))
 
 NOTICES=""
 NO_NOTICES=0
