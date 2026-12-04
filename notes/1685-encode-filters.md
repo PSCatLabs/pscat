@@ -186,15 +186,15 @@ new crate):
 - **Size, measured** (`tests/data/flate_cases.txt`: 119 cases over text, generated words, runs,
   random and sparse bytes, gs's encodings file, a JSON file, a TrueType font, two synthetic rasters
   and three crops of gallery renders as raw RGB, each at the default `Effort`, nine of them at every
-  `Effort`, the renders with `Predictor` 2, 11, 12 and 15): pscat's total over gs's, per `Effort`,
-  is 0.9993 at the default, 1.0000 at 0, 0.964 / 0.978 / 0.992 at 1 / 2 / 3, 0.994 / 1.000 / 1.000
-  at 4 / 5 / 6 and 1.0004 / 1.0018 / 1.0018 at 7 / 8 / 9. Per file at the default the worst are the
-  two synthetic rasters (1.0216 and 1.0207: their statistics change along the row, and zlib's
-  16K-symbol blocks follow them better than miniz's 64 KiB ones; zlib itself is 3 to 7 % longer on
-  such data with larger blocks) and the font (1.0085); the rendered rasters are 0.94 to 1.0006, with
-  every predictor. At `Effort` 9 the sparse bytes are 1.055 and the JSON 1.017. The test asserts
-  each case within 2 % (2.5 % for the two synthetic rasters, 6 % for sparse bytes at `Effort` 9) and
-  each `Effort`'s total within 2 %.
+  `Effort`, the renders with `Predictor` 2, 11, 12 and 15): pscat's total over gs's, per `Effort`
+  and over every case at it, is 1.0027 at the default, 1.0000 at 0, 0.964 / 0.978 / 0.992 at
+  1 / 2 / 3, 0.994 / 1.000 / 1.000 at 4 / 5 / 6 and 1.0004 / 1.0018 / 1.0032 at 7 / 8 / 9. Per file
+  at the default the worst are the two synthetic rasters (1.0216 and 1.0207: their statistics change
+  along the row, and zlib's 16K-symbol blocks follow them better than miniz's 64 KiB ones; zlib
+  itself is 3 to 7 % longer on such data with larger blocks) and the font (1.0085); the rendered
+  rasters are 0.94 to 1.0006, with every predictor. At `Effort` 9 the sparse bytes are 1.055 and the
+  JSON 1.017. The test asserts each case within 2 % (2.5 % for the two synthetic rasters, 6 % for
+  sparse bytes at `Effort` 9) and each `Effort`'s total within 2 %.
 - **Checked** by inflating with flate2's decoder (miniz's inflater, a separate code path from its
   deflater) to the same bytes gs's stream inflates to, by pscat's own `FlateDecode` round trip, and
   by four golden hashes of pscat's own output, so a miniz_oxide release or flate2's backend changing
