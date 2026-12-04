@@ -220,6 +220,7 @@ interpreter  predictor_decode_limits.rs
 interpreter  print_gs_parity.rs
 interpreter  print_only.rs
 postscript   printkit.rs
+interpreter  proc_source.rs
 postscript   profile.rs
 interpreter  pstack_dump.rs
 postscript   qr.rs

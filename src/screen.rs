@@ -430,7 +430,12 @@ fn consume(it: &mut Interp, f: &FileHandle, need: usize) -> Result<(), PsError> 
     while left > 0 {
         let take = left.min(CHUNK);
         for _ in 0..take {
-            if f.borrow_mut().read_byte()?.is_none() {
+            // A procedure source cannot be served half way: `ioerror` (#1697).
+            if f.borrow_mut()
+                .read_byte()
+                .map_err(PsError::without_feed)?
+                .is_none()
+            {
                 return Err(PsError::Rangecheck);
             }
         }

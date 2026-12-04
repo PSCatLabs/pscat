@@ -96,6 +96,14 @@ pub struct Lexer {
     /// DOS EPS file whose header lies (#1572). Checked only at the end of the
     /// source, so a normal token costs nothing.
     fail_at_end: Option<Box<PsError>>,
+    /// The file is a filter whose data comes from a procedure (#1697): a read
+    /// can run dry ([`PsError::NeedInput`]) with a token half scanned. The
+    /// bytes a scan takes are kept in `log` (while `scan` holds the file's
+    /// counters from its start), and given back when it runs dry, so the
+    /// token is scanned again from its first byte once the procedure has run.
+    starves: bool,
+    scan: Option<crate::file::ReadMark>,
+    log: Vec<u8>,
 }
 
 const fn is_whitespace(b: u8) -> bool {
@@ -132,6 +140,9 @@ impl Lexer {
             limits: None,
             exit_through: false,
             fail_at_end: None,
+            starves: false,
+            scan: None,
+            log: Vec::new(),
         }
     }
 
@@ -149,6 +160,9 @@ impl Lexer {
             limits: None,
             exit_through: false,
             fail_at_end: None,
+            starves: false,
+            scan: None,
+            log: Vec::new(),
         }
     }
 
@@ -167,6 +181,7 @@ impl Lexer {
     /// Scan an existing file object in place (`run`, `exec` on a file,
     /// eexec) — never the main program, even though it's a file.
     pub(crate) fn from_file(file: FileHandle) -> Self {
+        let starves = file.borrow().starves();
         Lexer {
             file,
             is_file: true,
@@ -179,6 +194,9 @@ impl Lexer {
             limits: None,
             exit_through: false,
             fail_at_end: None,
+            starves,
+            scan: None,
+            log: Vec::new(),
         }
     }
 
@@ -310,10 +328,56 @@ impl Lexer {
     }
 
     fn bump(&mut self) -> Result<Option<u8>, PsError> {
-        self.file.borrow_mut().read_byte()
+        let b = self.file.borrow_mut().read_byte()?;
+        if self.starves
+            && self.scan.is_some()
+            && let Some(b) = b
+        {
+            // The log grows with the token being scanned: asked of the
+            // memory cap before it doubles, as the token's own buffer is.
+            let mut log = std::mem::take(&mut self.log);
+            let put = self.put(&mut log, b);
+            self.log = log;
+            put?;
+        }
+        Ok(b)
+    }
+
+    /// Start a scan that can be given back (#1697): a no-op unless the file's
+    /// data comes from a procedure. The caller ends it with [`Self::end_scan`].
+    pub(crate) fn begin_scan(&mut self) {
+        if self.starves && self.scan.is_none() {
+            self.log.clear();
+            self.scan = Some(self.file.borrow().mark());
+        }
+    }
+
+    /// End the scan [`Self::begin_scan`] started with its result `r`: a scan
+    /// that ran dry gives back every byte it took (charged as work, since
+    /// they are scanned again), and any other keeps them.
+    pub(crate) fn end_scan<T>(&mut self, r: &Result<T, PsError>) -> Result<(), PsError> {
+        let Some(mark) = self.scan.take() else {
+            return Ok(());
+        };
+        let bytes = std::mem::take(&mut self.log);
+        if matches!(r, Err(PsError::NeedInput)) {
+            self.charge_work(bytes.len())?;
+            self.file.borrow_mut().put_back(&bytes, mark);
+        }
+        Ok(())
     }
 
     pub fn next_token(&mut self) -> Result<Option<Token>, PsError> {
+        if !self.starves || self.scan.is_some() {
+            return self.next_token_raw();
+        }
+        self.begin_scan();
+        let r = self.next_token_raw();
+        self.end_scan(&r)?;
+        r
+    }
+
+    fn next_token_raw(&mut self) -> Result<Option<Token>, PsError> {
         self.skip_insignificant()?;
         // Captured before dispatch, whether or not dispatch errors, so a
         // syntax error gets the line it actually happened on rather than

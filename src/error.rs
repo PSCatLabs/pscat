@@ -113,9 +113,30 @@ pub enum PsError {
     /// module's "Panics" section).
     #[error("panic: {0}")]
     Panicked(String),
+    /// A decode filter whose data source is a procedure ran out of data and
+    /// needs the interpreter to call it (#1697). An internal signal between
+    /// the file layer and the interpreter, which runs the procedure and
+    /// tries again: it never reaches a program, `$error` or a host (the
+    /// interpreter turns one that nothing can serve into `ioerror`).
+    #[doc(hidden)]
+    #[error("needinput")]
+    NeedInput,
 }
 
 impl PsError {
+    /// For a reader that cannot start over when a procedure source runs dry
+    /// (#1697: a mesh `DataSource`, a threshold file, `pdfmark` data,
+    /// `readreals`): [`NeedInput`](Self::NeedInput) is an `ioerror` there, as
+    /// any other read that fails half way is, and everything else is as it
+    /// was. Without it the interpreter would run the operator again over a
+    /// file that has already given up some of its bytes.
+    pub(crate) fn without_feed(self) -> PsError {
+        match self {
+            PsError::NeedInput => PsError::Io,
+            e => e,
+        }
+    }
+
     /// Which [`Limit`](crate::Limit) a program passed, if this error is a
     /// limit error ([`StepsExceeded`](Self::StepsExceeded),
     /// [`TimeExceeded`](Self::TimeExceeded) or
@@ -178,6 +199,8 @@ impl PsError {
             }
             PsError::Interrupted => "interrupt",
             PsError::Panicked(_) => "panic",
+            // Never raised to a program; `ioerror` if one leaks.
+            PsError::NeedInput => "ioerror",
         }
     }
 
@@ -260,6 +283,7 @@ mod tests {
             // and not in the round trip below.
             PsError::Interrupted => PsError::Interrupted,
             PsError::Panicked(m) => PsError::Panicked(m.clone()),
+            PsError::NeedInput => PsError::NeedInput,
         }
     }
 

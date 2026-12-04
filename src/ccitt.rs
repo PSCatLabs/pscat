@@ -89,6 +89,27 @@ pub struct FaxState {
     k_left: i32,
     /// The first pull has put the line buffers to the memory cap.
     sized: bool,
+    /// A source that is a procedure can run dry in the middle of a row
+    /// (#1697). The row is then decoded again from its start once the
+    /// procedure has run: `log` is what this attempt took from the source
+    /// (kept only for such a source) and `held` what a failed attempt took,
+    /// which the next one reads before the source.
+    recording: bool,
+    log: Vec<u8>,
+    held: VecDeque<u8>,
+}
+
+/// The bit reader and row state a pull may change before it knows it has a
+/// whole row (what a source that ran dry gives back).
+#[derive(Clone, Copy)]
+struct Snapshot {
+    byte: u8,
+    left: u32,
+    pre: u32,
+    pre_len: u32,
+    src_end: bool,
+    fetched: u32,
+    k_left: i32,
 }
 
 /// What a pull reads: the source and the limits.
@@ -421,6 +442,9 @@ impl FaxState {
             done: false,
             k_left: 0,
             sized: false,
+            recording: false,
+            log: Vec::new(),
+            held: VecDeque::new(),
         }
     }
 
@@ -443,8 +467,18 @@ impl FaxState {
         if self.src_end {
             return Ok(false);
         }
-        match c.source.borrow_mut().read_byte()? {
+        let next = match self.held.pop_front() {
+            Some(b) => Some(b),
+            None => c.source.borrow_mut().read_byte()?,
+        };
+        match next {
             Some(b) => {
+                if self.recording {
+                    // alloc-checked: one row's bytes at most, and only for a
+                    // procedure source; the row's own buffers are put to the
+                    // cap at the first pull.
+                    self.log.push(b);
+                }
                 self.byte = b;
                 self.left = 8;
                 // The source below charges what it decodes, but a raw
@@ -473,7 +507,12 @@ impl FaxState {
             return Ok(true);
         }
         let bytes = ((n - have) as usize).div_ceil(8);
-        Ok(c.source.borrow_mut().bytes_ahead(bytes)? >= bytes)
+        // The bytes a failed attempt took come first (#1697).
+        let rest = bytes.saturating_sub(self.held.len());
+        if rest == 0 {
+            return Ok(true);
+        }
+        Ok(c.source.borrow_mut().bytes_ahead(rest)? >= rest)
     }
 
     /// Read zeros up to a one, at the start of a row.
@@ -787,7 +826,37 @@ impl FaxState {
             }
             self.sized = true;
         }
-        if !self.decode_row(&c)? {
+        let snap = Snapshot {
+            byte: self.byte,
+            left: self.left,
+            pre: self.pre,
+            pre_len: self.pre_len,
+            src_end: self.src_end,
+            fetched: self.fetched,
+            k_left: self.k_left,
+        };
+        self.recording = source.borrow().starves();
+        self.log.clear();
+        let row = match self.decode_row(&c) {
+            Err(PsError::NeedInput) => {
+                // The row starts over: what this attempt took is read again
+                // before the rest of what an earlier one left.
+                self.byte = snap.byte;
+                self.left = snap.left;
+                self.pre = snap.pre;
+                self.pre_len = snap.pre_len;
+                self.src_end = snap.src_end;
+                self.fetched = snap.fetched;
+                self.k_left = snap.k_left;
+                let mut again: VecDeque<u8> = self.log.drain(..).collect();
+                again.append(&mut self.held);
+                self.held = again;
+                return Err(PsError::NeedInput);
+            }
+            r => r?,
+        };
+        self.log.clear();
+        if !row {
             self.done = true;
             *eod = true;
             return Ok(());
