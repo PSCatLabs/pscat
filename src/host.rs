@@ -1590,8 +1590,8 @@ impl Interp {
     ///   so that its marks may depend on it;
     /// - changed the page device, began or ended a transparency group, ran
     ///   `showpage`, `copypage` or `erasepage`, or tagged a `hitregion`;
-    /// - left the graphics state other than it found it (wrap the procedure
-    ///   in `gsave` ... `grestore`).
+    /// - left the graphics state other than it found it, its `clipsave`
+    ///   entries included (wrap the procedure in `gsave` ... `grestore`).
     pub fn end_paint_recording(&mut self) -> Result<PaintRecording, PaintRecordError> {
         let rec = self.gfx_mut().end_recording()?;
         Ok(PaintRecording { rec: Rc::new(rec) })
@@ -1607,7 +1607,9 @@ impl Interp {
     /// The graphics state in force must match the recording's base in
     /// everything a fill or stroke paints with (else
     /// [`PaintRecordError::Mismatch`], naming the first difference, and
-    /// nothing is painted): the CTM, the colour and colour space kind, alpha,
+    /// nothing is painted): the CTM, the colour, the colour space's kind (and,
+    /// if the procedure read it with `setcolor`, `currentcolor` or
+    /// `currentcolorspace`, the very same space), alpha,
     /// blend mode, the transfer function (the same object), line width, cap,
     /// join, miter limit, dash, stroke adjustment, overprint, flatness,
     /// smoothness, the current path (usually none: `newpath` before both),

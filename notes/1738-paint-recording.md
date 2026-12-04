@@ -141,6 +141,19 @@ heap, which `max_memory` counts.
 - `end_paint_recording` requires the state to come back as it began (same clip chain,
   same `gsave` depth, same painting state): a replay changes nothing but pixels.
 
+### Codex round 1
+
+- An Indexed (or DeviceN, CIE) space with the same current colour but another palette was
+  accepted: a procedure that runs `setcolor` takes its colour from the inherited space.
+  Now a procedure that reads the space (`setcolor`, `currentcolor`, `currentcolorspace`)
+  needs the very same one at replay (the shared table, `Rc` identity); Separation and
+  pattern spaces never match then. One that sets its own colour does not.
+- A procedure that left a `clipsave` entry behind passed `end_paint_recording`: the
+  level's entries are now compared by identity too.
+- Between runs, `begin_paint_recording` and `replay_paint` ran with the interpreter's own
+  memory meter parked, so several masks could each pass `max_interp_memory`. Both now run
+  inside `contained`, as a run does (which also contains a panic).
+
 ### Tests
 
 `tests/paint_record.rs` (the procedure recorded on one interpreter and run on another,
