@@ -524,7 +524,7 @@ fn image_recipe(data: &[u8]) -> Vec<u8> {
             );
         }
         9 => {
-            let mh = ih * u32::from(mh % 3 + 1);
+            let mh = ih * (mh % 3 + 1);
             let _ = write!(
                 p,
                 "<< /ImageType 3 /InterleaveType 2 /DataDict {dict} /MaskDict << /ImageType 1 \
