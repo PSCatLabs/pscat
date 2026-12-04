@@ -3,7 +3,8 @@
 #   missing  <name>  <#issue | untracked>  <note>   a gap to close; the issue tracks it. `untracked`: no issue yet (none today).
 #   omitted  <name>  -                       <why>    a decision not to define it in systemdict (PLRM decides, gs cross-checks).
 # The test fails when a PLRM operator is absent and not listed here (newly missing), and when a listed name is now defined
-# (delete its line; the list must not rot). Level 3 (`languagelevel` 3, #1280) needs every `missing` line gone.
+# (delete its line; the list must not rot). No `missing` line is left. `languagelevel` 3 (#1280) now waits on the Level 3
+# features that are not operator names: tests/data/level3_features.txt.
 #
 # Decisions where gs and the PLRM disagree (the PLRM decides):
 #  * gs lacks, PLRM lists: the CIDInit, BitmapFontInit, Trapping and ColorRendering procedure-set members, StartData,

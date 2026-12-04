@@ -1,0 +1,60 @@
+# LanguageLevel 3 features beyond the operator list (issue #1280). Read by tests/level3_features.rs.
+#
+# tests/plrm_operators.rs checks the PLRM's operator names; it cannot see a Level 3 feature that is not a
+# systemdict name: a filter, a colour space family, an image dictionary form, a resource category or its
+# instances. PLRM Appendix A.1 ("LanguageLevel 3 Features", Tables A.1-A.4) lists them, and this file is the
+# executable form of that list. One row per feature, tab separated:
+#   status  feature  issue  error  probe  note
+#   present  the probe must run without a PostScript error.
+#   missing  a gap to close: the probe must stop with <error>, `issue` is `#N` or `untracked`. Any `missing`
+#            row blocks `languagelevel` 3 (the test fails if LANGUAGE_LEVEL in src/ops/level2.rs is 3 while one is listed).
+#   omitted  a deliberate omission (PLRM: product-dependent, or covered by the omissions in
+#            tests/data/plrm_operator_gaps.txt): the probe must stop with <error>; it does not block Level 3.
+#   `error` is the PostScript error name `$error /errorname` holds after the probe (`-` for present rows).
+#   `probe` is PostScript run in a fresh interpreter on a 100 x 100 page; `rust:NAME` runs the pixel check NAME in the test.
+# The test fails when a `missing` or `omitted` row's probe now succeeds (move the row to `present`) and when a
+# `present` probe fails. Every probe was run on Ghostscript 10.07.1 as well: all `present`, `missing` and
+# `omitted` probes succeed there, except InkParams and TrapParams (gs lacks them as pscat does) and the pixel row.
+#
+# Not here, by decision (PLRM, not a downstream need): FunctionType 4 (PostScript calculator, a PDF function type:
+# PLRM Table 3.12 defines types 0, 2 and 3; #1381 tracks it as a gs extension); JBIG2Decode and JPXDecode (PDF filters,
+# not in the PLRM; #1278); reading PDF (#1279); CMYK/ICC output (#1276: an output-pipeline matter, not a language
+# feature); a gs-only `composefont` accepting a Type 1 base font (#1693).
+present	A.1 operators in systemdict	-	-	[/clipsave /cliprestore /setsmoothness /currentsmoothness /composefont /shfill /findcolorrendering] { systemdict exch known not { /absent_level3_operator load } if } forall	the seven LanguageLevel 3 operators PLRM A.1 puts in systemdict (the other 55 operators are checked by tests/plrm_operators.rs)
+present	ShadingType 1 with a sampled function	-	-	gsave << /ShadingType 1 /ColorSpace /DeviceGray /Domain [0 1 0 1] /Function << /FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /Size [2 2] /BitsPerSample 8 /DataSource <0080 80ff> >> >> shfill grestore	
+present	ShadingType 2 with a stitching function	-	-	gsave << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 90 0] /Function << /FunctionType 3 /Domain [0 1] /Bounds [0.5] /Encode [0 1 0 1] /Functions [ << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 1 0] >> << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0 1 0] /C1 [0 0 1] >> ] >> >> shfill grestore	
+present	ShadingType 3 radial	-	-	gsave << /ShadingType 3 /ColorSpace /DeviceGray /Coords [50 50 0 50 50 40] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1] >> >> shfill grestore	
+present	PatternType 2 (shading pattern)	-	-	<< /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 100 0] /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1] >> >> >> matrix makepattern pop	
+present	DeviceN colour space	-	-	[/DeviceN [/A /B] /DeviceRGB {pop pop 0 0 0}] setcolorspace 0.5 0.5 setcolor	
+present	Indexed over Separation or DeviceN	-	-	[/Indexed [/Separation /Foo /DeviceGray {}] 1 <0080>] setcolorspace 1 setcolor [/Indexed [/DeviceN [/A /B] /DeviceRGB {pop pop 0 0 0}] 1 <00008080>] setcolorspace 1 setcolor	
+present	ImageType 3, InterleaveType 3	-	-	gsave 50 50 scale << /ImageType 3 /InterleaveType 3 /DataDict << /ImageType 1 /Width 2 /Height 2 /BitsPerComponent 8 /ImageMatrix [2 0 0 2 0 0] /Decode [0 1] /DataSource <80ff4020> /ColorSpace /DeviceGray >> /MaskDict << /ImageType 1 /Width 2 /Height 2 /BitsPerComponent 1 /ImageMatrix [2 0 0 2 0 0] /Decode [1 0] /DataSource <4080> >> >> image grestore	
+present	CIDFont and CMap resource categories, CIDInit procedure set	-	-	/CIDFont /Category findresource pop /CMap /Category findresource pop /CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Foo def /CMapType 1 def 1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <00> <ff> 0 endcidrange endcmap currentdict /CMapName get pop end end	a CMap file loads through the CIDInit procedure set
+present	FlateDecode and FlateEncode filters	-	-	(x) /FlateDecode filter pop (%stdout) (w) file /FlateEncode filter pop	
+present	filter CloseSource and CloseTarget parameters	-	-	(abc) << /CloseSource true >> /ASCIIHexDecode filter pop	
+present	HalftoneType 10 (and HalftoneName)	-	-	<< /HalftoneType 10 /Xsquare 2 /Ysquare 2 /Thresholds <40 80 c0 ff 40 80 c0 ff> >> sethalftone currenthalftone /HalftoneName known pop	
+present	CIEBasedA and CIEBasedABC	-	-	[/CIEBasedABC << /RangeABC [0 1 0 1 0 1] /WhitePoint [0.9505 1 1.089] >>] setcolorspace 0.5 0.5 0.5 setcolor	
+missing	ReusableStreamDecode filter	untracked	undefined	(616263>) /ASCIIHexDecode filter << >> /ReusableStreamDecode filter pop	a LanguageLevel 3 filter (PLRM 3.13.3 and Table A.3); gs runs it
+missing	CIEBasedDEF colour space	#1274	undefined	[/CIEBasedDEF << /Table [2 2 2 [<000000000000000000000000> <000000000000000000000000>]] /RangeLMN [0 1 0 1 0 1] /WhitePoint [0.9505 1 1.089] >>] setcolorspace 0.5 0.5 0.5 setcolor	PLRM 4.8 and Table A.3 (ColorSpaceFamily); a 3-D table lookup then the CIEBasedABC pipeline; gs runs it
+missing	CIEBasedDEFG colour space	#1274	undefined	[/CIEBasedDEFG << /Table [2 2 2 2 [[<000000000000000000000000> <000000000000000000000000>] [<000000000000000000000000> <000000000000000000000000>]]] /RangeLMN [0 1 0 1 0 1] /WhitePoint [0.9505 1 1.089] >>] setcolorspace 0.5 0.5 0.5 0.5 setcolor	the 4-D form of CIEBasedDEF; gs runs it
+missing	ImageType 3, InterleaveType 1	#765	limitcheck	gsave 50 50 scale << /ImageType 3 /InterleaveType 1 /DataDict << /ImageType 1 /Width 2 /Height 2 /BitsPerComponent 1 /ImageMatrix [2 0 0 2 0 0] /Decode [0 1] /DataSource <40 80> /ColorSpace /DeviceGray >> /MaskDict << /ImageType 1 /Width 2 /Height 2 /BitsPerComponent 1 /ImageMatrix [2 0 0 2 0 0] /Decode [1 0] >> >> image grestore	PLRM 4.10.6: mask and data samples interleaved per pixel in one data source; the probe's data is gs's accepted form; pscat raises limitcheck (documented in tests/imagetype3.rs)
+missing	ImageType 3, InterleaveType 2	#765	limitcheck	gsave 50 50 scale << /ImageType 3 /InterleaveType 2 /DataDict << /ImageType 1 /Width 2 /Height 2 /BitsPerComponent 8 /ImageMatrix [2 0 0 2 0 0] /Decode [0 1] /DataSource <80ff4020> /ColorSpace /DeviceGray >> /MaskDict << /ImageType 1 /Width 2 /Height 2 /BitsPerComponent 1 /ImageMatrix [2 0 0 2 0 0] /Decode [1 0] >> >> image grestore	PLRM 4.10.6: mask and data interleaved per scan line; pscat raises limitcheck (documented in tests/imagetype3.rs)
+missing	ImageType 4 colour-key mask	#765	unmasked	rust:imagetype4_maskcolor	image accepts the dictionary and ignores /MaskColor (a key pixel is painted); gs leaves it unpainted. Probed by pixel in tests/level3_features.rs
+missing	IdiomSet resource category	untracked	undefinedresource	/IdiomSet /Category findresource pop	PLRM 3.9 and 3.12.1; gs has the category; bind idiom recognition itself is optional
+missing	FontType 42 is an instance of the FontType category	#1613	undefined	42 /FontType resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3: the implicit *Type categories hold one instance per supported type
+missing	FMapType 9 is an instance of the FMapType category	#1613	undefined	9 /FMapType resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3: the implicit *Type categories hold one instance per supported type
+missing	HalftoneType 16 is an instance of the HalftoneType category	#1613	undefined	16 /HalftoneType resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3: the implicit *Type categories hold one instance per supported type
+missing	ImageType 3 is an instance of the ImageType category	#1613	undefined	3 /ImageType resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3: the implicit *Type categories hold one instance per supported type
+missing	PatternType 2 is an instance of the PatternType category	#1613	undefined	2 /PatternType resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3: the implicit *Type categories hold one instance per supported type
+missing	ShadingType 2 is an instance of the ShadingType category	#1613	undefined	2 /ShadingType resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3: the implicit *Type categories hold one instance per supported type
+missing	FunctionType 0 is an instance of the FunctionType category	#1613	undefined	0 /FunctionType resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3: the implicit *Type categories hold one instance per supported type
+missing	Filter category instances	#1613	undefined	/FlateDecode /Filter resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3 names FlateDecode, FlateEncode and ReusableStreamDecode; gs has one per filter
+missing	ColorSpaceFamily category instances	#1613	undefined	/DeviceN /ColorSpaceFamily resourcestatus { pop pop } { /absent_instance load } ifelse	PLRM Table A.3 names CIEBasedDEF, CIEBasedDEFG and DeviceN
+omitted	ControlLanguage resource category	-	undefinedresource	/ControlLanguage /Category findresource pop	device capability category: present only in products that support the feature (PLRM 3.9); gs has it
+omitted	OutputDevice resource category	-	undefinedresource	/OutputDevice /Category findresource pop	device capability category: present only in products that support the feature (PLRM 3.9); gs has it
+omitted	Localization resource category	-	undefinedresource	/Localization /Category findresource pop	device capability category: present only in products that support the feature (PLRM 3.9); gs has it
+omitted	PDL resource category	-	undefinedresource	/PDL /Category findresource pop	device capability category: present only in products that support the feature (PLRM 3.9); gs has it
+omitted	HWOptions resource category	-	undefinedresource	/HWOptions /Category findresource pop	device capability category: present only in products that support the feature (PLRM 3.9); gs has it
+omitted	FontSet resource category	-	undefinedresource	/FontSet /Category findresource pop	font bundles for the FontSetInit procedure set and StartData, which tests/data/plrm_operator_gaps.txt omits; gs has it
+omitted	InkParams resource category	-	undefinedresource	/InkParams /Category findresource pop	PLRM 3.9: present only in products with in-RIP trapping (6.3); pscat has none, and gs lacks it too
+omitted	TrapParams resource category	-	undefinedresource	/TrapParams /Category findresource pop	PLRM 3.9: present only in products with in-RIP trapping (6.3); pscat has none, and gs lacks it too
+omitted	ColorRendering, FontSetInit and BitmapFontInit procedure sets	-	undefinedresource	/FontSetInit /ProcSet findresource pop	their members are the omitted operators in tests/data/plrm_operator_gaps.txt (device-specific); gs has all three

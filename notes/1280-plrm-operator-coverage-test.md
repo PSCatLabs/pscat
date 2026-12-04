@@ -20,6 +20,9 @@ BitmapFontInit, Trapping, ColorRendering), in `userdict` (`UserObjects`) or in `
 non-dot names gs has and the PLRM does not (switches like `NOPAUSE`, the PDF interpreter, `rsearch`)
 are outside the list.
 
+**Update 2026-12-04:** no `missing` line is left (348 of 385 defined, 37 omitted); what blocks `languagelevel` 3 is now
+the feature table in `notes/1280-level3-coverage.md`. The paragraph below is the state when the test was written.
+
 **Today.** 293 of 385 are defined. 55 are `missing`, all tracked (#1218, #1267-#1272; #1468 for the
 execution and dictionary stack operators; #1469 for `statusdict`, `serverdict`, `internaldict`,
 `scheck`, `GlobalFontDirectory`, `SharedFontDirectory`) and 37 are `omitted` with a reason: the CIDInit/BitmapFontInit/Trapping/
