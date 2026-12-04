@@ -1,7 +1,7 @@
 //! A CIE-based space's cache key is asked of `--max-memory` before it is
-//! copied (#1698; Codex round 1 on #1724). The memory limit counts the whole
-//! process's heap, so this is a test binary of its own, its tests run one at
-//! a time.
+//! copied (#1698; Codex round 1 on #1724), and a `CIEBasedDEF(G)` grid before
+//! it is built (#1274). The memory limit counts the whole process's heap, so
+//! this is a test binary of its own, its tests run one at a time.
 
 use pscat::{Interp, Limits, PsError};
 
@@ -55,4 +55,31 @@ fn a_key_that_fits_is_counted_once() {
         .expect("the allocator is installed");
     it.run_str("s setcolorspace").expect("set within the cap");
     assert_eq!(readback(&mut it), ["true", "/CIEBasedA"]);
+}
+
+/// A `CIEBasedDEF` space whose grid (9000 x 9 x 9 nodes, about 8.7 MB) is
+/// far larger than its table (108 KB).
+const BIG_GRID: &str = "/S8 <000000000000000000000000> def \
+    /g [/CIEBasedDEF << /WhitePoint [0.9642 1 0.8249] /Table [9000 2 2 [ 9000 { S8 } repeat ]] >>] def";
+
+#[test]
+fn a_grid_too_big_for_the_cap_is_refused_before_it_is_built() {
+    // #1274: the grid is asked of the cap with the space, before it is built.
+    // Mutation-checked: without the grid in `Spec::space_bytes` the space is
+    // built past the cap.
+    let _serial = serial();
+    assert!(pscat::memtrack::installed());
+    let mut it = Interp::new();
+    it.run_str(BIG_GRID).expect("built");
+    it.set_limits(Limits::none().with_max_memory(4 * MIB))
+        .expect("the allocator is installed");
+    assert_eq!(it.run_str("g setcolorspace"), Err(PsError::MemoryExceeded));
+    it.set_limits(Limits::none()).expect("no limits");
+    it.run_str("clear currentcolorspace 0 get")
+        .expect("readback");
+    let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+    assert_eq!(stack, ["/DeviceGray"]);
+    it.set_limits(Limits::none().with_max_memory(64 * MIB))
+        .expect("the allocator is installed");
+    it.run_str("g setcolorspace").expect("set within the cap");
 }

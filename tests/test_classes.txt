@@ -55,6 +55,7 @@ interpreter  ccitt.rs
 interpreter  ccitt_limits.rs
 postscript   chalk.rs
 interpreter  child_deadline.rs
+interpreter  cie_def_spaces.rs
 interpreter  cie_spaces.rs
 interpreter  cie_spaces_memory.rs
 interpreter  cidfont_resources.rs

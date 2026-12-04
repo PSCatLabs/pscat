@@ -791,8 +791,8 @@ fn set_stage(dict: &Dict, spec: &mut Spec) -> Result<(), PsError> {
 
 /// gs's `cie_table_param`: each dimension an integer (`typecheck`) from 2 to
 /// 65535 (`rangecheck`), then the arrays (plain, `typecheck`; the right
-/// length, `rangecheck`) and their strings (`typecheck`; `3 x` the last two
-/// dimensions long, `rangecheck`).
+/// length, `rangecheck`) and their strings (`typecheck`; readable,
+/// `invalidaccess`; `3 x` the last two dimensions long, `rangecheck`).
 fn table_stage(t: &Object, n: usize) -> Result<Table, PsError> {
     let a = array_of(t).ok_or(PsError::Typecheck)?;
     let mut dims = [1usize; 4];
@@ -813,9 +813,12 @@ fn table_stage(t: &Object, n: usize) -> Result<Table, PsError> {
             return Err(PsError::Rangecheck);
         }
         for i in 0..count {
-            match s.get(i).map(|o| o.value) {
-                Some(Value::String(st)) if st.len() == nbytes => {}
-                Some(Value::String(_)) => return Err(PsError::Rangecheck),
+            let o = s.get(i).ok_or(PsError::Rangecheck)?;
+            match &o.value {
+                // gs's `check_read_type`: a `noaccess` string is refused.
+                Value::String(_) if o.noaccess => return Err(PsError::InvalidAccess),
+                Value::String(st) if st.len() == nbytes => {}
+                Value::String(_) => return Err(PsError::Rangecheck),
                 _ => return Err(PsError::Typecheck),
             }
         }

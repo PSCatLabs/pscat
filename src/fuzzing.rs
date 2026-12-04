@@ -374,7 +374,7 @@ fn image_recipe(data: &[u8]) -> Vec<u8> {
     let mut c = Cursor::new(data);
     let form = c.u8() % 8;
     let bits = [1u32, 2, 4, 8, 12, 16][usize::from(c.u8() % 6)];
-    let space = c.u8() % 6;
+    let space = c.u8() % 8;
     let big = c.u8() & 1 == 1;
     let (w, h) = if big {
         // Up to 255 square: past every row and plane buffer boundary the
@@ -392,7 +392,7 @@ fn image_recipe(data: &[u8]) -> Vec<u8> {
     let payload = c.bytes(MAX_RECIPE_DATA);
     let ncomp = match space {
         0 | 3 | 4 => 1,
-        1 | 5 => 3,
+        1 | 5 | 6 => 3,
         _ => 4,
     };
 
@@ -403,7 +403,13 @@ fn image_recipe(data: &[u8]) -> Vec<u8> {
         2 => "/DeviceCMYK setcolorspace\n",
         3 => "[/Indexed /DeviceRGB 3 <ff0000 00ff00 0000ff ffffff>] setcolorspace\n",
         4 => "[/Separation /Spot /DeviceRGB {dup dup}] setcolorspace\n",
-        _ => "[/CIEBasedABC << /RangeABC [0 1 0 1 0 1] /WhitePoint [0.9642 1 0.8249] >>] setcolorspace\n",
+        5 => "[/CIEBasedABC << /RangeABC [0 1 0 1 0 1] /WhitePoint [0.9642 1 0.8249] >>] setcolorspace\n",
+        // #1274: the table spaces, their grids built at `setcolorspace`.
+        6 => "[/CIEBasedDEF << /WhitePoint [0.9642 1 0.8249] /RangeDEF [0 1 0 2 0 1] \
+              /Table [2 2 2 [<000000 0000ff 00ff00 00ffff> <ff0000 ff00ff ffff00 ffffff>]] >>] setcolorspace\n",
+        _ => "[/CIEBasedDEFG << /WhitePoint [0.9642 1 0.8249] /Table [2 2 2 2 \
+              [[<000000 0000ff 00ff00 00ffff> <ff0000 ff00ff ffff00 ffffff>] \
+              [<101010 1010ff 10ff10 10ffff> <ff1010 ff10ff ffff10 808080>]]] >>] setcolorspace\n",
     });
     let (iw, ih) = (w.max(1), h.max(1));
     let image_matrix = match matrix {
