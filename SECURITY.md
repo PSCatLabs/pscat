@@ -358,7 +358,10 @@ command line and in the library, and on by default in the MCP server:
   of the program on the real clock. The MCP server passes its `--timeout` less a
   quarter of it, at most 5 s (55 s of the default 60 s), so the interpreter
   stops first and the render keeps its partial page; the server kills the
-  child at the full `--timeout`.
+  child at the full `--timeout`. It stops work still to do: a program that
+  has run its last object succeeds even if that object took it past the
+  limit (#1736). The step and memory limits still fail a program that
+  finishes over them.
 - **Memory.** `--max-memory MIB`, or `Limits::max_memory`. Counts **heap
   bytes the process has gained** since the limit was set, from a counting
   global allocator (`pscat::TrackingAllocator`, installed by the `pscat`

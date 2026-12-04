@@ -4,7 +4,7 @@
 //! The rest of the supported API runs a program and reads its pages. This
 //! module is for a host that does more than that: an animation engine that
 //! calls one procedure per frame, an editor that feeds a program live input,
-//! a server that gives programs a few operators of its own. It has fourteen
+//! a server that gives programs a few operators of its own. It has fifteen
 //! parts, all methods on [`Interp`]:
 //!
 //! - **Operators.** [`Interp::register_operator`] adds an operator backed by
@@ -25,6 +25,12 @@
 //! - **Interruption.** [`Interp::set_interrupt`] gives the interpreter a flag
 //!   another thread can raise to stop a running program with
 //!   [`PsError::Interrupted`].
+//! - **Host save and restore.** [`Interp::host_save`] and
+//!   [`Interp::host_restore`] take and restore a VM save for the host's own
+//!   checkpoints, and [`Interp::clear_dict_stack`] empties the dictionary
+//!   stack: exempt from the step and time caps and the interrupt flag, and
+//!   with no name looked up, so neither a spent budget nor a program that
+//!   redefined `restore` can cut them short (#1736).
 //! - **Virtual files.** [`Interp::add_virtual_file`] serves a named source
 //!   from memory to `run`, `(name) (r) file` and `filenameforall`, so a program can load
 //!   `components/foo.ps` where no disk (or no right to read it) exists.
@@ -820,6 +826,14 @@ pub struct ErrorDetails {
     pub limit: Option<crate::Limit>,
     /// A syntax error's detail message.
     pub detail: Option<String>,
+    /// For a limit error: the program had run to its end when the limit
+    /// was read (#1736). Every object ran, and the step count or the heap
+    /// it finished with is over its cap, which is still reported (the step
+    /// count is exact, whatever the slicing). The time cap and the
+    /// interrupt flag stop work still to do, so a finished program never
+    /// fails for them, and this is never set with them. `false` for every
+    /// other error, and for a limit that stopped the program part way.
+    pub completed: bool,
     /// The procedures that were running, innermost first: where in the
     /// program's own code the error happened. Empty for an error at the top
     /// level of the program text, which `line` locates. At most
@@ -1456,6 +1470,7 @@ impl Interp {
                 PsError::Syntax(detail) => Some(detail.clone()),
                 _ => None,
             },
+            completed: self.finished_past_cap && err.limit().is_some(),
             backtrace: self.error_trace.clone(),
         }
     }
@@ -1463,10 +1478,11 @@ impl Interp {
     /// Give the interpreter a flag that stops a running program. While the
     /// flag is `true`, [`run_str`](Self::run_str) and
     /// [`run_source`](Self::run_source) return [`PsError::Interrupted`] at
-    /// the next look: before the program starts, every few thousand steps,
-    /// and once more when it ends, so a run during which the flag was up
-    /// fails however short it is (a program that finished keeps its page
-    /// and operand stack, as after any error). The program cannot catch it
+    /// the next look: before the program starts and every few thousand
+    /// steps. It stops work still to do: a program that has run its last
+    /// object is not stopped, so a flag raised by (or during) that object
+    /// leaves the run a success (#1736), and the flag, still raised, stops
+    /// the next run. The program cannot catch it
     /// with `stopped`, nor an `Interrupted` a host operator returns. The
     /// host owns the flag: it stays raised until the host lowers it, so
     /// every later run stops too, before it runs anything. `None` takes the
@@ -1545,6 +1561,108 @@ impl Interp {
         self.interrupt
             .as_ref()
             .is_some_and(|f| f.load(Ordering::Relaxed))
+    }
+}
+
+impl Interp {
+    /// Take a VM save, as `save` does, and return the save object: the
+    /// host's own save, for a host that keeps checkpoints of a program's
+    /// state between runs (an animation engine that rolls back to the state
+    /// after setup before every frame, an editor's undo) (#1736).
+    ///
+    /// It is the host's bookkeeping, not the program's work, so unlike
+    /// running `save` as PostScript it:
+    ///
+    /// - is exempt from the [`Limits`](crate::Limits) step and time caps and
+    ///   from the [interrupt flag](Self::set_interrupt): it charges no step
+    ///   and reads neither, so a run that just stopped for one of them, or
+    ///   a flag still raised, does not stop this;
+    /// - looks up no name, so a program that defined its own `save` (or
+    ///   `restore`, `cleardictstack`) in userdict cannot change what it does;
+    /// - leaves the memory caps' count where it is, where
+    ///   [`set_limits`](Self::set_limits) would start it again. The small
+    ///   record a save keeps is counted like any other allocation.
+    ///
+    /// The operand stack is not touched. The save is an ordinary save
+    /// level: a program sees it in `vmstatus`, and its own `restore` of an
+    /// older save discards it, as with a save the program took. Called
+    /// from a host operator, it saves at the point the program has reached.
+    ///
+    /// Fails only on a [poisoned](Self::poisoned) interpreter
+    /// ([`PsError::Panicked`]).
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::new();
+    /// interp.run_str("/n 1 def")?;
+    /// let setup = interp.host_save()?;
+    /// // The program changes `n`, redefines `restore`, and leaves a
+    /// // dictionary open: none of it reaches the host's restore.
+    /// interp.run_str("/n 2 def /restore { /n 3 def } def 5 dict begin")?;
+    /// interp.clear_dict_stack();
+    /// interp.host_restore(&setup)?;
+    /// interp.run_str("n")?;
+    /// assert_eq!(interp.pop_int()?, 1);
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn host_save(&mut self) -> Result<Value, PsError> {
+        self.contained(|me| {
+            let save = crate::ops::vm::save_with_mode(me);
+            Ok(Value::Other(Opaque {
+                obj: save,
+                owner: me.host_id,
+            }))
+        })
+    }
+
+    /// Restore `save`, a save object from [`host_save`](Self::host_save) or
+    /// one a program took and the host popped with
+    /// [`pop_value`](Self::pop_value), as `restore` does: VM back to that
+    /// point, the graphics state as it was there, and every newer save
+    /// discarded. Exempt from the step and time caps and the interrupt
+    /// flag, and done without looking up a name, as
+    /// [`host_save`](Self::host_save) says. The operand stack and the
+    /// dictionary stack are not touched: `restore` does not change the
+    /// dictionary stack, so a host that rolls back to a checkpoint calls
+    /// [`clear_dict_stack`](Self::clear_dict_stack) first, as the
+    /// PostScript idiom `cleardictstack restore` does.
+    ///
+    /// A save is spent by the restore that uses it, which takes it off the
+    /// save stack: to stay at a checkpoint, take a new save after each
+    /// restore. The errors:
+    ///
+    /// - `typecheck`: `save` is not a save object; `invalidaccess`: it came
+    ///   from another interpreter. Nothing is changed.
+    /// - `invalidrestore`: it has been spent already (restored, or
+    ///   discarded by the restore of an older save). Nothing is changed:
+    ///   it is an error, never a panic.
+    /// - `limitexceeded (memory)`: the page device in force at the save
+    ///   could not be brought back within the memory cap. The restore has
+    ///   happened and the save is spent; the page is not that device's.
+    /// - [`PsError::Panicked`] on a [poisoned](Self::poisoned) interpreter.
+    ///
+    /// ```
+    /// use pscat::PsError;
+    /// let mut interp = pscat::Interp::new();
+    /// let save = interp.host_save()?;
+    /// interp.host_restore(&save)?;
+    /// assert_eq!(interp.host_restore(&save), Err(PsError::InvalidRestore));
+    /// # Ok::<(), PsError>(())
+    /// ```
+    pub fn host_restore(&mut self, save: &Value) -> Result<(), PsError> {
+        self.contained(|me| {
+            let obj = save.to_object(me.host_id)?;
+            crate::ops::vm::restore_with_mode(me, &obj)
+        })
+    }
+
+    /// Empty the dictionary stack down to its permanent dictionaries
+    /// (systemdict, globaldict and userdict), as `cleardictstack` does,
+    /// without looking the name up. Exempt from the limits and the
+    /// interrupt flag like [`host_save`](Self::host_save). Called from a
+    /// host operator, it changes the running program's dictionary stack as
+    /// the operator would.
+    pub fn clear_dict_stack(&mut self) {
+        self.clear_dict_stack_inner();
     }
 }
 

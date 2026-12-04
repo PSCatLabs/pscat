@@ -390,6 +390,15 @@ from the program, should call `check_limits(steps)` as it goes and return its
 error with `?`. It charges the steps and gives the same uncatchable error the
 interpreter would, or `PsError::Interrupted` for a raised flag.
 
+The time limit and the interrupt flag stop work that is still to do. A program
+that has run its last object is not stopped for either, even when the clock
+passed its limit during that object or the flag went up after it: the run
+succeeds. The step and memory limits measure what the program used, so a
+program that finishes over one of them still fails with `limitexceeded`, and
+`error_details(&err).completed` is `true`: every object ran (the C API's error
+JSON has the same `completed` key). A limit that stopped the program part way
+leaves `completed` `false` (#1736).
+
 With a time limit or an interrupt flag set, a program's write to the
 process's stdout or stderr that waits on a pipe or socket (Linux, macOS) is
 held to them as well: it stops with the limit's error, or `Interrupted`,
@@ -814,10 +823,11 @@ clean report is not a proof. Like the rest of the crate API it is
 
 **Stopping a program.** `set_interrupt` takes an `Arc<AtomicBool>`; raising it
 from another thread makes `run_str` return `PsError::Interrupted` at its next
-look: before the program starts, every few thousand steps, inside any host
-operator that calls `check_limits`, and when the program ends, so a run during
-which the flag was up fails however short it is. A program cannot catch it,
-nor an `Interrupted` a host operator returns.
+look: before the program starts, every few thousand steps, and inside any host
+operator that calls `check_limits`. A program that has already run its last
+object is not stopped: the run succeeds, and the flag, which stays up until you
+lower it, stops the next run before it starts. A program cannot catch it, nor
+an `Interrupted` a host operator returns.
 
 **After a panic.** A panic is a bug in pscat or in a host operator. Inside
 `run_str`, `run_source`, `begin_source` or `step_n` it does not unwind into
@@ -857,6 +867,44 @@ for _ in 0..3 {
 // `draw` counted to 1 each time, never to 3: each run began from the checkpoint.
 assert_eq!(interp.lookup("n").and_then(|v| v.as_i64()), Some(1));
 ```
+
+**Checkpoints the limits cannot cut short.** Run as PostScript, `restore save`
+is part of the program: it is held to the step and time limits and the interrupt
+flag, and `restore` is looked up by name, so a program that defined its own in
+userdict replaces it. A host that keeps checkpoints under a per-frame budget
+uses `host_save()`, `host_restore(&save)` and `clear_dict_stack()` instead (#1736).
+They charge no steps, read neither the clock nor the flag, look up no name, and
+leave the memory limits' count where it is (`set_limits` would start it again).
+So the checkpoint is kept even when the frame before ran out of time or was
+interrupted:
+
+```rust
+use pscat::host::Value;
+use pscat::{Limits, PsError};
+
+let mut interp = pscat::Interp::with_page(64, 64).expect("valid page size");
+interp.run_str("/n 0 def /draw { /n n 1 add def 10 10 44 44 rectfill } def")?;
+let mut checkpoint: Value = interp.host_save()?;
+interp.set_limits(Limits::none().with_max_steps(100_000))?; // a frame's budget
+for frame in 0..3 {
+    interp.clear_dict_stack();                // what `cleardictstack` does
+    interp.host_restore(&checkpoint)?;        // spends the save
+    checkpoint = interp.host_save()?;         // so take the next one
+    let body = if frame == 1 { "draw { } loop" } else { "erasepage initgraphics draw" };
+    match interp.run_str(body) {
+        Ok(()) | Err(PsError::StepsExceeded) => {} // a runaway frame stops here
+        Err(e) => return Err(e.into()),
+    }
+}
+assert_eq!(interp.lookup("n").and_then(|v| v.as_i64()), Some(1));
+```
+
+`host_restore` fails, changing nothing, with `typecheck` for a value that is not
+a save, `invalidaccess` for another interpreter's save, and `invalidrestore` for
+one already spent (restored, or discarded by the restore of an older save): an
+error, never a panic. It can also fail with `limitexceeded (memory)` when the
+page device in force at the save cannot be brought back within the memory limit;
+the restore has happened then, and the save is spent.
 
 ## Supported builds
 

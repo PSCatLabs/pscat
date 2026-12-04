@@ -152,9 +152,11 @@ const uint8_t *pscat_pixels(pscat_interp *h, size_t *len);
 size_t pscat_copy_pixels(pscat_interp *h, uint8_t *buf, size_t cap);
 
 /* The last error as JSON: {"kind", "message", "command", "line", "file",
- * "limit", "detail", "backtrace": [{"procedure", "element", "excerpt",
- * "line", "file"}]}; kind is the PostScript error name (`undefined`,
- * `limitexceeded`, ...), `panic`, or `argument` for a bad argument. And as
+ * "limit", "completed", "detail", "backtrace": [{"procedure", "element",
+ * "excerpt", "line", "file"}]}; kind is the PostScript error name
+ * (`undefined`, `limitexceeded`, ...), `panic`, or `argument` for a bad
+ * argument. "completed" is true for a step or memory limit read after the
+ * program had run to its end: every object ran, the count is over the cap. And as
  * the text the pscat command prints. Both empty after a success; NULL for
  * a bad or foreign handle. */
 const char *pscat_error(pscat_interp *h);

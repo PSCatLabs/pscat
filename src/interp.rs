@@ -661,6 +661,10 @@ pub struct Interp {
     /// `Drop` can empty them and `gcheck` can recognise the global one.
     pub(crate) plrm_dicts: PlrmDicts,
     pub(crate) quit_requested: bool,
+    /// The program ran to its end and a cap it had passed was read after
+    /// (#1736): [`ErrorDetails::completed`](crate::host::ErrorDetails::completed).
+    /// Cleared when the next program is queued.
+    pub(crate) finished_past_cap: bool,
     /// The most recently executed name (interned id — resolving to
     /// text only happens at error time), for `OffendingCommand`.
     last_name: Option<u32>,
@@ -1152,6 +1156,7 @@ impl Interp {
             globaldict,
             plrm_dicts,
             quit_requested: false,
+            finished_past_cap: false,
             last_name: None,
             if_id: crate::name::intern("if").id(),
             if_name,
@@ -1295,15 +1300,23 @@ impl Interp {
         };
         // The host's stop flag ([`Interp::set_interrupt`]) is looked at
         // before every slice, the first included, so a raised flag stops a
-        // program short enough to finish in one slice before it starts; and
-        // once more after the last, so a flag raised while it ran is
-        // reported, not lost. Uncatchable like a limit, since the program
-        // is unwound from outside the machine. One load per slice.
+        // program short enough to finish in one slice before it starts.
+        // Uncatchable like a limit, since the program is unwound from
+        // outside the machine. One load per slice. It stops work still to
+        // do: a program that has run its last object is not stopped, so
+        // the flag is not read after the last slice (#1736), and a slice
+        // that ended on the last object finds the end in a pass that runs
+        // nothing.
         loop {
-            if self.interrupted() {
-                return Err(self.interrupt_run());
-            }
-            if !self.step_n_unguarded(slice)? {
+            let budget = if self.interrupted() {
+                if !self.nothing_left() {
+                    return Err(self.interrupt_run());
+                }
+                1
+            } else {
+                slice
+            };
+            if !self.step_n_unguarded(budget)? {
                 break;
             }
             // A host operator caught a nested run's panic itself (#1560).
@@ -1311,10 +1324,24 @@ impl Interp {
                 break;
             }
         }
-        if self.interrupted() {
-            return Err(self.interrupt_run());
-        }
         Ok(())
+    }
+
+    /// Whether the program has nothing left to run (#1736): every frame on
+    /// the execution stack is a procedure at its end or program text with
+    /// only whitespace and comments unread, so the next pass only finds the
+    /// end. `false` when that cannot be told without running something (a
+    /// loop, a `stopped` context, a file or filter being run). The cold
+    /// path of the looks before a slice: a cap or the flag that would stop
+    /// the program lets it finish instead when this is `true`.
+    #[cold]
+    #[inline(never)]
+    fn nothing_left(&self) -> bool {
+        self.estack.iter().all(|frame| match frame {
+            Frame::Proc { body, pc } => *pc >= body.len(),
+            Frame::Scanner(lexer) => lexer.has_nothing_left(),
+            _ => false,
+        })
     }
 
     /// Stop the program for the host's flag: record where it was, unwind.
@@ -1787,6 +1814,7 @@ impl Interp {
     /// [`begin_source`](Self::begin_source) without the panic containment.
     fn begin_source_unguarded(&mut self, src: &[u8]) {
         self.quit_requested = false;
+        self.finished_past_cap = false;
         // A canvas the last program could not restore within the memory cap
         // stopped that program; it does not stop this one (#909).
         self.gfx.clear_memory_refused();
@@ -1931,14 +1959,29 @@ impl Interp {
     #[inline(never)]
     fn limit_budget(&mut self, budget: usize) -> Result<usize, PsError> {
         self.sync_decode_budget();
-        self.check_time_and_memory()?;
+        let refused = match self.check_time_and_memory() {
+            Err(e) => Some(e),
+            Ok(()) => self
+                .limits
+                .max_steps
+                // One step past the cap is allowed, so a program of exactly
+                // `max` steps is not refused for the pass that finds it done.
+                .filter(|&max| self.steps_used > max)
+                .map(|_| PsError::StepsExceeded),
+        };
+        if let Some(e) = refused {
+            // A program whose last object ended the last slice has nothing
+            // left to stop (#1736): the pass that finds its end runs no
+            // object, and `after_slice` reads the caps as for any finish.
+            // A canvas a restore could not bring back is a failure of the
+            // work itself, never a finish.
+            if !self.gfx.memory_refused() && self.nothing_left() {
+                return Ok(1);
+            }
+            return Err(e);
+        }
         let mut n = budget;
         if let Some(max) = self.limits.max_steps {
-            // One step past the cap is allowed, so a program of exactly
-            // `max` steps is not refused for the pass that finds it done.
-            if self.steps_used > max {
-                return Err(PsError::StepsExceeded);
-            }
             let left = (max - self.steps_used).saturating_add(1);
             n = n.min(usize::try_from(left).unwrap_or(usize::MAX));
         }
@@ -1988,10 +2031,32 @@ impl Interp {
                 } else {
                     self.steps_over_cap()
                 };
+                // The program ran its last object (or `quit`): the time
+                // cap and the host's flag stop work still to do, and there
+                // is none, so they are not read (#1736). The step and
+                // memory caps measure what it used, and an overrun is
+                // still reported (#1213), marked as a finish
+                // ([`ErrorDetails::completed`](crate::host::ErrorDetails::completed)).
+                let finished = !more || self.quit_requested;
                 if past {
+                    self.finished_past_cap = finished;
                     return Err(PsError::StepsExceeded);
                 }
-                self.check_time_and_memory()?;
+                if !finished {
+                    if let Err(e) = self.check_time_and_memory() {
+                        // The slice ended on the program's last object, and
+                        // the pass that finds the end is still to come: the
+                        // next slice's look lets it run (`limit_budget`).
+                        if self.gfx.memory_refused() || !self.nothing_left() {
+                            return Err(e);
+                        }
+                    }
+                } else if self.gfx.memory_refused() {
+                    return Err(PsError::MemoryExceeded);
+                } else if self.memory_exceeded() {
+                    self.finished_past_cap = true;
+                    return Err(PsError::MemoryExceeded);
+                }
                 Ok(more)
             }
         }
@@ -4693,7 +4758,7 @@ impl Interp {
         self.dstack.len()
     }
 
-    pub(crate) fn clear_dict_stack(&mut self) {
+    pub(crate) fn clear_dict_stack_inner(&mut self) {
         self.dstack.truncate(PERMANENT_DICTS);
     }
 

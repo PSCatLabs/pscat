@@ -53,6 +53,10 @@
 //!   `ps_step`, it caps that call's work, which is what bounds a frame in
 //!   a browser. Over the cap the error is `limitexceeded (steps)`. `steps`
 //!   is an f64 so JS passes a Number;
+//! - `ps_error_completed()` — 1 when the last `ps_step` returned -1 for
+//!   the step cap after the program had run to its end: every object ran
+//!   and the count, which is exact, is over the cap (#1736,
+//!   `ErrorDetails::completed`); 0 otherwise, and after a begin;
 //! - `ps_steps_used()` — steps run since the cap was last set or the
 //!   program began, counted only while a cap is set (0 otherwise). It
 //!   trails the true figure by up to one slice. An f64;
@@ -130,6 +134,9 @@ use crate::virtual_files::VirtualFiles;
 thread_local! {
     static INTERP: RefCell<Option<Interp>> = const { RefCell::new(None) };
     static ERROR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// The last `ps_step` error was a limit read after the program had run
+    /// to its end (#1736, `ErrorDetails::completed`).
+    static COMPLETED: Cell<bool> = const { Cell::new(false) };
     /// The last `ps_svg`/`ps_pdf` result.
     static VECTOR: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The finished SVG pages, kept between `ps_svg` calls: finishing is
@@ -275,6 +282,7 @@ fn install(mut it: Interp, source: &[u8]) {
     it.begin_source(source);
     INTERP.with(|s| *s.borrow_mut() = Some(it));
     ERROR.with(|e| e.borrow_mut().clear());
+    COMPLETED.with(|c| c.set(false));
     VECTOR.with(|v| *v.borrow_mut() = Vec::new());
     TEXT.with(|t| *t.borrow_mut() = Vec::new());
     SVG_PAGES.with(|p| *p.borrow_mut() = None);
@@ -482,10 +490,12 @@ pub extern "C" fn ps_step(budget: i32) -> i32 {
             return -2;
         };
         SVG_PAGES.with(|p| *p.borrow_mut() = None);
+        COMPLETED.with(|c| c.set(false));
         match it.step_n(budget.max(0) as usize) {
             Ok(true) => 1,
             Ok(false) => 0,
             Err(e) => {
+                COMPLETED.with(|c| c.set(it.error_details(&e).completed));
                 let report = it.error_report(&e);
                 ERROR.with(|er| *er.borrow_mut() = report.into_bytes());
                 -1
@@ -554,6 +564,13 @@ pub extern "C" fn ps_error_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn ps_error_len() -> usize {
     ERROR.with(|e| e.borrow().len())
+}
+
+/// 1 when the last `ps_step` failed for its step cap after the program had
+/// run to its end (every object ran, the count is over the cap), else 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn ps_error_completed() -> i32 {
+    i32::from(COMPLETED.with(Cell::get))
 }
 
 #[unsafe(no_mangle)]

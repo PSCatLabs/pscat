@@ -399,6 +399,24 @@ fn limits_stop_a_run_or_a_call_and_the_handle_goes_on() {
 }
 
 #[test]
+fn a_step_limit_read_after_the_program_finished_says_it_completed() {
+    // #1736: every object ran, and the count is over the cap.
+    let h = open(Some(&PscatOptions {
+        max_steps: 10,
+        ..options()
+    }));
+    assert_eq!(run(h, "1 pop 1 pop 1 pop 1 pop 1 pop 1"), PSCAT_ERROR);
+    let err = error(h);
+    assert_eq!(err["limit"], "steps");
+    assert_eq!(err["completed"], true);
+    assert_eq!(run(h, "{ } loop"), PSCAT_ERROR);
+    assert_eq!(error(h)["completed"], false);
+    assert_eq!(run(h, "1 0 div"), PSCAT_ERROR);
+    assert_eq!(error(h)["completed"], false);
+    close(h);
+}
+
+#[test]
 fn the_largest_limits_are_accepted_and_do_not_overflow() {
     let h = open(Some(&PscatOptions {
         max_steps: u64::MAX,
