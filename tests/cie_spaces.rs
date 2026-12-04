@@ -556,6 +556,23 @@ const CHECKS: &[(&str, &str)] = &[
         "rangecheck",
     ),
     ("[/Indexed [/CIEBasedA << >>] 1 <ff00>]", "undefined"),
+    // The array in force is read again: changed to something invalid, it is
+    // refused.
+    (
+        "/q [/CIEBasedABC << /WhitePoint W >>] def q setcolorspace q 1 get /WhitePoint 5 put q",
+        "typecheck",
+    ),
+    // Packed procedures (`true setpacking`) are procedures.
+    (
+        "true setpacking [/CIEBasedABC << /WhitePoint W /DecodeABC \
+         ( [{dup mul} {dup mul} {1 exch sub}] ) cvx exec >>] false setpacking",
+        "ok",
+    ),
+    (
+        "true setpacking [/CIEBasedA << /WhitePoint W /DecodeA ( {dup mul} ) cvx exec >>] \
+         false setpacking",
+        "ok",
+    ),
 ];
 
 /// The PostScript the checks run in, defining `W` and a `T` that prints each
@@ -704,6 +721,87 @@ fn finding_a_space_already_sampled_is_charged() {
         .expect("found, within 1000 steps");
 }
 
+#[test]
+fn the_uses_not_yet_supported_still_stop() {
+    // gs takes all four; pscat does not yet (notes/1698-cie-abc-a.md, proposed
+    // follow-ups). They stop as they did before #1698.
+    let w = format!("<< /WhitePoint {W} >>");
+    for (program, want) in [
+        (
+            format!("[/Separation /Foo [/CIEBasedABC {w}] {{dup dup}}] setcolorspace"),
+            "undefined",
+        ),
+        (
+            format!("[/DeviceN [/Foo] [/CIEBasedA {w}] {{}}] setcolorspace"),
+            "undefined",
+        ),
+        (
+            format!("[/Pattern [/CIEBasedABC {w}]] setcolorspace"),
+            "undefined",
+        ),
+        (
+            format!(
+                "<< /ShadingType 2 /ColorSpace [/CIEBasedA {w}] /Coords [0 0 1 0] \
+                 /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> shfill"
+            ),
+            "typecheck",
+        ),
+    ] {
+        assert_eq!(fails(&program).0.name(), want, "{program}");
+    }
+}
+
+#[test]
+fn an_indexed_base_charges_its_entries() {
+    // The lookup's copy (a step per KiB) and the entries' conversion (a step
+    // per 64) are charged: 4096 entries cost at least 76 steps more than one.
+    // Mutation-checked: without either charge in the Indexed arm this fails.
+    let steps = |hival: usize| {
+        let mut it = Interp::with_page(100, 100).expect("page");
+        it.run_str(&format!(
+            "/s [/CIEBasedABC << /WhitePoint {W} >>] def /l {} string def",
+            (hival + 1) * 3
+        ))
+        .expect("built");
+        it.set_limits(Limits::none().with_max_steps(1_000_000))
+            .expect("no memory limit");
+        let before = it.steps_used();
+        it.run_str(&format!("[/Indexed s {hival} l] setcolorspace"))
+            .expect("set");
+        it.steps_used() - before
+    };
+    let (one, many) = (steps(0), steps(4095));
+    assert!(
+        many >= one + 76,
+        "{many} steps for 4096 entries, {one} for one"
+    );
+}
+
+#[test]
+fn the_key_copy_is_charged_before_any_call() {
+    // A 16 000-element procedure is copied for the cache key, a step per 64
+    // elements, before the first call: a 100-step limit stops the copy, and
+    // the procedure (which sets a flag first) never runs.
+    // Mutation-checked: without the charge in `set_cie` the flag is set.
+    let mut it = Interp::with_page(100, 100).expect("page");
+    it.run_str(&format!(
+        "/flag false def /s [/CIEBasedA << /WhitePoint {W} \
+         /DecodeA [ /flag true /def cvx 15997 {{ 0 }} repeat ] cvx >>] def"
+    ))
+    .expect("built");
+    it.set_limits(Limits::none().with_max_steps(100))
+        .expect("no memory limit");
+    let err = it
+        .run_str("s setcolorspace")
+        .expect_err("over the step limit");
+    assert_eq!(err, PsError::StepsExceeded);
+    assert!(it.steps_used() > 0);
+    it.set_limits(Limits::none()).expect("no memory limit");
+    it.run_str("clear flag").expect("readback");
+    let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+    assert_eq!(stack, ["false"]);
+}
+
 // ------------------------------------------------------- gs, where installed
 
 #[test]
@@ -788,10 +886,9 @@ fn ghostscript_paints_the_same() {
              /DataSource <{data}> >> image grestore"
         )
     };
-    // (what, program, tolerance). Fills agree to a level. gs renders through
-    // an lcms transform that approximates the curve near 0 a little
-    // differently, so a ramp that passes there (a red of 4/255 with a strong
-    // green) can be 2 levels off.
+    // (what, program, tolerance). Fills agree to a level; in the RGB ramp
+    // image one pixel (red 4/255 beside a strong green) is 2 levels off gs
+    // (measured: pscat 0 228 103, gs 2 228 103).
     let cases: Vec<(&str, String, u8)> = vec![
         ("Generic RGB fills", swatch_row(GENERIC_RGB, 3), 1),
         ("gray fills", swatch_row(GRAY_18, 1), 1),

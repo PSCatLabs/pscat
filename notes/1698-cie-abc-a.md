@@ -3,8 +3,9 @@
 The first slice of #1274. poppler's `pdftops` (26.06) writes a PDF's ICCBased colour space as a
 `CIEBasedABC` space (`CIEBasedA` for gray), and pscat stopped there with `undefined`. That covers every
 pdftops conversion of a PDF with ICC colour, which includes Quartz (macOS) output. `CIEBasedDEF` and
-`CIEBasedDEFG` are still `undefined`; so is a CIE-based space used as a Separation or DeviceN
-alternate, as a Pattern base, or as a shading's space (gs takes all four).
+`CIEBasedDEFG` are still `undefined`, and so is a CIE-based space used as a Separation or DeviceN
+alternate or as a Pattern base. As a shading's space it is a `typecheck` in `shfill`, as before. gs
+accepts all four.
 
 The code is in `src/cie.rs`, `setcolorspace` and `setcolor` in `src/ops/color.rs`, the run in
 `src/interp.rs` (`PostOp::Cie`), and the image path in `src/image.rs` (`ImageColor::Cie`). The tests are in
@@ -90,7 +91,7 @@ once the base is sampled; a lookup byte maps onto its component's range (PLRM).
 | | gs 10.07.1 | pscat |
 |---|---|---|
 | a colour outside sRGB (a P3 or Adobe RGB green, a white point far from D50) | lcms's clipping: a few levels off a straight clip (`19 255 0` where the clip gives `0 255 0`) | each channel clipped to 0..1 in linear light |
-| a decode procedure with a jump (`{0.5 gt {1} {0} ifelse}`) | smoothed across about 0.04 around the jump (gs's profile curve) | linear between adjacent samples (512 a range), so the jump stays sharp |
+| a decode procedure with a jump (`{0.5 gt {1} {0} ifelse}`) | smoothed across about 0.04 around the jump (measured: 0.49 paints 98 where the function is 0) | linear between adjacent samples (512 a range), so the jump stays sharp |
 | `DecodeLMN` with a `RangeLMN` other than `[0 1 0 1 0 1]`, and `CIEBasedA` with a `RangeA` other than `[0 1]` and no `DecodeA` | colours that do not follow the PLRM (`RangeA [0 2]` paints A = 1 as A = 0.5 times itself; `DecodeLMN [{2 exp} ...]` on unequal L, M, N gives a neutral) | the PLRM's pipeline. pdftops writes neither |
 | LMN above `RangeLMN` (a D65 white with the default `RangeLMN`) | not clamped (white paints white) | clamped, per the PLRM (Z = 1.089 clamps to 1, and white paints `255 255 244`). Producers that use a D65 white set `RangeLMN` to it |
 | a procedure used for two or three components | called once per component | the same (no deviation; noted because sharing the samples would be cheaper) |
@@ -103,8 +104,11 @@ The procedure calls run through the machine, so the step and time limits charge 
 procedure, and a stopped run installs nothing (`a_step_limit_stops_a_procedure_that_runs_long_and_charges_it`).
 Before the run, `setcolorspace` asks the memory cap for the space's six tables and the key's copy, and charges
 the copy a step per 64 elements. Looking a space up in the list is a content walk, charged the same way
-(`finding_a_space_already_sampled_is_charged`; mutation-checked: without the charge the test fails). An
-Indexed base's entries (at most 4096) and their table are charged and asked for before the base is sampled.
+(`finding_a_space_already_sampled_is_charged`; mutation-checked: without the charge the test fails). The key
+copy's charge comes before any call (`the_key_copy_is_charged_before_any_call`). An Indexed base's lookup
+copy and its entries (at most 4096) are charged, and their table asked for, before the base is sampled
+(`an_indexed_base_charges_its_entries`). All three charges were mutation-checked: removing any one makes
+its test fail.
 An image's cells go through the DeviceN path's checks. `setcolor` reads at most three numbers.
 
 ### Proposed follow-ups
