@@ -179,9 +179,11 @@ channel, under 2.5 ΔE. Nine points keep the table small for the wasm build.
   13 routes in both modes and requires the same pixel (mutation-checked: dropping the image or the
   shading branch fails it).
 - **Formula mode is unchanged.** Each of the five conversion sites keeps its own expression and
-  branches around it. Checked with the two-binary `scripts/identity_check.sh` (artkit's files plus
-  every tracked file that uses CMYK): 140 of 140 page renders identical across 107 files, and the
-  negative control, a file that sets `/UseFastColor false`, differs.
+  branches around it. Checked with the two-binary `scripts/identity_check.sh` over every tracked
+  `examples/`, `gallery/` and `selftest/drivers/` file plus every tracked file that uses CMYK: 215 of
+  215 page renders identical across 176 files (4 `examples/hybrid/compare_*` files fail the same way
+  in both trees and are skipped), and the negative control, a file that sets `/UseFastColor false`,
+  differs.
 
 ### Accuracy against Ghostscript 10.07.1 (comparison only)
 
