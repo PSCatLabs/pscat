@@ -830,9 +830,15 @@ pub struct ErrorDetails {
     /// was read (#1736). Every object ran, and the step count or the heap
     /// it finished with is over its cap, which is still reported (the step
     /// count is exact, whatever the slicing). The time cap and the
-    /// interrupt flag stop work still to do, so a finished program never
-    /// fails for them, and this is never set with them. `false` for every
-    /// other error, and for a limit that stopped the program part way.
+    /// interrupt flag stop work still to do, so a program known to have
+    /// finished never fails for them, and this is never set with them.
+    ///
+    /// `true` is a promise; `false` is not its opposite. It is `false` for
+    /// every other error and for a limit that stopped the program part
+    /// way, and also when the end could not be told without running
+    /// something more: a slice that ended on the last object while a loop,
+    /// a `stopped` context, a `run` file or a filter was still on the
+    /// execution stack is reported as before, as stopped.
     pub completed: bool,
     /// The procedures that were running, innermost first: where in the
     /// program's own code the error happened. Empty for an error at the top
@@ -1480,9 +1486,13 @@ impl Interp {
     /// [`run_source`](Self::run_source) return [`PsError::Interrupted`] at
     /// the next look: before the program starts and every few thousand
     /// steps. It stops work still to do: a program that has run its last
-    /// object is not stopped, so a flag raised by (or during) that object
-    /// leaves the run a success (#1736), and the flag, still raised, stops
-    /// the next run. The program cannot catch it
+    /// object and is known to be done is not stopped, so a flag raised by
+    /// (or during) that object leaves the run a success (#1736), and the
+    /// flag, still raised, stops the next run. (Known: the end is seen
+    /// without running anything more; a loop, a `stopped` context, a `run`
+    /// file or a filter still on the execution stack when the last slice
+    /// ended can hide it, and then the run is stopped as before; see
+    /// [`ErrorDetails::completed`].) The program cannot catch it
     /// with `stopped`, nor an `Interrupted` a host operator returns. The
     /// host owns the flag: it stays raised until the host lowers it, so
     /// every later run stops too, before it runs anything. `None` takes the
@@ -1605,6 +1615,8 @@ impl Interp {
     /// # Ok::<(), pscat::PsError>(())
     /// ```
     pub fn host_save(&mut self) -> Result<Value, PsError> {
+        // The host's call is not the run that set it.
+        self.finished_past_cap = false;
         self.contained(|me| {
             let save = crate::ops::vm::save_with_mode(me);
             Ok(Value::Other(Opaque {
@@ -1649,6 +1661,7 @@ impl Interp {
     /// # Ok::<(), PsError>(())
     /// ```
     pub fn host_restore(&mut self, save: &Value) -> Result<(), PsError> {
+        self.finished_past_cap = false;
         self.contained(|me| {
             let obj = save.to_object(me.host_id)?;
             crate::ops::vm::restore_with_mode(me, &obj)
@@ -1663,6 +1676,18 @@ impl Interp {
     /// the operator would.
     pub fn clear_dict_stack(&mut self) {
         self.clear_dict_stack_inner();
+    }
+
+    /// Restore the graphics state to the innermost save's (or the bottom
+    /// one, with no save), as `grestoreall` does, without looking the name
+    /// up. Exempt from the limits and the interrupt flag like
+    /// [`host_save`](Self::host_save). For a host checkpoint taken in a
+    /// known graphics state: the PostScript idiom is
+    /// `cleardictstack grestoreall save`, which is
+    /// [`clear_dict_stack`](Self::clear_dict_stack), this, then
+    /// [`host_save`](Self::host_save).
+    pub fn grestore_all(&mut self) {
+        self.do_grestoreall();
     }
 }
 

@@ -396,8 +396,12 @@ passed its limit during that object or the flag went up after it: the run
 succeeds. The step and memory limits measure what the program used, so a
 program that finishes over one of them still fails with `limitexceeded`, and
 `error_details(&err).completed` is `true`: every object ran (the C API's error
-JSON has the same `completed` key). A limit that stopped the program part way
-leaves `completed` `false` (#1736).
+JSON has the same `completed` key, the browser build `ps_error_completed()`). A
+limit that stopped the program part way leaves `completed` `false` (#1736).
+`true` is a promise, `false` only "not known to have finished": when the last
+slice ended on the last object while a loop, a `stopped` context, a `run` file
+or a filter was still on the execution stack, the end is not seen without
+running more, and the run is reported as stopped, as before.
 
 With a time limit or an interrupt flag set, a program's write to the
 process's stdout or stderr that waits on a pipe or socket (Linux, macOS) is
@@ -872,7 +876,8 @@ assert_eq!(interp.lookup("n").and_then(|v| v.as_i64()), Some(1));
 is part of the program: it is held to the step and time limits and the interrupt
 flag, and `restore` is looked up by name, so a program that defined its own in
 userdict replaces it. A host that keeps checkpoints under a per-frame budget
-uses `host_save()`, `host_restore(&save)` and `clear_dict_stack()` instead (#1736).
+uses `host_save()`, `host_restore(&save)`, `clear_dict_stack()` and
+`grestore_all()` instead (#1736).
 They charge no steps, read neither the clock nor the flag, look up no name, and
 leave the memory limits' count where it is (`set_limits` would start it again).
 So the checkpoint is kept even when the frame before ran out of time or was

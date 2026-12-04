@@ -26,7 +26,9 @@
 //! program cannot catch a limit error with `stopped`.
 //!
 //! The time limit stops work still to do: a program that has run its last
-//! object succeeds, even when its last object took it past the limit. The
+//! object succeeds, even when its last object took it past the limit
+//! (when the end can be seen without running more; [`ErrorDetails::completed`](crate::host::ErrorDetails::completed)
+//! says when it cannot). The
 //! step and memory limits measure what the program used, so a program that
 //! finishes over one of them still fails, and
 //! [`ErrorDetails::completed`](crate::host::ErrorDetails::completed) says

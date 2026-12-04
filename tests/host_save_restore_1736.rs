@@ -324,3 +324,39 @@ fn host_save_and_restore_work_from_a_host_operator() {
         .unwrap();
     assert_eq!(interp.pop_int().unwrap(), 1);
 }
+
+#[test]
+fn the_checkpoint_idiom_from_the_host_ignores_a_redefined_grestoreall() {
+    // `cleardictstack grestoreall save`, as host calls.
+    let mut interp = Interp::new();
+    interp
+        .run_str("/grestoreall { /hits 1 def } def gsave gsave 3 setlinewidth")
+        .unwrap();
+    interp.set_limits(Limits::none().with_max_steps(1)).unwrap();
+    assert_eq!(interp.gsave_depth(), 2);
+    interp.clear_dict_stack();
+    interp.grestore_all();
+    let save = interp.host_save().unwrap();
+    assert_eq!(interp.gsave_depth(), 0);
+    assert!(interp.lookup("hits").is_none(), "never called");
+    interp.host_restore(&save).unwrap();
+}
+
+#[test]
+fn a_host_call_after_a_finished_over_cap_run_is_not_marked_completed() {
+    let mut interp = Interp::new();
+    interp
+        .set_limits(Limits::none().with_max_steps(10))
+        .unwrap();
+    let err = interp
+        .run_str("1 pop 1 pop 1 pop 1 pop 1 pop 1")
+        .unwrap_err();
+    assert!(interp.error_details(&err).completed);
+    let save = interp.host_save().unwrap();
+    interp.host_restore(&save).unwrap();
+    let err = interp.host_restore(&save).unwrap_err();
+    assert_eq!(err, PsError::InvalidRestore);
+    assert!(!interp.error_details(&err).completed);
+    // A limit error handed back later is not the finished run's either.
+    assert!(!interp.error_details(&PsError::StepsExceeded).completed);
+}
