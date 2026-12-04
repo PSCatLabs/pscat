@@ -291,6 +291,7 @@ fn math_spaces_are_tex_glue_and_draw_nothing_on_the_board() {
             .unwrap()
     };
     let (w0, n0) = (width("ab"), marks("ab"));
+    assert!(n0 > 0, "the reference row has no marks");
     for (tex, mu) in [
         (r"a\,b", 3.0),
         (r"a\:b", 4.0),

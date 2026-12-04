@@ -2914,7 +2914,7 @@
 %   (\\sqrt{x^2+y^2}) mkt-o 14.75 40 mkt-bar
 %   (\\sqrt[3]{x}) mkt-o 14.75 30 mkt-bar
 %   (\\sqrt[n]{ab+c}) mkt-o 14.75 30 mkt-bar
-%   (\\sqrt{x}) << /Size 100 /Irregular 0 /Jitter 0 /Slope 0 /Style /text >> 5 30 mkt-bar
+%   (\\sqrt{x}) << /Size 100 /Irregular 0 /Jitter 0 /Slope 0 /Style /text >> 10 30 mkt-bar
 %%EndSelfTest
 %
 %%SelfTest: the-math-spaces-are-tex-mu
@@ -2926,6 +2926,7 @@
 %   /mks-n { 0 { pop pop 1 add } { pop pop 1 add } { 6 { pop } repeat 1 add } { } pathforall } def
 %   /mkt-ab (ab) mkt-w def
 %   /mkt-abn newpath (ab) 0 0 << /Size 100 /Irregular 0 /Jitter 0 >> mkpath mks-n def
+%   mkt-abn 0 gt (the reference path has marks) mustbe
 %   /mkt-sp {
 %     /mkt-mu exch def /mkt-t exch def
 %     mkt-t mkt-w mkt-ab sub mkt-mu 100 mul 18 div sub abs 1e-6 lt

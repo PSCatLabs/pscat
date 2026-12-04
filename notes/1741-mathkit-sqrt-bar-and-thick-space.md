@@ -1,4 +1,4 @@
-# #1741 and #1742: mathkit's root bar and thick space did not reproduce
+## mathkit's root bar and thick space did not reproduce (issues #1741, #1742, 2026-12-04)
 
 Two issues from psanim (PSCatLabs/psanim#280, #31) said mathkit draws no bar over a `\sqrt`
 radicand (#1741) and draws a semicolon for `\;` (#1742). Neither reproduces in pscat, on
@@ -32,8 +32,11 @@ Checked against TeX (widths at `/Irregular 0`, `a<space>b` against `ab`; 18 mu =
 | `\quad` | 18 | 1 em | 100 |
 | `\qquad` | 36 | 2 em | 200 |
 
-In script style the same commands scale with the style (`a^{x\;y}` adds 5 mu of 0.7 em).
-Space is glue: it never turns a neighbouring `+` into an ordinary atom. All of these match TeX
+In script style the mu commands scale with the style (`a^{x\;y}` adds 5 mu of 0.7 em), as TeX's
+mu does. mathkit also scales `\ `, `~`, `\quad` and `\qquad` with the style (`a^{x\quad y}` adds 0.7 em);
+in TeX those are not mu glue (1 em and the interword space of the current font), so a quad in a
+script stays a full em. That deviation is untouched here (proposed as a follow-up).
+Space is glue: it never turns a neighbouring `+` into an ordinary atom. The text-level widths above match TeX
 (the stretch and shrink of `\:` and `\;` do not apply, since mathkit sets a line at natural
 width, as TeX does outside a justified paragraph). Nothing needed changing.
 
