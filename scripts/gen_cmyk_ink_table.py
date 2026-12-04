@@ -62,7 +62,10 @@ ORDER = "KCMY"
 GRID = 9
 
 # --- Colorimetry -------------------------------------------------------------
-# D50 white (ICC PCS), CIE 15 Lab, Bradford D50->D65, IEC 61966-2-1 sRGB.
+# D50 white (ICC PCS), CIE 15 Lab, the sRGB curve of IEC 61966-2-1. The Bradford
+# D50->D65 and XYZ->linear sRGB matrices are the 7-digit ones derived from the
+# primaries and white points and tabulated by Bruce Lindbloom
+# (brucelindbloom.com, "RGB/XYZ Matrices" and "Chromatic Adaptation").
 D50 = (0.9642, 1.0, 0.8249)
 BRADFORD_D50_TO_D65 = (
     (0.9555766, -0.0230393, 0.0631636),

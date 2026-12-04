@@ -229,6 +229,24 @@ fn readback_is_the_formula_in_either_mode() {
             "{model:?}"
         );
     }
+    // Indexed over DeviceCMYK and Separation with a CMYK alternate too
+    // (gs 10.07.1: `[/Indexed /DeviceCMYK 0 <00ffff00>] setcolorspace
+    // 0 setcolor currentrgbcolor` is 1 0 0), while the ink model paints.
+    for src in [
+        "[/Indexed /DeviceCMYK 0 <00ffff00>] setcolorspace 0 setcolor",
+        "[/Separation /S /DeviceCMYK {pop 0 1 1 0}] setcolorspace 1 setcolor",
+    ] {
+        let mut it = interp(CmykModel::Ink);
+        it.run_str(&format!("{src} currentrgbcolor")).expect("runs");
+        let got: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+        assert_eq!(got, ["1.0", "0.0", "0.0"], "{src}");
+        it.run_str("clear 0 0 40 40 rectfill").expect("runs");
+        assert_eq!(
+            centre(&it),
+            paint(CmykModel::Ink, "0 1 1 0 setcmykcolor 0 0 40 40 rectfill"),
+            "{src} paints with ink"
+        );
+    }
 }
 
 #[test]

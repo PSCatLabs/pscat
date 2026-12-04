@@ -1933,13 +1933,19 @@ impl IndexedTable {
     /// The base-space color at `idx`, as RGB (CMYK converted the same
     /// way the image path converts it).
     pub fn rgb_at(&self, idx: usize) -> (f32, f32, f32) {
+        self.rgb_at_by(idx, self.cmyk)
+    }
+
+    /// [`IndexedTable::rgb_at`] with CMYK entries converted by `model`: the
+    /// formula gives what `currentrgbcolor` reads back (#1717).
+    pub(crate) fn rgb_at_by(&self, idx: usize, model: crate::cmyk::CmykModel) -> (f32, f32, f32) {
         if let Some((m, v)) = &self.alt {
             let m = *m as usize;
             let mut c = [0.0; 4];
             for (k, slot) in c.iter_mut().enumerate().take(m) {
                 *slot = f64::from(v.get(idx * m + k).copied().unwrap_or(0.0));
             }
-            let (r, g, b) = crate::tint::alt_rgb(m, &c, self.cmyk);
+            let (r, g, b) = crate::tint::alt_rgb(m, &c, model);
             return (r as f32, g as f32, b as f32);
         }
         let n = self.base_ncomp as usize;
@@ -1949,7 +1955,7 @@ impl IndexedTable {
             3 => (comp(0), comp(1), comp(2)),
             _ => {
                 let (c, m, y, k) = (comp(0), comp(1), comp(2), comp(3));
-                if self.cmyk == crate::cmyk::CmykModel::Ink {
+                if model == crate::cmyk::CmykModel::Ink {
                     return crate::cmyk::ink_rgb_f32(c, m, y, k);
                 }
                 (
@@ -3226,6 +3232,15 @@ impl Gfx {
             self.state.ctm = self.base_ctm();
             self.state.clip = None;
             self.state.clip_stack.clear();
+            // The colour was painted under the restored device's CMYK model
+            // (#1717): convert it again under the one kept.
+            self.state.ink = match (self.device.cmyk, self.state.cmyk) {
+                (crate::cmyk::CmykModel::Ink, Some([c, m, y, k])) => {
+                    let (r, g, b) = crate::cmyk::ink_rgb(c.into(), m.into(), y.into(), k.into());
+                    Some((clamp01(r), clamp01(g), clamp01(b)))
+                }
+                _ => None,
+            };
         }
     }
 
@@ -7749,7 +7764,9 @@ impl Gfx {
 
     /// Choose how DeviceCMYK colours become RGB (#1717), before the program
     /// runs (`--cmyk`): it describes the device the job starts on. A program
-    /// chooses with `UseFastColor`, which installs a new device.
+    /// chooses with `UseFastColor`, which installs a new device. Called
+    /// mid-job it leaves the current colour and the colour spaces already
+    /// made converting as they did.
     pub fn set_cmyk_model(&mut self, model: crate::cmyk::CmykModel) {
         self.describe_device(|d| d.cmyk = model);
     }
@@ -7805,6 +7822,20 @@ impl Gfx {
     /// in a CMYK base: #513).
     pub(crate) fn set_native_cmyk(&mut self, cmyk: [f32; 4]) {
         self.state.cmyk = Some(cmyk);
+    }
+
+    /// Make entry `idx` of an Indexed `table` the current colour (#1717):
+    /// the formula's RGB to read back, as gs reads it, and the table's own
+    /// conversion to paint when that is the ink model.
+    pub(crate) fn set_indexed(&mut self, table: &IndexedTable, idx: usize) {
+        let (r, g, b) = table.rgb_at_by(idx, crate::cmyk::CmykModel::Formula);
+        self.set_rgb(f64::from(r), f64::from(g), f64::from(b));
+        if let Some(cmyk) = table.cmyk_at(idx) {
+            self.set_native_cmyk(cmyk);
+        }
+        if table.cmyk == crate::cmyk::CmykModel::Ink && table.device_ncomp() == 4 {
+            self.state.ink = Some(table.rgb_at(idx));
+        }
     }
 
     /// Set the colour space. Any space, a pattern space included, starts

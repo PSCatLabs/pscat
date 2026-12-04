@@ -178,9 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn interpolation_is_continuous_and_monotone_in_black() {
-        // Adding black never lightens, and a tiny step moves a channel by at
-        // most a couple of 16-bit levels per 1/65536 of input.
+    fn adding_black_never_lightens() {
         let mut last = ink16(0.3, 0.6, 0.2, 0.0);
         for i in 1..=1000 {
             let now = ink16(0.3, 0.6, 0.2, f64::from(i) / 1000.0);

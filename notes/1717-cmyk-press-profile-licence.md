@@ -88,7 +88,7 @@ that commit was a check of how gs's `UseFastColor` switch behaves.)
 | Tone value increase at 50% | 14.3%, all four inks | The value for ISO 12647-2 paper types 1 and 2 (gloss and matte coated) in Esko's *Printing Standards* (Color Pilot 20 docs), <https://docs.esko.com/docs/en-us/colorpilot/20/otherdocs/PrintingStandards.pdf>. Pairing it with GRACoL's coated aims, since both describe coated stock, is pscat's choice. |
 | Yule-Nielsen n | 2 | pscat's own choice of a round value, not fitted. The n factor is Yule and Nielsen's (TAGA Proceedings, 1951); n = 1 would be the plain Neugebauer model with no optical dot gain. Wyble and Berns review these models ("A critical review of spectral models applied to binary color printing", *Color Res. Appl.* 25(1), 2000). |
 | Print order | K, C, M, Y | pscat's choice of a common offset order; it decides only which ink traps onto which in the estimated primaries. |
-| Colorimetry | D50 PCS white, CIE Lab, Bradford D50→D65, IEC 61966-2-1 sRGB | Textbook. |
+| Colorimetry | D50 PCS white, CIE Lab, Bradford D50→D65, the IEC 61966-2-1 sRGB curve | Textbook; the 7-digit Bradford and XYZ-to-sRGB matrices as derived and tabulated by Bruce Lindbloom (brucelindbloom.com). |
 
 **Why GRACoL aims, when gs's default profile is SWOP.** The only full, citable set of solid and
 overprint aims found was GRACoL 2006's. SWOP Coated #3 aims (TR 003) were not found in a public

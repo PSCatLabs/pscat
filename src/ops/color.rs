@@ -657,11 +657,7 @@ fn setcolor(it: &mut Interp) -> Result<(), PsError> {
             // Out-of-range indices clamp, pinned against gs (the PLRM
             // says rangecheck; gs renders — so do we).
             let idx = it.pop_int()?.clamp(0, i64::from(table.hival));
-            let (r, g, b) = table.rgb_at(idx as usize);
-            it.gfx.set_rgb(f64::from(r), f64::from(g), f64::from(b));
-            if let Some(cmyk) = table.cmyk_at(idx as usize) {
-                it.gfx.set_native_cmyk(cmyk);
-            }
+            it.gfx.set_indexed(&table, idx as usize);
             it.gfx.set_spot(idx as f64);
             Ok(())
         }

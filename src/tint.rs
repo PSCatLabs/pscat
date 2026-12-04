@@ -1523,11 +1523,7 @@ pub(crate) fn install_indexed(
     table: Rc<crate::gfx::IndexedTable>,
     src: Object,
 ) {
-    let (r, g, b) = table.rgb_at(0);
-    gfx.set_rgb(f64::from(r), f64::from(g), f64::from(b));
-    if let Some(cmyk) = table.cmyk_at(0) {
-        gfx.set_native_cmyk(cmyk);
-    }
+    gfx.set_indexed(&table, 0);
     gfx.set_spot(0.0);
     gfx.set_colorspace(crate::gfx::ColorSpace::Indexed { table, src });
 }
