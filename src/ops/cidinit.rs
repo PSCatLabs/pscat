@@ -476,6 +476,7 @@ struct BfOwned {
 fn bf_code(o: &Object) -> BfCode {
     match &o.value {
         Value::String(_) if o.noaccess => BfCode::Denied,
+        // alloc-checked: `end_bf` charged the code strings' bytes (`charge_copy`) first.
         Value::String(s) => BfCode::Str(s.to_vec()),
         _ => BfCode::Other,
     }
