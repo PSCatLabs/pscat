@@ -2577,6 +2577,7 @@ fn copy_bytes<'a>(entries: impl Iterator<Item = &'a ShownTextEntry>) -> usize {
 fn copy_list<'a>(
     entries: impl Iterator<Item = &'a ShownTextEntry> + Clone,
 ) -> Vec<crate::host::ShownText> {
+    // alloc-checked: every caller asks `check_alloc(copy_bytes(..))` first.
     let mut list = Vec::with_capacity(entries.clone().count());
     list.extend(entries.map(copy_entry));
     list
@@ -6511,6 +6512,7 @@ impl Gfx {
                 // Pages emitted before recording began have no text, but keep
                 // their place: the per-page list runs parallel to the pages.
                 self.shown_text = Some(ShownTextLog {
+                    // alloc-checked: 16 bytes for each page already held, each a pixmap.
                     pages: vec![(0, 0); self.completed.len()],
                     ..ShownTextLog::default()
                 });
