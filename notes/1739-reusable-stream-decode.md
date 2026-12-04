@@ -31,7 +31,8 @@ gs implements it in PostScript (`Resource/Init/gs_frsd.ps`) over `.rsdparams` (C
 - **The stream**: `setfileposition` past its end is `ioerror` (negative: `rangecheck`); `resetfile` rewinds it to 0;
   `bytesavailable` is the bytes left, -1 once closed; it stays open at its end (`status` true).
 - **`AsyncRead true` over a plain file (no filter)**: the file is not read. The stream is a view of it from where it
-  is, the file keeps its place and stays open, and with `CloseSource true` it closes with the stream. Over a string,
+  is, the file keeps its place and stays open, and with `CloseSource true` it closes with the stream. The source may be another
+  reusable stream (a view too), but closing the view does not close it, whatever `CloseSource` says. Over a string,
   a procedure, a filter, or with a filter chain it is as without.
 
 ### How it works (`src/ops/reusable.rs`)
@@ -54,9 +55,9 @@ Call counts match gs for every filter and several piece sizes.
 
 ### Limits (`docs/dev/work-issue/checklist.md`, `tests/reusable_stream_limits.rs`)
 
-Every charge is mutation-checked (deleted, a test fails, put back). Two asks of the memory cap first written (the
-growth of the drain's buffer, `check_alloc(512)` per stage) were deleted without a test failing: the filter's budget
-and `poll_limits` stop the same cases at the same size, so they were taken out rather than kept unproven.
+Every charge is mutation-checked (deleted, a test fails, put back). The `check_alloc(512)` first written per stage
+was deleted without a test failing: `poll_limits(1)`, which looks at the heap, stops the same cases at the same size,
+so it was taken out rather than kept unproven.
 
 | charge | where | test |
 |---|---|---|
@@ -64,18 +65,24 @@ and `poll_limits` stop the same cases at the same size, so they were taken out r
 | copy of an `AsyncRead` view's file | `stream` | same |
 | copy of a plain file's rest | `drain` | same |
 | decoded bytes: a step a KiB and the heap looked at every 64 KiB (the filter's `DecodeBudget`, as for any read) | `bytes_ahead` | `an_expanding_filter_is_refused_before_it_buffers` |
+| the buffer's growth, asked of the cap before it is decoded (the buffer doubles, so the look every 64 KiB can be a doubling late): `check_alloc(want - have)`, a retry finding the earlier bytes buffered | `drain` | same (12 MiB cap, peak under it), `a_procedure_read_in_pieces_is_read_in_full` |
 | a stage: `poll_limits(1)` (a step; the heap is looked at) | `chain` | `every_stage_of_a_long_chain_is_paid_for` |
-| more than 1000 stages: `limitcheck` (also bounds the stage list) | `params` | same |
+| more than 1000 stages in the whole chain, nested ones included: `limitcheck` (also bounds the stage list) | `params`, `chain` | same |
 | a procedure that never ends | the step loop | `a_procedure_source_that_never_ends_is_stopped` |
 
-A chain is limited to 1000 stages (`limitcheck`; gs has no limit): a chain is read through recursively, and one a
+A chain is limited to 1000 stages in all (`limitcheck`; gs has no limit): a chain is read through recursively, and one a
 few thousand deep overflows the native stack, as it does built by hand with `filter` (about 20 000 deep; see below).
+
+### A change beyond the filter
+
+`bytesavailable` of a closed file is -1 for every kind of file now (gs: -1; it was 0 here). `readreals` over a closed file is
+unaffected (it is an `ioerror` first).
 
 ### Where pscat differs from gs, left
 
-- **After an error from a procedure source's result** (not a string, or an error in it) the stack also holds the
-  filter being read (`src dict F`, plus whatever the procedure left); gs leaves `src dict`. Pinned as the error's
-  name only.
+- **After an error from a procedure source's result** (not a string, or an error in the procedure itself) the stack also
+  holds the filter being read (`src dict F`, plus whatever the procedure left); gs leaves `src dict`. Pinned as the
+  error's name only. A decode error (`ioerror`) in what the procedure supplied leaves `src dict`, as gs does.
 - `AsyncRead true` over a plain file: gs's view is lazy and its positions are odd (`setfileposition` past the end
   is allowed, `bytesavailable` goes negative). pscat's is a copy of the rest, and behaves as the stream does.
 - `CloseSource` that is not a boolean with no filter and a procedure source: gs calls the procedure first, pscat

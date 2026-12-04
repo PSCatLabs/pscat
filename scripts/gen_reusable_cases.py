@@ -347,6 +347,9 @@ case("filter-source closed", "(hello world) 0 () /SubFileDecode filter dup close
 case("rsd-source", f"{rsd('(hello)')} << >> /ReusableStreamDecode filter dup 100 string readstring")
 case("rsd-source-read", f"{rsd('(hello)')} dup read pop pop << >> /ReusableStreamDecode filter dup 100 string readstring")
 case("rsd-source-hex", f"{rsd('(6162>)')} dup << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter dup 100 string readstring pop pop fileposition")
+case("rsd-source async", f"{rsd('(hello)')} /a exch def a << /AsyncRead true >> /ReusableStreamDecode filter dup 100 string readstring pop pop a fileposition a status")
+case("rsd-source async-closesource", f"{rsd('(hello)')} /a exch def a << /AsyncRead true /CloseSource true >> /ReusableStreamDecode filter dup closefile pop a status")
+case("rsd-source async-partial", f"{rsd('(hello)')} /a exch def a read pop pop a << /AsyncRead true >> /ReusableStreamDecode filter dup 100 string readstring pop pop a fileposition")
 case("rsd-source-reuse", f"{rsd('(6162>)')} /a exch def a << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter pop a fileposition a 0 setfileposition a << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter 100 string readstring")
 
 # ---- a procedure as the source --------------------------------------------------------
@@ -369,7 +372,7 @@ case("proc int-late", "{ tick st 0 get 3 lt { (ab) } { 42 } ifelse } << >> /Reus
 case("proc int-hex", "{ 42 } << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter", "err")
 case("proc error", "{ 1 0 div } << >> /ReusableStreamDecode filter", "err")
 case("proc error-late", "{ tick st 0 get 3 lt { (ab) } { 1 0 div } ifelse } << >> /ReusableStreamDecode filter", "err")
-case("proc bad-hex", "/src (6g>) def { P } << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter", "err")
+case("proc bad-hex", "/src (6g>) def { P } << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter")
 case("proc bad-filter", "{ (ab) } << /Filter /FooDecode >> /ReusableStreamDecode filter")
 case("proc stack-seen", "/src (ab) def (under) { P } << >> /ReusableStreamDecode filter dup 5 string readstring")
 case("proc stopped-then-reuse", "/src (abcdef) def /szs [ 2 ] def { P } << >> /ReusableStreamDecode filter /r exch def r 100 string readstring pop pop r 0 setfileposition r 100 string readstring")

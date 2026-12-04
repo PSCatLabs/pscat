@@ -676,6 +676,10 @@ renders eight examples in both and compares block-downsampled output).
   procedure (#1697, `notes/1697-decode-procedure-source.md`): a read with nothing ready returns the internal
   `PsError::NeedInput`, and `run_op`/`recover` run the procedure and the operator (or frame step) again, so any
   new reader of a filter must be restartable or map it with `PsError::without_feed`.
+- `ReusableStreamDecode` (#1739, `notes/1739-reusable-stream-decode.md`, `src/ops/reusable.rs`): reads its source
+  through the `Filter`/`DecodeParms` chain to the end when made, and returns an in-memory repositionable file
+  (`PsFile::reusable_stream`). Pinned against gs in `tests/data/reusable_cases.txt`. A procedure source is drained by
+  a queued operator (`collect`) that the `NeedInput` machinery re-runs.
 - Images: nearest-neighbor unless the dict has `/Interpolate true` (#730:
   bilinear on a magnified axis, sample centres at i+0.5, edges clamped,
   colour images only; PDF key and SVG `image-rendering="auto"` follow;

@@ -380,6 +380,11 @@ impl PsFile {
         f
     }
 
+    /// Whether this is a `ReusableStreamDecode` stream (#1739).
+    pub(crate) fn is_reusable(&self) -> bool {
+        !matches!(self.reuse, Reuse::No)
+    }
+
     /// The bytes an open in-memory file has not read yet: `None` for a
     /// filter, an output file or a closed file.
     pub(crate) fn unread(&self) -> Option<&[u8]> {

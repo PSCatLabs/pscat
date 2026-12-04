@@ -30,9 +30,10 @@ use std::rc::Rc;
 /// has run out of execution stack, as in gs.
 const MAX_NESTING: usize = 64;
 
-/// The most filters one `Filter` array may name. A chain is read through
-/// recursively, so one a few thousand deep overflows the native stack (as
-/// it does built by hand with `filter`); a real stream has two or three.
+/// The most filters one `ReusableStreamDecode` may build, nested ones
+/// included. A chain is read through recursively, so one a few thousand deep
+/// overflows the native stack (as it does built by hand with `filter`); a
+/// real stream has two or three.
 const MAX_STAGES: usize = 1000;
 
 /// The first read of a drain, and the least it asks of the memory cap.
@@ -237,7 +238,10 @@ fn stream(
                     // where it is, and keeps it open (gs).
                     it.charge_copy(n)?;
                     let data = f.borrow().unread().map(<[u8]>::to_vec).unwrap_or_default();
-                    return Ok(Made::Stream(data, Some(close_source.then_some(f))));
+                    return Ok(Made::Stream(
+                        data,
+                        Some((close_source && !f.borrow().is_reusable()).then_some(f)),
+                    ));
                 }
                 return Ok(Made::Drain(f));
             }
@@ -255,7 +259,7 @@ fn stream(
         }
         return Ok(Made::Drain(top));
     }
-    let top = chain(it, top, &want.stages, 0)?;
+    let top = chain(it, top, &want.stages, 0, &mut 0)?;
     Ok(Made::Drain(top))
 }
 
@@ -267,8 +271,14 @@ fn chain(
     mut top: FileHandle,
     stages: &[(PsName, Option<Rc<RefCell<Dict>>>)],
     depth: usize,
+    total: &mut usize,
 ) -> Result<FileHandle, PsError> {
     for (name, parm) in stages {
+        // Every stage of the whole chain counts, nested ones included.
+        *total += 1;
+        if *total > MAX_STAGES {
+            return Err(PsError::Limitcheck);
+        }
         // A stage is a few hundred bytes: a step each, and `poll_limits`
         // looks at the heap, so a chain stops at the cap (at most MAX_STAGES).
         it.poll_limits(1)?;
@@ -280,7 +290,7 @@ fn chain(
                 Some(d) => params(&d.borrow())?,
                 None => params(&Dict::new())?,
             };
-            top = chain(it, top, &nested.stages, depth + 1)?;
+            top = chain(it, top, &nested.stages, depth + 1, total)?;
             continue;
         }
         let dict = parm
@@ -302,9 +312,7 @@ fn chain(
 
 /// Read `f` to its end into memory, a doubling number of bytes made ready at
 /// a time. The filter charges what it decodes as it decodes it (a step a
-/// KiB, the clock and the heap looked at every 64 KiB, `DecodeBudget`), so a
-/// stream that expands without end stops at the caps, one pull (64 KiB) past
-/// them at most. `NeedInput` is for a procedure source and loses nothing: the
+/// KiB, the clock and the heap looked at every 64 KiB, `DecodeBudget`). `NeedInput` is for a procedure source and loses nothing: the
 /// bytes are in `f`'s buffer, where the next round finds them.
 fn drain(it: &mut Interp, f: &FileHandle) -> Result<Vec<u8>, PsError> {
     if !f.borrow().is_filter() {
@@ -315,6 +323,12 @@ fn drain(it: &mut Interp, f: &FileHandle) -> Result<Vec<u8>, PsError> {
     }
     let mut want = FIRST_ROUND;
     loop {
+        // The buffer's growth is asked of the cap before it is decoded; the
+        // filter's own look comes every 64 KiB after, which with a buffer that
+        // doubles can be a doubling late. A retry finds the earlier bytes
+        // buffered (`have`) and asks only for what is still to come.
+        let have = f.borrow().buffered();
+        it.check_alloc(want.saturating_sub(have))?;
         let got = f.borrow_mut().bytes_ahead(want)?;
         if got < want {
             // The end (or an error that waits behind its bytes: `take_rest`

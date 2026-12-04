@@ -60,7 +60,9 @@ fn peak_growth<R>(f: impl FnOnce() -> R) -> (usize, R) {
             while !stop.load(Ordering::Relaxed) {
                 let grown = pscat::memtrack::live_bytes().saturating_sub(base);
                 peak.fetch_max(grown, Ordering::Relaxed);
-                std::thread::sleep(std::time::Duration::from_micros(100));
+                // No sleep: the heap passes the cap for a few microseconds
+                // when a buffer doubles, and a sleeping watcher misses it.
+                std::thread::yield_now();
             }
         })
     };
@@ -105,45 +107,46 @@ fn a_procedure_source_that_never_ends_is_stopped() {
 }
 
 /// What a filter decodes is asked of the memory cap before it is buffered:
-/// 40 MiB of zeros in a 40 KB Flate stream is refused under a 16 MiB cap
-/// before the heap grows past it (the inflater makes its bytes in chunks of
-/// 64 KiB, so a little over is the most).
+/// 40 MiB of zeros in a 40 KB Flate stream, refused under a 12 MiB cap before
+/// the heap reaches it. The buffer doubles (8 MiB to 16 MiB), and the
+/// filter's own look at the heap comes every 64 KiB it decodes, after the
+/// doubling; the ask is what refuses it first.
 #[test]
 fn an_expanding_filter_is_refused_before_it_buffers() {
     let _one = serial();
     let packed = zlib(&vec![0u8; 40 * MIB]);
     assert!(packed.len() < 100_000);
-    let prog = format!(
+    let direct = format!(
         "<{}> << /Filter /FlateDecode >> /ReusableStreamDecode filter pop",
         hex(&packed)
     );
-    let mut it = limited(Limits::none().with_max_memory(16 * MIB));
-    let (peak, r) = peak_growth(|| it.run_str(&prog));
-    assert_eq!(r, Err(PsError::MemoryExceeded));
-    assert!(
-        peak < 17 * MIB,
-        "refused before buffering: grew {peak} bytes"
-    );
-    assert!(it.steps_used() > 0);
     // The same stream through a procedure, a piece at a time.
-    let mut it = limited(Limits::none().with_max_memory(16 * MIB));
-    let (peak, r) = peak_growth(|| {
-        it.run_str(&format!(
-            "/szs [ 4096 ] def /st [ 0 0 0 ] def /src <{}> def \
-             /P {{ st 1 get src length ge {{ () }} {{ src st 1 get 4096 src length st 1 get sub \
-             2 copy gt {{ exch }} if pop getinterval st 1 st 1 get 4096 add put }} ifelse }} def \
-             {{ P }} << /Filter /FlateDecode >> /ReusableStreamDecode filter pop",
-            hex(&packed)
-        ))
-    });
-    assert_eq!(r, Err(PsError::MemoryExceeded));
-    assert!(
-        peak < 17 * MIB,
-        "refused before buffering: grew {peak} bytes"
+    let piecewise = format!(
+        "/szs [ 4096 ] def /st [ 0 0 0 ] def /src <{}> def \
+         /P {{ st 1 get src length ge {{ () }} {{ src st 1 get 4096 src length st 1 get sub \
+         2 copy gt {{ exch }} if pop getinterval st 1 st 1 get 4096 add put }} ifelse }} def \
+         {{ P }} << /Filter /FlateDecode >> /ReusableStreamDecode filter pop",
+        hex(&packed)
     );
+    for (what, prog) in [("direct", &direct), ("piecewise", &piecewise)] {
+        let mut it = limited(Limits::none().with_max_memory(12 * MIB));
+        let (peak, r) = peak_growth(|| it.run_str(prog));
+        assert_eq!(r, Err(PsError::MemoryExceeded), "{what}");
+        assert!(
+            peak < 12 * MIB,
+            "{what}: refused before buffering: grew {peak} bytes"
+        );
+        if what == "piecewise" {
+            // Refused when the buffer is about to double to 8 MiB, not
+            // after it has: the 4 MiB decoded so far are 4096 steps, and
+            // a late look pays for 4 MiB more (8333 without the ask).
+            assert!(it.steps_used() < 6000, "{} steps", it.steps_used());
+        }
+        assert!(it.steps_used() > 0, "{what}");
+    }
     // With room it is read, and costs a step a KiB it decoded.
     let mut it = limited(Limits::none().with_max_memory(256 * MIB));
-    assert_eq!(it.run_str(&prog), Ok(()));
+    assert_eq!(it.run_str(&direct), Ok(()));
     assert!(it.steps_used() >= 40 * 1024, "{} steps", it.steps_used());
 }
 
@@ -246,8 +249,19 @@ fn every_stage_of_a_long_chain_is_paid_for() {
     let (peak, r) = peak_growth(|| it.run_str(rsd));
     assert_eq!(r, Err(PsError::MemoryExceeded));
     assert!(peak < 200 * 1024, "kept near the cap: grew {peak} bytes");
+    assert!(it.steps_used() > 0);
     // Past the most, nothing is made.
     let mut it = Interp::new();
     it.run_str(&setup(1001)).unwrap();
     assert_eq!(it.run_str(rsd), Err(PsError::Limitcheck));
+    // The most counts the stages of the whole chain: 20 nested streams of 101
+    // stages each are 2020, however short each `Filter` array is.
+    let nested = "/dd << /EODString (zzzz) >> def /d null def \
+         1 1 20 { pop /f 101 array def /p 101 array def \
+         0 1 99 { dup f exch /SubFileDecode put p exch dd put } for \
+         f 100 /ReusableStreamDecode put p 100 d put \
+         /d << /Filter f /DecodeParms p >> def } for \
+         (abc) d /ReusableStreamDecode filter pop";
+    let mut it = Interp::new();
+    assert_eq!(it.run_str(nested), Err(PsError::Limitcheck));
 }

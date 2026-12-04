@@ -191,8 +191,11 @@ ps filter-source hex	(6162>) /ASCIIHexDecode filter << >> /ReusableStreamDecode 
 ps filter-source chain	(6162>) 0 () /SubFileDecode filter << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter dup 100 string readstring	| -file- <6162> false |c=0
 ps filter-source closed	(hello world) 0 () /SubFileDecode filter dup closefile << >> /ReusableStreamDecode filter dup 100 string readstring	| -file- <> false |c=0
 ps rsd-source	(hello) << >> /ReusableStreamDecode filter << >> /ReusableStreamDecode filter dup 100 string readstring	| -file- <68656c6c6f> false |c=0
-ps rsd-source-read	(hello) << >> /ReusableStreamDecode filter dup read pop << >> /ReusableStreamDecode filter dup 100 string readstring	ERR typecheck | -file- 104 -dict- |c=0
+ps rsd-source-read	(hello) << >> /ReusableStreamDecode filter dup read pop pop << >> /ReusableStreamDecode filter dup 100 string readstring	| -file- <656c6c6f> false |c=0
 ps rsd-source-hex	(6162>) << >> /ReusableStreamDecode filter dup << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter dup 100 string readstring pop pop fileposition	| -file- 2 |c=0
+ps rsd-source async	(hello) << >> /ReusableStreamDecode filter /a exch def a << /AsyncRead true >> /ReusableStreamDecode filter dup 100 string readstring pop pop a fileposition a status	| -file- 0 true |c=0
+ps rsd-source async-closesource	(hello) << >> /ReusableStreamDecode filter /a exch def a << /AsyncRead true /CloseSource true >> /ReusableStreamDecode filter dup closefile pop a status	| true |c=0
+ps rsd-source async-partial	(hello) << >> /ReusableStreamDecode filter /a exch def a read pop pop a << /AsyncRead true >> /ReusableStreamDecode filter dup 100 string readstring pop pop a fileposition	| -file- 1 |c=0
 ps rsd-source-reuse	(6162>) << >> /ReusableStreamDecode filter /a exch def a << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter pop a fileposition a 0 setfileposition a << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter 100 string readstring	| 5 <6162> false |c=0
 ps proc plain 1	/szs [ 1 ] def /src (hello world) def { P } << >> /ReusableStreamDecode filter dup 100 string readstring	| -file- <68656c6c6f20776f726c64> false |c=12
 ps proc plain-after 1	/szs [ 1 ] def /src (hello world) def { P } << >> /ReusableStreamDecode filter dup 100 string readstring pop pop dup 0 setfileposition dup 5 string readstring	| -file- <68656c6c6f> true |c=12
@@ -225,7 +228,7 @@ err proc int-late	{ tick st 0 get 3 lt { (ab) } { 42 } ifelse } << >> /ReusableS
 err proc int-hex	{ 42 } << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter	typecheck|c=0
 err proc error	{ 1 0 div } << >> /ReusableStreamDecode filter	undefinedresult|c=0
 err proc error-late	{ tick st 0 get 3 lt { (ab) } { 1 0 div } ifelse } << >> /ReusableStreamDecode filter	undefinedresult|c=3
-err proc bad-hex	/src (6g>) def { P } << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter	ioerror|c=2
+ps proc bad-hex	/src (6g>) def { P } << /Filter /ASCIIHexDecode >> /ReusableStreamDecode filter	ERR ioerror | -array- -dict- |c=2
 ps proc bad-filter	{ (ab) } << /Filter /FooDecode >> /ReusableStreamDecode filter	ERR undefined | -array- -dict- |c=0
 ps proc stack-seen	/src (ab) def (under) { P } << >> /ReusableStreamDecode filter dup 5 string readstring	| <756e646572> -file- <6162> false |c=3
 ps proc stopped-then-reuse	/src (abcdef) def /szs [ 2 ] def { P } << >> /ReusableStreamDecode filter /r exch def r 100 string readstring pop pop r 0 setfileposition r 100 string readstring	| <616263646566> false |c=4
