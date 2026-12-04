@@ -89,6 +89,8 @@ unaffected (it is an `ioerror` first).
   error's name only. A decode error (`ioerror`) in what the procedure supplied leaves `src dict`, as gs does.
 - A nested stream whose source is a procedure is read lazily, not whole before the next stage (gs's call counts
   differ there); the same nested stream over any other source is read whole.
+- A nested stage's own `AsyncRead`/`CloseSource` (in its `DecodeParms` entry) are not applied: only its `Filter` chain
+  is (gs makes it a full stream: a view of a plain file, a `typecheck` for a non-boolean `CloseSource`). Codex round 2.
 - `AsyncRead true` over a plain file: gs's view is lazy and its positions are odd (`setfileposition` past the end
   is allowed, `bytesavailable` goes negative). pscat's is a copy of the rest, and behaves as the stream does.
 - `CloseSource` that is not a boolean with no filter and a procedure source: gs calls the procedure first, pscat
