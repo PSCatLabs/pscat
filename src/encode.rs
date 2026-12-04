@@ -1,8 +1,11 @@
 //! Encode filters (#1685): `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
-//! `RunLengthEncode` and `LZWEncode`, as Ghostscript 10.07.1 writes them.
+//! `RunLengthEncode`, `LZWEncode` (with its predictors) and
+//! `CCITTFaxEncode`, as Ghostscript 10.07.1 writes them.
 //!
 //! Each encoder is a port of gs's own stream procedure (`s_AXE_process`,
-//! `s_A85E_process`, `s_RLE_process`, `s_LZWE_process`, `s_Null_process`),
+//! `s_A85E_process`, `s_RLE_process`, `s_LZWE_process`, `s_Null_process`,
+//! `s_CFE_process` in [`ccitt`], `s_PDiff_process` and `s_PNGPE_process` in
+//! [`predict`]),
 //! because what gs writes depends on more than the data: where it breaks
 //! lines, and how a run or a code is cut, depend on the calls it is given
 //! (the `last` flag) and on the room it has to write into. An encoder is
@@ -14,6 +17,12 @@
 //! `flushfile` and `closefile` do) is [`EncodeFilter`]; the driver that
 //! moves the bytes down a chain of filters to their target is in
 //! `src/ops/file.rs`. `notes/1685-encode-filters.md` has what was measured.
+
+use crate::PsError;
+use crate::limits::DecodeBudget;
+
+pub(crate) mod ccitt;
+pub(crate) mod predict;
 
 /// The input buffer of a write filter in gs (`file_default_buffer_size`):
 /// written bytes wait here, and the encoder runs on them when the buffer is
@@ -49,6 +58,11 @@ pub(crate) enum Encoder {
     Ascii85(Ascii85State),
     RunLength(Box<RunLengthState>),
     Lzw(Box<LzwEncodeState>),
+    CcittFax(Box<ccitt::CcittEncodeState>),
+    /// `LZWEncode`'s `Predictor` 2, above the LZW filter.
+    PixelDiff(Box<predict::PixelDiffState>),
+    /// `LZWEncode`'s `Predictor` 10 to 15, above the LZW filter.
+    PngPredict(Box<predict::PngPredictState>),
 }
 
 /// What one [`Encoder::process`] call did.
@@ -64,15 +78,18 @@ impl Encoder {
     /// Run the encoder over `input`, appending at most `room` bytes to `out`.
     /// `last` says the data ends with `input`: the encoder writes what it
     /// holds and its end marker (unless `full` comes back, when it is called
-    /// again with `last` once there is room).
+    /// again with `last` once there is room). The encoders whose one step can
+    /// be long (`CCITTFaxEncode`'s row) or grow a buffer (the PNG predictor's
+    /// previous row) charge `budget` as they go.
     pub(crate) fn process(
         &mut self,
         input: &[u8],
         out: &mut Vec<u8>,
         room: usize,
         last: bool,
-    ) -> Step {
-        match self {
+        budget: Option<&DecodeBudget>,
+    ) -> Result<Step, PsError> {
+        Ok(match self {
             Encoder::Null => {
                 let n = input.len().min(room);
                 out.extend_from_slice(&input[..n]);
@@ -85,7 +102,10 @@ impl Encoder {
             Encoder::Ascii85(st) => st.process(input, out, room, last),
             Encoder::RunLength(st) => st.process(input, out, room, last),
             Encoder::Lzw(st) => st.process(input, out, room, last),
-        }
+            Encoder::CcittFax(st) => st.process(input, out, room, last, budget)?,
+            Encoder::PixelDiff(st) => st.process(input, out, room, last),
+            Encoder::PngPredict(st) => st.process(input, out, room, budget)?,
+        })
     }
 
     /// The most room one step of the encoder may need (gs's template
@@ -97,6 +117,7 @@ impl Encoder {
             Encoder::Ascii85(_) => 6,
             Encoder::RunLength(_) => 129,
             Encoder::Lzw(_) => 4,
+            Encoder::CcittFax(_) | Encoder::PixelDiff(_) | Encoder::PngPredict(_) => 1,
         }
     }
 }
@@ -906,6 +927,12 @@ impl EncodeFilter {
         self.buf.extend_from_slice(bytes);
     }
 
+    /// The buffer is full and its encoder took none of it: nothing above
+    /// can be written until the data ends.
+    pub(crate) fn stuck(&self) -> bool {
+        self.room() == 0 && self.start == 0 && !self.ended
+    }
+
     /// Move the untaken bytes to the front of the buffer.
     pub(crate) fn compact(&mut self) {
         self.buf.drain(..self.start);
@@ -921,13 +948,21 @@ impl EncodeFilter {
     /// Run the encoder once over the untaken bytes, writing at most `room`
     /// bytes to `out`. Returns whether it stopped for want of room, and how
     /// many bytes it took.
-    pub(crate) fn run(&mut self, out: &mut Vec<u8>, room: usize, last: bool) -> (bool, usize) {
-        let step = self.enc.process(&self.buf[self.start..], out, room, last);
+    pub(crate) fn run(
+        &mut self,
+        out: &mut Vec<u8>,
+        room: usize,
+        last: bool,
+        budget: Option<&DecodeBudget>,
+    ) -> Result<(bool, usize), PsError> {
+        let step = self
+            .enc
+            .process(&self.buf[self.start..], out, room, last, budget)?;
         self.start += step.consumed;
         if last && !step.full {
             self.ended = true;
         }
-        (step.full, step.consumed)
+        Ok((step.full, step.consumed))
     }
 }
 
@@ -937,7 +972,7 @@ mod tests {
 
     fn encode(mut enc: Encoder, data: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        let step = enc.process(data, &mut out, usize::MAX, true);
+        let step = enc.process(data, &mut out, usize::MAX, true, None).unwrap();
         assert!(!step.full);
         out
     }

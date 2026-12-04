@@ -289,7 +289,331 @@ def cases():
     ]
     for i, p in enumerate(probes):
         add(f"probe {i}", p)
+    ccitt_cases(add)
+    predictor_cases(add)
     return out
+
+
+def rows_of_runs(columns, rows, black_is_1=False):
+    """Rows of `columns` pixels from lists of run lengths (white first), as
+    the encoder takes them: BlackIs1 false has 0 for black."""
+    out = b""
+    for runs in rows:
+        bits = []
+        black = False
+        for r in runs:
+            bits += [black] * r
+            black = not black
+        bits = (bits + [black] * columns)[:columns]
+        bits += [False] * (-columns % 8)
+        row = bytearray()
+        for i in range(0, len(bits), 8):
+            v = 0
+            for b in bits[i : i + 8]:
+                v = v * 2 + (1 if b == black_is_1 else 0)
+            row.append(v)
+        out += bytes(row)
+    return out
+
+
+def ccitt_cases(add):
+    """CCITTFaxEncode: every mode and flag, the row widths around a byte,
+    the run tables' make-up codes, gs's buffers, chains, strings, probes."""
+    enc = "/F (%stdout) (w) file << {} >> /CCITTFaxEncode filter def "
+
+    # Every combination of the flags, over a few images.
+    for k in [0, -1, 1, 2, 4]:
+        for eol in [False, True]:
+            for eba in [False, True]:
+                for eob in [True, False]:
+                    for black in [False, True]:
+                        d = f"/Columns 61 /K {k} /EndOfLine {str(eol).lower()} /EncodedByteAlign {str(eba).lower()} /EndOfBlock {str(eob).lower()} /BlackIs1 {str(black).lower()}"
+                        for kind, n in [(1, 8 * 23), (3, 8 * 9 + 5)]:
+                            add(
+                                f"ccitt flags K{k} eol{int(eol)} eba{int(eba)} eob{int(eob)} b{int(black)} k{kind}",
+                                enc.format(d) + f"F {n} {kind} {k + 50} gen writestring F closefile",
+                            )
+    # Row widths around a byte, each kind of image, 1-D and 2-D.
+    for columns in [1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 100, 1728, 2600]:
+        raster = (columns + 7) // 8
+        for k in [0, -1, 3]:
+            for kind in range(4):
+                n = raster * max(3, 600 // raster)
+                add(
+                    f"ccitt width {columns} K{k} k{kind}",
+                    enc.format(f"/Columns {columns} /K {k}") + f"F {n} {kind} {columns + kind} gen writestring F closefile",
+                )
+        for fill in ["00", "ff", "55", "aa", "0f", "f0"]:
+            add(
+                f"ccitt width {columns} fill {fill}",
+                enc.format(f"/Columns {columns} /K -1") + f"F {raster * 5} string dup length 1 sub 0 1 3 -1 roll {{ 1 index exch 16#{fill} put }} for writestring F closefile",
+            )
+    # The run tables: make-up codes up to 2560, and runs past it.
+    lengths = [63, 64, 65, 127, 128, 1663, 1664, 1727, 1728, 1729, 1791, 1792, 2559, 2560, 2561, 2623, 2624, 2625, 5183, 5184, 5185, 7000]
+    columns = 7300
+    rows = []
+    for r in lengths:
+        rows.append([r, r])
+        rows.append([0, r, 3])
+        rows.append([1, r, r])
+    for k in [0, -1, 2]:
+        for black in [False, True]:
+            data = rows_of_runs(columns, rows, black)
+            for i in range(0, len(rows), 6):
+                part = data[i * 913 : (i + 6) * 913]
+                add(
+                    f"ccitt runs K{k} b{int(black)} rows {i}",
+                    enc.format(f"/Columns {columns} /K {k} /BlackIs1 {str(black).lower()}") + f"F {hexs(part)} writestring F closefile",
+                )
+    # 2-D modes: rows that pass, vertical offsets of every size, and changes
+    # at the row's end (the sentinel bits decide b1 there).
+    pats = [[5, 5, 5, 5], [6, 5, 5, 5], [4, 5, 5, 5], [7, 2, 7, 2], [2, 9, 2, 9], [10, 1, 1, 1, 10], [0, 30, 2], [29, 2], [30, 1], [31], [0, 31], [28, 3], [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+    for columns in [31, 32]:
+        for black in [False, True]:
+            for a in range(len(pats)):
+                data = rows_of_runs(columns, [pats[a], pats[(a + 1) % len(pats)], pats[(a + 5) % len(pats)], pats[a]], black)
+                for k in [-1, 2]:
+                    add(
+                        f"ccitt 2d {columns} b{int(black)} K{k} p{a}",
+                        enc.format(f"/Columns {columns} /K {k} /BlackIs1 {str(black).lower()}") + f"F {hexs(data)} writestring F closefile",
+                    )
+    # DecodedByteAlign pads each row; FirstBitLowOrder reverses the bytes.
+    for columns in [5, 12, 17, 40]:
+        for align in [1, 2, 4, 8, 16]:
+            # gs encodes every bit of the padded row but sizes its buffer for
+            # `Columns`: a row much wider than that overruns it (undefined in
+            # gs, so not pinned; pscat keeps such a row in a buffer of its own).
+            raster = -(-((columns + 7) // 8) // align) * align
+            if raster * 8 - (-columns % 8) - columns > 16:
+                continue
+            for k in [0, -1]:
+                add(
+                    f"ccitt align {columns} a{align} K{k}",
+                    enc.format(f"/Columns {columns} /DecodedByteAlign {align} /K {k}") + f"F 300 1 {columns + align} gen writestring F closefile",
+                )
+    for k in [0, -1, 2]:
+        for eba in ["false", "true"]:
+            add(
+                f"ccitt reversed K{k} eba {eba}",
+                enc.format(f"/Columns 50 /K {k} /FirstBitLowOrder true /EncodedByteAlign {eba} /EndOfLine true") + "F 350 1 9 gen writestring F closefile",
+            )
+    # A row not complete at the end is dropped.
+    for extra in [0, 1, 7, 12]:
+        add(
+            f"ccitt partial row {extra}",
+            enc.format("/Columns 100 /K -1") + f"F {13 * 4 + extra} 1 3 gen writestring F closefile",
+        )
+    # gs's buffers: one byte at a time, flushfile between, print between,
+    # rows wider than %stdout's buffer, and a disk file's 2048 bytes.
+    for columns in [64, 300, 1728]:
+        for chunk, flush in [(1, False), (7, True), (500, True), (3000, False)]:
+            add(
+                f"ccitt chunks {columns} c{chunk} f{int(flush)}",
+                f"/FL {'true' if flush else 'false'} def " + enc.format(f"/Columns {columns} /K -1") + f"F 3000 1 {chunk} gen {chunk} W F closefile",
+            )
+        for k in [1, 60, 127]:
+            add(
+                f"ccitt fill {columns} k{k}",
+                f"{k} dots " + enc.format(f"/Columns {columns} /K 0") + f"F 2000 0 {k} gen 1 W (|) print F closefile (|) print",
+            )
+    for columns in [100, 1728, 2600]:
+        for k in [0, 2047]:
+            add(
+                f"ccitt disk {columns} k{k}",
+                f"/G (OUTFILE) (w) file def G {k} 2 {k} gen writestring /F G << /Columns {columns} /K -1 >> /CCITTFaxEncode filter def "
+                f"F 6000 0 {columns} gen 333 W F closefile G closefile (OUTFILE) (r) file 100000 string readstring pop print",
+            )
+    # Strings too short, chains, CloseTarget.
+    for size in [3, 20, 100, 700]:
+        add(
+            f"ccitt string s{size}",
+            f"/S {size} string def /F S << /Columns 40 /K -1 >> /CCITTFaxEncode filter def "
+            "{ F 500 1 4 gen writestring F closefile } stopped { (E ) print } if F status = S print",
+        )
+    for top in ["/ASCIIHexEncode", "/ASCII85Encode", "0 /RunLengthEncode", "/LZWEncode"]:
+        add(
+            f"ccitt over {top}",
+            f"/t (%stdout) (w) file {top} filter def /F t << /Columns 77 /K 2 >> /CCITTFaxEncode filter def "
+            "F 3000 1 6 gen 100 W F closefile (|) print t closefile",
+        )
+        add(
+            f"ccitt under {top}",
+            "/t (%stdout) (w) file << /Columns 77 /K -1 /CloseTarget true >> /CCITTFaxEncode filter def "
+            f"/F t {top} filter def F 1000 3 6 gen 100 W F closefile t status =",
+        )
+    probes = [
+        "(%stdout) (w) file /CCITTFaxEncode filter",
+        "/CCITTFaxEncode filter",
+        "<< >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << >> /CCITTFaxEncode filter type =",
+        "5 << >> /CCITTFaxEncode filter",
+        "(abc) readonly << >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Columns 8.0 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Columns -1 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Columns 54613334 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Columns 54613333 >> /CCITTFaxEncode filter type =",
+        "(%stdout) (w) file << /K 1000001 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /K -1000000 >> /CCITTFaxEncode filter type =",
+        "(%stdout) (w) file << /K 1.0 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Rows -1 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Rows 1000001 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /DamagedRowsBeforeError -1 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /DecodedByteAlign 3 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /DecodedByteAlign 32 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /DecodedByteAlign 0 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Uncompressed 1 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Uncompressed true >> /CCITTFaxEncode filter type =",
+        "(%stdout) (w) file << /ErrsAsEOD 1 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /BlackIs1 1 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /FirstBitLowOrder 0 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /K 2000000 /BlackIs1 1 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /K 2000000 /CloseTarget 1 >> /CCITTFaxEncode filter",
+        "5 << /K 2000000 >> /CCITTFaxEncode filter",
+        "5 << /CloseTarget 1 >> /CCITTFaxEncode filter",
+        "(%stdout) (w) file << /Columns 8 >> /CCITTFaxEncode filter dup 255 write dup flushfile (|) print closefile",
+        "(%stdout) (w) file << /Columns 8 >> /CCITTFaxEncode filter dup (ab) writestring dup resetfile dup (c) writestring closefile",
+        "(%stdout) (w) file << /Columns 8 /EndOfBlock false >> /CCITTFaxEncode filter closefile",
+        "(%stdout) (w) file << /Columns 8 >> /CCITTFaxEncode filter closefile",
+        "(%stdout) (w) file << /Columns 8 /K 1 >> /CCITTFaxEncode filter closefile",
+        "(%stdout) (w) file << /Columns 8 /K -1 >> /CCITTFaxEncode filter closefile",
+    ]
+    for i, prog in enumerate(probes):
+        add(f"ccitt probe {i}", prog)
+
+
+def predictor_cases(add):
+    """LZWEncode's predictors: PixelDifferenceEncode (2) and
+    PNGPredictorEncode (10 to 15) over every component size, partial pixels
+    and rows, gs's buffers, CloseTarget, probes."""
+
+    def lzw(d):
+        return f"/F (%stdout) (w) file << {d} >> /LZWEncode filter def "
+
+    for bpc in [1, 2, 4, 8, 16]:
+        for colors in [1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 33, 60]:
+            for columns in [1, 3, 10]:
+                row = (colors * bpc * columns + 7) // 8
+                for extra in [0, 1, 5]:
+                    n = row * 4 + extra
+                    if n > 3000:
+                        continue
+                    add(
+                        f"pdiff b{bpc} c{colors} w{columns} x{extra}",
+                        lzw(f"/Predictor 2 /BitsPerComponent {bpc} /Colors {colors} /Columns {columns}")
+                        + f"F {n} 0 {bpc + colors + columns} gen writestring F closefile",
+                    )
+    for pred in range(10, 16):
+        for bpc in [1, 2, 4, 8, 16]:
+            for colors in [1, 3, 4, 7]:
+                for columns in [1, 5, 33]:
+                    row = (colors * bpc * columns + 7) // 8
+                    for extra in [0, 3]:
+                        n = row * 3 + extra
+                        add(
+                            f"png p{pred} b{bpc} c{colors} w{columns} x{extra}",
+                            lzw(f"/Predictor {pred} /BitsPerComponent {bpc} /Colors {colors} /Columns {columns}")
+                            + f"F {n} 0 {pred + bpc + colors} gen writestring F closefile",
+                        )
+        add(
+            f"png p{pred} c256",
+            lzw(f"/Predictor {pred} /Colors 256 /Columns 3") + "F 2000 0 5 gen writestring F closefile",
+        )
+    # gs's buffers: big data, writes of one byte and odd chunks with
+    # flushfile, print between, a disk file; EarlyChange 0.
+    for d in [
+        "/Predictor 2 /Colors 3 /Columns 100",
+        "/Predictor 2 /Colors 3 /BitsPerComponent 16 /Columns 33",
+        # A row whose bytes are not whole pixels (Colors 5 at 4 bits, 33
+        # columns) leaves its last byte untaken until the data ends, so gs
+        # loops forever on a full buffer; 32 columns do not.
+        "/Predictor 2 /Colors 5 /BitsPerComponent 4 /Columns 32",
+        "/Predictor 11 /Colors 3 /Columns 100",
+        "/Predictor 12 /Colors 4 /Columns 77",
+        "/Predictor 13 /Colors 2 /BitsPerComponent 16 /Columns 50",
+        "/Predictor 14 /Colors 3 /Columns 2000",
+        "/Predictor 15 /Columns 5 /EarlyChange 0",
+    ]:
+        for kind in range(3):
+            add(f"predict big {d} k{kind}", lzw(d) + f"F 20000 {kind} {kind + 3} gen 65536 W F closefile")
+        for chunk, flush in [(1, False), (2, True), (7, True), (999, False), (2047, True)]:
+            add(
+                f"predict chunks {d} c{chunk} f{int(flush)}",
+                f"/FL {'true' if flush else 'false'} def " + lzw(d) + f"F 3000 1 {chunk} gen {chunk} W F closefile",
+            )
+        for k in [1, 127]:
+            add(
+                f"predict fill {d} k{k}",
+                f"{k} dots " + lzw(d) + f"F 1500 0 {k} gen 1 W (|) print F closefile (|) print",
+            )
+        add(
+            f"predict disk {d}",
+            f"/G (OUTFILE) (w) file def G 100 2 1 gen writestring /F G << {d} >> /LZWEncode filter def "
+            "F 7000 0 1 gen 333 W F closefile G closefile (OUTFILE) (r) file 100000 string readstring pop print",
+        )
+        add(
+            f"predict string {d}",
+            f"/S 300 string def /F S << {d} >> /LZWEncode filter def "
+            "{ F 1000 1 4 gen writestring F closefile } stopped { (E ) print } if F status = S print",
+        )
+    # The LZW filter under the predictor: closed with it, CloseTarget
+    # carried up, resetfile, and output after.
+    for ct in ["true", "false"]:
+        for pred in [2, 12]:
+            add(
+                f"predict close target {ct} p{pred}",
+                f"/a (%stdout) (w) file /ASCIIHexEncode filter def /F a << /Predictor {pred} /Colors 3 /Columns 4 /CloseTarget {ct} >> /LZWEncode filter def "
+                "F 500 0 2 gen writestring F closefile a status = F status = a status { a (tail) writestring a closefile } if",
+            )
+            add(
+                f"predict print after close {ct} p{pred}",
+                f"/F (%stdout) (w) file << /Predictor {pred} /Colors 3 /Columns 4 /CloseTarget {ct} >> /LZWEncode filter def "
+                "F 3000 0 2 gen writestring F closefile (|) print /G (%stdout) (w) file /ASCIIHexEncode filter def G 300 0 3 gen writestring G closefile",
+            )
+    for pred in [2, 11, 14]:
+        add(
+            f"predict resetfile p{pred}",
+            lzw(f"/Predictor {pred} /Colors 3 /Columns 4") + "F 2500 0 3 gen writestring F resetfile F (abcdef) writestring F closefile",
+        )
+        add(
+            f"predict flushfile p{pred}",
+            lzw(f"/Predictor {pred} /Colors 3 /Columns 4") + "F (abcdefg) writestring F flushfile (|) print F (hij) writestring F closefile",
+        )
+    probes = [
+        "(%stdout) (w) file << /Predictor 2 /Colors 61 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /Colors 60 >> /LZWEncode filter type =",
+        "(%stdout) (w) file << /Predictor 2 /Colors 0 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /BitsPerComponent 3 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /BitsPerComponent 32 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /Columns 0 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /Columns 2147483647 >> /LZWEncode filter type =",
+        "(%stdout) (w) file << /Predictor 2 /Columns 2147483648 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /Columns 2147483647 /Colors 2 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /Columns 268435455 /Colors 1 /BitsPerComponent 8 >> /LZWEncode filter type =",
+        "(%stdout) (w) file << /Predictor 2 /Colors 2.0 /Columns 3.0 >> /LZWEncode filter type =",
+        "(%stdout) (w) file << /Predictor 2 /Colors 2.5 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /Colors (x) >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2.0 >> /LZWEncode filter type =",
+        "(%stdout) (w) file << /Predictor 12 /Colors 257 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 12 /Colors 256 >> /LZWEncode filter type =",
+        "(%stdout) (w) file << /Predictor 12 /BitsPerComponent 0 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 12 /Columns 0 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 12 /Columns 4294967295 /BitsPerComponent 1 >> /LZWEncode filter type =",
+        "(%stdout) (w) file << /Predictor 12 /Columns 4294967296 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 12 /Columns 3.0 >> /LZWEncode filter type =",
+        "(%stdout) (w) file << /Predictor 12 /Columns 2.5 >> /LZWEncode filter",
+        "5 << /Predictor 2 /Colors 61 >> /LZWEncode filter",
+        "5 << /Predictor 2 >> /LZWEncode filter",
+        "5 << /Predictor 12 /EarlyChange 2 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /CloseTarget 1 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 2 /Colors 61 /CloseTarget 1 >> /LZWEncode filter",
+        "(abc) readonly << /Predictor 12 >> /LZWEncode filter",
+        "5 << /Predictor 2 /Columns 2147483647 /Colors 2 >> /LZWEncode filter",
+        "(%stdout) (w) file << /Predictor 12 >> /LZWEncode filter dup (abc) writestring dup closefile status =",
+        "(%stdout) (w) file << /Predictor 2 >> /LZWEncode filter closefile",
+        "(%stdout) (w) file << /Predictor 10 >> /LZWEncode filter closefile",
+    ]
+    for i, prog in enumerate(probes):
+        add(f"predict probe {i}", prog)
 
 
 def main():
