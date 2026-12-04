@@ -47,14 +47,28 @@ installed.
 
 ## Does anything rely on last-wins?
 
-A temporary build that logged every dropped pair ran the `%%SelfTest` blocks of
-every library in `selftest/libraries.txt`, the strict-lint drivers in
-`selftest/drivers/`, and every file in `examples/` and `gallery/`: no repeated
-key in any of them. (The scan also ran `cargo test`; see the PR for that result.)
-A static search of `lib/`, `examples/`, `gallery/` and the docs for a literal with
-a repeated key found only operand names (`/Text appiece /Text get`), not keys.
-The two-binary identity check over `examples/`, `gallery/` and `selftest/drivers/`
-is in the PR.
+Library and gallery code does not. A temporary build that logged every dropped
+pair ran the `%%SelfTest` blocks of every library in `selftest/libraries.txt`,
+the strict-lint drivers in `selftest/drivers/`, and every file in `examples/`
+and `gallery/`: no repeated key in any of them. A static search of `lib/`,
+`examples/`, `gallery/` and the docs for a literal with a repeated key found only
+operand names (`/Text appiece /Text get`), not keys. The two-binary identity
+check (`scripts/identity_check.sh`, base and head binaries, a control that
+differs) over all 175 tracked files in `examples/`, `gallery/` and
+`selftest/drivers/` gave 214 of 214 pages identical (4 files fail the same way in
+both trees and were skipped), so no render changes.
+
+The tests did. A build that logged every dropped pair with a different value ran
+the whole suite: eight test files built an options dict as `<< BASE EXTRA >>`
+(or `<< /Width 3 {opts} >>`) and counted on EXTRA overriding BASE. Sixteen of
+those tests failed, and six more passed only because the override was now
+silently ignored, so they no longer tested what they said. Each now puts the
+override FIRST: `<< EXTRA BASE >>`. The logged run after the change shows every
+remaining dropped pair is a default that an override meant to beat.
+(`drychalk`, `drycharcoal`, `drycrayon`, `drykit`, `fillkit`, `hatchkit`,
+`paintkit`, `typewrite`.) Anyone who builds an options dict the same way by
+appending an override must now put it first, which is also what makes the
+program mean the same under Ghostscript.
 
 ## Not changed here
 
