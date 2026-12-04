@@ -50,6 +50,36 @@ pub(crate) enum ImageColor {
         Vec<(f32, f32, f32)>,
         (f32, f32, f32),
     ),
+    /// Samples are CIE-based components (#1698), converted once a cell as
+    /// DeviceN ones are, into a table painting reads.
+    Cie(
+        std::rc::Rc<crate::cie::Space>,
+        Vec<(f32, f32, f32)>,
+        (f32, f32, f32),
+    ),
+}
+
+/// What converts an image cell's components to RGB, once a cell.
+enum CellFn {
+    DeviceN(std::rc::Rc<crate::tint::DeviceN>),
+    Cie(std::rc::Rc<crate::cie::Space>),
+}
+
+impl CellFn {
+    fn n(&self) -> usize {
+        match self {
+            CellFn::DeviceN(dn) => dn.n,
+            CellFn::Cie(space) => space.n(),
+        }
+    }
+
+    /// The colour and the operations it took (a CIE conversion: one).
+    fn rgb_counted(&self, x: &[f64]) -> ((f64, f64, f64), usize) {
+        match self {
+            CellFn::DeviceN(dn) => dn.rgb_counted(x),
+            CellFn::Cie(space) => (space.rgb(x), 1),
+        }
+    }
 }
 
 pub(crate) enum ImageSource {
@@ -593,14 +623,19 @@ impl ImageCtx {
     }
 
     /// Sample value `v` of component `comp` through the Decode array,
-    /// clamped to the unit range. The one definition of a decoded sample:
-    /// the lookup table holds exactly these values.
+    /// clamped to the unit range (a CIE-based component is clamped to its
+    /// own range by the conversion instead). The one definition of a decoded
+    /// sample: the lookup table holds exactly these values.
     fn decode_value(&self, comp: usize, v: u32) -> f32 {
         let maxval = ((1u32 << self.bits) - 1) as f32;
         let v = v as f32 / maxval;
         let d0 = self.decode.get(comp * 2).copied().unwrap_or(0.0);
         let d1 = self.decode.get(comp * 2 + 1).copied().unwrap_or(1.0);
-        (d0 + v * (d1 - d0)).clamp(0.0, 1.0)
+        let d = d0 + v * (d1 - d0);
+        if matches!(self.color, ImageColor::Cie(..)) {
+            return d;
+        }
+        d.clamp(0.0, 1.0)
     }
 
     /// A DeviceN image's cells through the tint transform's function, each
@@ -611,16 +646,18 @@ impl ImageCtx {
     /// corners) is held against the step limit and the clock every 1024
     /// cells, and added to the work the interpreter charges when the image
     /// is done.
+    /// A CIE-based image's cells (#1698) go the same way.
     fn convert_devicen(&mut self, probe: &crate::limits::LimitProbe) -> Result<(), PsError> {
-        let ImageColor::DeviceN(dn, cells, _) = &self.color else {
-            return Ok(());
+        let (dn, cells) = match &self.color {
+            ImageColor::DeviceN(dn, cells, _) => (CellFn::DeviceN(dn.clone()), cells),
+            ImageColor::Cie(space, cells, _) => (CellFn::Cie(space.clone()), cells),
+            _ => return Ok(()),
         };
-        let dn = dn.clone();
         let total = self.width.saturating_mul(self.height);
         if !cells.is_empty() || total == 0 {
             return Ok(());
         }
-        let n = dn.n;
+        let n = dn.n();
         // The colour of a cell no data reached: every sample 0.
         let mut v = [0f64; crate::tint::MAX_COLORANTS];
         for (comp, slot) in v.iter_mut().enumerate().take(n) {
@@ -672,7 +709,10 @@ impl ImageCtx {
                 .get()
                 .saturating_add(work.saturating_mul(1024)),
         );
-        self.color = ImageColor::DeviceN(dn, out, zero);
+        self.color = match dn {
+            CellFn::DeviceN(dn) => ImageColor::DeviceN(dn, out, zero),
+            CellFn::Cie(space) => ImageColor::Cie(space, out, zero),
+        };
         Ok(())
     }
 
@@ -815,7 +855,7 @@ impl ImageCtx {
                     };
                 return (g, g, g);
             }
-            ImageColor::DeviceN(_, cells, zero) => {
+            ImageColor::DeviceN(_, cells, zero) | ImageColor::Cie(_, cells, zero) => {
                 return cells.get(iy * self.width + ix).copied().unwrap_or(*zero);
             }
             // Never painted (`rasterize` returns first).

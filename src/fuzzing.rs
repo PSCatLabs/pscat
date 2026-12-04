@@ -402,7 +402,7 @@ fn image_recipe(data: &[u8]) -> Vec<u8> {
         2 => "/DeviceCMYK setcolorspace\n",
         3 => "[/Indexed /DeviceRGB 3 <ff0000 00ff00 0000ff ffffff>] setcolorspace\n",
         4 => "[/Separation /Spot /DeviceRGB {dup dup}] setcolorspace\n",
-        _ => "[/CIEBasedABC << /RangeABC [0 1 0 1 0 1] >>] setcolorspace\n",
+        _ => "[/CIEBasedABC << /RangeABC [0 1 0 1 0 1] /WhitePoint [0.9642 1 0.8249] >>] setcolorspace\n",
     });
     let (iw, ih) = (w.max(1), h.max(1));
     let image_matrix = match matrix {

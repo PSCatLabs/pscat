@@ -383,6 +383,10 @@ pub(crate) enum PostOp {
     /// execution stack, making the next call each time it is reached, and
     /// does what the run is for when the last point is in.
     Tint(Box<crate::tint::Run>),
+    /// A CIE-based space's procedures being sampled (#1698): stays on the
+    /// execution stack, making the next call each time it is reached; the
+    /// space is installed when the last is in (`Interp::finish_cie`).
+    Cie(Box<crate::cie::Run>),
 }
 
 /// A `PaintProc` running at a pattern's first use (#1341).
@@ -798,6 +802,10 @@ pub struct Interp {
     /// asked for: what `currentcolorrendering` gives with none set and the
     /// `/DefaultColorRendering` instance of the `ColorRendering` category.
     pub(crate) default_crd: Option<Object>,
+    /// CIE-based spaces already sampled (#1698), most recently used last, at
+    /// most `cie::CACHE_SIZE`: a space equal by content to one of them is not
+    /// sampled again (gs keeps the profiles it makes from them).
+    pub(crate) cie_cache: Vec<(crate::cie::Key, Rc<crate::cie::Space>)>,
     /// The initial black-generation and undercolor-removal procedure
     /// (`{pop 0}`), one object for both, built when first read back (#1269).
     pub(crate) default_bg_ucr: Option<Object>,
@@ -1155,6 +1163,7 @@ impl Interp {
             global_resources: Default::default(),
             builtin_resources: Default::default(),
             default_crd: None,
+            cie_cache: Vec::new(),
             default_bg_ucr: None,
             patterns: Default::default(),
             form_depth: 0,
@@ -3209,6 +3218,8 @@ impl Interp {
             /// A marking glyph step found a current pattern whose
             /// `PaintProc` has not run (#1341): run it, then step again.
             RunPattern(Rc<crate::pattern::LazyPattern>, Object),
+            /// A CIE-based space's last procedure returned (#1698).
+            CieDone,
         }
         // Iterations of an empty body yield nothing, so they run here, in a
         // row, inside one step. After `EMPTY_RUN` of them the call returns
@@ -3417,6 +3428,12 @@ impl Interp {
                             Action::Pop
                         }
                     },
+                    Frame::PostOp(PostOp::Cie(run)) => match run.step(ostack)? {
+                        crate::cie::Step::Call(x, proc) => {
+                            Action::ExecWith(vec![Object::real(x)], proc)
+                        }
+                        crate::cie::Step::Done => Action::CieDone,
+                    },
                     Frame::PostOp(PostOp::Screen(run)) => match run.step(ostack)? {
                         crate::screen::Step::Call(x, y, spot) => {
                             Action::ExecWith(vec![Object::real(x), Object::real(y)], spot)
@@ -3432,7 +3449,10 @@ impl Interp {
                     },
                     Frame::PostOp(op) => {
                         match op {
-                            PostOp::Transfer(_) | PostOp::Screen(_) | PostOp::Tint(_) => {
+                            PostOp::Transfer(_)
+                            | PostOp::Screen(_)
+                            | PostOp::Tint(_)
+                            | PostOp::Cie(_) => {
                                 unreachable!("matched above")
                             }
                             PostOp::SeparationColor { alt_ncomp } => {
@@ -3611,6 +3631,11 @@ impl Interp {
                 }
                 Action::RunPattern(lazy, dict) => {
                     self.realize_pattern(lazy, dict, None)?;
+                }
+                Action::CieDone => {
+                    if let Some(Frame::PostOp(PostOp::Cie(run))) = self.estack.pop() {
+                        self.finish_cie(*run)?;
+                    }
                 }
             }
         }
@@ -4179,6 +4204,34 @@ impl Interp {
             })?;
         }
         self.push_frame(Frame::PostOp(PostOp::Tint(Box::new(run))))
+    }
+
+    /// Start sampling a CIE-based space's procedures (#1698), parked on the
+    /// execution stack like a transfer run.
+    pub(crate) fn begin_cie(&mut self, run: crate::cie::Run) -> Result<(), PsError> {
+        self.push_frame(Frame::PostOp(PostOp::Cie(Box::new(run))))
+    }
+
+    /// A CIE-based space's sampling run is done: keep the space for reuse and
+    /// install it (or the Indexed space over it).
+    fn finish_cie(&mut self, run: crate::cie::Run) -> Result<(), PsError> {
+        let (space, key, then) = run.finish();
+        if let Some(key) = key {
+            self.remember_cie(key, space.clone());
+        }
+        match then {
+            Some(then) => crate::ops::color::install_cie(self, space, then),
+            None => Ok(()),
+        }
+    }
+
+    /// Keep a sampled CIE-based space, dropping the least recently used one
+    /// past `cie::CACHE_SIZE`.
+    pub(crate) fn remember_cie(&mut self, key: crate::cie::Key, space: Rc<crate::cie::Space>) {
+        if self.cie_cache.len() >= crate::cie::CACHE_SIZE {
+            self.cie_cache.remove(0);
+        }
+        self.cie_cache.push((key, space));
     }
 
     /// Start sampling a screen's spot functions (#1268), parked on the
