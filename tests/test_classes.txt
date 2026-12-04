@@ -109,6 +109,7 @@ postscript   files.rs
 postscript   fillkit.rs
 interpreter  filter_read_ahead.rs
 interpreter  flate.rs
+interpreter  dct_ycck.rs
 interpreter  flate_dct_encode.rs
 interpreter  fmath.rs
 postscript   font_packs.rs

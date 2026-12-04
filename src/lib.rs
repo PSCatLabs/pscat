@@ -229,6 +229,7 @@ pub(crate) mod guard;
 #[doc(hidden)]
 pub mod halftone;
 pub(crate) mod image;
+pub(crate) mod jpeg_color;
 #[doc(hidden)]
 pub mod lexer;
 // Compiled into `build.rs` for the `slim` build (#1715); here only for its tests.

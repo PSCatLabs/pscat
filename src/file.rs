@@ -1155,6 +1155,8 @@ pub enum Decoder {
     Dct {
         done: bool,
         scan: Box<JpegScan>,
+        /// The `ColorTransform` parameter, -1 when it is not given (#1728).
+        color_transform: i8,
     },
     /// PLRM `SubFileDecode`: the source up to a byte count or an
     /// end-of-data string; see [`SubFileState`].
@@ -1516,9 +1518,16 @@ impl Decoder {
     }
 
     pub fn dct() -> Self {
+        Self::dct_with(-1)
+    }
+
+    /// `DCTDecode` with a `ColorTransform` parameter (-1 to 2; -1 is
+    /// unset). The Adobe marker, if the JPEG has one, wins over it, as in gs.
+    pub fn dct_with(color_transform: i8) -> Self {
         Decoder::Dct {
             done: false,
             scan: Box::default(),
+            color_transform,
         }
     }
 
@@ -1805,7 +1814,11 @@ impl Decoder {
                     }
                 }
             },
-            Decoder::Dct { done, scan } => {
+            Decoder::Dct {
+                done,
+                scan,
+                color_transform,
+            } => {
                 if *done {
                     *eod = true;
                     return Ok(());
@@ -1822,8 +1835,8 @@ impl Decoder {
                 // upsampler (aarch64; found by the `filters` fuzz target,
                 // issue #704). A panic there must be an `ioerror` like any
                 // other undecodable image, not the end of the process.
-                let decoded =
-                    crate::guard::catch(|| decode_jpeg(data, budget)).ok_or(PsError::Io)??;
+                let decoded = crate::guard::catch(|| decode_jpeg(data, *color_transform, budget))
+                    .ok_or(PsError::Io)??;
                 out.extend(decoded);
                 *eod = true;
                 Ok(())
@@ -1876,23 +1889,46 @@ impl Decoder {
 /// yields 1 component, CMYK/YCCK 4, and everything else (the usual YCbCr)
 /// RGB triples.
 ///
+/// The colour transform of a 3- or 4-component image is gs's rule
+/// ([`crate::jpeg_color`]): the Adobe marker if there is one, else
+/// `color_transform` (-1: on for 3 components, off for 4). A YCCK image
+/// comes out as CMYK as libjpeg converts it, with no inversion (#1728).
+///
 /// The whole image is decoded in one go, so its size (from the header: a
 /// few hundred bytes can claim 65535 x 65535) is put to the memory cap
 /// first (#1187).
-fn decode_jpeg(data: Vec<u8>, budget: Option<&DecodeBudget>) -> Result<Vec<u8>, PsError> {
+fn decode_jpeg(
+    mut data: Vec<u8>,
+    color_transform: i8,
+    budget: Option<&DecodeBudget>,
+) -> Result<Vec<u8>, PsError> {
+    use crate::jpeg_color::{scan_headers, steer_zune, transform_on, ycc_to_rgb, ycck_to_cmyk};
     use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+    let headers = scan_headers(&data);
+    let transform = transform_on(&headers, &data, color_transform);
+    steer_zune(&mut data, &headers, transform, budget)?;
     let mut dec = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(data));
     dec.decode_headers().map_err(|_| PsError::Io)?;
-    let want = match dec.input_colorspace() {
-        Some(ColorSpace::Luma) => ColorSpace::Luma,
-        Some(ColorSpace::CMYK | ColorSpace::YCCK) => ColorSpace::CMYK,
+    // Three components are RGB samples whatever zune calls the input (it
+    // calls a 3-component image with an Adobe transform 0 CMYK until it has
+    // counted them).
+    let want = match (headers.components, dec.input_colorspace()) {
+        (3, _) => ColorSpace::RGB,
+        (_, Some(ColorSpace::Luma)) => ColorSpace::Luma,
+        (_, Some(ColorSpace::CMYK | ColorSpace::YCCK)) => ColorSpace::CMYK,
         _ => ColorSpace::RGB,
     };
     if let (Some(budget), Some((w, h))) = (budget, dec.dimensions()) {
         budget.check_alloc(w.saturating_mul(h).saturating_mul(want.num_components()))?;
     }
     dec.set_options(DecoderOptions::default().jpeg_set_out_colorspace(want));
-    dec.decode().map_err(|_| PsError::Io)
+    let mut out = dec.decode().map_err(|_| PsError::Io)?;
+    match headers.components {
+        4 if transform && want == ColorSpace::CMYK => ycck_to_cmyk(&mut out, budget)?,
+        3 if transform && headers.rgb_ids => ycc_to_rgb(&mut out, budget)?,
+        _ => {}
+    }
+    Ok(out)
 }
 
 /// The scan for the end of one JPEG in a source: it takes the bytes of one

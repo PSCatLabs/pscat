@@ -476,6 +476,8 @@ fn dct_round_trips_through_dctdecode() {
         (3, 0, "/HSamples [2 1 1] /VSamples [2 1 1]", 33, 32.6),
         (3, 0, "/QFactor 0.25", 40, 6.50),
         (4, 0, "", 35, 20.6),
+        // YCCK reads back since #1728.
+        (4, 0, "/ColorTransform 1", 35, 20.6),
         (1, 0, "/Resync 2", 40, 6.50),
     ] {
         let (d, r) = decode(64, 48, c, kind, params);
