@@ -665,9 +665,9 @@ renders eight examples in both and compares block-downsampled output).
   `notes/1704-decode-predictors.md`: TIFF 2 and PNG 10-15 undone by a second filter, as in gs; LZW's
   `EarlyChange 0`/code-size keys checked, not yet honoured) and the encode filters'. Encode filters (#1685,
   `notes/1685-encode-filters.md`): `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
-  `RunLengthEncode`, `LZWEncode` (`src/encode.rs`, byte for byte gs 10.07.1, gs's buffers
-  modelled); `CCITTFaxEncode`, `FlateEncode`, `DCTEncode`, procedure targets and LZW predictors not
-  yet.
+  `RunLengthEncode`, `LZWEncode` with its predictors (`Predictor` 2 and 10 to 15) and
+  `CCITTFaxEncode` (`src/encode.rs`, `src/encode/`, byte for byte gs 10.07.1, gs's buffers
+  modelled); `FlateEncode`, `DCTEncode` and procedure targets not yet.
 - Images: nearest-neighbor unless the dict has `/Interpolate true` (#730:
   bilinear on a magnified axis, sample centres at i+0.5, edges clamped,
   colour images only; PDF key and SVG `image-rendering="auto"` follow;

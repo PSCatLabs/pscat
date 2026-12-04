@@ -112,7 +112,7 @@ struct Tables {
     black: Vec<Entry>,
 }
 
-const WHITE_TERM: [(&str, u16); 64] = [
+pub(crate) const WHITE_TERM: [(&str, u16); 64] = [
     ("00110101", 0),
     ("000111", 1),
     ("0111", 2),
@@ -179,7 +179,7 @@ const WHITE_TERM: [(&str, u16); 64] = [
     ("00110100", 63),
 ];
 
-const WHITE_MAKEUP: [(&str, u16); 27] = [
+pub(crate) const WHITE_MAKEUP: [(&str, u16); 27] = [
     ("11011", 64),
     ("10010", 128),
     ("010111", 192),
@@ -209,7 +209,7 @@ const WHITE_MAKEUP: [(&str, u16); 27] = [
     ("010011011", 1728),
 ];
 
-const BLACK_TERM: [(&str, u16); 64] = [
+pub(crate) const BLACK_TERM: [(&str, u16); 64] = [
     ("0000110111", 0),
     ("010", 1),
     ("11", 2),
@@ -276,7 +276,7 @@ const BLACK_TERM: [(&str, u16); 64] = [
     ("000001100111", 63),
 ];
 
-const BLACK_MAKEUP: [(&str, u16); 27] = [
+pub(crate) const BLACK_MAKEUP: [(&str, u16); 27] = [
     ("0000001111", 64),
     ("000011001000", 128),
     ("000011001001", 192),
@@ -307,7 +307,7 @@ const BLACK_MAKEUP: [(&str, u16); 27] = [
 ];
 
 /// The make-up codes both colours share, for runs from 1792 to 2560.
-const EXT_MAKEUP: [(&str, u16); 13] = [
+pub(crate) const EXT_MAKEUP: [(&str, u16); 13] = [
     ("00000001000", 1792),
     ("00000001100", 1856),
     ("00000001101", 1920),
