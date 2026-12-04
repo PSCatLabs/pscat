@@ -23,10 +23,12 @@
 //! - `/UseFastColor true` converts DeviceCMYK with the plain formula,
 //!   `false` with pscat's ink model ([`crate::cmyk`]), as the same gs
 //!   parameter chooses between the formula and its CMYK profile. It holds
-//!   for colours set from then on and is a device setting, so `grestore`
-//!   leaves it. A value that is not a boolean is ignored with a warning (gs
-//!   ignores it silently). pscat's default is the formula, `true`, where
-//!   gs's is `false`.
+//!   for colours set from then on and belongs to the device, so `grestore`
+//!   and `restore` bring the earlier choice back, as in gs. Colours read
+//!   back (`currentrgbcolor`, `currentgray`, `currenthsbcolor`) are the
+//!   formula's in either mode, as gs's are. A value that is not a boolean
+//!   is ignored with a warning (gs ignores it silently). pscat's default is
+//!   the formula, `true`, where gs's is `false`.
 //! - Any other key is ignored, as gs ignores keys it does not know (and the
 //!   PLRM's default `/PolicyNotFound` 1 does), but not silently: one
 //!   `pscat: warning:` line per key, so a program that relies on
@@ -87,13 +89,14 @@ fn setpagedevice(it: &mut Interp) -> Result<(), PsError> {
         None => None,
     };
     let current = it.gfx.page_device();
-    let device = match size {
+    let mut device = match size {
         Some(size) if current.source != PageSizeSource::Explicit => match page_pixels(it, size) {
             Ok(px) => PageDevice {
                 size,
                 px,
                 origin: (0.0, 0.0),
                 source: PageSizeSource::PageDevice,
+                cmyk: current.cmyk,
             },
             Err(e) => {
                 it.push(obj);
@@ -119,6 +122,13 @@ fn setpagedevice(it: &mut Interp) -> Result<(), PsError> {
         }
         None => (*current).clone(),
     };
+    if let Some(fast) = fast_color {
+        device.cmyk = if fast {
+            crate::cmyk::CmykModel::Formula
+        } else {
+            crate::cmyk::CmykModel::Ink
+        };
+    }
     ignored.sort();
     for key in ignored {
         let line = format!(
@@ -140,13 +150,6 @@ fn setpagedevice(it: &mut Interp) -> Result<(), PsError> {
     if let Err(e) = it.gfx.install_device(Rc::new(device)) {
         it.push(obj);
         return Err(e);
-    }
-    if let Some(fast) = fast_color {
-        it.gfx.set_cmyk_model(if fast {
-            crate::cmyk::CmykModel::Formula
-        } else {
-            crate::cmyk::CmykModel::Ink
-        });
     }
     it.gfx.leave_null_device(resized);
     it.gfx.init_graphics();

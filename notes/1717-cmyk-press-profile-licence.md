@@ -77,25 +77,26 @@ default; which mode becomes the default is the owner's call after the renders be
 ### Sources of every constant
 
 No measured characterization data (FOGRA, CGATS TR 001/003, CGATS21, GRACoL data sets), no ICC
-profile and no Ghostscript output or source went into the model. All constants were fixed, and
-committed, before the first comparison with Ghostscript; gs renders are used below only to report
-the result.
+profile and no Ghostscript output or source went into the model. Every constant was written down
+and committed before any of Ghostscript's CMYK colours were compared with the model's, and none was
+changed afterwards; gs renders are used below only to report the result. (The one gs render before
+that commit was a check of how gs's `UseFastColor` switch behaves.)
 
 | Constant | Value | Source |
 |---|---|---|
-| Paper, C, M, Y, K, red (M+Y), green (C+Y), blue (C+M) solids, CIELAB D50/2° | paper 95 0 −2; C 55 −37 −50; M 48 74 −3; Y 89 −5 93; K 15 0 0; R 47 68 48; G 50 −68 25; B 24 17 −46 | GRACoL 2006 (coated #1) aims, as printed in *Printer's Guide to G7*, Techkon USA / Datacolor, June 2014, p. 5 (<https://techkon.datacolor.com/wp-content/uploads/2014/06/Techkon-G7-Guide-063014.pdf>). These are the press aims a printer steers to, not characterization data. |
-| Tone value increase at 50% | 14.3%, all four inks | ISO 12647-2 paper types 1 and 2 (coated, GRACoL's paper class), as listed in Esko's *Printing Standards* (Color Pilot 20 docs), <https://docs.esko.com/docs/en-us/colorpilot/20/otherdocs/PrintingStandards.pdf>. |
-| Yule-Nielsen n | 2 | Yule and Nielsen, TAPPI 34 (1951); for AM halftones on coated paper reported values mostly lie between 1.5 and 2.5 (Wyble and Berns, "A critical review of spectral models applied to binary color printing", *Color Res. Appl.* 25(1), 2000). The round middle value. |
-| Print order | K, C, M, Y | The usual offset four-colour order. |
+| Paper, C, M, Y, K, red (M+Y), green (C+Y), blue (C+M) solids, CIELAB D50/2° | paper 95 0 −2; C 55 −37 −50; M 48 74 −3; Y 89 −5 93; K 15 0 0; R 47 68 48; G 50 −68 25; B 24 17 −46 | GRACoL 2006 (coated #1) aims, as printed in *Printer's Guide to G7*, Techkon USA / Datacolor, June 2014, the page footed "Page 6" (<https://techkon.datacolor.com/wp-content/uploads/2014/06/Techkon-G7-Guide-063014.pdf>). These are the press aims a printer steers to, not characterization data. |
+| Tone value increase at 50% | 14.3%, all four inks | The value for ISO 12647-2 paper types 1 and 2 (gloss and matte coated) in Esko's *Printing Standards* (Color Pilot 20 docs), <https://docs.esko.com/docs/en-us/colorpilot/20/otherdocs/PrintingStandards.pdf>. Pairing it with GRACoL's coated aims, since both describe coated stock, is pscat's choice. |
+| Yule-Nielsen n | 2 | pscat's own choice of a round value, not fitted. The n factor is Yule and Nielsen's (TAGA Proceedings, 1951); n = 1 would be the plain Neugebauer model with no optical dot gain. Wyble and Berns review these models ("A critical review of spectral models applied to binary color printing", *Color Res. Appl.* 25(1), 2000). |
+| Print order | K, C, M, Y | pscat's choice of a common offset order; it decides only which ink traps onto which in the estimated primaries. |
 | Colorimetry | D50 PCS white, CIE Lab, Bradford D50→D65, IEC 61966-2-1 sRGB | Textbook. |
 
 **Why GRACoL aims, when gs's default profile is SWOP.** The only full, citable set of solid and
 overprint aims found was GRACoL 2006's. SWOP Coated #3 aims (TR 003) were not found in a public
 specification or guide; the figures on mailing lists were not used, and lifting the solids out of
 the TR 003 characterization file would be using the measured data the owner excluded. The owner's
-decision allows "SWOP/GRACoL-style" aims. The dot gain is the coated-paper ISO 12647-2 value, the
-class GRACoL's paper belongs to, rather than SWOP's older 20/20/18/22 (McDowell, *Characterization
-of SWOP Printing*, IS&T 1998), so aims and gain describe the same paper.
+decision allows "SWOP/GRACoL-style" aims. The dot gain is ISO 12647-2's
+coated-paper value, rather than SWOP's older 20/20/18/22 (McDowell, *Characterization of SWOP
+Printing*, IS&T 1998), so aims and gain both describe coated stock.
 
 ### Model (`scripts/gen_cmyk_ink_table.py`)
 
@@ -152,7 +153,8 @@ channel, under 2.5 ΔE. Nine points keep the table small for the wasm build.
 ### The switch
 
 - **CLI:** `--cmyk formula` (the default) or `--cmyk ink`. It holds for every interpreter a run
-  makes (plain, sweep frames, bands); `--spool` refuses it, since a spooled job's interpreter is
+  makes (plain, sweep frames, bands; a `--bands 2` render of the chart is identical to the plain
+  one); `--spool` refuses it, since a spooled job's interpreter is
   made by the window (a job can still choose with `UseFastColor`).
 - **PostScript:** `<< /UseFastColor true >> setpagedevice` is the formula and `false` the ink model,
   Ghostscript's parameter with gs's meaning (checked with gs 10.07.1: `-dUseFastColor` and
@@ -161,9 +163,14 @@ channel, under 2.5 ΔE. Nine points keep the table small for the wasm build.
   ignored with a warning (gs ignores it silently). Like any `setpagedevice` it erases the page and
   does `initgraphics`.
 - **Library:** `Gfx::set_cmyk_model(CmykModel::Ink)`.
-- It is a device setting, held on `Gfx`, not in the graphics state: `grestore` leaves it. A colour
-  space keeps the model in force when it was made (an Indexed table, a DeviceN or Separation space,
-  a shading); a set colour converts when it is set; an image converts when it is painted.
+- It belongs to the page device, as in gs (checked with gs 10.07.1: `gsave << /UseFastColor true >>
+  setpagedevice grestore` and the same in `save` ... `restore` bring the earlier value back), so
+  `grestore` and `restore` bring an earlier choice back. A colour space keeps the model in force
+  when it was made (an Indexed table's image entries, a DeviceN or Separation space, a shading); a
+  set colour converts when it is set; an image converts when it is painted.
+- **Readback stays the formula's** in either mode: `0 0.9 1 0 setcmykcolor` reads back
+  `currentrgbcolor` 1 0.1 0 and `currentgray` 0.359, as gs 10.07.1 reads them whatever its profile
+  paints. The ink colour is held beside it for painting only.
 - **Every route.** `setcmykcolor` and every colour set through it (Separation and DeviceN tints
   with a CMYK alternate, uncoloured patterns over CMYK), images of every depth, Indexed over
   DeviceCMYK and over a DeviceN space with a CMYK alternate, DeviceN and Separation images, and
@@ -183,11 +190,11 @@ the renders are compared in 8 x 8 pixel blocks (so antialiasing and a pixel of o
 dominate), over blocks that hold colour in either render, as ΔE76 (sRGB to CIELAB, D65) and the
 largest RGB channel difference. `docs/dev/design/cmyk_chart_1717.eps` is a chart of 180 patches
 (ramps of each ink, two- and three-colour overprints, each ink under black, rich blacks, a gray
-ramp, a skin tone and a teal); its numbers are per patch centre.
+ramp, a skin tone and a teal); the table gives it by the same block method, and per patch below.
 
 | file | formula: mean ΔE / p95 / max, mean RGB | ink: mean ΔE / p95 / max, mean RGB |
 |---|---|---|
-| cmyk_chart_1717.eps (180 patches) | 22.0 / 58.5 / 73.3, 37.1 | 4.4 / 10.1 / 23.3, 9.6 |
+| cmyk_chart_1717.eps (blocks) | 21.6 / 58.5 / 73.3, 37.1 | 4.5 / 10.1 / 23.3, 9.6 |
 | tk_logo.eps | 21.1 / 51.6 / 53.2, 38.2 | 2.3 / 4.1 / 6.6, 4.9 |
 | tk_pwrdlogo.eps | 26.0 / 52.9 / 54.5, 43.9 | 2.5 / 4.1 / 6.4, 5.9 |
 | xmlgraphics_tiff_preview.eps | 14.7 / 17.5 / 17.5, 29.5 | 2.0 / 3.3 / 3.3, 4.6 |
@@ -196,7 +203,8 @@ ramp, a skin tone and a teal); its numbers are per patch centre.
 | pillow_illu10_no_preview.eps (and its 3 twins) | 12.1 / 12.4 / 20.5, 34.0 | 5.0 / 4.9 / 15.4, 9.5 |
 | pillow_pil_sample_cmyk.eps (a CMYK photo) | 2.9 / 12.1 / 16.4, 7.8 | 3.1 / 4.0 / 6.1, 11.3 |
 
-The chart by row (mean ΔE, formula then ink): C 26.9 / 3.4, M 37.4 / 4.0, Y 9.9 / 2.0, K 8.5 / 2.2,
+The chart by row, at the 180 patch centres (mean ΔE over all patches 22.0 for the formula, 4.4 for
+ink; per row, formula then ink): C 26.9 / 3.4, M 37.4 / 4.0, Y 9.9 / 2.0, K 8.5 / 2.2,
 CM 38.0 / 5.8, CY 40.1 / 3.8, MY 13.6 / 2.1, **CMY 9.3 / 8.2 (max 23.3)**, C+K 30.8 / 4.5,
 M+K 33.2 / 4.9, Y+K 11.8 / 3.6, **C over red 20.0 / 12.3**, M over C 45.8 / 5.4, Y over M 26.6 / 3.8,
 C over Y 39.2 / 3.7, CMYK equal 3.2 / 3.9, rich black 4.7 / 3.3, skin and pastel 2.8 / 4.1, gray

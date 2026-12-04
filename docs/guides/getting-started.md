@@ -507,6 +507,10 @@ More on the less obvious ones:
   `0 160 228` rather than `0 255 255`). From PostScript,
   `<< /UseFastColor false >> setpagedevice` picks the ink model and `true` the
   formula, the same parameter Ghostscript uses; `currentpagedevice` reports it.
+  Like any `setpagedevice` it erases the page and resets the graphics state,
+  so put it at the top of the program; `grestore` and `restore` bring the
+  earlier choice back. Colours read back (`currentrgbcolor`) are the
+  formula's in either mode, as in Ghostscript.
   The ink model is built from published press aims only; its sources and
   accuracy are in `notes/1717-cmyk-press-profile-licence.md`.
 

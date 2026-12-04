@@ -164,8 +164,15 @@ fn use_fast_color_chooses_the_model_from_postscript() {
     );
     assert_eq!(it.gfx().cmyk_model(), CmykModel::Ink);
     assert_ne!(ink, formula);
-    // A device setting: grestore leaves it.
+    // Part of the device: grestore and restore bring the earlier choice
+    // back, as gs 10.07.1 does.
     it.run_str("gsave << /UseFastColor true >> setpagedevice grestore")
+        .expect("runs");
+    assert_eq!(it.gfx().cmyk_model(), CmykModel::Ink);
+    it.run_str("save << /UseFastColor true >> setpagedevice restore")
+        .expect("runs");
+    assert_eq!(it.gfx().cmyk_model(), CmykModel::Ink);
+    it.run_str("<< /UseFastColor true >> setpagedevice")
         .expect("runs");
     assert_eq!(it.gfx().cmyk_model(), CmykModel::Formula);
     let back = read(&mut it, &fill);
@@ -189,17 +196,39 @@ fn currentpagedevice_reports_use_fast_color() {
 
 #[test]
 fn colour_spaces_keep_the_model_they_were_made_under() {
-    // An Indexed table made in ink mode keeps converting with ink after the
-    // device switches back, as its entries were set then.
+    // An Indexed table made in ink mode keeps converting its entries with
+    // ink after the device's choice changes (an image reads the table).
     let mut it = interp(CmykModel::Ink);
-    it.run_str("[/Indexed /DeviceCMYK 0 <33996633>] setcolorspace 0 setcolor")
+    it.run_str("[/Indexed /DeviceCMYK 0 <33996633>] setcolorspace")
         .expect("runs");
+    it.gfx_mut().set_cmyk_model(CmykModel::Formula);
+    it.run_str(
+        "40 40 scale << /ImageType 1 /Width 1 /Height 1 /BitsPerComponent 8 \
+         /Decode [0 255] /ImageMatrix [1 0 0 1 0 0] /DataSource <00> >> image",
+    )
+    .expect("runs");
     let ink = paint(
         CmykModel::Ink,
         &format!("{C} setcmykcolor 0 0 40 40 rectfill"),
     );
-    it.run_str("0 0 40 40 rectfill").expect("runs");
     assert_eq!(centre(&it), ink);
+}
+
+#[test]
+fn readback_is_the_formula_in_either_mode() {
+    // gs 10.07.1 reads back the formula's RGB and gray after setcmykcolor,
+    // whatever its CMYK profile paints: 1 0.1 0 and 0.359 for 0 0.9 1 0.
+    for model in [CmykModel::Formula, CmykModel::Ink] {
+        let mut it = interp(model);
+        it.run_str("0 0.9 1 0 setcmykcolor currentrgbcolor currentgray currentcmykcolor")
+            .expect("runs");
+        let got: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
+        assert_eq!(
+            got,
+            ["1.0", "0.1", "0.0", "0.359", "0.0", "0.9", "1.0", "0.0"],
+            "{model:?}"
+        );
+    }
 }
 
 #[test]

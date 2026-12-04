@@ -23,7 +23,7 @@ import sys
 # --- Published aims ----------------------------------------------------------
 # CIELAB (D50, 2 degree) aims of paper, the four solids and the three two-colour
 # overprints for GRACoL 2006 (coated #1), as printed in "Printer's Guide to G7",
-# Techkon USA / Datacolor, June 2014, page 5, table "GRACol 2006":
+# Techkon USA / Datacolor, June 2014, the page footed "Page 6", table "GRACol 2006":
 # https://techkon.datacolor.com/wp-content/uploads/2014/06/Techkon-G7-Guide-063014.pdf
 # These are print-condition aims (what a press is steered to), not
 # characterization data.
@@ -38,23 +38,24 @@ SOLIDS = {
     "CM": (24.0, 17.0, -46.0),  # blue
 }
 
-# Tone value increase at a 50% input, in percent, for coated paper (ISO
-# 12647-2 paper types 1 and 2, the paper class GRACoL's coated #1 belongs to):
-# 14.3, from Esko, "Printing Standards" (Color Pilot 20 documentation), the
-# table under "In below table the available standards are listed":
+# Tone value increase at a 50% input, in percent: 14.3, the value for ISO
+# 12647-2 paper types 1 and 2 (gloss and matte coated) in Esko, "Printing
+# Standards" (Color Pilot 20 documentation), the table under "In below table
+# the available standards are listed". Pairing it with GRACoL's coated aims is
+# pscat's choice: both describe coated stock.
 # https://docs.esko.com/docs/en-us/colorpilot/20/otherdocs/PrintingStandards.pdf
 # One value for all four inks, as that table gives one.
 TVI_50 = 14.3
 
-# Yule-Nielsen n. Yule and Nielsen (TAPPI 34, 1951) introduced it; for AM
-# halftones on coated paper the values reported in the literature mostly fall
-# between 1.5 and 2.5 (D. R. Wyble and R. S. Berns, "A critical review of
-# spectral models applied to binary color printing", Color Research and
-# Application 25(1), 2000). pscat takes the round middle value.
+# Yule-Nielsen n: pscat's own choice of a round value, not fitted. The factor
+# is Yule and Nielsen's (TAGA Proceedings, 1951); n = 1 would be the plain
+# Neugebauer model with no optical dot gain. D. R. Wyble and R. S. Berns review
+# these models in "A critical review of spectral models applied to binary
+# color printing", Color Research and Application 25(1), 2000.
 YN_N = 2.0
 
-# Print order (the usual offset four-colour order): an ink printed later traps
-# onto the earlier ones.
+# Print order, pscat's choice of a common offset order: an ink printed later
+# traps onto the earlier ones (it matters only for the estimated primaries).
 ORDER = "KCMY"
 
 # Grid points per axis of the shipped table.
