@@ -564,6 +564,60 @@ fn json_has_angle_and_ink_and_escapes_text() {
     assert_eq!(doc["pages"].as_array().map(Vec::len), Some(1));
 }
 
+/// A Type 3 glyph that paints and then calls `copypage` is on the page it
+/// emitted, as well as on the page that goes on; one that calls `copypage`
+/// first is only on the page that goes on. The page's text is what its pixels
+/// show, with a cache device or without.
+#[test]
+fn a_type_3_glyph_that_paints_then_emits_a_page_is_on_that_page() {
+    let inked = |it: &Interp, page: usize| {
+        it.pages()[page]
+            .rgba8()
+            .chunks(4)
+            .any(|p| p[0] < 250 || p[1] < 250 || p[2] < 250)
+    };
+    for device in [
+        "1000 0 setcharwidth",
+        "1000 0 0 -100 1000 900 setcachedevice",
+    ] {
+        let mut it = recording(60, 40);
+        it.run_str(&format!(
+            "/B 8 dict def B begin
+               /FontName /B def /FontType 3 def /FontMatrix [0.001 0 0 0.001 0 0] def
+               /FontBBox [0 -100 1000 900] def /Encoding 256 array def
+               0 1 255 {{ Encoding exch /.notdef put }} for
+               Encoding 65 /A put Encoding 66 /B put
+               /BuildGlyph {{ /g exch def pop {device}
+                             g /A eq {{ 0 0 800 800 rectfill copypage }}
+                                     {{ copypage 0 0 800 800 rectfill }} ifelse }} def
+             end /B B definefont pop /B 10 selectfont 5 20 moveto (A) show"
+        ))
+        .expect("draw");
+        let pages = it.shown_text_pages().expect("pages");
+        assert_eq!(
+            pages.len(),
+            2,
+            "{device}: the copypage page and the one going on"
+        );
+        assert!(
+            inked(&it, 0),
+            "{device}: the emitted page has the glyph's ink"
+        );
+        assert_eq!(texts(&pages[0]), ["A"], "{device}");
+        assert_eq!(texts(&pages[1]), ["A"], "{device}");
+        assert_eq!(texts(&live(&it)), ["A"], "{device}");
+        // `B` copies the page before it paints: the page it emitted has
+        // none of its ink and none of its text, and the page after has both.
+        it.run_str("20 20 moveto (B) show").expect("draw");
+        let pages = it.shown_text_pages().expect("pages");
+        assert_eq!(pages.len(), 3, "{device}");
+        assert_eq!(texts(&pages[0]), ["A"], "{device}");
+        assert_eq!(texts(&pages[1]), ["A"], "{device}");
+        assert_eq!(texts(&pages[2]), ["A", "B"], "{device}");
+        assert_eq!(texts(&live(&it)), ["A", "B"], "{device}");
+    }
+}
+
 // --- the contract of #1563, kept ------------------------------------------
 
 #[test]

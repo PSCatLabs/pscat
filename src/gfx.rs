@@ -2447,6 +2447,15 @@ struct ShownTextLog {
     /// starts a string of its own rather than joining the emitted page's
     /// last one (a `kshow` procedure can emit a page between two glyphs).
     sealed: bool,
+    /// Paint operations seen, for telling whether a glyph's procedure painted
+    /// before it emitted a page (a Type 3 `BuildGlyph` can do both).
+    paints: u64,
+    /// `paints` when the glyph being drawn began.
+    glyph_paints: u64,
+    /// The first page a procedure emitted after painting, since the glyph
+    /// being drawn began: the glyph's ink is on it and on every later one,
+    /// so the glyph's string is part of them (#1652).
+    glyph_page: Option<usize>,
     /// The ink box of the glyph being painted: the union of the outlines
     /// the raster took for it, in device pixels, `None` while nothing has
     /// been painted (a space, a Type 3 glyph, a glyph under a null device).
@@ -3876,6 +3885,9 @@ impl Gfx {
     pub(crate) fn prepare_paint(&mut self) {
         self.consume_pending_erase();
         self.painted_since_page = true;
+        if let Some(log) = &mut self.shown_text {
+            log.paints = log.paints.wrapping_add(1);
+        }
     }
 
     /// Do a pending showpage erase now, without marking the page painted:
@@ -6607,6 +6619,8 @@ impl Gfx {
     pub(crate) fn shown_text_ink_reset(&mut self) {
         if let Some(log) = &mut self.shown_text {
             log.ink = None;
+            log.glyph_paints = log.paints;
+            log.glyph_page = None;
         }
     }
 
@@ -6783,6 +6797,16 @@ impl Gfx {
             font_key: g.font,
             frame: g.frame,
         });
+        // A glyph procedure painted and then emitted a page (a Type 3
+        // `copypage`): the page has the glyph's ink, so it owns the string,
+        // and so does every page emitted after it. No later glyph joins it.
+        if let Some(first) = log.glyph_page.take() {
+            let end = log.entries.len();
+            for page in log.pages.iter_mut().skip(first) {
+                page.1 = end;
+            }
+            log.sealed = true;
+        }
         log.take_work(std::mem::size_of::<ShownTextEntry>() + SHOWN_TEXT_FONT_BYTES)
     }
 
@@ -6803,6 +6827,9 @@ impl Gfx {
     /// page has drawn so far, and no later glyph joins its last string.
     fn note_page_text(&mut self) {
         if let Some(log) = &mut self.shown_text {
+            if log.glyph_page.is_none() && log.paints != log.glyph_paints {
+                log.glyph_page = Some(log.pages.len());
+            }
             log.pages.push((log.live_from, log.entries.len()));
             log.sealed = true;
         }
@@ -6889,12 +6916,16 @@ impl Gfx {
         };
         let trailing = self.completed.is_empty() || self.painted_since_page;
         let n = self.completed.len() + 1;
-        let mut bytes = std::mem::size_of::<Vec<crate::host::ShownText>>().saturating_mul(n);
+        // A page costs its list, its size and its object's keys whether or
+        // not any text was recorded for it (recording off still lists every
+        // page).
+        let mut bytes =
+            (std::mem::size_of::<Vec<crate::host::ShownText>>() + 8 + 96).saturating_mul(n);
         if let Some(log) = &self.shown_text {
             for &(a, b) in &log.pages {
                 let end = b.min(log.entries.len());
                 let mut page = log.entries[a.min(end)..end].iter().filter(|e| e.visible);
-                bytes = bytes.saturating_add(per(&mut page)).saturating_add(96);
+                bytes = bytes.saturating_add(per(&mut page));
                 probe.check_alloc(bytes)?;
             }
             let live = per(&mut log.live()).saturating_add(96);

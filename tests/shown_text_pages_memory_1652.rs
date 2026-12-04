@@ -135,6 +135,36 @@ fn the_empty_lists_of_a_recording_off_document_are_asked_of_the_cap() {
     assert_eq!(it.shown_text_pages().expect("all").len(), it.pages().len());
 }
 
+/// With recording off the JSON still has a page object, a size and a list a
+/// page, and asks the cap for them with the rest (Codex, round 1 of the
+/// review of the PR): a cap that admits the outer list of `shown_text_pages`
+/// does not admit the document built on it.
+#[test]
+fn the_json_of_a_recording_off_document_asks_for_its_page_objects() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut it = Interp::with_page(10, 10).expect("valid page size");
+    it.run_str("0 1 2999 { pop 0 0 5 5 rectfill showpage } for")
+        .expect("setup");
+    // The smallest cap (to 16 KiB) that lets the lists be made.
+    let mut cap = 1 << 10;
+    loop {
+        it.set_limits(Limits::none().with_max_interp_memory(cap))
+            .expect("limits");
+        if it.shown_text_pages().is_ok() {
+            break;
+        }
+        cap += 16 << 10;
+        assert!(cap < 64 << 20, "no cap admits the lists");
+    }
+    // 3000 pages are some 380 KB as a document and 72 KB as lists.
+    it.set_limits(Limits::none().with_max_interp_memory(cap + (160 << 10)))
+        .expect("limits");
+    assert!(it.shown_text_pages().is_ok());
+    assert_eq!(it.shown_text_json().unwrap_err(), PsError::MemoryExceeded);
+    it.set_limits(Limits::none()).expect("lift");
+    assert!(it.shown_text_json().is_ok());
+}
+
 /// What the JSON holds at once is asked of the cap as one sum (Codex, round
 /// 2): the page copy, the live copy and the document are not each checked
 /// against the same unspent room. 32 768 strings are some 30 MB as JSON worst
