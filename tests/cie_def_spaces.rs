@@ -1245,7 +1245,8 @@ fn a_time_limit_stops_a_grid_while_it_is_built() {
         .expect("no memory limit");
     assert_eq!(it.run_str("g setcolorspace"), Err(PsError::TimeExceeded));
     it.set_limits(Limits::none()).expect("no limits");
-    it.run_str("clear currentcolorspace 0 get").expect("readback");
+    it.run_str("clear currentcolorspace 0 get")
+        .expect("readback");
     let stack: Vec<String> = it.operand_stack().iter().map(|o| o.repr()).collect();
     assert_eq!(stack, ["/DeviceGray"], "nothing was installed");
 }
@@ -1261,7 +1262,12 @@ fn a_table_with_a_long_axis_is_gridded_along_its_own_count() {
             let mut s = String::from("<");
             for i in 0..17 {
                 for j in 0..2 {
-                    s.push_str(&format!("{:02x}{:02x}{:02x}", i * 255 / 16, h * 255, j * 255));
+                    s.push_str(&format!(
+                        "{:02x}{:02x}{:02x}",
+                        i * 255 / 16,
+                        h * 255,
+                        j * 255
+                    ));
                 }
             }
             s.push('>');
