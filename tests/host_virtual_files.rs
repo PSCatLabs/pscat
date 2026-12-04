@@ -498,7 +498,7 @@ fn virtual_names_are_listed_under_read_roots_even_outside_them() {
     assert_eq!(listed(&mut it, "components/*"), ["components/foo.ps"]);
     let template = format!("{}/*", common::ps_path(&dir));
     // The disk file outside the roots stays unlisted.
-    assert_eq!(listed(&mut it, &template), [abs.clone()]);
+    assert_eq!(listed(&mut it, &template), std::slice::from_ref(&abs));
     for name in [abs.as_str(), "components/foo.ps"] {
         it.run_str(&format!("({name}) (r) file closefile")).unwrap();
     }
