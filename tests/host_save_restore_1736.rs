@@ -293,11 +293,11 @@ fn host_save_and_restore_do_not_restart_the_memory_count() {
     assert_eq!(err, PsError::MemoryExceeded);
     // What a restore frees is counted as freed.
     let save = interp.host_save().unwrap();
-    interp.run_str("/tmp 1000000 string def").unwrap();
-    let with_tmp = interp.interp_memory_used().unwrap();
+    interp.run_str("/spare 1000000 string def").unwrap();
+    let with_spare = interp.interp_memory_used().unwrap();
     interp.host_restore(&save).unwrap();
     let freed = interp.interp_memory_used().unwrap();
-    assert!(freed + 900_000 < with_tmp, "{with_tmp} then {freed}");
+    assert!(freed + 900_000 < with_spare, "{with_spare} then {freed}");
 }
 
 #[test]
