@@ -113,7 +113,7 @@ abort. The image fuzz recipe sets both spaces now.
 
 ### Size
 
-The slim wasm build (`scripts/build_wasm.sh`): 14,236,036 bytes before, 14,233,928 after (2,108 bytes smaller).
+The slim wasm build (`scripts/build_wasm.sh`): 14,236,036 bytes before, 14,235,415 after (621 bytes smaller; the new code is in it: `RangeHIJK` is among its strings).
 
 ### Proposed follow-ups
 
