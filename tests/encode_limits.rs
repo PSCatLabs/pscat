@@ -327,3 +327,36 @@ fn dct_blocks_are_charged_as_they_are_transformed() {
     );
     assert!(it.steps_used() > 0);
 }
+
+#[test]
+fn a_dct_marker_is_asked_of_the_memory_cap_before_it_is_copied() {
+    let _g = serial();
+    // An 8 MB `Marker` is copied into the filter and again into its output:
+    // with 4 MB of the cap left, refused before either copy.
+    let mut it = limited(
+        Limits::none()
+            .with_max_memory(12 << 20)
+            .with_max_steps(1 << 40),
+    );
+    assert_eq!(it.run_str("/m 8000000 string def"), Ok(()));
+    let (peak, r) = peak_growth(|| {
+        it.run_str(
+            "(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /Marker m >> /DCTEncode filter",
+        )
+    });
+    assert_eq!(r, Err(PsError::MemoryExceeded));
+    assert!(it.steps_used() > 0);
+    assert!(peak < 4 << 20, "the heap grew {peak} bytes");
+}
+
+#[test]
+fn a_long_dct_sampling_array_is_charged_as_it_is_read() {
+    let _g = serial();
+    // gs reads a whole `HSamples` array to type it, so does pscat: a million
+    // elements are charged as they are walked.
+    let setup = "/a [ 1000000 { 1 } repeat ] def";
+    let base = steps_of(setup);
+    let read = "(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /HSamples a >> /DCTEncode filter pop";
+    let full = steps_of(&format!("{setup} {read}"));
+    assert!(full - base > 900, "the read cost {} steps", full - base);
+}

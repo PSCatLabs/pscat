@@ -20,6 +20,7 @@
 use flate2::{Compress, Compression, FlushCompress, Status};
 
 use super::Step;
+use crate::PsError;
 
 /// What the deflater holds (miniz_oxide 0.9.1's `CompressorOxide`, measured
 /// with a counting allocator: 319 326 bytes, and nothing more while it
@@ -110,15 +111,15 @@ impl FlateEncodeState {
         out: &mut Vec<u8>,
         room: usize,
         last: bool,
-    ) -> Step {
+    ) -> Result<Step, PsError> {
         let mut room = room;
         let mut consumed = 0;
         while self.head_at < 2 {
             if room == 0 {
-                return Step {
+                return Ok(Step {
                     consumed,
                     full: true,
-                };
+                });
             }
             out.push(self.head[self.head_at]);
             self.head_at += 1;
@@ -132,10 +133,10 @@ impl FlateEncodeState {
         while !self.finished {
             let chunk = room.min(ROOM_CHUNK);
             if chunk == 0 {
-                return Step {
+                return Ok(Step {
                     consumed,
                     full: true,
-                };
+                });
             }
             let at = out.len();
             out.resize(at + chunk, 0);
@@ -154,37 +155,33 @@ impl FlateEncodeState {
                 // The deflater took everything and has written what it will
                 // without a flush.
                 Ok(_) if !last && consumed == input.len() => {
-                    return Step {
+                    return Ok(Step {
                         consumed,
                         full: false,
-                    };
+                    });
                 }
-                // Nothing moved: miniz wants more room to go on.
-                _ if took == 0 && wrote == 0 => {
-                    return Step {
-                        consumed,
-                        full: true,
-                    };
-                }
+                // Nothing moved with room to spare: the deflater is stuck,
+                // and asking again would loop.
+                _ if took == 0 && wrote == 0 => return Err(PsError::Io),
                 _ => {}
             }
         }
         let tail = self.adler.to_be_bytes();
         while self.tail_at < 4 {
             if room == 0 {
-                return Step {
+                return Ok(Step {
                     consumed,
                     full: true,
-                };
+                });
             }
             out.push(tail[self.tail_at]);
             self.tail_at += 1;
             room -= 1;
         }
-        Step {
+        Ok(Step {
             consumed,
             full: false,
-        }
+        })
     }
 }
 
@@ -199,7 +196,7 @@ mod tests {
         loop {
             let end = (at + piece).min(data.len());
             let last = end == data.len();
-            let step = st.process(&data[at..end], &mut out, room, last);
+            let step = st.process(&data[at..end], &mut out, room, last).unwrap();
             at += step.consumed;
             if last && at == data.len() && !step.full {
                 return out;

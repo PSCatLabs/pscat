@@ -253,6 +253,8 @@ transform 2 colors 4	/d 30 20 4 3 img def /F /O (OUTFILE) (w) file def O << /Col
 marker	/d 16 16 3 1 img def /F /O (OUTFILE) (w) file def O << /Columns 16 /Rows 16 /Colors 3 /Marker (\377\376\000\005hi!) >> /DCTEncode filter def F d 65536 W F closefile O closefile	-	len:842:fnv:7a24fe604bb05b4e
 marker and no adobe	/d 16 16 3 1 img def /F /O (OUTFILE) (w) file def O << /Columns 16 /Rows 16 /Colors 3 /Marker (XYZ) /NoMarker true >> /DCTEncode filter def F d 65536 W F closefile O closefile	-	len:822:fnv:fd66603be5cfc82c
 no adobe	/d 16 16 1 1 img def /F /O (OUTFILE) (w) file def O << /Columns 16 /Rows 16 /Colors 1 /NoMarker true >> /DCTEncode filter def F d 65536 W F closefile O closefile	-	len:416:fnv:a962c8f1a10a4eec
+marker as a name	/d 16 16 1 1 img def /F /O (OUTFILE) (w) file def O << /Columns 16 /Rows 16 /Colors 1 /Marker /XYZ /NoMarker true >> /DCTEncode filter def F d 65536 W F closefile O closefile	-	len:419:fnv:a2f44e9d3ebc9897
+quant table as a name of 64	/d 16 16 1 1 img def /F /O (OUTFILE) (w) file def O << /Columns 16 /Rows 16 /Colors 1 /QuantTables [ /qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq ] >> /DCTEncode filter def F d 65536 W F closefile O closefile	-	len:394:fnv:8c5805c398af7836
 markers key is not read	/d 16 16 1 1 img def /F /O (OUTFILE) (w) file def O << /Columns 16 /Rows 16 /Colors 1 /Markers (XYZ) >> /DCTEncode filter def F d 65536 W F closefile O closefile	-	len:432:fnv:6b69911b7dac041a
 picky relax height blend	/d 16 16 3 1 img def /F /O (OUTFILE) (w) file def O << /Columns 16 /Rows 16 /Colors 3 /Picky 1 /Relax 1 /Height 7 /Blend 1 >> /DCTEncode filter def F d 65536 W F closefile O closefile	-	len:835:fnv:71349663fd4e67c6
 resync 1	/d 64 40 3 1 img def /F /O (OUTFILE) (w) file def O << /Columns 64 /Rows 40 /Colors 3 /Resync 1 >> /DCTEncode filter def F d 65536 W F closefile O closefile	-	len:2902:fnv:81286d7d206f8b03
@@ -316,6 +318,9 @@ error over 10 blocks	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 3 /HSample
 error quant tables too few	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 3 /QuantTables [ 64 string 64 string ] >> /DCTEncode filter	0a254552522072616e6765636865636b	-
 error quant table short	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /QuantTables [ 63 string ] >> /DCTEncode filter	0a254552522072616e6765636865636b	-
 error quant table type	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /QuantTables [ 5 ] >> /DCTEncode filter	0a254552522074797065636865636b	-
+error quant table short name	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /QuantTables [ /abc ] >> /DCTEncode filter	0a254552522072616e6765636865636b	-
+error quant table short with a string	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /QuantTables [ [1 2 (x)] ] >> /DCTEncode filter	0a254552522074797065636865636b	-
+error huff table short name	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /HuffTables [ /abc <00> ] >> /DCTEncode filter	0a254552522072616e6765636865636b	-
 error quant tables not an array	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /QuantTables 5 >> /DCTEncode filter	-	-
 error huff tables not an array	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /HuffTables 5 >> /DCTEncode filter	-	-
 error huff table type	(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /HuffTables [ 5 6 ] >> /DCTEncode filter	0a254552522072616e6765636865636b	-

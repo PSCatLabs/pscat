@@ -108,7 +108,7 @@ impl Encoder {
             Encoder::RunLength(st) => st.process(input, out, room, last),
             Encoder::Lzw(st) => st.process(input, out, room, last),
             Encoder::CcittFax(st) => st.process(input, out, room, last, budget)?,
-            Encoder::Flate(st) => st.process(input, out, room, last),
+            Encoder::Flate(st) => st.process(input, out, room, last)?,
             Encoder::Dct(st) => st.process(input, out, room, last, budget)?,
             Encoder::PixelDiff(st) => st.process(input, out, room, last),
             Encoder::PngPredict(st) => st.process(input, out, room, budget)?,

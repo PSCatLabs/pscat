@@ -236,7 +236,9 @@ impl DctParams {
     /// is made.
     pub(crate) fn heap_bytes(&self) -> usize {
         let g = Geometry::new(self);
-        let mut n = self.columns as usize * self.colors + std::mem::size_of::<DctEncodeState>();
+        let mut n = self.columns as usize * self.colors
+            + std::mem::size_of::<DctEncodeState>()
+            + self.markers.len();
         for c in &g.comps {
             n += g.max_v * c.color_w + c.v * 8 * c.main_w;
         }

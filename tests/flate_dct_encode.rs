@@ -112,7 +112,10 @@ impl Scratch {
     fn program(&self, prog: &str) -> String {
         let path = |p: &Path| p.to_str().unwrap().replace('\\', "\\\\");
         let mut prog = prog
-            .replace("ROOT/", &format!("{}/", env!("CARGO_MANIFEST_DIR")))
+            .replace(
+                "ROOT/",
+                &format!("{}/", path(Path::new(env!("CARGO_MANIFEST_DIR")))),
+            )
             .replace("OUTFILE", &path(&self.dir.join("out.bin")));
         for name in FIXTURES {
             prog = prog.replace(
@@ -177,7 +180,7 @@ fn cases(file: &str, fields: usize) -> Vec<Vec<String>> {
 fn flate_output_inflates_to_gss_and_is_as_small() {
     let scratch = Scratch::new("flate");
     let mut failed = Vec::new();
-    // Effort -> (pscat bytes, gs bytes) over the cases with the 2 % limit.
+    // Effort -> (pscat bytes, gs bytes) over every case at that Effort.
     let mut totals: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
     let mut report = Vec::new();
     let all = cases("flate_cases.txt", 6);
@@ -221,13 +224,11 @@ fn flate_output_inflates_to_gss_and_is_as_small() {
                 got.len()
             ));
         }
-        if limit <= 1.02 {
+        if name.contains("effort ") {
             let effort = name.rsplit("effort ").next().unwrap_or("-1").to_string();
-            if name.contains("effort ") {
-                let t = totals.entry(effort).or_default();
-                t.0 += got.len();
-                t.1 += gs_len;
-            }
+            let t = totals.entry(effort).or_default();
+            t.0 += got.len();
+            t.1 += gs_len;
         }
     }
     for (effort, (ours, theirs)) in &totals {
@@ -307,6 +308,10 @@ fn flate_flushfile_writes_nothing_new() {
          (|) print F closefile",
     );
     assert_eq!(&out[..3], b"\x78\x9c|", "{out:02x?}");
+    // An empty filter flushed twice, then closed: the empty stream.
+    let (empty, _) = scratch
+        .run("/F (%stdout) (w) file /FlateEncode filter def F flushfile F flushfile F closefile");
+    assert_eq!(empty, [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
     assert!(inflate(&out[3..]).is_err());
     let mut whole = vec![0x78, 0x9c];
     whole.extend_from_slice(&out[3..]);

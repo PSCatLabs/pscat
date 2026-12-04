@@ -337,6 +337,8 @@ def dct_cases():
     add("marker", enc(16, 16, 3, 1, "/Marker (\\377\\376\\000\\005hi!)"))
     add("marker and no adobe", enc(16, 16, 3, 1, "/Marker (XYZ) /NoMarker true"))
     add("no adobe", enc(16, 16, 1, 1, "/NoMarker true"))
+    add("marker as a name", enc(16, 16, 1, 1, "/Marker /XYZ /NoMarker true"))
+    add("quant table as a name of 64", enc(16, 16, 1, 1, "/QuantTables [ /" + "q" * 64 + " ]"))
     add("markers key is not read", enc(16, 16, 1, 1, "/Markers (XYZ)"))
     add("picky relax height blend", enc(16, 16, 3, 1, "/Picky 1 /Relax 1 /Height 7 /Blend 1"))
     # Restart intervals.
@@ -401,6 +403,9 @@ def dct_cases():
         ("/Columns 8 /Rows 8 /Colors 3 /QuantTables [ 64 string 64 string ]", "quant tables too few"),
         ("/Columns 8 /Rows 8 /Colors 1 /QuantTables [ 63 string ]", "quant table short"),
         ("/Columns 8 /Rows 8 /Colors 1 /QuantTables [ 5 ]", "quant table type"),
+        ("/Columns 8 /Rows 8 /Colors 1 /QuantTables [ /abc ]", "quant table short name"),
+        ("/Columns 8 /Rows 8 /Colors 1 /QuantTables [ [1 2 (x)] ]", "quant table short with a string"),
+        ("/Columns 8 /Rows 8 /Colors 1 /HuffTables [ /abc <00> ]", "huff table short name"),
         ("/Columns 8 /Rows 8 /Colors 1 /QuantTables 5", "quant tables not an array"),
         ("/Columns 8 /Rows 8 /Colors 1 /HuffTables 5", "huff tables not an array"),
         ("/Columns 8 /Rows 8 /Colors 1 /HuffTables [ 5 6 ]", "huff table type"),
