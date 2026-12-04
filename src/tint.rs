@@ -404,7 +404,7 @@ fn is_proc(o: &Object) -> bool {
 }
 
 fn is_cie_name(n: &str) -> bool {
-    n == "CIEBasedABC" || n == "CIEBasedA"
+    crate::cie::is_family_name(n)
 }
 
 /// The alternate `o` when it is a CIE-based space (#1731).

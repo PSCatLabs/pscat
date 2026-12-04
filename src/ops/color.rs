@@ -14,10 +14,10 @@
 //!
 //! Documented gaps: Indexed lookup *procedures* (strings are what
 //! Photoshop-era EPS emits) and Indexed bases of an Indexed space are
-//! typecheck errors; `CIEBasedDEF` and `CIEBasedDEFG` are undefined
-//! (`CIEBasedABC` and `CIEBasedA` are `crate::cie`, #1698, also as an Indexed
-//! base, and as a Separation or DeviceN alternate or a Pattern base, #1731,
-//! made ready by `cie_ready`); an Indexed space as a
+//! typecheck errors. The CIE-based spaces are `crate::cie` (`CIEBasedABC`
+//! and `CIEBasedA` #1698, `CIEBasedDEF` and `CIEBasedDEFG` #1274), also as an
+//! Indexed base, and as a Separation or DeviceN alternate or a Pattern base
+//! (#1731), made ready by `cie_ready`. An Indexed space as a
 //! Pattern's base is `undefined`, and `setpattern` in a Separation or Indexed
 //! space paints with no base.
 
@@ -229,7 +229,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
             Ok(())
         }
         // gs: a CIE-based family alone, with no dictionary, is a `typecheck`.
-        Value::Name(n) if &**n == "CIEBasedABC" || &**n == "CIEBasedA" => Err(PsError::Typecheck),
+        Value::Name(n) if crate::cie::is_family_name(n) => Err(PsError::Typecheck),
         Value::Name(n) => {
             let cs = device_space(n).ok_or_else(|| PsError::Undefined(n.to_string()))?;
             set_device_space(it, cs);
@@ -347,7 +347,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                     Ok(())
                 }
                 "DeviceN" => set_devicen(it, obj),
-                "CIEBasedABC" | "CIEBasedA" => {
+                "CIEBasedABC" | "CIEBasedA" | "CIEBasedDEF" | "CIEBasedDEFG" => {
                     let spec = crate::cie::parse(&obj)?;
                     let then = crate::cie::Then::Space { src: obj.clone() };
                     set_cie(it, &obj, spec, then)
@@ -381,7 +381,7 @@ fn setcolorspace(it: &mut Interp) -> Result<(), PsError> {
                             }
                             let name = match &b.value {
                                 // gs: a CIE-based family's name alone.
-                                Value::Name(n) if &**n == "CIEBasedABC" || &**n == "CIEBasedA" => {
+                                Value::Name(n) if crate::cie::is_family_name(&n) => {
                                     return Err(PsError::Typecheck);
                                 }
                                 Value::Name(n) => n.clone(),
@@ -467,7 +467,7 @@ enum Found {
 /// is not looked at again (gs: even if the array has changed since); one equal
 /// by content to a space already sampled is taken from `Interp::cie_cache`;
 /// any other has its procedures sampled.
-fn find_cie(it: &mut Interp, obj: &Object, spec: crate::cie::Spec) -> Result<Found, PsError> {
+fn find_cie(it: &mut Interp, obj: &Object, mut spec: crate::cie::Spec) -> Result<Found, PsError> {
     if let (ColorSpace::Cie { space, src }, Value::Array(a)) = (it.gfx.colorspace(), &obj.value)
         && let Value::Array(b) = &src.value
         && a.same_object(b)
@@ -475,11 +475,14 @@ fn find_cie(it: &mut Interp, obj: &Object, spec: crate::cie::Spec) -> Result<Fou
         return Ok(Found::Space(space.clone()));
     }
     let mut budget = crate::cie::KEY_BUDGET;
+    let mut scanned = 0;
     let found = it
         .cie_cache
         .iter()
-        .rposition(|(key, _)| key.matches(&spec, &mut budget));
+        .rposition(|(key, _)| key.matches(&spec, &mut budget, &mut scanned));
     it.poll_limits(walk_steps(crate::cie::KEY_BUDGET - budget))?;
+    // A `CIEBasedDEF(G)` table compared with each kept one (#1274).
+    it.charge_scan(scanned)?;
     if let Some(i) = found {
         let entry = it.cie_cache.remove(i);
         let space = entry.1.clone();
@@ -487,9 +490,11 @@ fn find_cie(it: &mut Interp, obj: &Object, spec: crate::cie::Spec) -> Result<Fou
         return Ok(Found::Space(space));
     }
     // The key copies the procedures (at most `KEY_BUDGET` elements), and the
-    // space holds a table per procedure: their size is counted first, without
-    // copying, and both are asked of the memory cap, and the two walks
-    // charged, before the copy is made (Codex round 1 on #1724).
+    // space holds a table per procedure, a copy of a `CIEBasedDEF(G)` table
+    // and its grid: their size is counted first, without copying, and all of
+    // it asked of the memory cap, and the walks, the table copy and the
+    // grid's nodes charged, before anything is copied or built (Codex round 1
+    // on #1724; #1274).
     let mut budget = crate::cie::KEY_BUDGET;
     let size = spec.key_size(&mut budget);
     let elements = crate::cie::KEY_BUDGET - budget;
@@ -499,11 +504,14 @@ fn find_cie(it: &mut Interp, obj: &Object, spec: crate::cie::Spec) -> Result<Fou
             .saturating_mul(std::mem::size_of::<Object>())
             .saturating_add(strings)
     });
-    it.check_alloc(key_bytes.saturating_add(crate::cie::Space::bytes()))?;
+    it.check_alloc(key_bytes.saturating_add(spec.space_bytes()))?;
+    it.charge_scan(spec.table_bytes())?;
+    it.poll_limits(spec.grid_steps())?;
+    spec.copy_table()?;
     let mut budget = crate::cie::KEY_BUDGET;
     let key = size.and_then(|_| spec.key(&mut budget));
     if let Some(space) = spec.build_plain() {
-        let space = Rc::new(space);
+        let space = Rc::new(space?);
         if let Some(key) = key {
             it.remember_cie(key, space.clone());
         }
@@ -617,7 +625,7 @@ pub(crate) fn install_cie(
             let mut alt = Vec::new();
             alt.try_reserve_exact((hival as usize + 1) * 3)
                 .map_err(|_| PsError::Limitcheck)?;
-            // alloc-checked: at most three components.
+            // alloc-checked: at most four components.
             let lo_hi: Vec<(f64, f64)> = (0..n)
                 .map(|k| {
                     (
@@ -627,7 +635,7 @@ pub(crate) fn install_cie(
                 })
                 .collect();
             for entry in lookup.chunks_exact(n) {
-                let mut c = [0.0; 3];
+                let mut c = [0.0; 4];
                 for (k, (&byte, &(lo, hi))) in entry.iter().zip(&lo_hi).enumerate() {
                     c[k] = lo + f64::from(byte) / 255.0 * (hi - lo);
                 }
@@ -653,7 +661,7 @@ pub(crate) fn install_cie(
 fn set_cie_color(it: &mut Interp, space: &crate::cie::Space, c: &[f64]) {
     let (r, g, b) = space.rgb(c);
     it.gfx.set_rgb(r, g, b);
-    // alloc-checked: at most three components.
+    // alloc-checked: at most four components.
     it.gfx
         .set_devn(c.iter().map(|&v| v as f32).collect::<Vec<_>>().into());
 }
@@ -812,7 +820,7 @@ fn setcolor(it: &mut Interp) -> Result<(), PsError> {
             if len < n {
                 return Err(PsError::StackUnderflow);
             }
-            let mut c = [0.0; 3];
+            let mut c = [0.0; 4];
             for (k, o) in it.ostack[len - n..].iter().enumerate() {
                 c[k] = space.clamp(k, o.num().ok_or(PsError::Typecheck)?.to_f64());
             }

@@ -4307,7 +4307,7 @@ impl Interp {
     /// A CIE-based space's sampling run is done: keep the space for reuse and
     /// install it (or the Indexed space over it).
     fn finish_cie(&mut self, run: crate::cie::Run) -> Result<(), PsError> {
-        let (space, key, then) = run.finish();
+        let (space, key, then) = run.finish()?;
         if let Some(key) = key {
             self.remember_cie(key, space.clone());
         }
