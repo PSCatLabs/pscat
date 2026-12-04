@@ -10964,6 +10964,75 @@ mod tests {
 
     use super::*;
 
+    /// `ClipShape::of` (#1726) against a byte-at-a-time reading, on masks
+    /// whose widths are and are not multiples of the eight-byte stride,
+    /// with the odd pixel at each end of a word.
+    #[test]
+    fn clip_shape_matches_a_plain_scan() {
+        fn plain(m: &tiny_skia::Mask) -> ClipShape {
+            let (w, h) = (m.width() as usize, m.height() as usize);
+            let at = |x: usize, y: usize| m.data()[y * w + x];
+            let lit: Vec<(usize, usize)> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .filter(|&(x, y)| at(x, y) != 0)
+                .collect();
+            if lit.is_empty() {
+                return ClipShape::Rect([0; 4]);
+            }
+            let b = [
+                lit.iter().map(|p| p.0).min().unwrap_or(0),
+                lit.iter().map(|p| p.1).min().unwrap_or(0),
+                lit.iter().map(|p| p.0).max().unwrap_or(0) + 1,
+                lit.iter().map(|p| p.1).max().unwrap_or(0) + 1,
+            ];
+            let solid = (0..h).all(|y| {
+                (0..w).all(|x| {
+                    let inside = x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+                    at(x, y) == if inside { 255 } else { 0 }
+                })
+            });
+            let b32 = b.map(|v| v as u32);
+            match (solid, b == [0, 0, w, h]) {
+                (true, true) => ClipShape::Full,
+                (true, false) => ClipShape::Rect(b32),
+                (false, _) => ClipShape::Partial(b32),
+            }
+        }
+        for w in [1u32, 7, 8, 9, 15, 16, 17, 23] {
+            let h = 5u32;
+            let mut cases: Vec<Vec<(u32, u32, u8)>> = vec![vec![]];
+            for x in [0, w / 2, w - 1] {
+                for v in [1u8, 128, 255] {
+                    cases.push(vec![(x, 2, v)]);
+                }
+            }
+            // A solid box, a box with a hole, a box with a gap row, two
+            // rows of different spans, everything.
+            let boxed = |x0: u32, x1: u32, rows: &[u32]| -> Vec<(u32, u32, u8)> {
+                rows.iter()
+                    .flat_map(|&y| (x0..x1).map(move |x| (x, y, 255)))
+                    .collect()
+            };
+            cases.push(boxed(0, w, &[1, 2, 3]));
+            cases.push(boxed(w / 3, w, &[0, 1]));
+            cases.push(boxed(0, w, &[0, 1, 2, 3, 4]));
+            cases.push(boxed(0, w, &[1, 3]));
+            let mut ragged = boxed(0, w, &[1]);
+            ragged.extend(boxed(0, w.div_ceil(2), &[2]));
+            cases.push(ragged);
+            let mut holed = boxed(0, w, &[1, 2, 3]);
+            holed.push((w - 1, 2, 0));
+            cases.push(holed);
+            for case in cases {
+                let mut m = tiny_skia::Mask::new(w, h).expect("mask");
+                for &(x, y, v) in &case {
+                    m.data_mut()[(y * w + x) as usize] = v;
+                }
+                assert_eq!(ClipShape::of(&m), plain(&m), "w {w}: {case:?}");
+            }
+        }
+    }
+
     fn pt(x: f32, y: f32) -> DevPoint {
         DevPoint { x, y }
     }
