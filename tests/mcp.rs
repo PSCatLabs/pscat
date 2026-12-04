@@ -1687,7 +1687,10 @@ fn a_whole_file_read_that_never_ends_hits_the_limits_not_the_timeout_kill() {
             .success(),
         "make a FIFO"
     );
-    let mut s = Server::start_in(&dir, &["--timeout", "2"]);
+    // `--timeout 6` gives the child 4.5 s and keeps 1.5 s for its start and
+    // exit. A tighter budget (2 s, keeping 0.5 s) lost to the kill whenever a
+    // loaded host started the child late (#1718).
+    let mut s = Server::start_in(&dir, &["--timeout", "6"]);
     initialized(&mut s);
     let started = std::time::Instant::now();
     let source = format!("({}) (r) file pop", common::ps_path(&fifo));
@@ -2787,9 +2790,9 @@ fn review_sheet_works_under_the_smallest_timeout() {
     // A 1 s wall clock is also a race against the other work on the machine
     // (a loaded host misses it a few times in a hundred). A `timeout` reply
     // is the server doing what it was asked, so ask again; any other reply,
-    // or five misses in a row, fails the test.
+    // or ten misses in a row, fails the test.
     let mut misses = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..10 {
         let started = std::time::Instant::now();
         let result = s.tool(
             "review_sheet",
@@ -2801,7 +2804,7 @@ fn review_sheet_works_under_the_smallest_timeout() {
         }
         misses.push(started.elapsed());
     }
-    panic!("the sheet timed out on all 5 tries under --timeout 1 (took {misses:?})");
+    panic!("the sheet timed out on all 10 tries under --timeout 1 (took {misses:?})");
 }
 
 #[test]
@@ -3604,9 +3607,21 @@ fn a_render_job_outlives_the_call_limit_and_is_polled_and_fetched() {
     assert_eq!(facts["pages_done"], 2, "{facts}");
     let result = s.tool("render_result", json!({ "job_id": job }));
     assert_eq!(result["isError"], false, "{result}");
-    let direct = s.tool(
+    // The comparison render is a plain call, so it runs on a server of its
+    // own with the default per-call limit: on the `--timeout 1` server above
+    // it would be the call being timed, and a loaded host that starts its
+    // child late enough ends it with no pages (#1718). The 1 s limit is only
+    // for the job, which must outlive it.
+    let mut plain = Server::start_in(&dir, &[]);
+    initialized(&mut plain);
+    let direct = plain.tool(
         "render_postscript",
         json!({ "source": format!("{first} {second}"), "width": 100, "height": 100 }),
+    );
+    assert_eq!(
+        images(&direct).len(),
+        2,
+        "the plain render drew both pages: {direct}"
     );
     assert_eq!(images(&result).len(), 2, "{result}");
     assert_eq!(
