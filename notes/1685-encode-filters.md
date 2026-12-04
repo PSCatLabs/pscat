@@ -208,7 +208,7 @@ new crate):
 `src/encode/dct.rs` ports libjpeg-turbo's baseline compressor (IJG code, licence in
 `THIRD_PARTY_NOTICES.md`) and sets it up as gs's `s_DCTE_put_params` does
 (`psi/zfdcte.c`, `base/sdeparam.c`, `base/sdcparam.c`, `base/sdcte.c` read at tag
-`ghostpdl-10.07.1`), so its bytes are gs's: all 323 cases in `tests/data/dct_cases.txt`
+`ghostpdl-10.07.1`), so its bytes are gs's: all 328 cases in `tests/data/dct_cases.txt`
 (`scripts/gen_flate_dct_cases.py`; gs 10.07.1 on libjpeg-turbo 3.2.1) match byte for byte, random
 content included (the research note's off-the-shelf encoder diverged there). They cover every
 colour count at sizes around block and MCU edges, eleven sampling layouts with and without the

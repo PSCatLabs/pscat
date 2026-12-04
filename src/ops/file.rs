@@ -1765,6 +1765,7 @@ fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::Dc
                 return Err(PsError::Rangecheck);
             }
             let mut out: Vec<[u16; 64]> = Vec::new();
+            // alloc-checked: one per component, at most 4.
             let mut quant_for = Vec::with_capacity(n);
             for i in 0..n {
                 let t = tables.get(i).map(|o| o.value).unwrap_or(Value::Null);
@@ -1791,6 +1792,7 @@ fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::Dc
                             }
                             return Err(PsError::Rangecheck);
                         }
+                        // alloc-checked: a fixed 64 values.
                         let mut v = Vec::with_capacity(64);
                         for k in 0..a.len() {
                             v.push(match a.get(k).map(|o| o.value) {
@@ -1907,7 +1909,10 @@ fn dct_text_len(v: &Value) -> Option<usize> {
 /// length), copying no more.
 fn dct_text(v: &Value, start: usize, count: usize) -> Vec<u8> {
     match v {
+        // alloc-checked: `count` is at most 272 (a Huffman table), or the
+        // whole marker, which the caller charged with `charge_copy`.
         Value::String(s) => s.borrow_bytes()[start..start + count].to_vec(),
+        // alloc-checked: as above.
         Value::Name(n) => n.as_bytes()[start..start + count].to_vec(),
         _ => Vec::new(),
     }
@@ -1953,6 +1958,8 @@ fn dct_bytes(
     if a.len() < start + count {
         return Some(Err(PsError::Rangecheck));
     }
+    // alloc-checked: `count` is at most 272 (a Huffman table's counts and
+    // symbols) or 4 (sampling factors).
     let mut out = Vec::with_capacity(count);
     for k in start..start + count {
         let f = match a.get(k).map(|o| o.value) {
