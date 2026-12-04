@@ -859,7 +859,7 @@ impl FaxState {
                 self.src_end = snap.src_end;
                 self.fetched = snap.fetched;
                 self.k_left = snap.k_left;
-                self.at = 0;
+                // (`at` starts at 0 again with the next pull.)
                 return Err(PsError::NeedInput);
             }
             r => r?,

@@ -223,6 +223,7 @@ postscript   printkit.rs
 interpreter  proc_source.rs
 interpreter  proc_source_limits.rs
 postscript   profile.rs
+interpreter  ps2write_reader.rs
 interpreter  pstack_dump.rs
 postscript   qr.rs
 postscript   qr_card.rs

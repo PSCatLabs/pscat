@@ -185,17 +185,30 @@ fn bytes_taken_again_after_the_source_ran_dry_are_charged() {
         "tokens scanned again were not charged: {pieces} against {whole}"
     );
     // A 5000-byte line read a byte at a time: every call starts the line
-    // over, 12.5 MB of bytes in all.
-    let line = |piece: usize| {
+    // over, 12.5 MB of bytes in all. The control reads the same bytes into a
+    // string a byte at a time (the same calls, nothing read again).
+    let read = |piece: usize, op: &str| {
         format!(
             "{PIECES} /szs [ {piece} ] def /src 5000 string def 0 1 4999 {{ src exch 97 put }} for \
-             {{ P }} 0 () /SubFileDecode filter 6000 string readline pop pop"
+             {{ P }} 0 () /SubFileDecode filter 6000 string {op} pop pop"
         )
     };
-    let (whole, pieces) = (steps(&line(1 << 20)), steps(&line(1)));
+    let (control, line) = (steps(&read(1, "readstring")), steps(&read(1, "readline")));
     assert!(
-        pieces > whole + 8_000,
-        "lines read again were not charged: {pieces} against {whole}"
+        line > control + 8_000,
+        "lines read again were not charged: {line} against {control}"
+    );
+    // And a hex string the same.
+    let hex = |op: &str| {
+        format!(
+            "{PIECES} /szs [ 1 ] def /src 5000 string def 0 1 4999 {{ src exch 97 put }} for \
+             {{ P }} 0 () /SubFileDecode filter 6000 string {op} pop pop"
+        )
+    };
+    let (control, hexed) = (steps(&hex("readstring")), steps(&hex("readhexstring")));
+    assert!(
+        hexed > control + 8_000,
+        "hex reads again were not charged: {hexed} against {control}"
     );
 }
 
@@ -221,8 +234,8 @@ fn a_ccitt_row_cut_by_the_source_is_kept_under_the_limits() {
 }
 
 /// A JPEG whose data never ends (no EOI) is scanned a piece at a time under
-/// the same limits: the bytes it takes are work, and the buffer asks the cap
-/// before it doubles.
+/// the same limits: each piece is counted as it is handed over, and the buffer
+/// that keeps the image asks the cap before it doubles.
 #[test]
 fn a_jpeg_scan_that_never_ends_is_stopped() {
     let _one = serial();

@@ -670,7 +670,10 @@ renders eight examples in both and compares block-downsampled output).
   modelled); `DCTEncode` (a port of libjpeg-turbo's baseline encoder, IJG licence, byte for byte
   gs, except `HuffTables`, which gs reads one byte off); `FlateEncode` (miniz, not gs's zlib:
   inflates to the input, within about 2 % of gs's size, gs's header). Procedure targets not yet
-  (#1703).
+  (#1703). A decode filter's source may be a
+  procedure (#1697, `notes/1697-decode-procedure-source.md`): a read with nothing ready returns the internal
+  `PsError::NeedInput`, and `run_op`/`recover` run the procedure and the operator (or frame step) again, so any
+  new reader of a filter must be restartable or map it with `PsError::without_feed`.
 - Images: nearest-neighbor unless the dict has `/Interpolate true` (#730:
   bilinear on a magnified axis, sample centres at i+0.5, edges clamped,
   colour images only; PDF key and SVG `image-rendering="auto"` follow;

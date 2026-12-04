@@ -21,7 +21,7 @@ each byte as two hex digits, inside `{ ... } stopped`: an error prints
 `%ERR name` after the bytes read before it, and the call count follows as
 `|c=N`. `expected` is the hex when it is short, else `len:N:fnv:H`. The test compares
 a `dct` case by its length and call count only: pscat's JPEG decoder rounds
-differently from gs's (`notes/1685-flate-dct-parity.md`), which is not about
+differently from gs's (listed under #1685), which is not about
 procedure sources; a separate test checks a procedure source gives the bytes a
 string source does.
 """

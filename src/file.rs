@@ -1610,7 +1610,8 @@ impl Decoder {
         budget: Option<&DecodeBudget>,
     ) -> Result<(), PsError> {
         let next = || source.borrow_mut().read_byte();
-        let starves = source.borrow().starves();
+        // (Looked at only by the decoders that make a unit of input ready first.)
+        let starves = || source.borrow().starves();
         match self {
             Decoder::AsciiHex { hi } => loop {
                 let Some(b) = next()? else {
@@ -1646,7 +1647,7 @@ impl Decoder {
                 // A procedure source: the `>` that follows a `~` is made
                 // ready before the `~` is taken, so a refill between them
                 // loses nothing (#1697).
-                if starves && source.borrow_mut().peek_byte()? == Some(b'~') {
+                if starves() && source.borrow_mut().peek_byte()? == Some(b'~') {
                     source.borrow_mut().bytes_ahead(2)?;
                 }
                 let Some(b) = next()? else {
@@ -1684,7 +1685,7 @@ impl Decoder {
                 // A procedure source: the control byte and the data it
                 // counts are made ready before any is taken, so a refill
                 // in between loses nothing (#1697).
-                let first = if starves {
+                let first = if starves() {
                     source.borrow_mut().peek_byte()?
                 } else {
                     None
@@ -1890,12 +1891,7 @@ fn decode_jpeg(data: Vec<u8>, budget: Option<&DecodeBudget>) -> Result<Vec<u8>, 
 pub struct JpegScan {
     buf: Vec<u8>,
     phase: JpegPhase,
-    /// Bytes taken since the last charge to the limits.
-    taken: usize,
 }
-
-/// How many bytes a JPEG scan takes between charges to the limits.
-const JPEG_CHARGE_EVERY: usize = 64 * 1024;
 
 #[derive(Default, Clone, Copy)]
 enum JpegPhase {
@@ -1922,20 +1918,16 @@ impl JpegScan {
             let Some(b) = got else {
                 return Ok(());
             };
-            if let Some(budget) = budget {
-                if self.buf.len() == self.buf.capacity() {
-                    // The buffer doubles: asked of the memory cap first, so a
-                    // source that expands far (a decompression bomb) cannot
-                    // pass it by the buffer's size.
-                    budget.check_alloc(self.buf.capacity().max(4096))?;
-                }
-                // A source that never ends: the bytes taken are work, a
-                // step per KiB, looked at every 64 KiB.
-                self.taken += 1;
-                if self.taken == JPEG_CHARGE_EVERY {
-                    self.taken = 0;
-                    budget.charge(JPEG_CHARGE_EVERY)?;
-                }
+            if self.buf.len() == self.buf.capacity()
+                && let Some(budget) = budget
+            {
+                // The buffer doubles: asked of the memory cap first, so a
+                // source that expands far (a decompression bomb) cannot
+                // pass it by the buffer's size. (The bytes are work already
+                // counted: by the filter below, which charges what it
+                // decodes, or by the interpreter, which counts each string a
+                // procedure hands over.)
+                budget.check_alloc(self.buf.capacity().max(4096))?;
             }
             self.buf.push(b);
             self.phase = match self.phase {
