@@ -8,7 +8,7 @@ the stream: `//MakeStreamReader exec cvx exec`) and an image's `/File` call it. 
 "only under `PDFR_DEBUG`" was wrong about the path; only the debug prints sit under it.
 
 Every decode filter takes a procedure now: `ASCIIHexDecode`, `ASCII85Decode`, `RunLengthDecode`, `LZWDecode`,
-`FlateDecode` (and their predictors), `DCTDecode`, `CCITTFaxDecode`, `SubFileDecode`. 486 cases are pinned against gs
+`FlateDecode` (and their predictors), `DCTDecode`, `CCITTFaxDecode`, `SubFileDecode`. 505 cases are pinned against gs
 10.07.1 (`tests/data/proc_source_cases.txt`, `scripts/gen_proc_source_cases.py`, `tests/proc_source.rs`): the bytes
 each filter yields and **how many times the procedure was called**, for every filter, several piece sizes, a source cut
 short at many points, filters over filters over a procedure, tokens and executed programs cut anywhere, `readline`,

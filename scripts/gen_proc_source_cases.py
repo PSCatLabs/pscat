@@ -446,6 +446,21 @@ def out_cases():
             "operands seen by the procedure in %s" % what,
             "1 2 3 %s{ P } 0 () /SubFileDecode filter /f exch def %s" % (seen, read),
         )
+    # An image takes its samples from the procedure and no more: the count of
+    # calls is what the samples need, not the whole source (gs does not drain
+    # a procedure source after the image).
+    for what, setup in (
+        ("image", "2 2 8 [2 0 0 2 0 0] f image"),
+        ("imagemask", "8 2 true [8 0 0 2 0 0] f imagemask"),
+        ("colorimage", "2 2 8 [2 0 0 2 0 0] f false 3 colorimage"),
+        ("image 12 bit", "2 2 12 [2 0 0 2 0 0] f image"),
+    ):
+        for cname, csz in (("1", [1]), ("2", [2]), ("5", [5]), ("mixed", [1, 7, 3]), ("whole", [100])):
+            add(
+                "%s calls chunk %s" % (what, cname),
+                "%s%s{ P } 0 () /SubFileDecode filter /f exch def gsave 10 10 scale %s grestore"
+                % (sizes(csz), src_lit(b"abcdefghijklmnopqrstuvwxyz" * 3), setup),
+            )
     # A token or line cut by the end of the data.
     for text in (b"12 (unterminated", b"12 <4a4", b"abc /nam", b"1 2 % comment no newline", b"(a\\", b"<~87cURD"):
         for cname, csz in (("1", [1]), ("3", [3])):

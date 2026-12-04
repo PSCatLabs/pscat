@@ -105,18 +105,28 @@ fn a_ps2write_file_with_an_embedded_font_and_an_image_renders() {
             pdf.as_os_str(),
         ],
     );
-    // The file really builds its stream reader from a procedure.
-    let text = std::fs::read(&ps2).unwrap();
-    assert!(
-        text.windows(16).any(|w| w == b"MakeStreamReader"),
-        "the ps2write file has no MakeStreamReader: this test would prove nothing"
-    );
+    // The file is run inside a wrapper that counts the filters made over a
+    // procedure (an executable array among the operands `filter` was given,
+    // wherever the name puts the source), and prints the count at the end.
+    // A `ps2write` file whose reader never builds one would prove nothing.
+    let wrapped = dir.join("wrapped.ps");
+    let mut program = b"%!PS\n\
+        userdict /ProcFilters 0 put\n\
+        /OrigFilter systemdict /filter get def\n\
+        /Chk { dup xcheck exch type /arraytype eq and \
+          { userdict /ProcFilters userdict /ProcFilters get 1 add put } if } def\n\
+        userdict /filter { count 2 ge { 1 index Chk } if count 3 ge { 2 index Chk } if \
+          count 4 ge { 3 index Chk } if OrigFilter } put\n"
+        .to_vec();
+    program.extend_from_slice(&std::fs::read(&ps2).unwrap());
+    program.extend_from_slice(b"\n(PROC_FILTERS ) print userdict /ProcFilters get = flush\n");
+    std::fs::write(&wrapped, &program).unwrap();
 
     let ours = dir.join("ours.png");
     let run = Command::new(env!("CARGO_BIN_EXE_pscat"))
         .args(["--max-time", "60", "--png"])
         .arg(&ours)
-        .arg(&ps2)
+        .arg(&wrapped)
         .output_within(within("pscat"))
         .expect("run pscat");
     let log = String::from_utf8_lossy(&run.stderr);
@@ -124,6 +134,21 @@ fn a_ps2write_file_with_an_embedded_font_and_an_image_renders() {
         run.status.success() && !log.contains("%%[ Error"),
         "pscat stopped on the ps2write file: {log}"
     );
+    let out = String::from_utf8_lossy(&run.stdout);
+    let made: u32 = out
+        .lines()
+        .find_map(|l| l.strip_prefix("PROC_FILTERS "))
+        .and_then(|n| n.trim().parse().ok())
+        .unwrap_or_else(|| panic!("the wrapper printed no count: {out}"));
+    if made == 0 {
+        // This gs's ps2write made no stream reader from a procedure for the
+        // page (it embedded the font another way): nothing to prove here.
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            b"SKIPPED (this ps2write built no procedure source): ps2write_reader\n",
+        );
+        return;
+    }
     let theirs = dir.join("theirs.png");
     gs(
         "render",
