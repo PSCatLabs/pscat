@@ -79,7 +79,10 @@ families:
 `tests/cie_def_spaces.rs` runs every ordered pair of 60 (DEF) and 61 (DEFG) failure kinds through gs and
 pscat (3250 and 3343 programs) and requires the same error. CI runs gs 10.06.0: its `validate`
 functions for these spaces differ from 10.07.1's only in checking that each DEFG row is an array before
-reading it (10.06.0 then fails in `array_get`, also a `typecheck`), so the same answers are expected; while writing it, the same was done for the ABC
+reading it (10.06.0 then fails in `array_get`, also a `typecheck`), so the same answers are expected. One
+paint difference did show on CI: 10.06.0 paints a `CIEBasedDEF` image with no `Decode` differently (109
+levels off at a pixel); 10.07.1 and the PLRM take the components' ranges, and so does pscat, so that image
+is compared with gs through an explicit `Decode` and the default pinned against it in pscat alone; while writing it, the same was done for the ABC
 and A families (1367 and 1095 programs): no difference in any of them.
 
 ### Deviations from gs

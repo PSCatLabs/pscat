@@ -869,6 +869,8 @@ fn assert_regions_like_gs(
     it.run_str(program)
         .unwrap_or_else(|e| panic!("{}", it.error_report(&e)));
     let page = &it.gfx().pixmap;
+    // Every region is measured before any fails, so one run shows them all.
+    let mut off = Vec::new();
     for &(what, x0, x1, y0, y1, tol) in regions {
         let mut worst = (0u8, 0, 0, [0u8; 3], [0u8; 3]);
         for y in y0..y1 {
@@ -892,16 +894,14 @@ fn assert_regions_like_gs(
                 worst.0, worst.1, worst.2
             );
         }
-        assert!(
-            worst.0 <= tol,
-            "{what}: off by {} at ({}, {}): pscat {:?}, gs {:?}",
-            worst.0,
-            worst.1,
-            worst.2,
-            worst.3,
-            worst.4
-        );
+        if worst.0 > tol {
+            off.push(format!(
+                "{what}: off by {} at ({}, {}): pscat {:?}, gs {:?}",
+                worst.0, worst.1, worst.2, worst.3, worst.4
+            ));
+        }
     }
+    assert!(off.is_empty(), "{}", off.join("\n"));
 }
 
 #[test]
@@ -1000,7 +1000,7 @@ fn ghostscript_paints_the_same() {
 
 #[test]
 fn ghostscript_paints_the_same_in_every_place_a_space_goes() {
-    // Fills, images (the default Decode is the components' ranges), an
+    // Fills, images, an
     // Indexed space, a Separation and a DeviceN alternate (four process
     // colorants and `/All` over DEFG too, and an image through one), a
     // Pattern base, two `shfill`s and a shading pattern. Measured on gs 10.07.1 (largest channel
@@ -1035,7 +1035,8 @@ fn ghostscript_paints_the_same_in_every_place_a_space_goes() {
          DEF setcolorspace 0.3 1.2 0.7 setcolor 0 0 20 20 rectfill \
          DEFG setcolorspace 0.3 0.6 0.7 0.2 setcolor 20 0 20 20 rectfill \
          gsave 40 0 translate 40 20 scale DEF setcolorspace << /ImageType 1 /Width 8 /Height 4 \
-         /BitsPerComponent 8 /ImageMatrix [8 0 0 4 0 0] /DataSource <{data3}> >> image grestore \
+         /BitsPerComponent 8 /Decode [0 1 0 2 0 1] /ImageMatrix [8 0 0 4 0 0] \
+         /DataSource <{data3}> >> image grestore \
          gsave 80 0 translate 40 20 scale DEFG setcolorspace << /ImageType 1 /Width 8 /Height 4 \
          /BitsPerComponent 8 /Decode [0 1 0 1 0 1 0 1] /ImageMatrix [8 0 0 4 0 0] \
          /DataSource <{data4}> >> image grestore \
@@ -1327,4 +1328,31 @@ fn a_refused_alternate_is_charged_for_its_table() {
         );
         assert!(it.steps_used() > 0);
     }
+}
+
+#[test]
+fn an_images_default_decode_is_the_components_ranges() {
+    // PLRM, and gs 10.07.1: a CIE-based image's default `Decode` is its
+    // components' ranges (`RangeDEF` here). CI's gs 10.06.0 paints this
+    // image differently, so it is pinned against the explicit form.
+    let space = format!(
+        "[/CIEBasedDEF << /WhitePoint {W} /Table {} /MatrixABC {M} /RangeDEF [0 1 0 2 0 1] >>]",
+        smooth_table(&[5, 5, 5])
+    );
+    let image = |decode: &str| {
+        format!(
+            "gsave 40 20 scale {space} setcolorspace << /ImageType 1 /Width 4 /Height 2 \
+             /BitsPerComponent 8 {decode} /ImageMatrix [4 0 0 2 0 0] \
+             /DataSource <102030 405060 708090 a0b0c0 d0e0f0 ff0000 00ff00 0000ff> >> image grestore"
+        )
+    };
+    let render = |decode: &str| {
+        let mut it = Interp::with_page(40, 20).expect("page");
+        it.run_str(&image(decode)).expect("ran");
+        (0..8)
+            .map(|k| pixel(&it, 5 * k + 2, 15 - 10 * (k / 4)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(render(""), render("/Decode [0 1 0 2 0 1]"));
+    assert_ne!(render(""), render("/Decode [0 1 0 1 0 1]"));
 }
