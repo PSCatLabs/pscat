@@ -253,5 +253,6 @@ padding at the end included; the output is held at most a few MCUs past 4 KiB be
 waits for the target.
 
 Round trips through pscat's `DCTDecode` keep a PSNR floor per mode (`tests/flate_dct_encode.rs`).
-pscat's `DCTDecode` cannot read a YCCK JPEG (`ColorTransform` 1 with 4 colours: `ioerror`), so that
-mode is checked against gs's bytes only.
+pscat's `DCTDecode` could not read a YCCK JPEG (`ColorTransform` 1 with 4 colours: `ioerror`) when this
+slice landed, so that mode was checked against gs's bytes only; #1728 fixed that
+(`notes/1728-dctdecode-ycck.md`) and the round trip now covers it too.

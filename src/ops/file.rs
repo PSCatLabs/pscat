@@ -1164,7 +1164,8 @@ fn ccitt_params(dict: Option<&Dict>) -> Result<crate::ccitt::FaxParams, PsError>
 /// source [dict] name filter → file. A decode filter's parameter dict is
 /// accepted and ignored by every filter but `SubFileDecode`,
 /// `CCITTFaxDecode`, `LZWDecode` and `FlateDecode` (their `Predictor`:
-/// [`lzw_flate_decode`]; the others take no parameters we honor yet); sources:
+/// [`lzw_flate_decode`]) and `DCTDecode` (`ColorTransform`,
+/// [`dct_decode_color_transform`]; the others take no parameters we honor yet); sources:
 /// file or string. An encode filter (a name ending `Encode`) is
 /// [`encode_filter`]'s.
 ///
@@ -1202,7 +1203,16 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
         "ASCII85Decode" => (Some(Decoder::ascii85()), None),
         "RunLengthDecode" => (Some(Decoder::RunLength), None),
         "FlateDecode" | "LZWDecode" => return lzw_flate_decode(it, &name),
-        "DCTDecode" => (Some(Decoder::dct()), None),
+        "DCTDecode" => {
+            // `ColorTransform` (-1 to 2, an integer; gs's `typecheck` and
+            // `rangecheck`) is read before the source, as the other
+            // parameters are; the dictionary is otherwise ignored.
+            let ct = match top_dict(it) {
+                Some(d) => dct_decode_color_transform(&d.borrow())?,
+                None => -1,
+            };
+            (Some(Decoder::dct_with(ct)), None)
+        }
         _ => return Err(PsError::Undefined(name.to_string())),
     };
     let mut src = it.pop()?;
@@ -1359,6 +1369,18 @@ fn dict_int(d: &Dict, key: &str, lo: i64, hi: i64) -> Result<Option<i64>, PsErro
             Ok(Some(r as i64))
         }
         Some(Value::Real(_)) => Err(PsError::Rangecheck),
+        Some(_) => Err(PsError::Typecheck),
+    }
+}
+
+/// `DCTDecode`'s `ColorTransform`, as gs 10.07.1's `s_DCT_put_params` reads
+/// it: an integer from -1 (unset, the default) to 2; a real or anything else
+/// is a `typecheck`, an integer outside the range a `rangecheck`.
+fn dct_decode_color_transform(d: &Dict) -> Result<i8, PsError> {
+    match d.get("ColorTransform").map(|o| o.value) {
+        None => Ok(-1),
+        Some(Value::Integer(n)) if (-1..=2).contains(&n) => Ok(n as i8),
+        Some(Value::Integer(_)) => Err(PsError::Rangecheck),
         Some(_) => Err(PsError::Typecheck),
     }
 }

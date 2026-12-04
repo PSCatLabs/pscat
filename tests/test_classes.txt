@@ -82,6 +82,7 @@ postscript   crayon_drawing.rs
 postscript   currentfilename.rs
 interpreter  cvs_limits.rs
 postscript   dataviz.rs
+interpreter  dct_ycck.rs
 interpreter  devicen.rs
 interpreter  devicen_memory.rs
 interpreter  dict_order.rs
