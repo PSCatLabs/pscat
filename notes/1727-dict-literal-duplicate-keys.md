@@ -60,7 +60,7 @@ both trees and were skipped), so no render changes.
 
 The tests did. A build that logged every dropped pair with a different value ran
 the whole suite: eight test files built an options dict as `<< BASE EXTRA >>`
-(or `<< /Width 3 {opts} >>`) and counted on EXTRA overriding BASE. Sixteen of
+(or `<< /Width 3 {opts} >>`) and counted on EXTRA overriding BASE. Twelve of
 those tests failed, and six more passed only because the override was now
 silently ignored, so they no longer tested what they said. Each now puts the
 override FIRST: `<< EXTRA BASE >>`. The logged run after the change shows every
