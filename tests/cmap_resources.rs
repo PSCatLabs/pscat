@@ -4,6 +4,12 @@
 //! tests run the same cases through gs again when it is installed. The
 //! `deviation_*` tests are pscat only, where it differs.
 //!
+//! `usefont` and the bf operators (#1680) are pinned the same way: `BF_CASES`
+//! gives each body's result at the `end...` call and at `defineresource`, as gs
+//! 10.07.1 gives them, and `FONT_DECODES` the descendant font and CID of every
+//! code, which gs shows through two CIDFonts whose `BuildGlyph` prints `a` or
+//! `b` and the CID.
+//!
 //! Decoding is pinned through the code map a program gets back from
 //! `findresource` (`/CodeMap get`), decoded with `pscat::cmap`; gs decodes the
 //! same strings through `composefont` and a CIDFontType 1 font whose
@@ -105,6 +111,54 @@ const PROBES: &[(&str, &[&str])] = &[
     (
         "/Identity-H /CMap findresource /CodeMap get dup eq",
         &["true"],
+    ),
+    // `usefont` (#1680) defines `.FontIndex` in the current dictionary.
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         /.FontIndex load 3 usefont /.FontIndex load end end",
+        &["0", "3"],
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin 3 usefont \
+         /.FontIndex load end end",
+        &["3"],
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         save 3 usefont restore /.FontIndex load end end",
+        &["0"],
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         3 usefont 4 usefont /.FontIndex load end end",
+        &["4"],
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin /M currentdict def \
+         3 usefont begincmap /.FontIndex load M /.FontIndex known end end",
+        &["0", "true"],
+    ),
+    (
+        "/CIDInit /ProcSet findresource dup /usefont known exch /beginbfchar known",
+        &["true", "true"],
+    ),
+    (
+        "/CIDInit /ProcSet findresource dup /endbfchar known exch /beginbfrange known",
+        &["true", "true"],
+    ),
+    (
+        "/CIDInit /ProcSet findresource /endbfrange known",
+        &["true"],
+    ),
+    (
+        "/Identity-H /CMap findresource /.FontIndex known",
+        &["true"],
+    ),
+    // An array with nothing in it makes no record: no `.FontIndex` needed.
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         currentdict /.FontIndex undef 1 beginbfrange <41> <41> [] endbfrange end end",
+        &[],
     ),
     // The category itself.
     (
@@ -438,6 +492,31 @@ const ERRORS: &[(&str, &str)] = &[
         "/CIDInit /ProcSet findresource begin systemdict begin begincmap",
         "invalidaccess",
     ),
+    // `usefont` and the records that carry its font (#1680).
+    ("3 usefont", "undefined"),
+    (
+        "/CIDInit /ProcSet findresource begin systemdict begin 3 usefont",
+        "invalidaccess",
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin /Identity-H /CMap findresource begin 3 usefont",
+        "invalidaccess",
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         currentdict /.FontIndex undef 1 begincidchar <41> 5 endcidchar",
+        "undefined",
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         currentdict /.FontIndex undef 1 beginbfchar <41> <41> endbfchar",
+        "undefined",
+    ),
+    (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         currentdict /.FontIndex undef 1 beginnotdefrange <41> <41> 5 endnotdefrange",
+        "undefined",
+    ),
     // A code map has no access attributes.
     (
         "/Identity-H /CMap findresource /CodeMap get rcheck",
@@ -638,6 +717,743 @@ const DECODES: &[(&str, &str, &[u32])] = &[
     ),
 ];
 
+/// `usefont` and the bf operators (#1680): a body between `begincmap` and
+/// `endcmap`, and what gs 10.07.1 does with it: nothing (`ok`) or the error,
+/// at the `end...` calls (`begincmap`, the body, `endcmap`) and then at
+/// `defineresource` (`CS`, the body, `mk`). A string of zeros stands for a
+/// destination only the length of which counts.
+const BF_CASES: &[(&str, &str, &str)] = &[
+    ("1 beginbfchar <44> <0041> endbfchar", "ok", "ok"),
+    ("1 beginbfchar <44> /A endbfchar", "ok", "ok"),
+    ("1 beginbfchar <44> <> endbfchar", "ok", "rangecheck"),
+    ("1 beginbfchar <44> endbfchar", "ok", "rangecheck"),
+    ("1 beginbfchar <44> 5 endbfchar", "typecheck", "typecheck"),
+    ("1 beginbfchar 5 <41> endbfchar", "ok", "typecheck"),
+    ("1 beginbfchar 5 5 endbfchar", "typecheck", "typecheck"),
+    ("1 beginbfchar (D) (A) endbfchar", "ok", "ok"),
+    ("1 beginbfchar /D /A endbfchar", "ok", "typecheck"),
+    ("1 beginbfchar <44> [1 2] endbfchar", "ok", "rangecheck"),
+    ("1 beginbfchar <44> [<41>] endbfchar", "ok", "rangecheck"),
+    ("1 beginbfchar <44> 1.5 endbfchar", "typecheck", "typecheck"),
+    (
+        "1 beginbfchar <44> null endbfchar",
+        "typecheck",
+        "typecheck",
+    ),
+    (
+        "1 beginbfchar <44> true endbfchar",
+        "typecheck",
+        "typecheck",
+    ),
+    ("1 beginbfchar <44> << >> endbfchar", "ok", "typecheck"),
+    ("1 beginbfchar <44> (abc) cvx endbfchar", "ok", "ok"),
+    ("1 beginbfchar <44> /A cvx endbfchar", "ok", "ok"),
+    (
+        "1 beginbfchar <4445464748> <41> endbfchar",
+        "ok",
+        "rangecheck",
+    ),
+    ("1 beginbfchar <44454647> <41> endbfchar", "ok", "ok"),
+    ("1 beginbfchar <44> <41> <45> endbfchar", "ok", "rangecheck"),
+    ("1 beginbfchar <44> <41> <45> <42> endbfchar", "ok", "ok"),
+    ("1 beginbfchar endbfchar", "ok", "ok"),
+    ("1 beginbfrange <44> <46> <0041> endbfrange", "ok", "ok"),
+    ("1 beginbfrange <44> <46> /A endbfrange", "ok", "ok"),
+    ("1 beginbfrange <44> <46> [/A /B /C] endbfrange", "ok", "ok"),
+    (
+        "1 beginbfrange <44> <46> [<41> <42>] endbfrange",
+        "ok",
+        "ok",
+    ),
+    ("1 beginbfrange <44> <46> [] endbfrange", "ok", "ok"),
+    (
+        "1 beginbfrange <44> <46> [5] endbfrange",
+        "typecheck",
+        "typecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> [/A 5] endbfrange",
+        "typecheck",
+        "typecheck",
+    ),
+    ("1 beginbfrange <44> <46> <> endbfrange", "ok", "rangecheck"),
+    (
+        "1 beginbfrange <44> <46> 5 endbfrange",
+        "typecheck",
+        "typecheck",
+    ),
+    ("1 beginbfrange <44> <46> endbfrange", "ok", "rangecheck"),
+    ("1 beginbfrange <44> <44> <41> endbfrange", "ok", "ok"),
+    ("1 beginbfrange <46> <44> <41> endbfrange", "ok", "ok"),
+    ("1 beginbfrange <4444> <4446> <41> endbfrange", "ok", "ok"),
+    (
+        "1 beginbfrange <444444> <444446> <41> endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44444444> <44444446> <41> endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44> <4446> <41> endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <4444> <46> <41> endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <> <46> <41> endbfrange",
+        "rangecheck",
+        "rangecheck",
+    ),
+    ("1 beginbfrange <44> <> <41> endbfrange", "ok", "rangecheck"),
+    (
+        "1 beginbfrange 5 <46> <41> endbfrange",
+        "typecheck",
+        "typecheck",
+    ),
+    (
+        "1 beginbfrange <44> 5 <41> endbfrange",
+        "typecheck",
+        "typecheck",
+    ),
+    ("1 beginbfrange 5 5 <41> endbfrange", "ok", "typecheck"),
+    ("1 beginbfrange (D) (F) (A) endbfrange", "ok", "ok"),
+    (
+        "1 beginbfrange <44> <46> <41> <47> endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> <41> <47> <48> endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> <41> [<47> <48>] <50> <50> <41> endbfrange",
+        "typecheck",
+        "typecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> [<41> <42> <43>] <50> <50> <41> endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <ff> <ff> [<41> <42> <43>] endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <fe> <ff> [<41> <42> <43>] endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <44> <46> [<41> <42> <43>] endbfrange",
+        "ok",
+        "ok",
+    ),
+    ("1 usefont 1 beginbfchar <44> <41> endbfchar", "ok", "ok"),
+    (
+        "300 usefont 1 beginbfchar <44> <41> endbfchar",
+        "ok",
+        "rangecheck",
+    ),
+    ("300 usefont", "ok", "ok"),
+    ("/a usefont", "ok", "ok"),
+    (
+        "(a) usefont 1 begincidchar <44> 5 endcidchar",
+        "ok",
+        "typecheck",
+    ),
+    ("1 usefont", "ok", "ok"),
+    (
+        "2 usefont 2 usefont 1 begincidchar <44> 5 endcidchar",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 begincidchar <44> 5 endcidchar 1 begincidchar <45> 6 endcidchar",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 begincidchar <44> 5 endcidchar 0 usefont 1 begincidchar <45> 6 endcidchar",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 begincidchar <44> 5 <45> 6 endcidchar",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 begincidrange <44> <45> 5 <46> <47> 7 endcidrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 beginnotdefrange <44> <45> 5 endnotdefrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 beginnotdefchar <44> 5 endnotdefchar",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 begincidrange <44> <45> 5 endcidrange 0 usefont 1 begincidrange <46> <47> 7 endcidrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 begincidrange <44> <45> 5 endcidrange 1 usefont 1 begincidrange <46> <47> 7 endcidrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 usefont 1 begincidrange <44> <45> 5 endcidrange 1.0 usefont 1 begincidrange <46> <47> 7 endcidrange",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "0 usefont 1 begincidrange <44> <45> 5 endcidrange 0.0 usefont 1 begincidrange <46> <47> 7 endcidrange",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "1 beginbfchar <44> <41> endbfchar 1 begincidchar <44> 5 endcidchar",
+        "ok",
+        "ok",
+    ),
+    ("1 beginbfchar <44> 255 string endbfchar", "ok", "ok"),
+    (
+        "1 beginbfchar <44> 256 string endbfchar",
+        "rangecheck",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> 256 string endbfrange",
+        "rangecheck",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> [256 string] endbfrange",
+        "rangecheck",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfchar <44> (A) noaccess endbfchar",
+        "invalidaccess",
+        "invalidaccess",
+    ),
+    (
+        "1 beginbfchar <44> <41> noaccess endbfchar",
+        "invalidaccess",
+        "invalidaccess",
+    ),
+    (
+        "1 beginbfchar <44> noaccess <41> endbfchar",
+        "invalidaccess",
+        "invalidaccess",
+    ),
+    ("1 beginbfchar <44> <41> readonly endbfchar", "ok", "ok"),
+    (
+        "1 beginbfrange <44> <46> <41> noaccess endbfrange",
+        "invalidaccess",
+        "invalidaccess",
+    ),
+    (
+        "1 beginbfrange <44> noaccess <46> <41> endbfrange",
+        "invalidaccess",
+        "invalidaccess",
+    ),
+    (
+        "1 beginbfrange <44> <46> noaccess <41> endbfrange",
+        "invalidaccess",
+        "invalidaccess",
+    ),
+    (
+        "1 beginbfrange <44> <45> noaccess [<41> <42>] endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <44> <46> [<41> <42>] readonly endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <44> <46> [<41> <42>] cvx endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <44> <46> [<41> <42>] 1 packedarray endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> 2 packedarray endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    ("1 beginbfrange <44> 5 [<41> <42>] endbfrange", "ok", "ok"),
+    (
+        "1 beginbfrange 5 5 [<41> <42>] endbfrange",
+        "typecheck",
+        "typecheck",
+    ),
+    ("1 beginbfrange 5 5 [] endbfrange", "ok", "ok"),
+    (
+        "1 beginbfrange /a /a [<41> <42>] endbfrange",
+        "typecheck",
+        "typecheck",
+    ),
+    (
+        "1 beginbfrange <> <> [<41> <42>] endbfrange",
+        "rangecheck",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <> <46> [<41> <42>] endbfrange",
+        "rangecheck",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> [<41> <> <42>] endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44> <46> [<41> (a) /b] endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <ffff> <ffff> [<41> <42>] endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <4444444444> <4444444444> [<41> <42>] endbfrange",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfrange <44444444> <44444444> [<41> <42>] endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfrange <44444444> <44444444> [<41> <42> <43>] endbfrange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfchar <44> <> endbfchar 1 beginbfchar /D <41> endbfchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfchar /D <41> endbfchar 1 beginbfchar <44> <> endbfchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "1 beginbfchar <44> <> endbfchar 1 begincidchar <45> 5 endcidchar 300 usefont",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfchar /D <41> endbfchar 1 begincidchar <45> 5 endcidchar 300 usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "-1 usefont 1 begincidchar <45> 5 endcidchar (a) usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "(a) usefont 1 begincidchar <45> 5 endcidchar -1 usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "-1 usefont 1 beginnotdefchar <45> 5 endnotdefchar (a) usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 beginnotdefchar <45> 5 endnotdefchar -1 usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "256 usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "rangecheck",
+    ),
+    ("255 usefont 1 begincidchar <45> 5 endcidchar", "ok", "ok"),
+    (
+        "0 usefont 1 beginbfchar <44> <41> endbfchar 1 usefont 1 beginbfchar <44> <41> endbfchar",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginnotdefrange <00> <ff> 3 endnotdefrange 1 beginbfchar <44> <41> endbfchar",
+        "ok",
+        "ok",
+    ),
+    (
+        "(a) usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "1 begincodespacerange <00> endcodespacerange (a) usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "(a) usefont 1 begincidchar <45> 5 endcidchar 1 begincodespacerange <00> endcodespacerange",
+        "ok",
+        "rangecheck",
+    ),
+    ("1 beginbfchar /D <41> <45> endbfchar", "ok", "rangecheck"),
+    ("1 beginbfchar <44> <> <45> endbfchar", "ok", "rangecheck"),
+    ("1 beginbfchar /D <41> <45> <> endbfchar", "ok", "typecheck"),
+    (
+        "1 begincidchar <45> 5 <46> endcidchar (a) usefont 1 begincidchar <45> 5 endcidchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "(a) usefont 1 begincidchar <45> 5 <46> endcidchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "(a) usefont 1 begincidchar <45> 5 <4647> 9 endcidchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 begincidchar <45464748494a> 5 endcidchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 begincidrange <46> <45> 9 endcidrange",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 beginbfrange <46> <45> [<41>] endbfrange",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincodespacerange <0000> <ffff> endcodespacerange",
+        "ok",
+        "ok",
+    ),
+    (
+        "1 beginbfchar <44> <> endbfchar 1 begincidchar <45464748494a> 5 endcidchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 begincidchar <45464748494a> 5 endcidchar 1 beginbfchar /D <41> endbfchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "300 usefont 1 beginbfchar /D <41> endbfchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 beginbfchar <44> <> endbfchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "300 usefont 1 beginbfchar <44> << >> endbfchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 beginbfchar <4445464748> <41> endbfchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 beginbfchar <44> [<41>] endbfchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 beginbfrange <4444444444> <4444444445> <41> endbfrange",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "(a) usefont 1 beginbfrange <44> <4446> <41> endbfrange",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "300 usefont 1 beginbfchar <44> <41> /D <41> endbfchar",
+        "ok",
+        "rangecheck",
+    ),
+    (
+        "1 beginbfchar <44> <41> /D <41> endbfchar 300 usefont 1 beginbfchar <44> <41> endbfchar",
+        "ok",
+        "typecheck",
+    ),
+    (
+        "1 beginbfchar <44> <> /D <41> endbfchar",
+        "ok",
+        "rangecheck",
+    ),
+    ("1 beginbfchar /D <41> <44> <> endbfchar", "ok", "typecheck"),
+];
+
+/// Name of the case, body, string (PostScript syntax), and for each code gs's
+/// `show` reaches the descendant font (`a` is 0, `b` is 1) and the CID it
+/// draws (a tail too short to be a code is CID 0). The bf records decode to CID 0 here, where gs draws the
+/// glyph a name stands for (no case here uses one).
+const FONT_DECODES: &[(&str, &str, &str, &[(u8, u32)])] = &[
+    (
+        "bfchar inside a cidrange",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <45> 10 endcidrange 1 beginbfchar <43> <0041> endbfchar",
+        "(ABCDEF)",
+        &[(0, 10), (0, 11), (0, 0), (0, 13), (0, 14), (0, 0)],
+    ),
+    (
+        "cidrange after a bfchar wins",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <43> <0041> endbfchar 1 begincidrange <41> <45> 10 endcidrange",
+        "(ABCDEF)",
+        &[(0, 10), (0, 11), (0, 12), (0, 13), (0, 14), (0, 0)],
+    ),
+    (
+        "bfrange of one byte",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfrange <42> <44> <0041> endbfrange",
+        "(ABCDEF)",
+        &[(0, 10), (0, 0), (0, 0), (0, 0), (0, 14), (0, 15)],
+    ),
+    (
+        "bfrange with its ends reversed matches nothing",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfrange <44> <42> <0041> endbfrange",
+        "(ABCDEF)",
+        &[(0, 10), (0, 11), (0, 12), (0, 13), (0, 14), (0, 15)],
+    ),
+    (
+        "a bfrange array shorter than its range",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfrange <42> <45> [<0041> <0042>] endbfrange",
+        "(ABCDEF)",
+        &[(0, 10), (0, 0), (0, 0), (0, 13), (0, 14), (0, 15)],
+    ),
+    (
+        "a bfrange array longer than its range",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfrange <42> <42> [<0041> <0042> <0043>] endbfrange",
+        "(ABCDEF)",
+        &[(0, 10), (0, 0), (0, 0), (0, 0), (0, 14), (0, 15)],
+    ),
+    (
+        "a bfrange array of names",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfrange <42> <44> [<0041> <0042> <0043>] endbfrange",
+        "(ABCDEF)",
+        &[(0, 10), (0, 0), (0, 0), (0, 0), (0, 14), (0, 15)],
+    ),
+    (
+        "a bfrange array counts the last byte up and wraps",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <00> <ff> 100 endcidrange 1 beginbfrange <fe> <ff> [<41> <42> <43>] endbfrange",
+        "(\\375\\376\\377\\000\\001)",
+        &[(0, 353), (0, 0), (0, 0), (0, 0), (0, 101)],
+    ),
+    (
+        "a bfrange of a single code",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfrange <43> <43> <0041> endbfrange",
+        "(ABCDEF)",
+        &[(0, 10), (0, 11), (0, 0), (0, 13), (0, 14), (0, 15)],
+    ),
+    (
+        "a bfchar then a cidchar of the same code",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <43> <0041> endbfchar 1 begincidchar <43> 5 endcidchar",
+        "(ABCD)",
+        &[(0, 0), (0, 0), (0, 5), (0, 0)],
+    ),
+    (
+        "a bfchar over notdef",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 beginnotdefrange <00> <ff> 7 endnotdefrange 1 beginbfchar <43> <0041> endbfchar",
+        "(ABCD)",
+        &[(0, 7), (0, 7), (0, 0), (0, 7)],
+    ),
+    (
+        "two bfchars in one block",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 2 beginbfchar <42> <0041> <44> <0041> endbfchar",
+        "(ABCDEF)",
+        &[(0, 10), (0, 0), (0, 12), (0, 0), (0, 14), (0, 15)],
+    ),
+    (
+        "two-byte bfrange matches three-byte codes",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <00> <ff> 100 endcidrange 1 beginbfrange <0041> <0043> <0041> endbfrange",
+        "(\\000\\000A\\000\\000C\\000\\000D\\000A\\000B)",
+        &[
+            (0, 0),
+            (0, 0),
+            (0, 100),
+            (0, 100),
+            (0, 168),
+            (0, 100),
+            (0, 165),
+            (0, 100),
+            (0, 166),
+        ],
+    ),
+    (
+        "two-byte bfrange prefix and key",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <00> <ff> 100 endcidrange 1 beginbfrange <0141> <0143> <0041> endbfrange",
+        "(\\001\\001A\\001\\001C\\001\\001D\\001A\\001B)",
+        &[
+            (0, 0),
+            (0, 0),
+            (0, 101),
+            (0, 101),
+            (0, 168),
+            (0, 101),
+            (0, 165),
+            (0, 101),
+            (0, 166),
+        ],
+    ),
+    (
+        "a two-byte bfrange with a high end of another size matches nothing",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <00> <ff> 100 endcidrange 1 beginbfrange <0041> <0043> <0041> endbfrange",
+        "(AB)",
+        &[(0, 165), (0, 166)],
+    ),
+    (
+        "a two-byte bfchar",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfchar <4142> <0041> endbfchar",
+        "(ABCABCD)",
+        &[(0, 0), (0, 12), (0, 0), (0, 12), (0, 13)],
+    ),
+    (
+        "a two-byte bfchar and a partial match",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfchar <4142> <0041> endbfchar",
+        "(AACAB)",
+        &[(0, 10), (0, 10), (0, 12), (0, 0)],
+    ),
+    (
+        "a three-byte bfchar",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfchar <414243> <0041> endbfchar",
+        "(ABCABDABC)",
+        &[(0, 0), (0, 10), (0, 11), (0, 13), (0, 0)],
+    ),
+    (
+        "a four-byte bfchar",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <46> 10 endcidrange 1 beginbfchar <41424344> <0041> endbfchar",
+        "(ABCDABCE)",
+        &[(0, 0), (0, 10), (0, 11), (0, 12), (0, 14)],
+    ),
+    (
+        "only a two-byte bfchar sets the shortest code",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <4142> <0041> endbfchar",
+        "(ABCDEFG)",
+        &[(0, 0), (0, 0), (0, 0), (0, 0)],
+    ),
+    (
+        "only a one-byte bfrange sets the shortest code",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfrange <41> <43> <0041> endbfrange",
+        "(ABCDEFG)",
+        &[(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)],
+    ),
+    (
+        "only a two-byte bfrange sets the shortest code",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfrange <0041> <0043> <0041> endbfrange",
+        "(ABCDEFGH)",
+        &[(0, 0), (0, 0), (0, 0)],
+    ),
+    (
+        "a one-byte cidchar shortens the shortest code",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 beginbfchar <4142> <0041> endbfchar 1 begincidchar <5a> 3 endcidchar",
+        "(ABCDEFG)",
+        &[(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)],
+    ),
+    (
+        "usefont before a cidrange",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 usefont 1 begincidrange <41> <43> 10 endcidrange",
+        "(ABCDEF)",
+        &[(1, 10), (1, 11), (1, 12), (1, 0), (1, 0), (1, 0)],
+    ),
+    (
+        "usefont between blocks",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 begincidrange <41> <43> 10 endcidrange 1 usefont 1 begincidrange <44> <45> 20 endcidrange 0 usefont 1 begincidchar <46> 30 endcidchar",
+        "(ABCDEFG)",
+        &[(0, 10), (0, 11), (0, 12), (1, 20), (1, 21), (0, 30), (0, 0)],
+    ),
+    (
+        "usefont for a cidchar",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 usefont 1 begincidchar <41> 10 endcidchar 0 usefont 1 begincidchar <42> 11 endcidchar",
+        "(ABC)",
+        &[(1, 10), (0, 11), (1, 0)],
+    ),
+    (
+        "usefont for a notdefrange",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 usefont 1 beginnotdefrange <00> <ff> 7 endnotdefrange 0 usefont 1 begincidchar <42> 11 endcidchar",
+        "(ABC)",
+        &[(1, 7), (0, 11), (1, 7)],
+    ),
+    (
+        "usefont for a bfchar and a bfrange",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 usefont 1 beginbfchar <41> <0041> endbfchar 0 usefont 1 beginbfrange <42> <43> <0041> endbfrange 1 usefont 1 begincidrange <44> <46> 20 endcidrange",
+        "(ABCDEFG)",
+        &[(1, 0), (0, 0), (0, 0), (1, 20), (1, 21), (1, 22), (1, 0)],
+    ),
+    (
+        "an unmapped code takes the font of the shortest mapping",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 usefont 1 begincidchar <41> 10 endcidchar",
+        "(ABC)",
+        &[(1, 10), (1, 0), (1, 0)],
+    ),
+    (
+        "an unmapped code takes the earliest font of the shortest",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 usefont 1 begincidchar <41> 10 endcidchar 0 usefont 1 begincidchar <42> 10 endcidchar",
+        "(ABC)",
+        &[(1, 10), (0, 10), (1, 0)],
+    ),
+    (
+        "usefont inside a CMap it uses",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 usefont 1 begincidrange <41> <43> 10 endcidrange",
+        "(ABC)",
+        &[(1, 10), (1, 11), (1, 12)],
+    ),
+    (
+        "an overridden usefont in a nested dictionary",
+        "1 begincodespacerange <00> <ff> endcodespacerange 1 usefont 1 begincidrange <41> <43> 10 endcidrange 20 dict begin 0 usefont 1 begincidrange <44> <45> 20 endcidrange end 1 begincidrange <46> <46> 30 endcidrange",
+        "(ABCDEFG)",
+        &[(1, 10), (1, 11), (1, 12), (0, 20), (0, 21), (1, 30), (1, 0)],
+    ),
+    (
+        "usefont defined in a nested dictionary",
+        "1 begincodespacerange <00> <ff> endcodespacerange 20 dict begin 1 usefont 1 begincidrange <41> <43> 10 endcidrange end 1 begincidrange <44> <46> 20 endcidrange",
+        "(ABCDEFG)",
+        &[(1, 10), (1, 11), (1, 12), (0, 20), (0, 21), (0, 22), (1, 0)],
+    ),
+];
+
 fn cmap_definitions() -> String {
     let mut src = String::from(PRELUDE);
     for (name, body) in CMAPS {
@@ -672,6 +1488,93 @@ fn decode(it: &mut Interp, name: &str, string: &str) -> Vec<u32> {
         rest = &rest[d.consumed..];
     }
     out
+}
+
+/// [`decode`] with the descendant font of each code.
+fn decode_fonts(it: &mut Interp, name: &str, string: &str) -> Vec<(u8, u32)> {
+    it.run_str(&format!("/{name} /CMap findresource /CodeMap get {string}"))
+        .expect("lookup");
+    let bytes = match it.pop().expect("string").value {
+        Value::String(s) => s.to_vec(),
+        _ => panic!("not a string"),
+    };
+    let Value::CMap(map) = it.pop().expect("code map").value else {
+        panic!("{name}: CodeMap is not a code map");
+    };
+    let mut out = Vec::new();
+    let mut rest = &bytes[..];
+    while !rest.is_empty() {
+        let d = map.decode_next(rest);
+        assert!(d.consumed >= 1 && d.consumed <= rest.len(), "{name}");
+        out.push((d.font_index, d.cid.unwrap_or(0)));
+        rest = &rest[d.consumed..];
+    }
+    out
+}
+
+/// A `BF_CASES` row as a program: the body at the `end...` calls, or built and
+/// defined as a resource.
+fn bf_program(i: usize, body: &str, define: bool) -> String {
+    if define {
+        format!("/Q1680n{i} {{ CS {body} }} mk (ok)")
+    } else {
+        format!(
+            "/CIDInit /ProcSet findresource begin 12 dict begin begincmap {body} \
+             endcmap end end"
+        )
+    }
+}
+
+/// What gs prints for a case: the stack, or the error.
+fn gs_shows(result: Result<Vec<String>, String>) -> String {
+    match result {
+        Ok(stack) => format!("[{}]", stack.join(" ")),
+        Err(e) => format!("/{e}"),
+    }
+}
+
+fn want_bf(result: &str) -> String {
+    match result {
+        "ok" => String::new(),
+        e => format!("/{e}"),
+    }
+}
+
+#[test]
+fn usefont_and_the_bf_operators_refuse_what_gs_refuses() {
+    for (i, (body, at_end, at_define)) in BF_CASES.iter().enumerate() {
+        let got = gs_shows(eval(&bf_program(i, body, false)));
+        let want = if *at_end == "ok" {
+            "[]".to_string()
+        } else {
+            want_bf(at_end)
+        };
+        assert_eq!(got, want, "at the end... call: {body}");
+        let got = gs_shows(eval(&bf_program(i, body, true)));
+        let want = if *at_define == "ok" {
+            "[(ok)]".to_string()
+        } else {
+            want_bf(at_define)
+        };
+        assert_eq!(got, want, "defined: {body}");
+    }
+}
+
+#[test]
+fn strings_decode_to_the_fonts_and_cids_gs_draws() {
+    let mut it = Interp::with_page(50, 50).expect("test page");
+    it.run_str(PRELUDE).expect("prelude");
+    for (i, (what, body, _, _)) in FONT_DECODES.iter().enumerate() {
+        it.run_str(&format!("/F1680n{i} {{ CS {body} }} mk"))
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    }
+    for (i, (what, _, string, want)) in FONT_DECODES.iter().enumerate() {
+        assert_eq!(
+            decode_fonts(&mut it, &format!("F1680n{i}"), string),
+            *want,
+            "{what}"
+        );
+    }
 }
 
 #[test]
@@ -793,9 +1696,9 @@ fn deviation_resourceforall_lists_the_two_identity_cmaps() {
     );
 }
 
-/// pscat only. gs keeps a CMap's maps in `.CodeMapData`, `.FontIndex` and
-/// `.TempMaps` and sets `CodeMap` from `null` at `defineresource`; pscat keeps
-/// them in `CodeMap`, there from `begincmap` on.
+/// pscat only. gs keeps a CMap's maps in `.CodeMapData` and `.TempMaps` and
+/// sets `CodeMap` from `null` at `defineresource`; pscat keeps them in
+/// `CodeMap`, there from `begincmap` on.
 #[test]
 fn deviation_the_code_map_is_there_from_begincmap() {
     assert_eq!(
@@ -805,6 +1708,44 @@ fn deviation_the_code_map_is_there_from_begincmap() {
         ),
         s(&["gs_cmap_adobe1_t", "false"])
     );
+}
+
+/// pscat only. gs accepts an empty code in `beginbfchar` and `beginbfrange`
+/// (`<> <41>`, `<> <>`) and then loops forever in `show`, which takes no bytes
+/// of the string for it; pscat raises `rangecheck` at the `end...` call, as
+/// it does for an empty code in `begincidchar` and `begincidrange`.
+#[test]
+fn deviation_an_empty_bf_code_is_refused() {
+    for body in [
+        "1 beginbfchar <> <41> endbfchar",
+        "1 beginbfrange <> <> <41> endbfrange",
+        "1 beginbfrange <> <> [<41>] endbfrange",
+    ] {
+        assert_eq!(
+            eval(&format!("/E1680 {{ CS {body} }} mk")),
+            Err("rangecheck".into()),
+            "{body}"
+        );
+    }
+}
+
+/// pscat only. gs shows a glyph a bf record names (`/A`) by name, to a
+/// CIDFont's `BuildGlyph`; pscat keeps no value for a bf record and draws
+/// CID 0, which is also what gs draws for a string value.
+#[test]
+fn deviation_a_bf_glyph_name_decodes_to_cid_0() {
+    let mut it = Interp::with_page(50, 50).expect("test page");
+    it.run_str(PRELUDE).expect("prelude");
+    it.run_str(
+        "/G1680 { CS 1 begincidrange <41> <46> 10 endcidrange \
+         1 beginbfchar <43> /A endbfchar 1 beginbfrange <44> <45> [/B /C] endbfrange } mk",
+    )
+    .expect("define");
+    let got: Vec<u32> = decode_fonts(&mut it, "G1680", "(ABCDEF)")
+        .into_iter()
+        .map(|(_, cid)| cid)
+        .collect();
+    assert_eq!(got, [10, 11, 0, 0, 0, 15]);
 }
 
 // ---------------------------------------------------------------- limits
@@ -872,6 +1813,27 @@ fn copying_a_shared_code_map_is_charged() {
         .expect("no memory limit");
     assert_eq!(
         it.run_str("1 begincidchar <41> 1 endcidchar"),
+        Err(PsError::StepsExceeded)
+    );
+    assert!(it.steps_used() > 0);
+    it.set_limits(Limits::none()).expect("no memory limit");
+    it.run_str("count currentdict /CodeMap get Held eq")
+        .expect("probe");
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("true".into()));
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("3".into()));
+}
+
+/// The same for a bf block: it changes the map through the same copy.
+#[test]
+fn a_bf_block_on_a_shared_map_charges_the_copy() {
+    let mut it = Interp::new();
+    it.run_str(BIG_MAP).expect("a big map");
+    it.run_str("/Held currentdict /CodeMap get def")
+        .expect("hold it");
+    it.set_limits(Limits::none().with_max_steps(1_000))
+        .expect("no memory limit");
+    assert_eq!(
+        it.run_str("1 beginbfchar <41> <41> endbfchar"),
         Err(PsError::StepsExceeded)
     );
     assert!(it.steps_used() > 0);
@@ -963,6 +1925,80 @@ fn usecmap_of_a_big_cmap_is_charged() {
     it.set_limits(Limits::none()).expect("no memory limit");
     it.run_str("count").expect("probe");
     assert_eq!(it.pop().map(|o| o.repr()), Ok("1".into()));
+}
+
+/// `endbfchar` charges the walk to its mark and its groups, as the cid calls
+/// do (#1680): a block of 300000 pairs stops under a small step limit,
+/// leaving the block on the stack and the map unchanged.
+#[test]
+fn a_huge_bfchar_block_is_charged() {
+    let mut it = Interp::new();
+    it.run_str(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         /M currentdict /CodeMap get def 1 beginbfchar 0 1 299999 { pop <41> <41> } for",
+    )
+    .expect("setup");
+    it.set_limits(Limits::none().with_max_steps(5_000))
+        .expect("no memory limit");
+    assert_eq!(it.run_str("endbfchar"), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+    it.set_limits(Limits::none()).expect("no memory limit");
+    it.run_str("count currentdict /CodeMap get M eq")
+        .expect("probe");
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("true".into()));
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("600001".into()));
+}
+
+/// An array value makes a record for each element, so one operand is as
+/// costly as the array is long.
+#[test]
+fn a_huge_bfrange_array_is_charged() {
+    let mut it = Interp::new();
+    it.run_str(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         /M currentdict /CodeMap get def 1 beginbfrange <41> <41> \
+         [ 300000 { /A } repeat ]",
+    )
+    .expect("setup");
+    it.set_limits(Limits::none().with_max_steps(2_000))
+        .expect("no memory limit");
+    assert_eq!(it.run_str("endbfrange"), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+    it.set_limits(Limits::none()).expect("no memory limit");
+    it.run_str("count currentdict /CodeMap get M eq")
+        .expect("probe");
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("true".into()));
+    assert_eq!(it.pop().map(|o| o.repr()), Ok("4".into()));
+}
+
+/// The code strings are copied, and the copy is charged by its bytes.
+#[test]
+fn the_codes_of_a_bf_call_are_charged_by_their_bytes() {
+    let mut it = Interp::new();
+    it.run_str(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+         /M currentdict /CodeMap get def 1 beginbfchar 4194304 string <41>",
+    )
+    .expect("setup");
+    it.set_limits(Limits::none().with_max_steps(1_000))
+        .expect("no memory limit");
+    assert_eq!(it.run_str("endbfchar"), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+}
+
+/// `usefont` under a `save` journals the current dictionary: charged.
+#[test]
+fn usefont_under_save_charges_the_journal_copy() {
+    let mut it = Interp::new();
+    it.run_str(
+        "/CIDInit /ProcSet findresource begin 400000 dict begin \
+         0 1 299999 { 16 string cvs cvn 0 def } for",
+    )
+    .expect("a big dictionary");
+    it.set_limits(Limits::none().with_max_steps(1_000))
+        .expect("no memory limit");
+    assert_eq!(it.run_str("save 3 usefont"), Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
 }
 
 /// Decoding reports the records it walked, for `show` to charge (#1657):
@@ -1099,4 +2135,184 @@ fn the_decodes_agree_with_ghostscript() {
             .collect();
         assert_eq!(got, *want, "{name} {string}");
     }
+}
+
+#[test]
+fn usefont_and_the_bf_operators_agree_with_ghostscript() {
+    if !common::gs_available() {
+        return;
+    }
+    let mut cases = Vec::new();
+    for (i, (body, _, _)) in BF_CASES.iter().enumerate() {
+        cases.push(bf_program(i, body, false));
+        cases.push(bf_program(i, body, true));
+    }
+    let dir = common::scratch_dir("cmap-bf-gs");
+    let program = harness(&cases);
+    let (ours, theirs) = (run_pscat(&dir, &program), run_gs(&dir, &program));
+    let a = result_lines("pscat", &ours, cases.len()).unwrap_or_else(|e| panic!("{e}"));
+    let b = result_lines("gs", &theirs, cases.len()).unwrap_or_else(|e| panic!("{e}"));
+    for (i, (a, b)) in a.into_iter().zip(b).enumerate() {
+        assert_eq!(a, b, "{}", cases[i]);
+    }
+}
+
+/// The gs side of the font decodes: two CIDFontType 1 fonts, `a` and `b`,
+/// whose `BuildGlyph` prints its tag and the CID; a line a case.
+fn gs_font_decode_program() -> String {
+    let mut src = String::from(PRELUDE);
+    src.push_str(
+        "/mkf { /nm exch def /tg exch def 20 dict begin /CIDFontName nm def \
+         /CIDFontType 1 def /CIDSystemInfo 3 dict dup begin /Registry (Adobe) def \
+         /Ordering (Test) def /Supplement 0 def end def \
+         /FontMatrix [0.001 0 0 0.001 0 0] def /FontBBox [0 0 1000 1000] def \
+         /BuildGlyph [ /exch load /pop load tg /print load /=only load ( ) \
+         /print load 500 0 /setcharwidth load ] cvx def \
+         currentdict end nm exch /CIDFont defineresource pop } def \
+         (a) /CFA1680 mkf (b) /CFB1680 mkf \
+         /dec { /Cx exch [/CFA1680 /CIDFont findresource /CFB1680 /CIDFont findresource] \
+         composefont 10 scalefont setfont 0 0 moveto show () = } def\n",
+    );
+    for (i, (_, body, string, _)) in FONT_DECODES.iter().enumerate() {
+        src.push_str(&format!(
+            "/F1680n{i} {{ CS {body} }} mk {string} /F1680n{i} dec\n"
+        ));
+    }
+    src
+}
+
+#[test]
+fn the_font_decodes_agree_with_ghostscript() {
+    if !common::gs_available() {
+        return;
+    }
+    let dir = common::scratch_dir("cmap-font-decode-gs");
+    let run = run_gs(&dir, &gs_font_decode_program());
+    let lines = result_lines("gs", &run, FONT_DECODES.len()).unwrap_or_else(|e| panic!("{e}"));
+    for ((what, _, _, want), line) in FONT_DECODES.iter().zip(lines) {
+        let got: Vec<(u8, u32)> = line
+            .split_whitespace()
+            .map(|w| {
+                let font = u8::from(w.starts_with('b'));
+                (font, w[1..].parse().expect("a CID"))
+            })
+            .collect();
+        assert_eq!(got, *want, "{what}");
+    }
+}
+
+// ------------------------------------------------ pdftops, end to end
+
+/// Pixels of `program` on a `w` x `h` page from gs (`ppmraw`, 72 dpi), top
+/// row first.
+fn gs_page(program: &str, w: u32, h: u32) -> Vec<u8> {
+    let dir = common::scratch_dir("pscat-cmap-pdftops-gs");
+    let file = dir.join("t.ps");
+    std::fs::write(&file, program).expect("write");
+    let out = dir.join("t.ppm");
+    let status = Command::new("gs")
+        .args([
+            "-q",
+            "-dNOSAFER",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "-sDEVICE=ppmraw",
+            "-r72",
+        ])
+        .arg(format!("-g{w}x{h}"))
+        .arg(format!("-sOutputFile={}", out.display()))
+        .arg(&file)
+        .stdin(std::process::Stdio::null())
+        .status_deadline()
+        .expect("run gs");
+    assert!(status.success(), "gs rejected the program");
+    let ppm = std::fs::read(&out).expect("gs output");
+    let _ = std::fs::remove_dir_all(&dir);
+    ppm[ppm.len() - (w * h * 3) as usize..].to_vec()
+}
+
+/// The box (left, top, right, bottom) of the pixels darker than mid gray, and
+/// how many there are.
+fn ink(pixel: impl Fn(u32, u32) -> u8, w: u32, h: u32) -> (u32, u32, u32, u32, u32) {
+    let (mut l, mut t, mut r, mut b, mut n) = (w, h, 0, 0, 0);
+    for y in 0..h {
+        for x in 0..w {
+            if pixel(x, y) < 128 {
+                (l, t, r, b, n) = (l.min(x), t.min(y), r.max(x), b.max(y), n + 1);
+            }
+        }
+    }
+    (l, t, r, b, n)
+}
+
+/// What `pdftops -level3` writes for a PDF with text is run whole: its
+/// prolog defines the `Identity-H` and `Identity-V` CMaps with `0 usefont`
+/// (#1680; the end-to-end test of #1731 used to strip those lines), and the
+/// page then shows its text. gs and pscat draw the same words in the same
+/// place; the faces differ, so the ink is compared as a box, not pixel for
+/// pixel.
+#[test]
+fn a_pdftops_file_with_text_runs_whole_and_draws_where_gs_draws() {
+    let have_pdftops = Command::new("pdftops")
+        .arg("-v")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !common::gs_available() || !have_pdftops {
+        return;
+    }
+    let dir = common::scratch_dir("pscat-cmap-pdftops");
+    let (src, pdf, ps) = (dir.join("t.ps"), dir.join("t.pdf"), dir.join("t_out.ps"));
+    std::fs::write(
+        &src,
+        "%!PS\n/Helvetica findfont 36 scalefont setfont 100 300 moveto (Hello PDF) show showpage\n",
+    )
+    .expect("write");
+    let made = Command::new("gs")
+        .args([
+            "-q",
+            "-dNOSAFER",
+            "-dBATCH",
+            "-dNOPAUSE",
+            "-sDEVICE=pdfwrite",
+        ])
+        .arg(format!("-sOutputFile={}", pdf.display()))
+        .arg(&src)
+        .stdin(std::process::Stdio::null())
+        .status_deadline()
+        .expect("run gs");
+    assert!(made.success(), "gs pdfwrite");
+    let status = Command::new("pdftops")
+        .arg("-level3")
+        .args([&pdf, &ps])
+        .stdin(std::process::Stdio::null())
+        .status_deadline()
+        .expect("run pdftops");
+    assert!(status.success(), "pdftops");
+    let program = std::fs::read_to_string(&ps).expect("pdftops output");
+    let _ = std::fs::remove_dir_all(&dir);
+    if !program.contains("usefont") {
+        eprintln!("pdftops wrote no CMap: skipped");
+        return;
+    }
+    let (w, h) = (612, 792);
+    let theirs = gs_page(&program, w, h);
+    let mut it = Interp::with_page(w, h).expect("page");
+    it.run_str(&program)
+        .unwrap_or_else(|e| panic!("{}", it.error_report(&e)));
+    let ours = ink(
+        |x, y| it.gfx().pixmap.pixel(x, y).map_or(255, |p| p.green()),
+        w,
+        h,
+    );
+    let gs = ink(|x, y| theirs[((y * w + x) * 3 + 1) as usize], w, h);
+    assert!(gs.4 > 300, "gs drew no text: {gs:?}");
+    let near = |a: u32, b: u32, tol: u32| a.abs_diff(b) <= tol;
+    assert!(
+        near(ours.0, gs.0, 6)
+            && near(ours.1, gs.1, 8)
+            && near(ours.2, gs.2, 12)
+            && near(ours.3, gs.3, 8),
+        "ink box (left, top, right, bottom, pixels): pscat {ours:?}, gs {gs:?}"
+    );
 }
