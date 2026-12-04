@@ -18,7 +18,7 @@ that needs the space runs again once it is sampled, as `shfill` already did for 
 content, both charged as in #1698), or starts the run with `cie::Then::Pending` and parks the operator
 under it (`Interp::begin_cie_then`; `setcolorspace` gets its operand back first). The finished run leaves
 the space in `Interp::pending_cie` with its array, and the operator, run again, finds it there by the
-array's identity. The slot is emptied only when the operator goes on, so `shfill` over a Separation space
+array's identity. The slot is emptied when the operator goes on, or by an error or `stop`, so `shfill` over a Separation space
 whose CIE alternate is too big for the cache key (`cie::KEY_BUDGET`) still finds it after the tint
 transform's run, the third time it runs (`an_alternate_too_big_to_keep_is_sampled_once_a_use`).
 
@@ -33,7 +33,7 @@ gs's order and counts, all pinned against gs by `ghostscript_counts_and_reads_ba
 | `[/Pattern cie]` | 512 calls a procedure | the same |
 | `shfill` in a CIE space, three times | 512 calls, then none | the same |
 | `shfill` over a Separation space with a CIE alternate, twice | the alternate once; 512 tint calls a `shfill` | the same |
-| a Separation space's tint transform at `setcolorspace` | sampled, 512 calls (none for an equal space set again) | called once, with 1, for the initial colour, as for a device alternate (unchanged, a deviation since #1638) |
+| a Separation space's tint transform at `setcolorspace` | sampled, 512 calls (none for an equal space set again) | called once, with 1, for the initial colour, as for a device alternate (unchanged by #1731; gs samples a device alternate's too) |
 
 ### Ranges
 
@@ -49,7 +49,7 @@ with a CIE alternate keeps its entries as RGB, so its table is asked of the memo
 The alternate is checked where a device alternate is (after the colorant and the tint transform, before the
 attributes), as `setcolorspace` checks the space itself; a CIE family's name alone (`/CIEBasedABC` where an
 array belongs) is a `typecheck`, as a Pattern base and as a `/Colorants` entry. A CIE space in a DeviceN
-space's `/Colorants` or `/Process` is checked too (gs: `rangecheck` for a bad `WhitePoint`). Twenty
+space's `/Colorants` or `/Process` is checked too (gs: `rangecheck` for a bad `WhitePoint`). Twenty-one
 cases were added to `tests/cie_spaces.rs`'s `CHECKS`, re-run through gs.
 
 ### Readbacks
@@ -67,13 +67,18 @@ difference):
 | what | off gs |
 |---|---|
 | fills of a spot colour over Generic RGB (pdftops's text) and over a gray 1.8 space; an Indexed space over the spot; uncoloured patterns over Generic RGB, by `setcolor` and by `setpattern` | 0 to 1 |
-| images in a Separation over Generic RGB, a sampled DeviceN space over a table space, and a 0..2 alternate | 1 to 2 |
+| images in a Separation over Generic RGB, a sampled DeviceN space over a table space, and a 0..2 alternate (through a calculator function and through a sampled one) | 1 to 2 |
+| an axial shading over the 0..2 alternate, its tint transform sampled | 5 |
 | axial shadings in Generic RGB, gray 1.8, a table space and over the spot; radial in Generic RGB; a shading pattern | 3 to 6 |
 | a function-based and a mesh shading in Generic RGB; a mesh over the spot | 9 to 11 (the same two in DeviceRGB are 8 and 7 off) |
 | `pdftops -level3` of a PDF with a synthesized ICC profile, a spot colour over it, a fill and two shadings (`pdftops` writes them as fills), each region's middle | 0 to 1 |
 
 The shading colours stay inside sRGB: a saturated Generic RGB colour is outside it, and there gs's clipping
-differs from pscat's by up to about 28 levels, as #1698 measured for fills.
+differs from pscat's (#1698's clipping deviation): measured here, a saturated green in a function-based shading
+is 28 levels off. The function-based shading over the 0..2 alternate is 34 off at one edge pixel; over a
+unit-range `CIEBasedA` space it is the same 34 and over a DeviceGray alternate 14, so this is the shading's
+own edge deviation, magnified by the sRGB curve at the dark end, not the range. The shading tolerances keep
+two levels to spare: CI runs Ubuntu's gs 10.06.0 and poppler 26.01, not 10.07.1 and 26.06.
 
 The end-to-end test removes `0 usefont` from the `pdftops` prolog's CMaps before running it: pscat has no
 `usefont` yet (#1680), so every `pdftops` file stops there today, whatever its colour.
@@ -83,6 +88,8 @@ The end-to-end test removes `0 usefont` from the `pdftops` prolog's CMaps before
 - A Separation space's tint transform is called once at `setcolorspace` (gs samples it): see the table.
 - A decode procedure that fails partway leaves the operand stack as pscat's run left it (its results
   taken one call at a time); gs collects every call's result on the stack first. As in #1698.
+- In an Indexed space over a Separation space over a CIE alternate, gs's `currentgray` is `undefined`;
+  pscat reads the colour back as for any Indexed space.
 - `pdftops` 26.06 wrote no `shfill` for any shading tried (axial, a free-form mesh, a patch mesh, in
   DeviceRGB or ICCBased): it writes them as fills. The `shfill` paths are pinned with hand-written programs.
 

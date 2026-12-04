@@ -825,7 +825,8 @@ pub struct Interp {
     /// A CIE-based space sampled for an operator that runs again next
     /// (#1731: an alternate, a Pattern base, a shading's space), with the
     /// array it was set from; the operator finds it by that array
-    /// (`ops::color::cie_ready`) and empties the slot when it goes on.
+    /// (`ops::color::cie_ready`) and empties the slot when it goes on. An
+    /// error or `stop` empties it too (`unwind_all`, `do_stop`).
     pub(crate) pending_cie: Option<(Object, Rc<crate::cie::Space>)>,
     /// The initial black-generation and undercolor-removal procedure
     /// (`{pop 0}`), one object for both, built when first read back (#1269).
@@ -2320,6 +2321,8 @@ impl Interp {
     /// catch (`PsError::is_uncatchable`), so the frames that keep operands
     /// for an error hand them back.
     fn unwind_all(&mut self, limit: bool) {
+        // A CIE-based space sampled for an operator that did not go on.
+        self.pending_cie = None;
         while let Some(frame) = self.estack.pop() {
             self.cleanup_unwound_frame(frame, limit);
         }
@@ -4568,6 +4571,9 @@ impl Interp {
     pub(crate) fn do_stop(&mut self) -> bool {
         // Frames leave here unrecorded (`TailCall`).
         self.tail = None;
+        // A CIE-based space sampled for an operator that did not go on
+        // (#1731): not taken for a later operator's.
+        self.pending_cie = None;
         let mut left_run_file = false;
         while let Some(frame) = self.estack.pop() {
             if matches!(frame, Frame::StopMark) {
