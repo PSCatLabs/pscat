@@ -799,7 +799,9 @@ renders eight examples in both and compares block-downsampled output).
   (exponential), 3 (stitching) and 4 (calculator, #1273), and the
   array-of-functions form (#1039). A calculator function is compiled to
   `tint::Calc` and run in Rust, not through the machine; an operation is
-  a step, an evaluation that fails paints 0 (as gs), and one is given up
+  a step, an evaluation that fails paints 0 (gs leaves its colour buffer as it
+  was, so what gs paints there is undefined and varies between 10.06 and
+  10.07.1; not compared), and one is given up
   past 65536 operations (gs has no cap). Its axial/radial ramp is the 64
   uniform samples refined where the colour leaves a straight blend by half
   a level, to 1024 stops and gaps of 1/8192 (`refine_stops`), so a step is
@@ -2552,17 +2554,24 @@ exempt from the time limit).
   by `level2::builtin_instances`, #1602). No CIE space uses it: gs paints CIE colour the same under any CRD (#1698). `findcolorrendering` is native (gs's is
   PostScript over a `ProcSet`). `notes/1269-colour-reproduction.md` has every deviation;
   `tests/colour_reproduction.rs` pins them, and runs 975 programs through gs and pscat.
-- **CIEBasedABC and CIEBasedA (#1698, first slice of #1274).** The forms poppler's `pdftops` writes for
-  ICCBased colour. `src/cie.rs` converts to sRGB as gs does: the PLRM stages to XYZ, Bradford to D50, the
+- **CIE-based spaces (#1698, #1731, #1274).** CIEBasedABC and CIEBasedA are the forms poppler's
+  `pdftops` writes for ICCBased colour. `src/cie.rs` converts to sRGB as gs does: the PLRM stages to XYZ, Bradford to D50, the
   D50 sRGB matrix and curve, with no CRD and `BlackPoint` ignored. The decode procedures are sampled at
   `setcolorspace` (512 calls each, order N M L C B A) by a `PostOp::Cie` run. `Interp::cie_cache` keeps the
   last 8 spaces by content so a space is sampled once, as gs samples it. Fills, images (`ImageColor::Cie`)
   and an Indexed base are covered, and (#1731) a CIE space as a Separation or DeviceN alternate, a
   Pattern base and a shading's space: the operator samples it first (`ops::color::cie_ready`, retrying
   itself; `Interp::pending_cie` carries the space to the retry), and a tint transform's output goes through
-  it clamped into its ranges. DEF and DEFG are still undefined. The colour readbacks give black there (gs).
-  `notes/1698-cie-abc-a.md` and `notes/1731-cie-alternates-patterns-shadings.md` have the deviations;
-  `tests/cie_spaces.rs` pins them against gs.
+  it clamped into its ranges. The colour readbacks give black there (gs). CIEBasedDEF and CIEBasedDEFG
+  (#1274) go through the same machinery (their `DecodeDEF(G)` sampled first, order (G) F E D), but gs does
+  not run their stages per colour: it samples the whole pipeline (table looked up multilinearly, then the
+  ABC stages) onto an XYZ grid of `max(9, dim)` nodes an axis and interpolates it tetrahedrally, so
+  `cie::Grid` does the same, built at `setcolorspace` and charged first (`Spec::space_bytes`,
+  `grid_steps`). The dictionary is checked in gs's two stages (`validate`, then the parameter reads:
+  nulls, packed arrays, `WhitePoint` X/Z of 0, negative `BlackPoint`, integer Table dimensions), every
+  family, with the +-10000 `limitcheck`. `notes/1698-cie-abc-a.md`,
+  `notes/1731-cie-alternates-patterns-shadings.md` and `notes/1274-cie-def-defg.md` have the deviations;
+  `tests/cie_spaces.rs` and `tests/cie_def_spaces.rs` pin them against gs.
 - **`countexecstack`, `execstack`, `dictstack` (#1468).** The native `Frame` stack is shown as gs
   10.07.1 shows the same constructs (`frame_shape` / `frame_entries` at the end of `src/interp.rs`:
   a procedure as its read-only unexecuted rest, a loop as its control values, body and the loop

@@ -55,6 +55,7 @@ interpreter  ccitt.rs
 interpreter  ccitt_limits.rs
 postscript   chalk.rs
 interpreter  child_deadline.rs
+interpreter  cie_def_spaces.rs
 interpreter  cie_spaces.rs
 interpreter  cie_spaces_memory.rs
 interpreter  cidfont_resources.rs
@@ -156,6 +157,8 @@ interpreter  host_open_groups_1494.rs
 interpreter  host_open_groups_memory_1502.rs
 interpreter  host_panic_1560.rs
 postscript   host_raster.rs
+interpreter  host_save_restore_1736.rs
+interpreter  host_save_restore_memory_1736.rs
 interpreter  host_sparse_dict_1422.rs
 interpreter  host_utf8_text_1446.rs
 postscript   host_utf8_type3_1556.rs

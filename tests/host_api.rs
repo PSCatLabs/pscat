@@ -698,8 +698,10 @@ fn interrupted_from_a_host_operator_is_uncatchable() {
 }
 
 /// Finding 4: a raised flag stops a run that is short enough to finish in
-/// one slice, before anything executes; and a flag raised during the last
-/// slice is reported, not lost.
+/// one slice, before anything executes. A flag raised during the last
+/// slice of a run that then finishes is not lost either: the run has done
+/// its work and succeeds (#1736), and the flag, still raised, stops the
+/// next run.
 #[test]
 fn a_raised_flag_stops_even_a_short_run() {
     let stop = Arc::new(AtomicBool::new(true));
@@ -715,8 +717,12 @@ fn a_raised_flag_stops_even_a_short_run() {
             Ok(())
         })
         .unwrap();
+    interp.run_str("raise 1 2 add").unwrap();
+    assert_eq!(interp.pop_int().unwrap(), 3);
+    assert_eq!(interp.run_str("1 2 add").unwrap_err(), PsError::Interrupted);
+    assert_eq!(interp.operand_count(), 0, "nothing ran");
     assert_eq!(
-        interp.run_str("raise 1 2 add").unwrap_err(),
+        interp.run_str("raise { 1 pop } loop").unwrap_err(),
         PsError::Interrupted
     );
     stop.store(false, Ordering::Relaxed);

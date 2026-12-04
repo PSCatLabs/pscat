@@ -187,6 +187,7 @@ impl Failure {
                 "line": null,
                 "file": null,
                 "limit": null,
+                "completed": false,
                 "detail": null,
                 "backtrace": [],
             }),
@@ -216,6 +217,7 @@ impl Failure {
             file,
             limit,
             detail,
+            completed,
             backtrace,
             ..
         } = interp.error_details(err);
@@ -239,6 +241,7 @@ impl Failure {
                 "line": line,
                 "file": file,
                 "limit": limit.map(|l| l.name()),
+                "completed": completed,
                 "detail": detail,
                 "backtrace": backtrace,
             }),
@@ -810,7 +813,9 @@ pub unsafe extern "C" fn pscat_copy_pixels(h: *mut PscatInterp, buf: *mut u8, ca
 }
 
 /// The last error as JSON (`kind`, `message`, `command`, `line`, `file`,
-/// `limit`, `detail`, `backtrace`); empty after a success. Valid until the
+/// `limit`, `completed`, `detail`, `backtrace`); empty after a success.
+/// `completed` is `true` for a limit read after the program had run to its
+/// end ([`ErrorDetails::completed`](crate::host::ErrorDetails::completed)). Valid until the
 /// next call on the handle that returns a status, or its close. Null for a
 /// bad or foreign handle; a poisoned handle still answers.
 ///

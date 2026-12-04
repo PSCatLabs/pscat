@@ -154,21 +154,6 @@ fn paint_cases() -> Vec<(&'static str, String, u32, u32, u8, usize)> {
             0,
         ),
         (
-            "a failed evaluation paints 0, not the Range's floor",
-            format!(
-                "0.5 setgray 0 0 400 20 rectfill {}",
-                axial(
-                    "/DeviceRGB",
-                    400,
-                    "<< /FunctionType 4 /Domain [0 1] /Range [0.5 1 0.2 1 0 1] /Function { pop } >>"
-                )
-            ),
-            400,
-            20,
-            0,
-            0,
-        ),
-        (
             "the top results are the outputs",
             axial("/DeviceRGB", 400, &calc_rgb("pop 0.3 0.6 0.9 1 1")),
             400,
@@ -360,6 +345,29 @@ fn ghostscript_paints_a_calculator_mesh() {
     // Only the 243 pixels along the triangle's edges that gs paints and
     // pscat leaves (as for any mesh), with a column to spare.
     assert!(over <= 243 + 100, "{over} pixels past {tol}, worst {worst}");
+}
+
+/// A failed evaluation (here an empty stack) paints 0 in every output, not
+/// clamped into the Range. This is pscat's own rule and is not compared with
+/// gs: gs leaves its colour buffer as it was, so what it paints is undefined.
+/// gs 10.07.1 measured 0. gs 10.06.0 (CI's) paints the colour of the shading
+/// before (`28 56 112` after one of `0.11 0.22 0.44`), and on its own varied
+/// from run to run (3 of 100 runs differed).
+#[test]
+fn a_failed_evaluation_paints_0() {
+    let program = format!(
+        "0.5 setgray 0 0 400 20 rectfill \
+         << /ShadingType 2 /ColorSpace /DeviceRGB /BBox [0 0 400 20] /Coords [0 0 400 0] /Function \
+         << /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1] /Function {{ pop 0.11 0.22 0.44 }} >> >> shfill \
+         {}",
+        axial(
+            "/DeviceRGB",
+            400,
+            "<< /FunctionType 4 /Domain [0 1] /Range [0.5 1 0.2 1 0 1] /Function { pop } >>"
+        )
+    );
+    let px = our_pixels(&program, 400, 20);
+    assert!(px.iter().all(|&v| v == 0), "not all black");
 }
 
 /// The step function's edge is a hard one in every output: the PNG, the
