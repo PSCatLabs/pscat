@@ -35,9 +35,8 @@
 % A lone backslash before a character the string does not escape cannot
 % be caught, because the string is already without it: (a\;b) is the
 % three characters a;b and draws a semicolon (and (a\,b) a comma), not
-% TeX's thick space. Write (a\\;b). A tool that rewrites \\; to \; in a
-% heredoc (as in `find -exec ... \;`) does the same: when a ; appears
-% where a space was meant, check the file's bytes (issue #1742).
+% TeX's thick space. Write (a\\;b). When a ; or , appears where a space was
+% meant, check that the source really holds two backslashes (issue #1742).
 %
 % --- The supported subset ----------------------------------------------
 %   x^2  x_i  x_i^2  x'           scripts, both on one base, primes

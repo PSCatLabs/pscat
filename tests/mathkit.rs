@@ -169,6 +169,41 @@ fn the_fixed_test_set_lays_out_in_a_headless_pass() {
     );
 }
 
+/// A root's bar is on the page, not only in the path (issue #1741): stroke a
+/// clean root and require ink along the bar's row, from the hook's apex to
+/// the radicand's right edge, and none above the bar. The layout at size
+/// 100 puts the bar at `y` 72 above the baseline (the radical's top), from
+/// the apex to past the radicand's right edge (x 93.9 for `x`).
+#[test]
+fn a_root_bar_is_painted_over_the_radicand() {
+    for (tex, apex, right) in [(r"\\sqrt{x}", 39.9, 93.9), (r"\\sqrt[3]{x}", 45.9, 99.9)] {
+        let mut it = with_libs();
+        run(
+            &mut it,
+            &format!(
+                "0 setgray 3 setlinewidth 1 setlinecap 1 setlinejoin newpath ({tex}) 100 100 \
+                 << /Size 100 /Irregular 0 /Jitter 0 /Slope 0 >> mkpath stroke"
+            ),
+        );
+        let pm = &it.gfx().pixmap;
+        let (w, h) = (pm.width() as usize, pm.height() as usize);
+        let ink = |x: usize, y: usize| pm.pixels()[y * w + x].red() < 128;
+        // device rows count down from the top: the bar's centre is at user y 172
+        let bar_row = h - 172;
+        let (x0, x1): (f64, f64) = (100.0 + apex, 100.0 + right);
+        for x in (x0.ceil() as usize + 3)..=(x1.floor() as usize) {
+            assert!(
+                (bar_row - 2..=bar_row + 2).any(|y| ink(x, y)),
+                "{tex}: no ink on the bar's row at x {x}"
+            );
+            assert!(
+                !(bar_row - 12..bar_row - 3).any(|y| ink(x, y)),
+                "{tex}: ink above the bar at x {x}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_layout_is_deterministic_and_seeded() {
     let path = |seed: i64, irregular: f64| {

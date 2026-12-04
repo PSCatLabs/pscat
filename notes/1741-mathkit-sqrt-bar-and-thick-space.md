@@ -8,11 +8,12 @@ checked, what the cause of #1742 is, and what was added so both stay true.
 ## #1742, `\;`: a lone backslash in a PostScript string
 
 `(a\;b)` in PostScript is the three characters `a;b`: the string scanner eats the backslash
-before it reaches mathkit, and `;` is a character mathkit draws. `\,` and `\:` "work" in the
-same situation only because a comma and a colon are less noticeable. The issue's own text
-quotes `(a\;b)`, and a heredoc in this repo's agent tooling really turns `\\;` into `\;`
-(`od -c` on the written file shows it; the Write tool keeps `\\;`). The psanim film does not
-use `\;` at all, so the report was a hand probe through such a tool.
+before it reaches mathkit, and `;` is a character mathkit draws. The issue's own text quotes
+`(a\;b)`. In this session a Bash heredoc really turned `\\;` into `\;` while leaving `\\,` and
+`\\:` alone (`od -c` on the written file shows it; the Write tool keeps `\\;`), which is exactly
+"`\,` and `\:` work, `\;` draws a semicolon". It is a guess that the reporter's tool did the
+same: nothing in psanim's own sources (`crates/`, `docs/`, `gallery/`, `skills/` at the
+`#280` head) uses `\;`, so the report was an ad hoc probe.
 
 With the backslash doubled, as every mathkit string needs, `\;` is TeX's `\thickmuskip` and
 draws nothing, in the PostScript library (`mkpath`, `mkalign`, `mkmetrics`) and in the Rust
@@ -65,10 +66,18 @@ full length below it. pscat at `dbc1f1d` draws, for the film's own string
 `\\frac{-b\\pm\\sqrt{\\overline{b^2-4ac}}}{2a}` with the film's options (`/Irregular 0 /Jitter 0
 /Seed 1 /MathHand false`, stroked 1 round cap, 1 round join), a full-length bar from the apex plus
 the `\overline` bar just below it: two bars. So the stub is not what mathkit emits. The path from
-`mkpath` is identical at `dbc1f1d` and at `main` (`lib/mathkit.ps` and `lib/strokeglyphs.ps` did
-not change between them). psanim's `.rundraw` (`pktype.ps`) calls `mkpath`, sets the line width and
-strokes, which is what the probes did, so the cause is somewhere after the path leaves pscat in
-psanim's pipeline (a reveal, a clip, a rasteriser), and that needs a frame from psanim to find.
+`mkpath` is identical at `dbc1f1d`, at `v0.8.0-rc.1` and at `main` (`lib/mathkit.ps`,
+`lib/strokeglyphs.ps` and `lib/handscript.ps` did not change between them). psanim links the
+library with `default-features = false` and paints through `Interp`, never the CLI binary, so the
+bar was also checked on pixels through `Interp`, with the default features and with
+`--no-default-features` (`tests/mathkit.rs`, `a_root_bar_is_painted_over_the_radicand`): both
+paint ink along the bar's whole row. `flattenpath` keeps every segment of the bar too.
+
+One lead for psanim: the bar is four cubic segments (collinear, 12, 24 and 36 units of its 72 at
+size 100), and the poster's stub is about a sixth of the bar, the length of the first. Whatever
+paints that frame in psanim (a reveal, a clip or mask, its `.rundraw` path) may be keeping only the
+first segment. It was not found by reading, and psanim was not built: the cause needs a frame
+from psanim.
 
 ## What was added
 
@@ -78,10 +87,13 @@ psanim's pipeline (a reveal, a clip, a rasteriser), and that needs a frame from 
   `the-math-spaces-are-tex-mu` (the table above, plus "draws nothing": the same path elements as
   `ab`, and script style).
 - `tests/chalk.rs`: the same two checks through `pscat::chalk`'s driver, with single-backslash
-  LaTeX as a user types it.
-- Mutation checks: removing `59` from `mkctlspace` fails the spacing tests; setting the radical's
-  span to 0 fails the bar tests (both in the library blocks and in `tests/chalk.rs`).
+  LaTeX as a user types it. `tests/mathkit.rs`: the bar on pixels, through `Interp`.
+- Mutation checks, each failing the tests it should: removing `59` from `mkctlspace` (the
+  library block and `tests/chalk.rs`); mapping `\;` to the `semicolon` glyph, the reported
+  symptom (the library block and `tests/chalk.rs`: the width and the drawn mark); setting the
+  radical's span to 0 (the library block, `tests/chalk.rs` and the pixel test).
 - The header of `lib/mathkit.ps` documents the mu values and the lone-backslash trap.
 - Images in `1741-mathkit-sqrt-bar-and-thick-space/` (current `main`, which is also the base; the
   head renders identically): `sqrt.png`, `sqrt-index.png`, `spaces.png`, `quadratic.png` are
-  `pscat chalk` boards; `trap.ps` / `trap.png` show the lone-backslash string against the doubled one.
+  `pscat chalk` boards; `trap.ps` / `trap.png` show the lone-backslash string against the doubled one;
+  `film-line.ps` / `film-line.png` are psanim's film line, with both bars.
