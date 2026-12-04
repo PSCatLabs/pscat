@@ -192,6 +192,7 @@ pub(crate) mod binobj;
 #[doc(hidden)]
 pub mod capabilities;
 #[doc(hidden)]
+#[cfg(not(feature = "slim"))]
 pub mod ccitt;
 #[doc(hidden)]
 pub mod chalk;
@@ -228,6 +229,9 @@ pub mod halftone;
 pub(crate) mod image;
 #[doc(hidden)]
 pub mod lexer;
+// Compiled into `build.rs` for the `slim` build (#1715); here only for its tests.
+#[cfg(test)]
+mod lib_comments;
 #[doc(hidden)]
 pub mod lint;
 #[doc(hidden)]

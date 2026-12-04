@@ -18,6 +18,7 @@ on it with them. For conventions start with [`AGENTS.md`](../../AGENTS.md) and
 |---|---|
 | [`VM.md`](VM.md) | How `save` and `restore` work, and the rules for mutating arrays and dictionaries. |
 | [`FONTS.md`](FONTS.md) | The font machinery: Type 3 programs, Type 1 parsing and the runtime catalog. |
+| [`SLIM_BUILD.md`](SLIM_BUILD.md) | The smaller `slim` build the npm package and the playground ship: what it leaves out, and how to add to the list. |
 | [`RELEASING.md`](RELEASING.md) | Interpreter releases: `scripts/release.sh`, the tag-driven pipeline, safe resume, the owner's one-time setup, the release checklist, hotfixes and yanking. |
 | [`ANNOUNCING.md`](ANNOUNCING.md) | E-mailing a release announcement to the PSCat-announcements Google Group: `/announce-release`, SMTP setup, the sent log. |
 | [`RELEASING-FONTS.md`](RELEASING-FONTS.md) | The font-pack release train: pack formats, cutting a `fonts-*` release, pinning a pscat release to it. |

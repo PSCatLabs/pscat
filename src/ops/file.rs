@@ -1113,6 +1113,7 @@ fn subfile_params(it: &mut Interp) -> Result<(PsString, u64), PsError> {
 /// for its type (`typecheck`: a real is not an integer there) and its range
 /// (`rangecheck`), before anything is built. `Uncompressed` and
 /// `DamagedRowsBeforeError` are read and checked and then not used.
+#[cfg(not(feature = "slim"))]
 fn ccitt_params(dict: Option<&Dict>) -> Result<crate::ccitt::FaxParams, PsError> {
     use crate::ccitt::FaxParams;
     let mut p = FaxParams::default();
@@ -1182,6 +1183,7 @@ fn filter(it: &mut Interp) -> Result<(), PsError> {
     let is_ccitt = &*name == "CCITTFaxDecode";
     let (plain, sub) = match &*name {
         "SubFileDecode" => (None, Some(subfile_params(it)?)),
+        #[cfg(not(feature = "slim"))]
         "CCITTFaxDecode" => {
             // The dictionary is optional: `source /CCITTFaxDecode filter`
             // takes every default (1728 columns, no EOLs, G3 1D).
@@ -1407,6 +1409,7 @@ fn top_dict(it: &Interp) -> Option<std::rc::Rc<std::cell::RefCell<Dict>>> {
 /// - `DCTEncode`: `target dict` (the dictionary is required), with gs's
 ///   parameters ([`dct_encode_params`]).
 fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
+    #[cfg(not(feature = "slim"))]
     use crate::encode::ccitt::{CcittEncodeState, FaxEncodeParams};
     use crate::encode::flate::{FLATE_STATE_BYTES, FlateEncodeState};
     use crate::encode::{
@@ -1421,8 +1424,10 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         A85,
         Rle(u64),
         Lzw(bool, Option<Predict>),
+        #[cfg(not(feature = "slim"))]
         Ccitt(FaxEncodeParams),
         Flate(i32, Option<Predict>),
+        #[cfg(not(feature = "slim"))]
         Dct(Box<crate::encode::dct::DctParams>),
     }
     let spec = match name {
@@ -1470,6 +1475,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
             }
             Spec::Flate(effort, predict)
         }
+        #[cfg(not(feature = "slim"))]
         "DCTEncode" => {
             if it.ostack.len() < 2 {
                 return Err(PsError::StackUnderflow);
@@ -1480,6 +1486,7 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
                 None => return Err(PsError::Rangecheck),
             }
         }
+        #[cfg(not(feature = "slim"))]
         "CCITTFaxEncode" => match top_dict(it) {
             Some(d) => Spec::Ccitt(ccitt_encode_params(&d.borrow())?),
             None if it.ostack.is_empty() => return Err(PsError::StackUnderflow),
@@ -1498,9 +1505,11 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
             4,
             std::mem::size_of::<LzwEncodeState>() + 2 * FILTER_BUFFER + p.heap_bytes(),
         ),
+        #[cfg(not(feature = "slim"))]
         Spec::Ccitt(p) => (1, p.heap_bytes()),
         Spec::Flate(_, None) => (1, FLATE_STATE_BYTES),
         Spec::Flate(_, Some(p)) => (1, FLATE_STATE_BYTES + 2 * FILTER_BUFFER + p.heap_bytes()),
+        #[cfg(not(feature = "slim"))]
         Spec::Dct(p) => (1, p.heap_bytes()),
     };
     let mut close_target = false;
@@ -1546,8 +1555,10 @@ fn encode_filter(it: &mut Interp, name: &str) -> Result<(), PsError> {
         Spec::A85 => Encoder::Ascii85(Ascii85State::default()),
         Spec::Rle(size) => Encoder::RunLength(Box::new(RunLengthState::new(size))),
         Spec::Lzw(early, _) => Encoder::Lzw(LzwEncodeState::new(early)),
+        #[cfg(not(feature = "slim"))]
         Spec::Ccitt(p) => Encoder::CcittFax(CcittEncodeState::new(p)),
         Spec::Flate(effort, _) => Encoder::Flate(FlateEncodeState::new(effort)),
+        #[cfg(not(feature = "slim"))]
         Spec::Dct(p) => Encoder::Dct(crate::encode::dct::DctEncodeState::new(*p)),
     };
     debug_assert_eq!(enc.min_out(), min_out);
@@ -1705,6 +1716,7 @@ fn predictor_params(d: &Dict) -> Result<Option<Predict>, PsError> {
 /// 16, then the symbols. gs copies the counts one byte off (into libjpeg's
 /// unused `bits[0]`), so every table it is given is refused or garbled; this
 /// is a deliberate difference (`notes/1685-encode-filters.md`).
+#[cfg(not(feature = "slim"))]
 fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::DctParams, PsError> {
     use crate::encode::dct::{ColorSpace, DctParams, HuffTable, NATURAL};
     let int = |key: &str| -> Result<Option<i64>, PsError> {
@@ -1965,6 +1977,7 @@ fn dct_encode_params(it: &mut Interp, d: &Dict) -> Result<crate::encode::dct::Dc
 }
 
 /// The length of a string parameter as gs reads one: a string or a name.
+#[cfg(not(feature = "slim"))]
 fn dct_text_len(v: &Value) -> Option<usize> {
     match v {
         Value::String(s) => Some(s.len()),
@@ -1975,6 +1988,7 @@ fn dct_text_len(v: &Value) -> Option<usize> {
 
 /// `count` bytes from `start` of a string or a name (the caller checked the
 /// length), copying no more.
+#[cfg(not(feature = "slim"))]
 fn dct_text(v: &Value, start: usize, count: usize) -> Vec<u8> {
     match v {
         // alloc-checked: `count` is at most 272 (a Huffman table), or the
@@ -1990,6 +2004,7 @@ fn dct_text(v: &Value, start: usize, count: usize) -> Vec<u8> {
 /// array of integers (each taken as a byte) or of numbers (0 to 255,
 /// rounded); `None` for anything else. gs reads a whole array to type it,
 /// so that walk is charged.
+#[cfg(not(feature = "slim"))]
 fn dct_bytes(
     it: &mut Interp,
     v: &Value,
@@ -2054,6 +2069,7 @@ fn dct_bytes(
 /// to gs's widest row, `DecodedByteAlign` 1, 2, 4, 8 or 16. `Uncompressed`,
 /// `Rows`, `ErrsAsEOD` and `DamagedRowsBeforeError` are checked and not used.
 /// `Columns` 0, which gs takes and then loops on forever, is a `rangecheck`.
+#[cfg(not(feature = "slim"))]
 fn ccitt_encode_params(d: &Dict) -> Result<crate::encode::ccitt::FaxEncodeParams, PsError> {
     use crate::encode::ccitt::{FaxEncodeParams, MAX_COLUMNS};
     let int = |key: &str| -> Result<Option<i64>, PsError> {

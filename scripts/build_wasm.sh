@@ -10,9 +10,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # Cargo.toml's crate-type made every downstream crate build one too), so ask
 # for the cdylib here only. `--no-default-features`: the `window` feature's
 # winit/softbuffer are native-only and skipped on wasm32 regardless.
+# `--features slim` (#1715): the smaller build the npm package and the
+# playground ship (Cargo.toml and docs/dev/SLIM_BUILD.md say what it leaves
+# out). `-C strip=symbols` drops the module's function-name section (about
+# 300 KB), which only a debugger's stack traces read.
 cargo rustc --lib --release --target wasm32-unknown-unknown \
-  --no-default-features --crate-type cdylib \
-  --manifest-path "$ROOT/Cargo.toml"
+  --no-default-features --features slim --crate-type cdylib \
+  --manifest-path "$ROOT/Cargo.toml" -- -C strip=symbols
 # Copy atomically: a concurrent reader (another `cargo test` in this worktree,
 # tests/wasm.rs) must never see a half-written module. The temp file is in
 # web/ so the rename stays on one filesystem, and its name has no `.wasm`

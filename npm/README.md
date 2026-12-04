@@ -133,6 +133,21 @@ try {
 The renderer stays usable after an error, and the page drawn up to the
 error can still be read.
 
+## The slim build
+
+The package is pscat's *slim* build, the same module as the site's
+playground. It is the full interpreter less what a browser program
+rarely needs, to keep the download small:
+
+- the `CCITTFaxDecode`, `CCITTFaxEncode` and `DCTEncode` filters. A
+  program that asks for one gets `undefined` from `filter`, as for a
+  filter name pscat does not have, so `{ ... } stopped` can test for it.
+  `DCTDecode` (JPEG images) and every other filter are there.
+- the comments in the built-in libraries. Errors in a library still name
+  the same line.
+
+The `pscat` command-line tool and the Rust crate are the full build.
+
 ## Libraries and fonts
 
 The pscat PostScript libraries are built in, so

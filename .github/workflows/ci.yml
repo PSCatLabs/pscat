@@ -679,6 +679,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Clippy without default features
         run: cargo clippy --all-targets --no-default-features -- -D warnings
+      # The `slim` build the npm package and the playground ship (#1715,
+      # docs/dev/SLIM_BUILD.md). The library only: tests of what it leaves out
+      # would not compile. The npm workflow runs the module itself.
+      - name: Clippy, the slim build
+        run: cargo clippy --lib --no-default-features --features slim -- -D warnings
       - name: Tests without default features
         env:
           PSCAT_REQUIRE_PIPE_TESTS: "1" # see the `test` job (#1646)

@@ -36,12 +36,16 @@ NPM="$ROOT/npm"
 # 0.8.0 and early 0.9.0 grew the wasm by code alone (composite fonts, DeviceN,
 # encodings, the encode filters, host files, about 25,000 lines of Rust):
 # #1711 took the unpacked size to 16,260,198 bytes with nothing new embedded.
-# The unpacked cap is now 20 MiB (an owner decision, 2026-12-03); a pruned
-# npm/wasm build is #1715.
+# The unpacked cap went to 20 MiB (an owner decision, 2026-12-03) until a
+# pruned build landed.
+# #1715 made the package the `slim` build (docs/dev/SLIM_BUILD.md: library
+# comments, three filters and the wasm name section left out): measured
+# tarball 7,078,802 -> 6,584,467 bytes, unpacked 16,348,456 -> 14,787,335.
+# The unpacked cap is now 16 MiB, about 2 MB of headroom.
 # A breach means something new got embedded or the code grew a lot; decide on
 # purpose, then raise it.
 MAX_TARBALL=$((7 * 1024 * 1024))
-MAX_UNPACKED=$((20 * 1024 * 1024))
+MAX_UNPACKED=$((16 * 1024 * 1024))
 
 NOTICES=""
 NO_NOTICES=0
