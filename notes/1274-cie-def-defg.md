@@ -30,9 +30,14 @@ and interpolates it as lcms does. Measured against gs on smooth tables at 20 col
 | gs's grid, interpolated trilinearly | up to 5 on a smooth table, 60 on a random one |
 | gs's grid, interpolated tetrahedrally (pscat) | at most 1 to 3 on a smooth table, 6 on a random one |
 
+The issue's acceptance check, a swatch chart per space beside gs with the difference listed:
+`notes/1274-swatches.png` (20 colours of a smooth DEF and a DEFG space; every swatch within 1 level).
+
 The conversion after the grid (XYZ at the space's white, Bradford to D50, the sRGB matrix and curve) is
 #1698's. gs applies its chromatic adaptation as the table's matrix, as for ABC; a D65 space differs from gs
-exactly where its ABC form does (#1698's clipping deviation).
+exactly where its ABC form does (#1698's clipping deviation). A DeviceN space naming the four process
+colorants over a DEFG alternate, `/All` over one, and an image through a DeviceN space over one go
+through the CIE space, not a CMYK shortcut (1, 0 and 3 levels off gs).
 
 ### Sampling, counts and the cache
 
@@ -72,7 +77,9 @@ families:
   every array and string of the table.
 
 `tests/cie_def_spaces.rs` runs every ordered pair of 60 (DEF) and 61 (DEFG) failure kinds through gs and
-pscat (3250 and 3343 programs) and requires the same error; while writing it, the same was done for the ABC
+pscat (3250 and 3343 programs) and requires the same error. CI runs gs 10.06.0: its `validate`
+functions for these spaces differ from 10.07.1's only in checking that each DEFG row is an array before
+reading it (10.06.0 then fails in `array_get`, also a `typecheck`), so the same answers are expected; while writing it, the same was done for the ABC
 and A families (1367 and 1095 programs): no difference in any of them.
 
 ### Deviations from gs
@@ -83,17 +90,23 @@ and A families (1367 and 1095 programs): no difference in any of them.
 | a correct DEFG table with more rows than columns (`[3 2 2 2 ...]`) | `rangecheck` (its first stage reads element `i` of the `i`th array) | taken. An array of the wrong length is still that `rangecheck` |
 | a space equal to the one in force except in its table, after a zero byte | taken for the space in force (it compares strings with `strncmp`): nothing changes | the new space |
 | a space whose dictionary hashes like one gs made before (a null key hashes as an absent one) | its second stage is skipped, so a null `DecodeDEF` passes | checked every time: a `typecheck` |
+| a DEFG table of more than 2^20 strings (`NH x NI`) | checked and copied as far as memory goes | `limitcheck` before the walk: rows that share one array make the walk far longer than the memory |
 | a `noaccess` Table array | `invalidaccess` | taken (pscat's arrays carry no access flag); a `noaccess` string is `invalidaccess` in both |
 | a procedure that leaves extra operands | every call's result collected on the stack first | the top operand of each call (as #1698) |
 
 ### Limits
 
-Before anything is copied or built, `find_cie` asks the memory cap for the table copy, the grid (`3` floats
+Checking a table walks its strings (in both stages); the walk is counted and charged a step per 64
+strings whether or not the space is good (`ops::color::parse_cie`; a DEFG table's strings are capped,
+above). Before anything is copied or built, `find_cie` asks the memory cap for the table copy, the grid (`3` floats
 a node) and the curves with the cache key (`Spec::space_bytes`), and charges the table copy a step per KiB
 and the grid a step per 64 corner reads (`Spec::grid_steps`; a node reads `2^n` table entries). Finding a
-space again charges the table comparison a step per KiB. Each charge was mutation-checked: without it its
+space again charges the table comparison a step per KiB, after each kept space it is compared with. The
+grid's build looks at the clock every 4096 nodes (its steps were charged before it began). Each charge was mutation-checked: without it its
 test fails (`building_the_grid_and_copying_the_table_are_charged`, `finding_a_table_again_is_charged`,
-`a_step_limit_stops_a_big_grid_before_it_is_built`, and in `tests/cie_spaces_memory.rs`
+`a_step_limit_stops_a_big_grid_before_it_is_built`,
+`checking_a_table_is_charged_even_when_the_space_is_refused`, `a_time_limit_stops_a_grid_while_it_is_built`,
+and in `tests/cie_spaces_memory.rs`
 `a_grid_too_big_for_the_cap_is_refused_before_it_is_built`). The grid's allocation is fallible (a
 `limitcheck`), so a table whose grid cannot exist (gs would fail its allocation too) is an error, not an
 abort. The image fuzz recipe sets both spaces now.
