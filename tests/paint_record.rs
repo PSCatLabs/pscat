@@ -644,3 +644,36 @@ fn a_replay_needs_the_same_colour_space_only_if_the_procedure_read_it() {
     run(&mut j, green);
     assert_eq!(j.replay_paint(&rec), Ok(()));
 }
+
+#[test]
+fn a_replay_needs_the_same_inks_as_the_procedure_saw() {
+    // A space over a Separation /None marks nothing, whatever its colour.
+    let mut i = interp(60, 60, "[/Indexed /DeviceRGB 0 <000000>] setcolorspace");
+    i.begin_paint_recording().expect("begin");
+    run(&mut i, "gsave 0 0 30 30 rectfill grestore");
+    let rec = i.end_paint_recording().expect("recordable");
+    run(
+        &mut i,
+        "[/Indexed [/Separation /None /DeviceRGB { pop 0 0 0 }] 0 <ff>] setcolorspace",
+    );
+    assert_eq!(
+        i.replay_paint(&rec),
+        Err(PaintRecordError::Mismatch("the colour space"))
+    );
+    // currentcmykcolor goes through black generation.
+    let mut j = interp(60, 60, "0.5 0.5 0.5 setrgbcolor");
+    j.begin_paint_recording().expect("begin");
+    run(
+        &mut j,
+        "gsave currentcmykcolor setcmykcolor 0 0 30 30 rectfill grestore",
+    );
+    let rec = j.end_paint_recording().expect("recordable");
+    assert_eq!(j.replay_paint(&rec), Ok(()));
+    run(&mut j, "{} setblackgeneration");
+    assert_eq!(
+        j.replay_paint(&rec),
+        Err(PaintRecordError::Mismatch(
+            "the black generation or undercolor removal"
+        ))
+    );
+}

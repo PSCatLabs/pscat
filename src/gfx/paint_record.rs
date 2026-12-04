@@ -238,6 +238,9 @@ pub(crate) struct Recording {
     font_read: bool,
     /// Whether it read the colour space; if not, any of the same kind will.
     space_read: bool,
+    /// Whether it read the colour as CMYK.
+    cmyk_read: bool,
+    base_inks: Inks,
     marks: Vec<RecMark>,
     /// The heap the marks hold, as charged when they were made.
     bytes: usize,
@@ -278,9 +281,33 @@ pub(crate) struct Recorder {
     /// The procedure read the colour space (`setcolor`, `currentcolor`,
     /// `currentcolorspace`): a replay then needs the very same space.
     space_read: std::cell::Cell<bool>,
+    /// The procedure read the colour as CMYK (`currentcmykcolor`), which
+    /// goes through black generation and undercolor removal.
+    cmyk_read: std::cell::Cell<bool>,
     /// The `clipsave` entries of the recording's level when it began, by
     /// identity: a procedure must leave them as they were.
     base_clip_saves: Vec<Option<Rc<ClipNode>>>,
+    base_inks: Inks,
+}
+
+/// What the inherited state does to colour beyond its value: whether the
+/// colour marks at all (a Separation `/None`, an Indexed space over one),
+/// and the black generation and undercolor removal `currentcmykcolor` goes
+/// through.
+pub(crate) struct Inks {
+    marks_nothing: bool,
+    black_generation: Option<Rc<crate::transfer::Table>>,
+    undercolor_removal: Option<Rc<crate::transfer::Table>>,
+}
+
+impl Inks {
+    fn of(g: &Gfx) -> Inks {
+        Inks {
+            marks_nothing: g.marks_nothing(),
+            black_generation: g.state.black_generation.clone(),
+            undercolor_removal: g.state.undercolor_removal.clone(),
+        }
+    }
 }
 
 impl Recorder {
@@ -586,6 +613,15 @@ impl Gfx {
         }
     }
 
+    /// The program read the colour as CMYK (`currentcmykcolor`), through
+    /// black generation and undercolor removal: a recording open now then
+    /// needs the same two functions again to be replayed.
+    pub(crate) fn note_cmyk_read(&self) {
+        if let Some(r) = &self.recorder {
+            r.cmyk_read.set(true);
+        }
+    }
+
     /// The program read the colour space (`setcolor` takes its operands in
     /// it, `currentcolor` and `currentcolorspace` hand it back): a
     /// recording open now then needs the same space again to be replayed.
@@ -643,6 +679,8 @@ impl Gfx {
             in_mark: false,
             font_read: std::cell::Cell::new(false),
             space_read: std::cell::Cell::new(false),
+            cmyk_read: std::cell::Cell::new(false),
+            base_inks: Inks::of(self),
             base_clip_saves: clip_saves(&self.state),
         }));
         Ok(())
@@ -681,6 +719,8 @@ impl Gfx {
             base_font: r.base_font,
             font_read: r.font_read.get(),
             space_read: r.space_read.get(),
+            cmyk_read: r.cmyk_read.get(),
+            base_inks: r.base_inks,
             marks: r.marks,
             bytes: r.bytes,
         })
@@ -771,6 +811,20 @@ impl Gfx {
         }
         if rec.space_read && !same_space(&self.state.colorspace, &rec.base.colorspace) {
             return Some("the colour space");
+        }
+        if self.marks_nothing() != rec.base_inks.marks_nothing {
+            return Some("the colour space");
+        }
+        if rec.cmyk_read
+            && !(same_rc(
+                &self.state.black_generation,
+                &rec.base_inks.black_generation,
+            ) && same_rc(
+                &self.state.undercolor_removal,
+                &rec.base_inks.undercolor_removal,
+            ))
+        {
+            return Some("the black generation or undercolor removal");
         }
         first_difference(&self.state, &rec.base)
     }

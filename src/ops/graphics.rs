@@ -938,6 +938,10 @@ fn setcmykcolor(it: &mut Interp) -> Result<(), PsError> {
 }
 
 fn currentcmykcolor(it: &mut Interp) -> Result<(), PsError> {
+    // A paint recording (#1738): the answer goes through black generation
+    // and undercolor removal, and the space.
+    it.gfx.note_cmyk_read();
+    it.gfx.note_colour_space_read();
     let cmyk = if it.gfx.colorspace().reads_black() {
         [0.0, 0.0, 0.0, 1.0]
     } else {
