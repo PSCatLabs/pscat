@@ -4,7 +4,7 @@
 
 use crate::error::PsError;
 use crate::gfx::ColorSpace;
-use crate::image::{ImageColor, ImageCtx, ImageSource};
+use crate::image::{ImageColor, ImageCtx, ImageSource, Interleave};
 use crate::interp::Interp;
 use crate::object::{Dict, Object, Operator, Value};
 
@@ -302,7 +302,12 @@ fn dict_image(
     mask: Option<bool>,
     sep: SepFn,
 ) -> Result<(), PsError> {
-    let ctx = image_ctx(it, &d.borrow(), ncomp, mask, sep.as_ref())?;
+    // An `ImageType 4` dictionary keys out its `/MaskColor` pixels (#765).
+    let form = match d.borrow().get("ImageType").as_ref().map(|o| &o.value) {
+        Some(Value::Integer(4)) if mask.is_none() => Form::Keyed,
+        _ => Form::Data,
+    };
+    let ctx = image_ctx(it, &d.borrow(), ncomp, mask, sep.as_ref(), form)?;
     let op = if mask.is_some() {
         Operator {
             name: "imagemask",
@@ -317,14 +322,13 @@ fn dict_image(
     it.begin_image(ctx, op)
 }
 
-/// Level 3 `ImageType 3` (#739): an image gated by a 1-bit stencil.
-/// Only `InterleaveType 3` (separate DataDict and MaskDict sources) is
-/// implemented; types 1 and 2 (mask samples interleaved into the data
-/// source) raise `limitcheck` (#765 tracks them).
-/// The stencil keeps its own size, Decode and ImageMatrix, so mask and
-/// image may differ in resolution; MaskDict's Decode picks the polarity
-/// as for `imagemask` (`[1 0]` paints the image where the mask sample is
-/// 1, `[0 1]` where it is 0; absent, gs paints the 1s and so do we).
+/// Level 3 `ImageType 3` (#739, #765): an image gated by a 1-bit stencil.
+/// `InterleaveType 3` keeps the DataDict and MaskDict sources apart, each
+/// with its own size, Decode and ImageMatrix, so mask and image may differ in
+/// resolution; MaskDict's Decode picks the polarity as for `imagemask`
+/// (`[1 0]` paints the image where the mask sample is 1, `[0 1]` where it is
+/// 0; absent, gs paints the 1s and so do we). Types 1 and 2 carry the mask
+/// in the DataDict's own source, see [`image_type3_interleaved`].
 fn image_type3(
     it: &mut Interp,
     d: std::rc::Rc<std::cell::RefCell<Dict>>,
@@ -332,25 +336,43 @@ fn image_type3(
     sep: SepFn,
 ) -> Result<(), PsError> {
     let d = d.borrow();
-    match d.get("InterleaveType").as_ref().map(|o| &o.value) {
-        Some(Value::Integer(3)) => {}
-        Some(Value::Integer(1 | 2)) => return Err(PsError::Limitcheck),
+    let how = match d.get("InterleaveType").as_ref().map(|o| &o.value) {
+        Some(Value::Integer(3)) => None,
+        Some(Value::Integer(1)) => Some(Interleave::Cells),
+        Some(Value::Integer(2)) => Some(Interleave::Rows),
         Some(Value::Integer(_)) => return Err(PsError::Rangecheck),
         _ => return Err(PsError::Typecheck),
-    }
+    };
     let sub = |key: &str| match d.get(key).as_ref().map(|o| &o.value) {
         Some(Value::Dict(sub)) => Ok(sub.clone()),
         _ => Err(PsError::Typecheck),
     };
     let (data_dict, mask_dict) = (sub("DataDict")?, sub("MaskDict")?);
+    if let Some(how) = how {
+        return image_type3_interleaved(
+            it,
+            &data_dict.borrow(),
+            &mask_dict.borrow(),
+            how,
+            ncomp,
+            sep,
+        );
+    }
     // A mask has one bit per sample; image_ctx would force it and misread.
     if let Some(Value::Integer(b)) = mask_dict.borrow().get("BitsPerComponent").map(|o| o.value)
         && b != 1
     {
         return Err(PsError::Rangecheck);
     }
-    let image = image_ctx(it, &data_dict.borrow(), ncomp, None, sep.as_ref())?;
-    let mut stencil = image_ctx(it, &mask_dict.borrow(), 1, Some(true), None)?;
+    let image = image_ctx(
+        it,
+        &data_dict.borrow(),
+        ncomp,
+        None,
+        sep.as_ref(),
+        Form::Data,
+    )?;
+    let mut stencil = image_ctx(it, &mask_dict.borrow(), 1, Some(true), None, Form::Data)?;
     if mask_dict.borrow().get("Decode").is_none() {
         // gs-pinned: a MaskDict with no Decode paints the 1s, unlike a
         // plain `imagemask` dict, whose default [0 1] paints the 0s.
@@ -363,6 +385,146 @@ fn image_type3(
     it.begin_image(image.with_stencil(stencil), op)
 }
 
+/// `ImageType 3` with `InterleaveType` 1 or 2 (#765): the mask's samples
+/// are in the DataDict's own source. What Ghostscript 10.07.1 takes, and
+/// refuses with `rangecheck`:
+///
+/// - The MaskDict has no DataSource of its own, and the DataDict is not
+///   `/MultipleDataSources`. No dimension is 0.
+/// - Samples are 1, 2, 4, 8 or 12 bits (not 16, as for no `ImageType 3`).
+/// - Type 1: each cell is its mask sample, then its components, all as wide
+///   as the DataDict's samples; the MaskDict has the same BitsPerComponent,
+///   Width, Height and ImageMatrix as the DataDict. A mask sample that is
+///   not 0 is a 1.
+/// - Type 2: each mask row (1 bit a sample) comes before its image rows;
+///   the MaskDict's BitsPerComponent is 1, its Width is its own, and its
+///   Height divides the DataDict's or is divided by it. The MaskDict's
+///   ImageMatrix is not read: the mask lies over the image's footprint.
+///
+/// `/Interpolate` is not honoured on either (gs does not smooth them).
+fn image_type3_interleaved(
+    it: &mut Interp,
+    data_dict: &Dict,
+    mask_dict: &Dict,
+    how: Interleave,
+    ncomp: u32,
+    sep: SepFn,
+) -> Result<(), PsError> {
+    if mask_dict.get("DataSource").is_some() {
+        return Err(PsError::Rangecheck);
+    }
+    if matches!(
+        data_dict
+            .get("MultipleDataSources")
+            .as_ref()
+            .map(|o| &o.value),
+        Some(Value::Boolean(true))
+    ) {
+        return Err(PsError::Rangecheck);
+    }
+    let geti = |d: &Dict, k: &str| match d.get(k).as_ref().map(|o| &o.value) {
+        Some(Value::Integer(n)) => Ok(*n),
+        _ => Err(PsError::Typecheck),
+    };
+    let (dw, dh) = (geti(data_dict, "Width")?, geti(data_dict, "Height")?);
+    let (mw, mh) = (geti(mask_dict, "Width")?, geti(mask_dict, "Height")?);
+    let (db, mb) = (
+        geti(data_dict, "BitsPerComponent")?,
+        geti(mask_dict, "BitsPerComponent")?,
+    );
+    if dw <= 0 || dh <= 0 || mw <= 0 || mh <= 0 || !matches!(db, 1 | 2 | 4 | 8 | 12) {
+        return Err(PsError::Rangecheck);
+    }
+    let mut image = image_ctx(it, data_dict, ncomp, None, sep.as_ref(), Form::Data)?;
+    let mut stencil = image_ctx(it, mask_dict, 1, Some(true), None, Form::Sourceless)?;
+    match how {
+        Interleave::Cells => {
+            if mb != db || (mw, mh) != (dw, dh) || stencil.matrix != image.matrix {
+                return Err(PsError::Rangecheck);
+            }
+        }
+        Interleave::Rows => {
+            if mb != 1 || (mh % dh != 0 && dh % mh != 0) {
+                return Err(PsError::Rangecheck);
+            }
+            // The mask lies over the image's footprint: its cell grid is the
+            // image's, scaled by the ratio of their sizes.
+            // Multiplied before dividing, so `[dw 0 0 -dh 0 dh]` gives
+            // `[mw 0 0 -mh 0 mh]` exactly, not off by an ulp.
+            let (mw, mh, dw, dh) = (mw as f64, mh as f64, dw as f64, dh as f64);
+            let m = image.matrix;
+            stencil.matrix = [
+                m[0] * mw / dw,
+                m[1] * mh / dh,
+                m[2] * mw / dw,
+                m[3] * mh / dh,
+                m[4] * mw / dw,
+                m[5] * mh / dh,
+            ];
+        }
+    }
+    if mask_dict.get("Decode").is_none() {
+        // As for InterleaveType 3: no Decode paints the 1s.
+        stencil.mask = Some(true);
+    }
+    image.interpolate = false;
+    let op = Operator {
+        name: "image",
+        func: self::image,
+    };
+    it.begin_image(image.with_stencil(stencil).with_interleave(how), op)
+}
+
+/// What kind of dictionary [`image_ctx`] reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// An ordinary image dictionary, with its DataSource.
+    Data,
+    /// An `ImageType 4` dictionary (#765): its `/MaskColor` is read.
+    Keyed,
+    /// The MaskDict of `InterleaveType` 1 and 2 (#765): no DataSource, the
+    /// mask is in the image's.
+    Sourceless,
+}
+
+/// `/MaskColor` of an `ImageType 4` dictionary (#765) as one `(min, max)`
+/// per component. As gs takes it: an array (a procedure too) of `ncomp`
+/// values, each a sample value to match, or of `2 * ncomp` values, a
+/// `min max` range for each component (inclusive; a `min` above its `max`
+/// matches nothing). Integers, or reals with no fraction, from 0 to the
+/// greatest sample the depth has. Absent or the wrong length is `rangecheck`;
+/// not an array, or an element that is not a number, `typecheck`.
+fn mask_color(d: &Dict, ncomp: u32, bits: i64) -> Result<Vec<(u32, u32)>, PsError> {
+    let obj = d.get("MaskColor").ok_or(PsError::Rangecheck)?;
+    let Value::Array(a) = &obj.value else {
+        return Err(PsError::Typecheck);
+    };
+    let n = ncomp as usize;
+    if a.len() != n && a.len() != 2 * n {
+        return Err(PsError::Rangecheck);
+    }
+    let top = (1i64 << bits) - 1;
+    // alloc-checked: the length is `n` or `2n`, a colour space's component count, tested above.
+    let mut vals = Vec::with_capacity(a.len());
+    for i in 0..a.len() {
+        let v = match a.get(i).as_ref().map(|o| &o.value) {
+            Some(Value::Integer(v)) => *v,
+            Some(Value::Real(r)) if r.fract() == 0.0 && r.abs() <= top as f64 => *r as i64,
+            Some(Value::Real(_)) => return Err(PsError::Rangecheck),
+            _ => return Err(PsError::Typecheck),
+        };
+        if !(0..=top).contains(&v) {
+            return Err(PsError::Rangecheck);
+        }
+        vals.push(v as u32);
+    }
+    Ok(if a.len() == n {
+        vals.iter().map(|&v| (v, v)).collect()
+    } else {
+        vals.chunks(2).map(|c| (c[0], c[1])).collect()
+    })
+}
+
 /// Build the engine context for one Level 2 image dictionary.
 fn image_ctx(
     it: &Interp,
@@ -370,6 +532,7 @@ fn image_ctx(
     ncomp: u32,
     mask: Option<bool>,
     sep: Option<&std::rc::Rc<crate::tint::DeviceN>>,
+    form: Form,
 ) -> Result<ImageCtx, PsError> {
     let geti = |k: &str| -> Result<i64, PsError> {
         match d.get(k).as_ref().map(|o| &o.value) {
@@ -400,7 +563,12 @@ fn image_ctx(
             Some(Value::Boolean(b)) => *b,
             Some(_) => return Err(PsError::Typecheck),
         };
-    let data_obj = d.get("DataSource").ok_or(PsError::Typecheck)?;
+    // The MaskDict of an interleaved ImageType 3 has no source of its own.
+    let data_obj = if form == Form::Sourceless {
+        Object::string(Vec::new())
+    } else {
+        d.get("DataSource").ok_or(PsError::Typecheck)?
+    };
     let sources = if multi {
         let Value::Array(a) = &data_obj.value else {
             return Err(PsError::Typecheck);
@@ -475,6 +643,16 @@ fn image_ctx(
             d.get("Interpolate").as_ref().map(|o| &o.value),
             Some(Value::Boolean(true))
         );
+    // gs reads `/MaskColor` for 1 to 12 bits and does not smooth such an image.
+    let key = if form == Form::Keyed {
+        if !matches!(bits, 1 | 2 | 4 | 8 | 12) {
+            return Err(PsError::Rangecheck);
+        }
+        Some(mask_color(d, ncomp, bits)?)
+    } else {
+        None
+    };
+    let interpolate = interpolate && key.is_none();
     let ctx = ImageCtx::new(
         w as usize,
         h as usize,
@@ -487,5 +665,9 @@ fn image_ctx(
         ImageSource::Bytes(Vec::new()),
     )
     .with_interpolate(interpolate);
+    let ctx = match key {
+        Some(ranges) => ctx.with_key(ranges),
+        None => ctx,
+    };
     Ok(with_sources(ctx, sources, multi))
 }

@@ -1,4 +1,4 @@
-//! `ImageType 3` masked images (#739), InterleaveType 3. Polarity and
+//! `ImageType 3` masked images (#739), InterleaveType 3 (1 and 2: tests/imagetype3_interleave.rs). Polarity and
 //! placement were read off Ghostscript 10.07 (no MaskDict Decode paints
 //! the mask's 1s; [1 0] the 1s; [0 1] the 0s).
 
@@ -168,18 +168,8 @@ fn svg_keeps_a_mask_edge_that_falls_inside_an_image_cell() {
 }
 
 #[test]
-fn interleave_types_1_and_2_are_a_documented_gap() {
-    for (ty, want) in [(1, PsError::Limitcheck), (2, PsError::Limitcheck)] {
-        let mut it = Interp::with_page(100, 100).expect("page");
-        let src = format!(
-            "/DeviceRGB setcolorspace << /ImageType 3 /InterleaveType {ty}
-              /DataDict << /ImageType 1 /Width 1 /Height 1 /BitsPerComponent 8
-                 /ImageMatrix [1 0 0 -1 0 1] /DataSource <ff0000> >>
-              /MaskDict << /ImageType 1 /Width 1 /Height 1 /BitsPerComponent 1
-                 /ImageMatrix [1 0 0 -1 0 1] /DataSource <80> >> >> image"
-        );
-        assert_eq!(it.run_str(&src), Err(want), "InterleaveType {ty}");
-    }
+fn bad_dictionaries_are_refused() {
+    // InterleaveType 1 and 2 are in tests/imagetype3_interleave.rs.
     let mut it = Interp::with_page(100, 100).expect("page");
     assert_eq!(
         it.run_str("<< /ImageType 3 /InterleaveType 7 >> image"),

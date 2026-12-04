@@ -116,8 +116,8 @@ fn run_probe(probe: &str) -> String {
 }
 
 /// `ImageType 4` with `/MaskColor`: the key pixel must be left unpainted. Gs paints the left
-/// pixel mid-grey and leaves the right one on the black backdrop; pscat accepts the dictionary
-/// and paints both (#765). "ok" when masked, "unmasked" while the key is ignored.
+/// pixel mid-grey and leaves the right one on the black backdrop (#765). "ok" when masked,
+/// "unmasked" if the key were ignored again.
 fn rust_probe(name: &str) -> String {
     assert_eq!(name, "imagetype4_maskcolor", "unknown rust probe {name}");
     let mut it = Interp::with_page(100, 100).expect("test page");

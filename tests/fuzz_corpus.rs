@@ -142,6 +142,30 @@ fn image_seeds_do_not_panic() {
     replay_all("image", 15, pscat::fuzzing::image);
 }
 
+/// The recipes for `InterleaveType` 1 and 2 and `ImageType 4` (#765) run on any sizes, depths and
+/// spaces without a panic: the forms with the buffers that follow the data, not the dictionary.
+#[test]
+fn the_interleave_and_key_recipes_do_not_panic() {
+    let mut x = 12345u64;
+    let mut next = move || {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (x >> 33) as u8
+    };
+    for form in [8u8, 9, 10] {
+        for bits in 0..6u8 {
+            for space in 0..8u8 {
+                for big in [0u8, 1] {
+                    let mut recipe = vec![form, bits, space, big];
+                    recipe.extend((0..200 + usize::from(next())).map(|_| next()));
+                    pscat::fuzzing::image(&recipe);
+                }
+            }
+        }
+    }
+}
+
 /// Every new target's seeds also survive truncation and a flipped byte at a
 /// dozen places: the cheap, deterministic cousin of what the fuzzer does.
 #[test]
