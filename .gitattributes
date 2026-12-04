@@ -12,3 +12,7 @@ scripts/test_npm_tarball.sh text eol=lf
 # The sweep's vendored files are pinned by sha256 (#1280): a Windows checkout
 # must not rewrite their line endings.
 tests/corpus_sweep/* -text
+# The FlateEncode corpus reads these as raw bytes of a pinned length (#1685):
+# a Windows checkout must not rewrite their line endings.
+tests/data/gs_encodings.txt -text
+tests/data/qr_corpus_vectors.json -text

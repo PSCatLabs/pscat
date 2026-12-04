@@ -203,3 +203,174 @@ fn a_png_predictors_previous_row_grows_under_the_memory_cap() {
     let live = pscat::memtrack::live_bytes();
     assert!(live < 64 << 20, "{live} bytes live after the refusal");
 }
+
+/// Run `f` while another thread watches the heap: the most it grew past
+/// where it started (the tracking allocator keeps no peak of its own; as in
+/// `tests/limits_memory.rs`).
+fn peak_growth<R>(f: impl FnOnce() -> R) -> (usize, R) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let base = pscat::memtrack::live_bytes();
+    let (stop, peak) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let watcher = {
+        let (stop, peak) = (stop.clone(), peak.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let grown = pscat::memtrack::live_bytes().saturating_sub(base);
+                peak.fetch_max(grown, Ordering::Relaxed);
+                std::thread::yield_now();
+            }
+        })
+    };
+    let r = f();
+    stop.store(true, Ordering::Relaxed);
+    watcher.join().expect("watcher");
+    (peak.load(Ordering::Relaxed), r)
+}
+
+#[test]
+fn a_flate_filter_is_asked_of_the_memory_cap_before_it_is_made() {
+    let _g = serial();
+    // The deflater holds about 320 KB. With a cap of 192 KB over the heap
+    // when the limits are set, making one is refused before it is made: over
+    // 50 refusals the heap never holds a deflater.
+    let mut its: Vec<Interp> = (0..50)
+        .map(|_| {
+            let mut it = Interp::new();
+            it.capture_stdout();
+            assert_eq!(it.run_str("/x 1 def"), Ok(()));
+            it
+        })
+        .collect();
+    let (peak, ()) = peak_growth(|| {
+        for it in &mut its {
+            it.set_limits(
+                Limits::none()
+                    .with_max_memory(192 << 10)
+                    .with_max_steps(1 << 40),
+            )
+            .expect("the allocator is installed");
+            let r = it.run_str("(%stdout) (w) file /FlateEncode filter pop (made) print");
+            assert_eq!(r, Err(PsError::MemoryExceeded));
+            assert!(it.steps_used() > 0);
+            assert_eq!(it.captured_stdout(), b"", "refused inside filter");
+        }
+    });
+    assert!(peak < 250 << 10, "the heap grew {peak} bytes");
+}
+
+#[test]
+fn a_long_flate_write_stops_inside_writestring() {
+    let _g = serial();
+    // 8 MiB through one FlateEncode into a string: stopped by the step cap
+    // inside the one `writestring`.
+    let setup = "/S 16000000 string def /f S /FlateEncode filter def /d 8388608 string def \
+                 0 1 8388607 { d exch dup 7 mul 251 mod put } for";
+    let base = steps_of(setup);
+    let mut it = limited(Limits::none().with_max_steps(base + 3000));
+    it.capture_stdout();
+    let r = it.run_str(&format!("{setup} f d writestring (after) print"));
+    assert_eq!(r, Err(PsError::StepsExceeded));
+    assert!(it.steps_used() > 0);
+    assert_eq!(it.captured_stdout(), b"", "stopped inside writestring");
+}
+
+#[test]
+fn a_dct_filter_is_asked_of_the_memory_cap_before_it_is_made() {
+    let _g = serial();
+    // 65500 columns of CMYK sampled 2:1 for C and K: about 3.7 MB of row
+    // buffers, refused under a 2 MB cap before any is made.
+    let mut its: Vec<Interp> = (0..20)
+        .map(|_| {
+            let mut it = Interp::new();
+            assert_eq!(it.run_str("/x 1 def"), Ok(()));
+            it
+        })
+        .collect();
+    let (peak, ()) = peak_growth(|| {
+        for it in &mut its {
+            it.set_limits(
+                Limits::none()
+                    .with_max_memory(2 << 20)
+                    .with_max_steps(1 << 40),
+            )
+            .expect("the allocator is installed");
+            let r = it.run_str(
+                "(%stdout) (w) file << /Columns 65500 /Rows 9 /Colors 4 \
+                 /HSamples [2 1 1 2] /VSamples [2 1 1 2] >> /DCTEncode filter",
+            );
+            assert_eq!(r, Err(PsError::MemoryExceeded));
+            assert!(it.steps_used() > 0);
+        }
+    });
+    assert!(peak < 2 << 20, "the heap grew {peak} bytes");
+}
+
+#[test]
+fn dct_blocks_are_charged_as_they_are_transformed() {
+    let _g = serial();
+    // One row of 65500 grey samples: libjpeg pads it to a row of blocks,
+    // 8 rows, about 512 KB of samples through the DCT for 64 KB taken. The
+    // blocks are charged as they go, the padding at `closefile` included.
+    let setup = "/S 4000000 string def /F S << /Columns 65500 /Rows 1 /Colors 1 \
+                 /VSamples [4] >> /DCTEncode filter def /d 65500 string def";
+    let base = steps_of(setup);
+    let full = steps_of(&format!("{setup} F d writestring F closefile"));
+    assert!(full - base > 450, "the encoding cost {} steps", full - base);
+    let mut it = limited(Limits::none().with_max_steps(base + 200));
+    assert_eq!(
+        it.run_str(&format!("{setup} F d writestring F closefile")),
+        Err(PsError::StepsExceeded)
+    );
+    assert!(it.steps_used() > 0);
+}
+
+#[test]
+fn a_dct_marker_is_asked_of_the_memory_cap_before_it_is_copied() {
+    let _g = serial();
+    // An 8 MB `Marker` is copied into the filter and again into its output:
+    // with 4 MB of the cap left, refused before either copy.
+    let mut it = limited(
+        Limits::none()
+            .with_max_memory(12 << 20)
+            .with_max_steps(1 << 40),
+    );
+    assert_eq!(it.run_str("/m 8000000 string def"), Ok(()));
+    let (peak, r) = peak_growth(|| {
+        it.run_str(
+            "(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /Marker m >> /DCTEncode filter",
+        )
+    });
+    assert_eq!(r, Err(PsError::MemoryExceeded));
+    assert!(it.steps_used() > 0);
+    assert!(peak < 4 << 20, "the heap grew {peak} bytes");
+}
+
+#[test]
+fn a_long_dct_sampling_array_is_charged_as_it_is_read() {
+    let _g = serial();
+    // gs reads a whole `HSamples` array to type it, so does pscat: a million
+    // elements are charged as they are walked.
+    let setup = "/a [ 1000000 { 1 } repeat ] def";
+    let base = steps_of(setup);
+    let read =
+        "(%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /HSamples a >> /DCTEncode filter pop";
+    let full = steps_of(&format!("{setup} {read}"));
+    assert!(full - base > 900, "the read cost {} steps", full - base);
+}
+
+#[test]
+fn a_dct_marker_copy_is_charged() {
+    let _g = serial();
+    // An 8 MB `Marker` is copied twice: 16 MB, charged as a copy (a step a
+    // KiB) before the filter is made.
+    let setup = "/m 8000000 string def";
+    let base = steps_of(setup);
+    let full = steps_of(&format!(
+        "{setup} (%stdout) (w) file << /Columns 8 /Rows 8 /Colors 1 /Marker m >> /DCTEncode filter pop"
+    ));
+    assert!(full - base > 15_000, "the copy cost {} steps", full - base);
+}

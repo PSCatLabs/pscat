@@ -1,6 +1,7 @@
 //! Encode filters (#1685): `NullEncode`, `ASCIIHexEncode`, `ASCII85Encode`,
-//! `RunLengthEncode`, `LZWEncode` (with its predictors) and
-//! `CCITTFaxEncode`, as Ghostscript 10.07.1 writes them.
+//! `RunLengthEncode`, `LZWEncode` and `FlateEncode` (with their predictors),
+//! `CCITTFaxEncode` and `DCTEncode`, as Ghostscript 10.07.1 writes them
+//! (`FlateEncode` by miniz rather than zlib: [`flate`]).
 //!
 //! Each encoder is a port of gs's own stream procedure (`s_AXE_process`,
 //! `s_A85E_process`, `s_RLE_process`, `s_LZWE_process`, `s_Null_process`,
@@ -22,6 +23,8 @@ use crate::PsError;
 use crate::limits::DecodeBudget;
 
 pub(crate) mod ccitt;
+pub(crate) mod dct;
+pub(crate) mod flate;
 pub(crate) mod predict;
 
 /// The input buffer of a write filter in gs (`file_default_buffer_size`):
@@ -59,9 +62,11 @@ pub(crate) enum Encoder {
     RunLength(Box<RunLengthState>),
     Lzw(Box<LzwEncodeState>),
     CcittFax(Box<ccitt::CcittEncodeState>),
-    /// `LZWEncode`'s `Predictor` 2, above the LZW filter.
+    Flate(Box<flate::FlateEncodeState>),
+    Dct(Box<dct::DctEncodeState>),
+    /// `LZWEncode`'s and `FlateEncode`'s `Predictor` 2, above the encoder.
     PixelDiff(Box<predict::PixelDiffState>),
-    /// `LZWEncode`'s `Predictor` 10 to 15, above the LZW filter.
+    /// `LZWEncode`'s and `FlateEncode`'s `Predictor` 10 to 15.
     PngPredict(Box<predict::PngPredictState>),
 }
 
@@ -103,6 +108,8 @@ impl Encoder {
             Encoder::RunLength(st) => st.process(input, out, room, last),
             Encoder::Lzw(st) => st.process(input, out, room, last),
             Encoder::CcittFax(st) => st.process(input, out, room, last, budget)?,
+            Encoder::Flate(st) => st.process(input, out, room, last)?,
+            Encoder::Dct(st) => st.process(input, out, room, last, budget)?,
             Encoder::PixelDiff(st) => st.process(input, out, room, last),
             Encoder::PngPredict(st) => st.process(input, out, room, budget)?,
         })
@@ -117,7 +124,11 @@ impl Encoder {
             Encoder::Ascii85(_) => 6,
             Encoder::RunLength(_) => 129,
             Encoder::Lzw(_) => 4,
-            Encoder::CcittFax(_) | Encoder::PixelDiff(_) | Encoder::PngPredict(_) => 1,
+            Encoder::CcittFax(_)
+            | Encoder::Flate(_)
+            | Encoder::Dct(_)
+            | Encoder::PixelDiff(_)
+            | Encoder::PngPredict(_) => 1,
         }
     }
 }
