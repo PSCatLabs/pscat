@@ -9,9 +9,9 @@ Phase 1 of the epic: no library yet. What landed:
 - `site/oop-postscript.html`: the same research as a page for readers,
   linked from the Guides page. It goes live with the next release, when
   the site deploys.
-- `examples/oop/oop_proto.ps`: a 260-line prototype (`classbegin`,
+- `examples/oop/oop_proto.ps`: a 270-line prototype (`classbegin`,
   `classend`, `send`, `self`, `super`, `/new`), its checks in
-  `proto_check.ps` (26 of 26 on pscat and Ghostscript), and three sketches
+  `proto_check.ps` (30 of 30 on pscat and Ghostscript), and three sketches
   on it: `scene_graph.ps`, `frame_widgets.ps`, `invoice.ps`. They are specimens in
   the gallery manifest (group `objects`), rendered at site build.
 - `docs/dev/DISPATCH.md` now lists the `model: fable` label.
@@ -39,7 +39,7 @@ Findings about pscat worth knowing elsewhere:
   refused (already recorded in `docs/dev/HANDOFF.md`, "Access control").
   They are what sealed classes, frozen instances and capability facets
   would need.
-- A full `send` in the prototype costs 223 interpreter steps against 4 for
+- A full `send` in the prototype costs 240 interpreter steps against 4 for
   a plain call (table in the design doc, section 8).
 
 - A field set between `save` and `restore` reverts, and pscat has no

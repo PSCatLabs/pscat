@@ -332,7 +332,7 @@ child issues for the dispatcher to weigh:
 
 **`send` as an operator.** NeWS moved `send` into C; 2.0 says "Some class
 operators are implemented in C for performance reasons" (G20 p.222, V). In
-pscat a full `send` costs about 223 interpreter steps against 4 for a plain
+pscat a full `send` costs about 240 interpreter steps against 4 for a plain
 call (section 8). That is fine for documents and widgets and wrong for a
 per-pixel loop. The recommendation is to ship in PostScript, measure the
 phase 3 showcases, and only then decide. An engine `send` would be a
@@ -420,8 +420,9 @@ classend def
 ### 7.2 What a send does
 
 1. Check the receiver is an object, before anything is changed. A class
-   takes `/new` and the introspection messages and nothing else, so no
-   method or block can `def` into a class. Find the method in the
+   takes `/new` and the four introspection messages and nothing else, and
+   a subclass's override of one of those is checked on leaving like any
+   method, so nothing sent to a class can `def` into it. Find the method in the
    receiver's class table. Not there: the `/doesNotUnderstand` hook, or
    the error.
 2. If the receiver is already the current receiver, just run the method:
@@ -480,6 +481,7 @@ oop: /isa is reserved, choose another for a field or method
 oop: send needs an object
 oop: only /new and the introspection messages go to a class, here A
 oop: a method removed a declared field from an instance of A
+oop: undeclared field /zz defined in a method of class K
 ```
 
 Phase 2 should settle whether these stay as generated names or become
@@ -540,14 +542,22 @@ lines /amount oop-sender fp-map 0 { add } fp-fold  % total an invoice
   field names resolve wherever it runs. Use `oop-bound`.
 - **`restore` inside a method of a `save` taken before the send is not
   supported.** The send's own frame and saved dictionaries are newer than
-  the save. Found in review, probed: Ghostscript raises `invalidrestore`,
-  pscat a `typecheck` when the send returns. Take the `save` and the
+  the save. Found in review, probed: Ghostscript raises `invalidrestore`;
+  pscat raises `dictstackunderflow` when the send returns, or nothing at
+  all when the `restore` is in a nested send to another object. Take the `save` and the
   `restore` on the same side of a send.
 - **The dictionary stack is the receiver's only record that survives
   `restore`.** The prototype's stale-record test (section 11, question 6)
   looks for the receiver at its recorded depth. Code that restores a save
   made in an earlier send and has itself opened that same object by hand
   at that same depth would fool it. No such case is known.
+- **The field check counts keys.** It is one `length` comparison per
+  send. A method that removes a declared field and defines a stray name
+  in the same call leaves the count unchanged and is not caught; a method
+  that removes `/isa` from its own instance breaks the send that is
+  leaving. Both need `currentdict ... undef` written on purpose. Phase 2
+  can refuse them only with a per-send walk of the fields, or with
+  read-only dictionaries in the engine (section 5).
 - **Which names count as operators differs by interpreter.** The refusal
   asks `systemdict`, and the two disagree at the edges: Ghostscript's has
   `start`, `prompt`, `echo`, `arccos`, `arcsin`; pscat's has `setalpha`,
@@ -571,10 +581,10 @@ else the library adds is prefixed `oop-`, like `fp-` and `aop-`.
 
 ## 8. What the prototype showed
 
-[`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps), about 260
+[`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps), about 270
 lines. The checks are [`examples/oop/proto_check.ps`](../../examples/oop/proto_check.ps):
-26 of 26 pass on pscat and on Ghostscript 10.07.1, with identical output.
-The rows below are those checks, except the last two. Nine of the checks,
+30 of 30 pass on pscat and on Ghostscript 10.07.1, with identical output.
+The rows below are those checks, except the last two. Thirteen of the checks,
 and the fixes behind them, came from the review of this work (the PR's
 review record lists them).
 
@@ -584,10 +594,10 @@ review record lists them).
 | A method that errors with a local dictionary open, caught by a user `stopped` | `countdictstack` back to 3, no current receiver, `$error` names the original command. |
 | `exit` in a method, called inside a caller's loop | `invalidexit`; stack and receiver restored. |
 | A method that `def`s an undeclared name | Error naming the field and the class; the field is removed; the object stays usable. |
-| `/new` given a value for an undeclared field, or for `/isa`; an unknown message; a field named `scale`; a field named `isa`; `super` in a class with no superclass | Each is refused with its own message (7.4). A refused class leaves no dictionary open and nothing on the operand stack. |
-| A message other than `/new` and the introspection five, or a block, sent to a class | Refused; the class dictionary is unchanged. |
-| A send to a dictionary that is not an object, caught inside a method | Refused before the sender's context is touched: the method still sees its own fields. |
-| A method that removes a declared field | An error naming the class. |
+| `/new` given a value for an undeclared field, or for `/isa`; an unknown message; a field named `scale`; a field named `isa`; `super` in a class with no superclass | Each is refused with its own message (7.4). A refused class leaves no dictionary open and no operand behind (checked without the helper that tidies after a failure). |
+| A message other than `/new` and the introspection four, or a block, sent to a class; a subclass that overrides `/describe` to `def` a name | Refused, the second on leaving the send; the class dictionary is unchanged. |
+| A send to a dictionary that is not an object, or whose `/isa` is not a class, caught inside a method | Refused before the sender's context is touched: the method still sees its own fields and its local dictionary. |
+| A method that removes a declared field | An error naming the class. The test compares key counts, so a method that removes one field and adds one stray name in the same call gets past it (7.8). |
 | A send to self from a method holding a local dictionary that shadows a field | The local value is read (the documented exception in 7.2). |
 | An object whose method sends to a second object while holding a local dictionary that shadows a field name | The second object sees its own field. |
 | A procedure returned from a method and run later | It reads the global of the same name, not the field. `oop-bound` works. |
@@ -606,15 +616,15 @@ smallest `--max-steps` that lets 1000 and 3000 iterations finish:
 | Plain procedure call | 4 |
 | `d begin proc end` | 7 |
 | Self call by bare name inside a method | 4 |
-| `/m self send` inside a method | 142 |
-| `send` from outside any method | 223 |
-| `send` to another object from inside a method | 272 |
+| `/m self send` inside a method | 158 |
+| `send` from outside any method | 240 |
+| `send` to another object from inside a method | 289 |
 
-So a full send is about fifty-five plain calls. In wall time that was
-about 2.6 microseconds on the development machine (best of three over
-200 000 sends; indicative only), or some 380 000 sends a second. The
-scene-graph sketch makes 36 184 sends (counted) in 14.6 million steps and
-renders in about half a second. Roughly a third of a self send is the
+So a full send is about sixty plain calls. In wall time that was
+about 2.8 microseconds on the development machine (best of three over
+200 000 sends; indicative only), or some 350 000 sends a second. The
+scene-graph sketch makes 36 184 sends (counted) in 15.2 million steps and
+renders in about half a second. Roughly two fifths of a self send is the
 stale-record test and the receiver check, which review added; the parts
 were not measured separately. The obvious savings for phase 2: rewrite
 self sends to bare names, and cache the class table lookup.

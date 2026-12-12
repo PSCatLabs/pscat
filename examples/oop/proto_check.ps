@@ -5,7 +5,7 @@
 % line per check and a count at the end; draws nothing. From the repository root:
 %   pscat -e '(examples/oop/proto_check.ps) run'
 %   gs -q -dNODISPLAY -dBATCH -dNOSAFER examples/oop/proto_check.ps
-% Both print the same lines, ending "26 of 26 checks passed".
+% Both print the same lines, ending "30 of 30 checks passed".
 (lib/functional.ps) run
 (lib/aspect.ps) run
 (examples/oop/oop_proto.ps) run
@@ -43,6 +43,7 @@
   /savein { save } def
   /unset { currentdict /x undef } def
   /probe { { { 1 } << /q 1 >> send } stopped pop pop pop x } def
+  /probe2 { 2 dict begin { { 1 } << /isa 5 >> send } stopped pop pop pop end x } def
   /shadow { 3 dict begin /x (local) def /getx self send end } def
 classend def
 /B A << >> classbegin
@@ -87,6 +88,15 @@ classend def
   A /x known not and (a class does not take blocks) check
 { << /isa Object >> /new A send } failure (oop: /new given an undeclared field /isa) eq
   (new refuses to be told the class link) check
+{ /Bad Object << /scale 1 >> classbegin classend def } stopped pop count 0 eq tidy and
+  (a refused class leaves no operand behind) check
+/K A << >> classbegin /describe { /zz 1 def } def classend def
+{ /describe K send } failure (oop: undeclared field /zz defined in a method of class K) eq
+  K /zz known not and tidy and (an overridden class message cannot define into the class) check
+/probe2 a send 1 eq tidy and
+  (the same for a dictionary with a false class link) check
+{ /getx << /isa 5 >> send } failure (oop: send needs an object) eq
+  (a false class link is refused by name) check
 /probe a send 1 eq tidy and
   (a failed send to a non-object, caught in a method, leaves that method's fields in scope) check
 /u << >> /new A send def

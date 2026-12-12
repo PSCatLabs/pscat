@@ -31,7 +31,8 @@
 % Ghostscript refuse slightly different names; restore inside a method of a
 % save taken before the send is not supported.
 
-/oop--state << /self null /base 0 /cdepth 0 >> def
+/oop--state << /self null /base 0 /cdepth 0 /cops 0 >> def
+/oop--classkeys << /ClassName true /Super true /Fields true /Table true /Own true >> def
 /oop--classmsgs << /new true /class true /understands? true /isa? true /describe true >> def
 /oop--reserved << /isa true /Table true /Fields true /Super true /ClassName true /Own true
   /self true /send true /super true >> def
@@ -150,52 +151,59 @@
   << /ClassName oop.name /Super oop.parent /Fields oop.all /Table oop.table /Own oop.body >>
   end
 } bind def
-% A refused class leaves no dictionary open.
+% A refused class leaves no dictionary open and no operand behind.
 /classend {
-  //oop--state /cdepth countdictstack 1 sub put
+  //oop--state /cdepth countdictstack 1 sub dup 3 lt { pop 3 } if put
+  //oop--state /cops count 2 sub put
   //oop--classend stopped {
-    countdictstack //oop--state /cdepth get sub { end } repeat stop
+    countdictstack //oop--state /cdepth get sub { end } repeat
+    count //oop--state /cops get sub { pop } repeat stop
   } if
 } bind def
 
-% ( obj -- names ) take every undeclared key out of an instance; give their names.
+% ( obj -- names ) take every key that does not belong out of an instance
+% or a class; give their names.
 /oop--strip {
-  1 dict begin /oop.o exch def
-  [ oop.o { pop dup /isa eq { pop } {
-      dup oop.o /isa get /Fields get exch known { pop } if } ifelse } forall ]
+  2 dict begin /oop.o exch def
+  /oop.ok oop.o /Table known { //oop--classkeys } { oop.o /isa get /Fields get } ifelse def
+  [ oop.o { pop dup /isa eq { pop } { oop.ok 1 index known { pop } if } ifelse } forall ]
   dup { oop.o exch undef } forall
   end
 } bind def
 
 % ( flag saved prevself prevbase -- ) leave a send: close whatever the method
-% left open, check the instance grew no undeclared field, put the sender's
-% dictionaries back, and pass a stop on.
+% left open, check the receiver grew no undeclared name, put the sender's
+% dictionaries back, and pass a stop on. The check compares key counts, so
+% a method that removes one field and adds one stray name gets past it.
 /oop--leave {
   countdictstack //oop--state /base get sub { end } repeat
-  //oop--state /self get dup /Table known { pop null } {
-    dup length 1 index /isa get /Fields get length 1 add eq { pop null } {
-      dup //oop--strip exec exch /isa get exch 2 array astore   % [ class names ]
-    } ifelse
-  } ifelse
+  //oop--state /self get
+  dup length 1 index /Table known { 5 } { 1 index /isa get /Fields get length 1 add } ifelse
+  eq { pop null } { dup //oop--strip exec 2 array astore } ifelse   % [ receiver names ]
   5 1 roll
   //oop--state /base 3 -1 roll put
   //oop--state /self 3 -1 roll put
   dup length 1 sub -1 0 { 1 index exch get begin } for pop
   { pop stop } if
   dup null ne {
-    aload pop dup length 0 eq {
-      pop //oop--cname exec
-      (oop: a method removed a declared field from an instance of ) exch //oop--cat exec //oop--fail exec
+    aload pop exch dup /Table known { (class ) } { /isa get () } ifelse
+    exch //oop--cname exec //oop--cat exec exch       % where names
+    dup length 0 eq {
+      pop (oop: a method removed a declared field from an instance of ) exch //oop--cat exec //oop--fail exec
     } {
       0 get dup length string cvs (oop: undeclared field /) exch //oop--cat exec
-      ( defined in a method of ) //oop--cat exec exch //oop--cname exec //oop--cat exec //oop--fail exec
+      ( defined in a method of ) //oop--cat exec exch //oop--cat exec //oop--fail exec
     } ifelse
   } if pop
 } bind def
 
 % ( ... /selector|{block} obj -- ... )
 /send {
-  dup type /dicttype eq { dup /Table known 1 index /isa known or } { false } ifelse
+  dup type /dicttype eq {
+    dup /Table known { true } {
+      dup /isa known { dup /isa get dup type /dicttype eq { /Table known } { pop false } ifelse } { false } ifelse
+    } ifelse
+  } { false } ifelse
     not { (oop: send needs an object) //oop--fail exec } if
   dup /Table known {                              % a class answers a fixed few messages
     1 index type /nametype eq { //oop--classmsgs 2 index known } { false } ifelse not {
