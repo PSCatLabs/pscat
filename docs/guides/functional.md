@@ -235,7 +235,7 @@ with `fp-fold`:
 /Times-Roman findfont [
   [ << /Amount 0.15 >>      /ff-distress ]
   [ << /Metal /Gold >>      /ff-balloon  ]
-  [ << /Offset [30 -30] >>  /ff-shadow   ]
+  [ << /Offset [90 -90] >>  /ff-shadow   ]
 ] ff-pipe /GoldenTimes exch definefont pop
 /GoldenTimes findfont 90 scalefont setfont 40 200 moveto (Gold) show
 ```
@@ -269,11 +269,14 @@ lists every setting with its unit.
 glyph painted, so a derived font never paints from a painted glyph. It
 keeps the original outline font (`/FFBase`), a list of geometry stages that
 run on the outline (`/FFGeom`: warp, handwritten), and one paint procedure
-(`/FFPaint`). Geometry functors add a stage; paint functors replace the
-paint; wrapper functors (shadow, extrude, distress, ink bleed) call the
-paint they wrap. So stages compose in any order, and `ff-material` and
-`ff-inflate` give the same font in either order. A paint functor applied
-last replaces everything painted before it.
+(`/FFPaint`), itself a core paint (`/FFCore`) inside a list of wrappers
+(`/FFWraps`). Geometry functors add a stage; paint functors replace the
+core paint; wrapper functors (shadow, extrude, distress, ink bleed) add a
+wrapper around it, which stays when a later functor replaces the core. So
+stages compose in any order: `[distress][balloon][shadow]` is a worn,
+shadowed balloon, and `ff-material` and `ff-inflate` give the same font in
+either order. Two paint functors in one pipe keep only the later one, and
+`ff-geom-only` drops the paint and the wrappers.
 
 **Metrics and spacing.** Every glyph advances by the base glyph's width, so
 `stringwidth` is the base font's. Effects that paint outside the outline
@@ -326,6 +329,11 @@ glyph and `ff-pathmap` bends the current path point by point.
   showpage
 } for
 ```
+
+The base is used at its own design size: a `scalefont` or `makefont`
+applied to the base before the functor (an oblique slant, condensing) is
+dropped, so slant or condense the derived font instead
+(`/Slanted findfont [1 0 0.25 1 0 0] makefont`).
 
 Limits: the base must be an outline font (Type 1, TrueType or OpenType; a
 Type 3 face such as HandScript raises `ff-base-must-be-an-outline-font` and

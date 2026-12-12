@@ -29,9 +29,10 @@
 %   /FFParams every functor's settings merged, for introspection
 %
 % Geometry functors append a stage and keep the paint; paint functors
-% replace the paint, and wrapper functors (shadow, extrude) call the inner
-% paint again, with ff-glyphpath to remake the path. So any order of
-% geometry and paint stages composes.
+% replace the core paint (/FFCore), and wrapper functors (shadow, extrude,
+% distress, ink bleed) add to /FFWraps, a list of [params proc] around the
+% core that a later paint functor keeps. /FFPaint is the core inside its
+% wrappers. So any order of geometry and paint stages composes.
 %
 % Glyph space in BuildChar is 1000 units per em whatever the base's own
 % FontMatrix, so every length below is in 1/1000 em, at any point size.
@@ -170,27 +171,27 @@
 /ff-pathmap {
   dup //ff--proc? exec not { ff-warp-must-be-a-procedure } if
   12 dict begin
-  /wp exch def /step 12 def
+  /ff.pm.wp exch def /ff.pm.step 12 def
   flattenpath
-  /recs [ { /m 3 1 roll } { /l 3 1 roll } {} { /z } pathforall ] def
+  /ff.pm.recs [ { /m 3 1 roll } { /l 3 1 roll } {} { /z } pathforall ] def
   newpath
-  /cx 0 def /cy 0 def /sx 0 def /sy 0 def
-  /emit { wp } def
-  /seg { % x y -- line to x y from cx cy in short steps
-    /ty exch def /tx exch def
-    /n tx cx sub dup mul ty cy sub dup mul add sqrt step div ceiling cvi def
-    n 1 lt { /n 1 def } if
-    1 1 n { n div /f exch def
-      cx tx cx sub f mul add cy ty cy sub f mul add emit
+  /ff.pm.cx 0 def /ff.pm.cy 0 def /ff.pm.sx 0 def /ff.pm.sy 0 def
+  /ff.pm.emit { ff.pm.wp } def
+  /ff.pm.seg { % x y -- line to x y from ff.pm.cx ff.pm.cy in short steps
+    /ff.pm.ty exch def /ff.pm.tx exch def
+    /ff.pm.n ff.pm.tx ff.pm.cx sub dup mul ff.pm.ty ff.pm.cy sub dup mul add sqrt ff.pm.step div ceiling cvi def
+    ff.pm.n 1 lt { /ff.pm.n 1 def } if
+    1 1 ff.pm.n { ff.pm.n div /ff.pm.f exch def
+      ff.pm.cx ff.pm.tx ff.pm.cx sub ff.pm.f mul add ff.pm.cy ff.pm.ty ff.pm.cy sub ff.pm.f mul add ff.pm.emit
       //ff--ops 1 get exec } for
-    /cx tx def /cy ty def } def
-  0 1 recs length 1 sub {
-    /i exch def recs i get
-    dup /m eq { pop recs i 1 add get recs i 2 add get
-                /cy exch def /cx exch def /sx cx def /sy cy def
-                cx cy emit //ff--ops 0 get exec } {
-    dup /l eq { pop recs i 1 add get recs i 2 add get seg } {
-    dup /z eq { pop sx sy seg //ff--ops 3 get exec } { pop } ifelse } ifelse } ifelse
+    /ff.pm.cx ff.pm.tx def /ff.pm.cy ff.pm.ty def } def
+  0 1 ff.pm.recs length 1 sub {
+    /ff.pm.i exch def ff.pm.recs ff.pm.i get
+    dup /m eq { pop ff.pm.recs ff.pm.i 1 add get ff.pm.recs ff.pm.i 2 add get
+                /ff.pm.cy exch def /ff.pm.cx exch def /ff.pm.sx ff.pm.cx def /ff.pm.sy ff.pm.cy def
+                ff.pm.cx ff.pm.cy ff.pm.emit //ff--ops 0 get exec } {
+    dup /l eq { pop ff.pm.recs ff.pm.i 1 add get ff.pm.recs ff.pm.i 2 add get ff.pm.seg } {
+    dup /z eq { pop ff.pm.sx ff.pm.sy ff.pm.seg //ff--ops 3 get exec } { pop } ifelse } ifelse } ifelse
   } for
   end
 } bind def
@@ -261,9 +262,11 @@
   /merged old params //ff--merge exec def
   params /FFPad known { /pad pad params /FFPad get add def } if
   params /FFMaterial known { /mat params /FFMaterial get def } if
-  merged /FFPad known { merged /FFPad undef } if
-  merged /FFMaterial known { merged /FFMaterial undef } if
-  /font 20 dict def
+  /core params /FFCore known { params /FFCore get } { /paint load } ifelse def
+  /wraps params /FFWraps known { params /FFWraps get } { [] } ifelse def
+  [ /FFPad /FFMaterial /FFCore /FFWraps ]
+    { merged 1 index known { merged exch undef } { pop } ifelse } forall
+  /font 24 dict def
   font begin
     /FontType 3 def
     /FontMatrix [0.001 0 0 0.001 0 0] def
@@ -272,6 +275,7 @@
     /Encoding base /Encoding get def
     /FFBase base def /FFUnit unit def /FFBaseBBox bbox def
     /FFGeom geom def /FFPaint /paint load def /FFParams merged def /FFPad pad def
+    /FFCore /core load def /FFWraps wraps def
     mat null ne { /FFMaterial mat def } if
     /FFState 2 dict dup /Count 0 put def
     /BuildChar //ff--buildchar def
@@ -294,6 +298,26 @@
 % @example: /Times-Roman findfont ff-paint pop
 /ff-paint {
   //ff--font exec dup /FFPaint known { /FFPaint get } { pop //ff--fill } ifelse
+} bind def
+
+% ( font -- proc ) the core paint, inside every wrapper (shadow, extrude,
+% distress, ink bleed); fill for an outline font
+% @internal
+/ff--core {
+  //ff--font exec dup /FFCore known { /FFCore get } { //ff-paint exec } ifelse
+} bind def
+
+% ( font -- array ) the wrappers around the core paint, innermost first,
+% each [ params proc ]; the proc takes ( params inner -- )
+% @internal
+/ff--wraps {
+  //ff--font exec dup /FFWraps known { /FFWraps get } { pop [] } ifelse
+} bind def
+
+% ( core wraps -- paint ) wraps the core paint, innermost first
+% @internal
+/ff--wrapall {
+  { aload pop 3 -1 roll exch //fp-curry exec //fp-curry exec } forall
 } bind def
 
 % ( font -- ) sets a derived font's glyph counter (for /Vary) back to 0
@@ -321,6 +345,8 @@
 % ( font P stage -- font' ) a geometry functor's result
 % @internal
 /ff--add-geom {
+  1 index /FFCore 4 index //ff--core exec put
+  1 index /FFWraps 4 index //ff--wraps exec put
   2 index //ff-geom exec exch //ff--append exec
   2 index //ff-paint exec //ff-derive exec
 } bind def
@@ -329,6 +355,9 @@
 % @internal
 /ff--set-paint {
   1 index /FFShaded known not { 1 index /FFShaded false put } if
+  1 index /FFCore 2 index put
+  1 index /FFWraps 4 index //ff--wraps exec put
+  2 index //ff--wraps exec //ff--wrapall exec
   2 index //ff-geom exec exch //ff-derive exec
 } bind def
 
@@ -336,16 +365,24 @@
 % is still there, so /FFShaded (a material-aware paint) is kept
 % @internal
 /ff--wrap-paint {
+  1 index /FFCore 4 index //ff--core exec put
+  1 index 1 index 2 array astore
+  3 index //ff--wraps exec exch //ff--append exec
+  2 index /FFWraps 2 index put
+  exch pop 2 index //ff--core exec exch //ff--wrapall exec
   2 index //ff-geom exec exch //ff-derive exec
 } bind def
 
 % Returns a font that only fills the (transformed) outline in the colour
 % current at show. Over an outline font it looks like the font itself;
-% over a derived font it drops the paint and keeps the geometry.
+% over a derived font it drops the paint and keeps the geometry. Takes
+% ( font -- font ) or, like every other functor, ( font params -- font ),
+% so it can be a pipe stage; the settings are ignored.
 % @kind: Procedure
 % @summary: Derive a font that fills the transformed outline in the current colour, dropping any paint.
 % @example: /Times-Roman findfont ff-geom-only /PlainTimes exch definefont pop
 /ff-geom-only {
+  dup type /dicttype eq { dup /FontType known not { pop } if } if
   //ff--font exec dup //ff-geom exec 0 dict exch //ff--fill //ff-derive exec
 } bind def
 
@@ -507,7 +544,7 @@
   m /Reflectivity P /Reflectivity get cvr put
   /Q P dup length 1 add dict copy def Q /FFMaterial m put
   src /FFParams known { src /FFParams get /FFShaded false //ff--get exec } { false } ifelse
-    { Q /FFShaded true put src Q src //ff-paint exec //ff--set-paint exec }
+    { Q /FFShaded true put src Q src //ff--core exec //ff--set-paint exec }
     { src Q //ff--metal-paint //ff--set-paint exec } ifelse
   end
 } bind def
@@ -652,7 +689,7 @@
 % @kind: Procedure
 % @summary: Inflate letters into puffy foil-balloon pillows shaded with the font's material, with crimped seams and a soft shadow.
 % @example: /Times-Roman findfont << /Inflation 0.7 >> ff-inflate /PuffyTimes exch definefont pop
-% @param: /Inflation [0..1] How far the outline grows and rounds; 1 is a tenth of the em (default 0.7)
+% @param: /Inflation [ratio] How far the outline grows and rounds, 0 to 1.5; 1 is a tenth of the em (default 0.7)
 % @param: /Light [array] Direction toward the light as [dx dy] in glyph space (default [-0.55 0.83], upper left)
 % @param: /Seams [boolean] Crimped seam round the edge and pinch creases at inner corners (default true)
 % @param: /Shadow [boolean] A soft cast shadow below the letter (default true)
@@ -677,9 +714,11 @@
 % @example: /Times-Roman findfont << /Metal /Silver /Inflation 0.8 /Seams true >> ff-balloon /Times-Balloon exch definefont pop
 % @param: /Metal [name] /Silver, /Gold, /Chrome, /Rose or /Copper (default /Silver)
 % @param: /Reflectivity [0..1] How mirror-like the foil is (default 0.8)
-% @param: /Inflation [0..1] How far the outline grows and rounds (default 0.7)
+% @param: /Inflation [ratio] How far the outline grows and rounds, 0 to 1.5 (default 0.7)
+% @param: /Light [array] Direction toward the light as [dx dy] in glyph space (default [-0.55 0.83])
 % @param: /Seams [boolean] Crimped seams and pinch creases (default true)
 % @param: /Shadow [boolean] A soft cast shadow (default true)
+% @param: /ShadowColor [rgb array] Colour of the cast shadow on its darkest step (default [0.80 0.78 0.76])
 /ff-balloon {
   //ff--balloon-defaults //ff--setup exec
   dup 3 1 roll //ff-material exec exch //ff-inflate exec
@@ -768,8 +807,7 @@
   dup length 1 add dict copy
   dup /FFPad 1 index /Offset get aload pop abs exch abs 2 copy lt { exch } if pop
     2 index /Blur get add put
-  dup 2 index //ff-paint exec
-  { //ff--shadow-paint exec } //fp-curry exec //fp-curry exec
+  { //ff--shadow-paint exec }
   //ff--wrap-paint exec
 } bind def
 
@@ -804,8 +842,7 @@
 /ff-extrude {
   //ff--extrude-defaults //ff--setup exec
   dup length 1 add dict copy dup /FFPad 1 index /Depth get put
-  dup 2 index //ff-paint exec
-  { //ff--extrude-paint exec } //fp-curry exec //fp-curry exec
+  { //ff--extrude-paint exec }
   //ff--wrap-paint exec
 } bind def
 
@@ -847,8 +884,7 @@
 % @param: /Seed [integer] Texture seed (default 1)
 /ff-distress {
   //ff--distress-defaults //ff--setup exec
-  dup 2 index //ff-paint exec
-  { //ff--distress-paint exec } //fp-curry exec //fp-curry exec
+  { //ff--distress-paint exec }
   //ff--wrap-paint exec
 } bind def
 
@@ -895,8 +931,7 @@
 /ff-inkbleed {
   //ff--inkbleed-defaults //ff--setup exec
   dup length 1 add dict copy dup /FFPad 1 index /Amount get 80 mul put
-  dup 2 index //ff-paint exec
-  { //ff--inkbleed-paint exec } //fp-curry exec //fp-curry exec
+  { //ff--inkbleed-paint exec }
   //ff--wrap-paint exec
 } bind def
 
@@ -909,11 +944,13 @@
 % @internal
 /ff--warp-stage {
   4 dict begin /P exch def /a P /Amount get def
+  % the glyph's middle: half its advance, at least 100 units
+  /ff.wc ff.str stringwidth pop 2 div dup 100 lt { pop 100 } if def
   P /Mode get
   dup /wave eq { pop { exch dup 3 1 roll 0.9 mul sin a 60 mul mul add } } if
-  dup /arc eq { pop { exch dup 3 1 roll 300 sub dup mul a -0.0016 mul mul add 60 a mul add } } if
+  dup /arc eq { pop { exch dup 3 1 roll ff.wc sub ff.wc div dup mul a 150 mul mul add } } if
   dup /bulge eq { pop { dup 340 sub dup mul 120000 div 1 exch sub a mul 1 add
-                        3 -1 roll 300 sub mul 300 add exch } } if
+                        3 -1 roll ff.wc sub mul ff.wc add exch } } if
   dup /shear eq { pop { dup a 0.6 mul mul 3 -1 roll add exch } } if
   //ff-pathmap exec
   end
@@ -921,8 +958,8 @@
 
 % Bends each glyph's outline with a nonlinear warp, by flattening the path
 % and rebuilding it point by point. Each mode works on the glyph alone
-% (BuildChar does not know where in the string a glyph sits): /arc curves
-% each letter like a smile, /wave ripples it, /bulge swells its middle,
+% (BuildChar does not know where in the string a glyph sits): /arc lifts
+% each letter's sides like a smile, /wave ripples it, /bulge swells its middle,
 % /shear slants it.
 % @kind: Procedure
 % @summary: Bend each glyph's outline with a nonlinear warp: arc, wave, bulge or shear.

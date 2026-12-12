@@ -11,9 +11,13 @@ A Type 3 glyph cannot be read back as a path (`charpath` on a Type 3 font
 gives nothing), so a derived font never paints from a painted glyph. Every
 derived font holds the original outline font (`/FFBase`, normalised to a
 1000-unit em as `/FFUnit`), a list of geometry procedures applied to the
-outline (`/FFGeom`) and one paint procedure (`/FFPaint`). Geometry functors
-append to the list, paint functors replace the paint, wrappers (shadow,
-extrude, distress, ink bleed) call the paint they wrap. `ff-material`
+outline (`/FFGeom`) and one paint procedure (`/FFPaint`), built from a core
+paint (`/FFCore`) and a list of wrappers (`/FFWraps`, `[params proc]`
+pairs, innermost first). Geometry functors append to the list, paint
+functors replace the core and re-wrap it, wrappers (shadow, extrude,
+distress, ink bleed) add to the wrapper list. So a wrapper survives a
+later paint (the review of PR #1775 found the first version dropped it:
+`[distress][balloon][shadow]` drew a plain balloon). `ff-material`
 records a material (`/FFMaterial`) that `ff-inflate` shades with, so the two
 compose in either order (tested). `/FFShaded` marks a paint that uses the
 material; a later flat paint functor clears it.
@@ -66,6 +70,7 @@ and every `stringwidth` repaints.
 | warp bends the whole line | each glyph is warped in its own glyph space | a font cannot see its neighbours; for a line warp use `lib/warp.ps` |
 | glass refracts what is behind it | translucent tint, highlights, a caustic and a rim (`setalpha`; opaque tints in Ghostscript) | no backdrop sampling in PostScript |
 | effects stay inside the advance | inflation, shadow, extrusion and ink bleed paint past it and can overlap a neighbour | widths stay the base's, so layout matches; add `ashow` tracking |
+| a `makefont` on the base (slant, condense) carries through | dropped: the base is normalised to its design size | the derived font's FontMatrix is fixed at 0.001; slant the derived font instead |
 | repeated letters vary | identical unless `/Vary true` | determinism; `/Vary` uses a per-font counter, reset with `ff-reset` |
 | Ghostscript renders the same | gs shows a small notch at the union clip on some joins and paints `setalpha` effects opaque | gs differences in `strokepath` union clipping; `setalpha` is pscat-only and guarded |
 

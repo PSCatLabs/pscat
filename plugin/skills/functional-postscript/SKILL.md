@@ -119,9 +119,10 @@ Functors: `ff-balloon` (`ff-material` + `ff-inflate`; `/Metal /Silver /Gold
 - Lengths are 1/1000 em at any size. Widths stay the base font's, so add
   spacing (`ashow`) for effects that grow the letter (balloon, shadow,
   extrude).
-- Geometry stages (warp, handwritten) and paint compose in any order; a
-  paint functor applied last replaces earlier paint, wrappers (shadow,
-  extrude, distress, ink bleed) keep it.
+- Stages compose in any order: geometry stages (warp, handwritten) bend the
+  outline, a paint functor replaces the core paint, and wrappers (shadow,
+  extrude, distress, ink bleed) stay around whatever paint comes later.
+- A `makefont` on the base is dropped; apply it to the derived font.
 - The base must be an outline font: a Type 3 face (HandScript) raises
   `ff-base-must-be-an-outline-font`.
 - Same `/Seed`, same pixels; `/Vary true` varies repeated letters

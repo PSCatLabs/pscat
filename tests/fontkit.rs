@@ -78,7 +78,7 @@ fn ink_box(px: &[u8], w: usize) -> (usize, usize, usize, usize) {
 
 /// One stage array per functor, as ff-pipe takes it.
 const FUNCTORS: &[(&str, &str)] = &[
-    ("geom-only", "[ [ << >> { pop ff-geom-only } ] ]"),
+    ("geom-only", "[ [ << >> /ff-geom-only ] ]"),
     ("balloon", "[ [ << /Metal /Silver >> /ff-balloon ] ]"),
     ("inflate", "[ [ << /Inflation 0.5 >> /ff-inflate ] ]"),
     ("material", "[ [ << /Metal /Gold >> /ff-material ] ]"),
@@ -125,8 +125,9 @@ fn derived_fonts_keep_the_base_advance_widths() {
                 ),
             );
             let s = stack(&it);
-            let dx: f64 = s[0].parse().expect("number");
-            let dy: f64 = s[1].parse().expect("number");
+            // the stack holds |dy| then |dx|
+            let dy: f64 = s[0].parse().expect("number");
+            let dx: f64 = s[1].parse().expect("number");
             assert!(
                 dx < 1e-3 && dy < 1e-3,
                 "{base} {name}: width differs by {dx} {dy}"
@@ -155,16 +156,39 @@ fn a_prescaled_or_derived_base_gives_the_same_widths() {
 
 #[test]
 fn a_three_stage_pipe_composes_in_any_order() {
-    let orders = [
-        "[ [ << /Amount 0.2 >> /ff-distress ] [ << /Metal /Gold >> /ff-balloon ] [ << /Offset [30 -30] >> /ff-shadow ] ]",
-        "[ [ << /Offset [30 -30] >> /ff-shadow ] [ << /Mode /arc >> /ff-warp ] [ << /Metal /Rose >> /ff-material ] ]",
-        "[ [ << /Mode /shear >> /ff-warp ] [ << /Depth 60 >> /ff-extrude ] [ << /Jitter 0.5 >> /ff-handwritten ] ]",
+    // Every stage of each pipe must show: dropping any one of them changes
+    // the pixels, whatever its kind and place (a wrapper before a paint, a
+    // geometry stage between two paints, a paint last).
+    let pipes: [[&str; 3]; 3] = [
+        [
+            "[ << /Amount 0.3 /Seed 2 >> /ff-distress ]",
+            "[ << /Metal /Gold >> /ff-balloon ]",
+            "[ << /Offset [120 -120] >> /ff-shadow ]",
+        ],
+        [
+            "[ << /Offset [60 -60] >> /ff-shadow ]",
+            "[ << /Mode /arc /Amount 0.6 >> /ff-warp ]",
+            "[ << /Metal /Rose >> /ff-material ]",
+        ],
+        [
+            "[ << /Mode /shear >> /ff-warp ]",
+            "[ << /Depth 60 >> /ff-extrude ]",
+            "[ << /Jitter 0.5 >> /ff-handwritten ]",
+        ],
     ];
     let mut hashes = Vec::new();
-    for stages in orders {
-        let px = render("Times-Roman", stages, "Hg", 60, 160, 90);
-        assert!(ink(&px) > 400, "{stages}: too little ink ({})", ink(&px));
-        hashes.push(fnv1a(&px));
+    for stages in pipes {
+        let full = format!("[ {} ]", stages.join(" "));
+        let px = render("Times-Roman", &full, "Hg", 60, 180, 100);
+        assert!(ink(&px) > 400, "{full}: too little ink ({})", ink(&px));
+        let h = fnv1a(&px);
+        for k in 0..3 {
+            let rest: Vec<&str> = (0..3).filter(|&j| j != k).map(|j| stages[j]).collect();
+            let less = format!("[ {} ]", rest.join(" "));
+            let q = fnv1a(&render("Times-Roman", &less, "Hg", 60, 180, 100));
+            assert_ne!(h, q, "{full}: stage {} changed nothing", stages[k]);
+        }
+        hashes.push(h);
     }
     hashes.dedup();
     assert_eq!(hashes.len(), 3, "different pipelines drew the same pixels");
@@ -212,7 +236,8 @@ fn material_and_inflation_compose_in_either_order() {
         80,
     );
     assert_eq!(fnv1a(&a), fnv1a(&b));
-    // and a paint that replaces the inflation is not shaded by a later material
+    // a flat paint after inflate clears the shading flag, so a later
+    // material replaces that paint instead of re-shading the inflation
     let c = render(
         "Times-Roman",
         "[ [ << >> /ff-inflate ] [ << >> /ff-outline ] [ << /Metal /Gold >> /ff-material ] ]",
@@ -229,7 +254,11 @@ fn material_and_inflation_compose_in_either_order() {
         150,
         80,
     );
-    assert_eq!(fnv1a(&c), fnv1a(&d), "outline should drop the inflation");
+    assert_eq!(
+        fnv1a(&c),
+        fnv1a(&d),
+        "a material after a flat paint should replace it"
+    );
 }
 
 #[test]
@@ -340,6 +369,33 @@ fn measuring_first_does_not_change_the_show() {
 }
 
 #[test]
+fn a_wrapper_survives_a_later_paint() {
+    // distress then balloon keeps the holes; shadow then material keeps the shadow
+    for (with, without) in [
+        (
+            "[ [ << /Amount 0.4 /Seed 2 >> /ff-distress ] [ << >> /ff-balloon ] ]",
+            "[ [ << >> /ff-balloon ] ]",
+        ),
+        (
+            "[ [ << /Offset [80 -80] >> /ff-shadow ] [ << /Metal /Gold >> /ff-material ] ]",
+            "[ [ << /Metal /Gold >> /ff-material ] ]",
+        ),
+    ] {
+        let a = render("Times-Bold", with, "Ho", 60, 160, 90);
+        let b = render("Times-Bold", without, "Ho", 60, 160, 90);
+        assert_ne!(fnv1a(&a), fnv1a(&b), "{with}: the wrapper was dropped");
+    }
+    // ff-geom-only takes an optional settings dict
+    let mut it = interp(10, 10, false);
+    run(
+        &mut it,
+        "/Times-Roman findfont ff-geom-only /FontType get \
+         /Times-Roman findfont << >> ff-geom-only /FontType get",
+    );
+    assert_eq!(stack(&it), ["3", "3"]);
+}
+
+#[test]
 fn a_type3_base_is_rejected_with_its_name() {
     let mut it = interp(10, 10, false);
     let src = "<< /FontType 3 /FontName /Probe3 /FontMatrix [0.001 0 0 0.001 0 0] \
@@ -386,7 +442,7 @@ fn each_functor_renders_as_pinned() {
         ("glass", 0x7c02eae2c8175228),
         ("watercolor", 0xbc3e67efc879f927),
         ("embroidered", 0xda9bbe53b408b268),
-        ("animate", 0x4c154e2008839a27),
+        ("animate", 0x2af93e49c0a7d4bf),
     ];
     let mut got = Vec::new();
     for (name, stages) in FUNCTORS {
