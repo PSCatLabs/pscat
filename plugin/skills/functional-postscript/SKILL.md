@@ -130,4 +130,4 @@ Functors: `ff-balloon` (`ff-material` + `ff-inflate`; `/Metal /Silver /Gold
 - Your own functor: `font params geom paint ff-derive`; the paint runs with
   the glyph outline as the current path, and `ff-glyphpath` remakes it.
 
-Guide: `docs/guides/functional.md`, "Font functors".
+Guide: [Font functors](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/functional.md#font-functors).

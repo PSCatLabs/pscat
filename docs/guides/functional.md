@@ -297,7 +297,10 @@ primitive; `ff-geom` and `ff-paint` read a font's stages and paint. Paint
 procedures run inside `gsave` with the glyph's outline as the current path,
 in glyph space (1000 units per em); `ff-glyphpath` remakes the outline
 (after a `translate`, for a shifted copy), `ff-seed` seeds `rand` for the
-glyph and `ff-pathmap` bends the current path point by point.
+glyph and `ff-pathmap` bends the current path point by point. A geometry
+functor passes its input's `ff-paint` on unchanged, and then its font keeps
+the input's wrappers (shadow, distress) for later stages; a functor with a
+paint of its own, like the one below, replaces them.
 
 ```postscript
 (lib/functional.ps) run

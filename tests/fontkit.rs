@@ -393,6 +393,17 @@ fn a_wrapper_survives_a_later_paint() {
          /Times-Roman findfont << >> ff-geom-only /FontType get",
     );
     assert_eq!(stack(&it), ["3", "3"]);
+    // a user's geometry functor that passes ff-paint on unchanged keeps the
+    // wrappers too, and a wrapper's settings do not refer back to its font
+    let mut it = interp(10, 10, false);
+    run(
+        &mut it,
+        "/Times-Roman findfont << /Offset [120 -120] >> ff-shadow \
+         dup << >> exch dup ff-geom exch ff-paint ff-derive \
+         << /Width 20 >> ff-outline /FFWraps get length \
+         /Times-Roman findfont << >> ff-shadow /FFWraps get 0 get 0 get /FFWraps known",
+    );
+    assert_eq!(stack(&it), ["1", "false"]);
 }
 
 #[test]

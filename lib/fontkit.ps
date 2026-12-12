@@ -236,7 +236,11 @@
 % settings to merge into /FFParams (the keys /FFPad and /FFMaterial are
 % taken by the core: a bbox margin to add and a material to set), geom the
 % complete stage array and paint the complete paint procedure. Functors
-% build both from ff-geom and ff-paint of their input.
+% build both from ff-geom and ff-paint of their input. /FFCore and
+% /FFWraps are reserved too. A paint passed on unchanged (the input's
+% ff-paint, as a geometry functor does) keeps the input's wrappers, so a
+% later paint functor still finds them; any other paint is the new core
+% with no wrappers.
 % @kind: Procedure
 % @summary: Derive a Type 3 font from an outline or derived font, given merged settings, geometry stages and a paint procedure.
 % @example: /Times-Roman findfont << >> [] { 0.8 0 0 setrgbcolor fill } ff-derive /RedTimes exch definefont pop
@@ -262,8 +266,15 @@
   /merged old params //ff--merge exec def
   params /FFPad known { /pad pad params /FFPad get add def } if
   params /FFMaterial known { /mat params /FFMaterial get def } if
-  /core params /FFCore known { params /FFCore get } { /paint load } ifelse def
-  /wraps params /FFWraps known { params /FFWraps get } { [] } ifelse def
+  % a paint passed through unchanged (a user's geometry functor) keeps the
+  % source's core and wrappers; any other paint becomes the whole core
+  /inh params /FFCore known not
+    src /FFPaint known { src /FFPaint get /paint load eq } { false } ifelse and def
+  /core params /FFCore known { params /FFCore get }
+    { inh { src /FFCore known { src /FFCore get } { src /FFPaint get } ifelse }
+          { /paint load } ifelse } ifelse def
+  /wraps params /FFWraps known { params /FFWraps get }
+    { inh { src /FFWraps known { src /FFWraps get } { [] } ifelse } { [] } ifelse } ifelse def
   [ /FFPad /FFMaterial /FFCore /FFWraps ]
     { merged 1 index known { merged exch undef } { pop } ifelse } forall
   /font 24 dict def
@@ -345,6 +356,7 @@
 % ( font P stage -- font' ) a geometry functor's result
 % @internal
 /ff--add-geom {
+  exch dup length 2 add dict copy exch
   1 index /FFCore 4 index //ff--core exec put
   1 index /FFWraps 4 index //ff--wraps exec put
   2 index //ff-geom exec exch //ff--append exec
@@ -355,6 +367,7 @@
 % @internal
 /ff--set-paint {
   1 index /FFShaded known not { 1 index /FFShaded false put } if
+  exch dup length 2 add dict copy exch
   1 index /FFCore 2 index put
   1 index /FFWraps 4 index //ff--wraps exec put
   2 index //ff--wraps exec //ff--wrapall exec
@@ -365,11 +378,13 @@
 % is still there, so /FFShaded (a material-aware paint) is kept
 % @internal
 /ff--wrap-paint {
-  1 index /FFCore 4 index //ff--core exec put
   1 index 1 index 2 array astore
   3 index //ff--wraps exec exch //ff--append exec
-  2 index /FFWraps 2 index put
-  exch pop 2 index //ff--core exec exch //ff--wrapall exec
+  3 -1 roll dup length 2 add dict copy
+  dup /FFWraps 3 index put
+  dup /FFCore 5 index //ff--core exec put
+  3 1 roll exch pop
+  2 index //ff--core exec exch //ff--wrapall exec
   2 index //ff-geom exec exch //ff-derive exec
 } bind def
 
