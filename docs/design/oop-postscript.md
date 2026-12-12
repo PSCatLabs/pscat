@@ -332,7 +332,7 @@ child issues for the dispatcher to weigh:
 
 **`send` as an operator.** NeWS moved `send` into C; 2.0 says "Some class
 operators are implemented in C for performance reasons" (G20 p.222, V). In
-pscat a full `send` costs about 205 interpreter steps against 4 for a plain
+pscat a full `send` costs about 223 interpreter steps against 4 for a plain
 call (section 8). That is fine for documents and widgets and wrong for a
 per-pixel loop. The recommendation is to ship in PostScript, measure the
 phase 3 showcases, and only then decide. An engine `send` would be a
@@ -419,16 +419,21 @@ classend def
 
 ### 7.2 What a send does
 
-1. Find the method in the receiver's class table. Not there: the
-   `/doesNotUnderstand` hook, or the error.
-2. If the receiver is already the current receiver, just run the method.
+1. Check the receiver is an object, before anything is changed. A class
+   takes `/new` and the introspection messages and nothing else, so no
+   method or block can `def` into a class. Find the method in the
+   receiver's class table. Not there: the `/doesNotUnderstand` hook, or
+   the error.
+2. If the receiver is already the current receiver, just run the method:
+   a send to self is a plain call, and steps 3 to 6 do not apply to it.
    Otherwise:
 3. Take the sender's dictionaries (everything above the mark where the
    current send began) off the dictionary stack and keep them.
 4. `begin` the class table, then the instance.
 5. Run the method under `stopped`.
-6. Pop back to the mark, whatever the method left open. Check the instance
-   has no undeclared field. Put the sender's dictionaries back. If the
+6. Pop back to the mark, whatever the method left open. Take any
+   undeclared name out of the instance (an error if the method returned
+   normally). Put the sender's dictionaries back. If the
    method stopped, `stop` again, so the error travels on with its
    original `$error`.
 
@@ -440,6 +445,12 @@ Consequences, all checked in the prototype on both interpreters:
   current receiver exactly as they were.
 - `exit` inside a method cannot leave a loop in the caller; it is
   `invalidexit`. NeWS's primitive had the same rule.
+
+A send to self gets none of the three: a local dictionary the method has
+open stays open and can shadow a field in the method it calls, the frame
+is the caller's, and `exit` in the called method leaves the caller's
+loop. That is what a bare-name call does too, and what NeWS's rewrite of
+self sends amounted to. `proto_check.ps` records the shadowing as a check.
 
 ### 7.3 Inside a method
 
@@ -465,6 +476,10 @@ oop: undeclared field /y defined in a method of A
 oop: /new given an undeclared field /q
 oop: /where is an operator name, choose another for a field or method
 oop: super used in a class with no superclass
+oop: /isa is reserved, choose another for a field or method
+oop: send needs an object
+oop: only /new and the introspection messages go to a class, here A
+oop: a method removed a declared field from an instance of A
 ```
 
 Phase 2 should settle whether these stay as generated names or become
@@ -523,6 +538,26 @@ lines /amount oop-sender fp-map 0 { add } fp-fold  % total an invoice
   plain procedures. The guide should say: give fields specific names.
 - **A procedure made in a method and run later has no receiver.** Its
   field names resolve wherever it runs. Use `oop-bound`.
+- **`restore` inside a method of a `save` taken before the send is not
+  supported.** The send's own frame and saved dictionaries are newer than
+  the save. Found in review, probed: Ghostscript raises `invalidrestore`,
+  pscat a `typecheck` when the send returns. Take the `save` and the
+  `restore` on the same side of a send.
+- **The dictionary stack is the receiver's only record that survives
+  `restore`.** The prototype's stale-record test (section 11, question 6)
+  looks for the receiver at its recorded depth. Code that restores a save
+  made in an earlier send and has itself opened that same object by hand
+  at that same depth would fool it. No such case is known.
+- **Which names count as operators differs by interpreter.** The refusal
+  asks `systemdict`, and the two disagree at the edges: Ghostscript's has
+  `start`, `prompt`, `echo`, `arccos`, `arcsin`; pscat's has `setalpha`,
+  `begingroup`. A class that loads on one can be refused on the other.
+  Phase 2 should refuse against a fixed list (the PLRM operator index
+  plus pscat's extensions) so the answer is the same everywhere.
+- **Recursion depth is the interpreter's.** A send nests a few frames on
+  the execution stack. Mutual recursion between two objects reached depth
+  3000 on pscat; Ghostscript raised `execstackoverflow` between 800 and
+  1200.
 - **No encapsulation** (section 4).
 - **Composite defaults are shared** between instances until `/init`
   replaces them.
@@ -536,22 +571,28 @@ else the library adds is prefixed `oop-`, like `fp-` and `aop-`.
 
 ## 8. What the prototype showed
 
-[`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps), about 220
+[`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps), about 260
 lines. The checks are [`examples/oop/proto_check.ps`](../../examples/oop/proto_check.ps):
-17 of 17 pass on pscat and on Ghostscript 10.07.1, with identical output.
-The rows below are those checks, except the last two.
+26 of 26 pass on pscat and on Ghostscript 10.07.1, with identical output.
+The rows below are those checks, except the last two. Nine of the checks,
+and the fixes behind them, came from the review of this work (the PR's
+review record lists them).
 
 | Check | Result |
 |---|---|
-| `super` through a three-class chain where the middle class omits the method, and a `super` call that lands two classes up | Correct. The rewrite fixes the starting class at `classend`, so a flattened table loses nothing. |
+| `super` through a three-class chain where the middle class omits the method, and a `super` call that lands two classes up | Correct: each method appends its mark to what `super` returned, and the checks compare the whole string. The rewrite fixes the starting class at `classend`, so a flattened table loses nothing. |
 | A method that errors with a local dictionary open, caught by a user `stopped` | `countdictstack` back to 3, no current receiver, `$error` names the original command. |
 | `exit` in a method, called inside a caller's loop | `invalidexit`; stack and receiver restored. |
 | A method that `def`s an undeclared name | Error naming the field and the class; the field is removed; the object stays usable. |
-| `/new` given a value for an undeclared field; an unknown message; a field named `scale` | Each is refused with its own message (7.4). |
+| `/new` given a value for an undeclared field, or for `/isa`; an unknown message; a field named `scale`; a field named `isa`; `super` in a class with no superclass | Each is refused with its own message (7.4). A refused class leaves no dictionary open and nothing on the operand stack. |
+| A message other than `/new` and the introspection five, or a block, sent to a class | Refused; the class dictionary is unchanged. |
+| A send to a dictionary that is not an object, caught inside a method | Refused before the sender's context is touched: the method still sees its own fields. |
+| A method that removes a declared field | An error naming the class. |
+| A send to self from a method holding a local dictionary that shadows a field | The local value is read (the documented exception in 7.2). |
 | An object whose method sends to a second object while holding a local dictionary that shadows a field name | The second object sees its own field. |
 | A procedure returned from a method and run later | It reads the global of the same name, not the field. `oop-bound` works. |
 | A class that defines `/doesNotUnderstand` | Receives the selector of an unknown message. |
-| A field set between `save` and `restore`; a `save` inside a method restored after it | The field reverts; later sends still work. |
+| A field set between `save` and `restore`; a `save` inside a method restored after it | The field reverts; later sends still work. A separate probe restored with three other dictionaries open and sent again: correct on both. |
 | An inherited method wrapped with `aop-count` in a subclass | The new class counts its calls; the old class is unchanged. This is change 9 done by hand; `oop-advise` itself is not written yet. |
 | Before binding was added: a method named `scale` | A sibling method's `2 2 scale` ran the method, not the operator. Not in the check file, since the prototype now refuses the name. This is what led to change 4. |
 | The three sketches in section 9 | Render without error on both interpreters; the frame sketch was compared by eye. |
@@ -565,18 +606,18 @@ smallest `--max-steps` that lets 1000 and 3000 iterations finish:
 | Plain procedure call | 4 |
 | `d begin proc end` | 7 |
 | Self call by bare name inside a method | 4 |
-| `/m self send` inside a method | 95 |
-| `send` from outside any method | 205 |
-| `send` to another object from inside a method | 239 |
+| `/m self send` inside a method | 142 |
+| `send` from outside any method | 223 |
+| `send` to another object from inside a method | 272 |
 
-So a full send is about fifty plain calls. In wall time that was about
-2.3 microseconds on the development machine (best of three over 200 000
-sends, measured once on an idle machine before the stale-record guard added
-its 9 steps; indicative only), or some 400 000 sends a second. The
-scene-graph sketch makes 36 184 sends (counted) in 13.1 million steps and
-renders in about half a second. The guard and the swap were not measured
-separately. The obvious savings for phase 2: rewrite self sends to bare
-names, and cache the class table lookup.
+So a full send is about fifty-five plain calls. In wall time that was
+about 2.6 microseconds on the development machine (best of three over
+200 000 sends; indicative only), or some 380 000 sends a second. The
+scene-graph sketch makes 36 184 sends (counted) in 14.6 million steps and
+renders in about half a second. Roughly a third of a self send is the
+stale-record test and the receiver check, which review added; the parts
+were not measured separately. The obvious savings for phase 2: rewrite
+self sends to bare names, and cache the class table lookup.
 
 ## 9. Use cases
 
@@ -681,16 +722,23 @@ For phase 2 to settle; none blocks it.
 3. Spellings for traits and protocols (7.6).
 4. Whether `{...} obj send` should run its block through the `super`
    rewrite. NeWS needed `/doit` for that.
-5. Whether the undeclared-field check should also run when a method ends
-   in an error. The prototype skips it there.
+5. What to do with an undeclared name when a method ends in an error.
+   The prototype removes it and lets the method's own error travel on.
 6. Where the record of the current receiver lives. The prototype keeps it
    in a dictionary, which `restore` can roll back to a send that has
-   ended; it detects that by noticing the send's dictionaries are no longer
-   open. That covers a `save` inside a method restored outside it. It does
-   not cover a `restore` inside a method of a `save` taken before the send,
-   which was not tested. NeWS 1.1 found the receiver by searching the
-   dictionary stack (section 2.4), which no `restore` can disturb; phase 2
-   should weigh that against its cost.
+   ended; before trusting the record it checks that the receiver is still
+   open on the dictionary stack at the recorded depth. That covers a
+   `save` inside a method restored outside it, with other dictionaries
+   open or not. NeWS 1.1 found the receiver by searching the dictionary
+   stack (section 2.4), which no `restore` can disturb; phase 2 should
+   weigh that against its cost. `restore` inside a method of an earlier
+   `save` stays unsupported either way (7.8).
+7. Reserved names. The prototype refuses nine as fields or methods:
+   `isa`, `Table`, `Fields`, `Super`, `ClassName`, `Own`, `self`, `send`,
+   `super`. Phase 2 should move its own keys out of the user's namespace
+   (one hidden key, say) so the list shrinks to the vocabulary.
+8. Packed arrays. The prototype compiles and binds a packed method body
+   (so `true setpacking` is safe); the result is an ordinary array.
 
 ## 12. References
 

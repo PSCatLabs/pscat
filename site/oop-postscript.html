@@ -189,9 +189,9 @@ classend def
   <code>classend</code>, <code>send</code>, <code>self</code>,
   <code>super</code>. The prototype is about two hundred lines of Level 2
   PostScript and runs unchanged on Ghostscript, with
-  <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/proto_check.ps">seventeen checks</a>
+  <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/proto_check.ps">twenty-six checks</a>
   that pass on both. A send costs about as much as
-  fifty plain procedure calls, some 400,000 a second: nothing for a document
+  fifty-five plain procedure calls, some 380,000 a second: nothing for a document
   or a dashboard, too much for a per-pixel loop.</p>
 
   <h2>Three things objects are good for</h2>
@@ -208,7 +208,7 @@ classend def
     <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/scene_graph.ps">Source</a>.</figcaption>
   </figure>
   <p>Every shape answers <code>/draw</code> and <code>/hit</code>, and a
-  subclass writes neither. It writes one method, <code>/outline</code>, and
+  leaf shape writes neither. It writes one method, <code>/outline</code>, and
   the path it fills is the path it is hit-tested against. A group is a shape
   made of shapes, so the house is one object to its parent and three to
   itself. This is the base of anything you can point at.</p>
