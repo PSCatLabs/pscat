@@ -51,12 +51,13 @@ td.no { color:var(--dim); }
   The NeWS Book credits him with having "single-handedly invented
   object-oriented, interactive programming in the PostScript language".</p>
   <p>NeWS lost to X11. Rosenthal, looking back in 2021, lists why: an
-  unfamiliar reverse-polish language, programmers who wanted to control
-  pixels from C, the cost of an interpreter on 1980s hardware, and Sun's
-  control of the source. Its ideas kept turning up afterwards. Don Hopkins,
-  who wrote much of the best NeWS software, describes it as architecturally
-  what the web later called AJAX: code, graphics and data all sent as one
-  language to a programmable display.</p>
+  unfamiliar object-oriented, multi-threaded environment with a "strange
+  'reverse-polish' syntax", programmers who wanted control of the pixels,
+  the difficulty of porting it, and distrust of interpreters. Its ideas kept
+  turning up afterwards. Don Hopkins, who wrote much well-known NeWS
+  software, has called it "architecturally similar to what is now called
+  AJAX": code, graphics and data all sent as one language to a programmable
+  display.</p>
 
   <h2>The trick: a class is a dictionary</h2>
   <p>PostScript looks names up through a stack of dictionaries. Push a
@@ -103,8 +104,9 @@ classend def
         <li class="base">systemdict</li><li class="base">userdict</li>
         <li class="obj">Object</li><li class="obj">Shape</li><li class="obj">Circle</li><li class="obj">c (the receiver)</li>
       </ol>
-      <p><code>send</code> moved into C. It takes the sender's dictionaries
-      off for the duration and puts them back afterwards.</p>
+      <p>In 1.1 <code>send</code> is a C primitive. It takes the sender's
+      dictionaries off for the duration and puts them back afterwards; the
+      2.0 guide documents the same swap.</p>
     </div>
     <div class="stack">
       <b>pscat's design</b>
@@ -186,7 +188,9 @@ classend def
   <p>The five words are NeWS's: <code>classbegin</code>,
   <code>classend</code>, <code>send</code>, <code>self</code>,
   <code>super</code>. The prototype is about two hundred lines of Level 2
-  PostScript and runs unchanged on Ghostscript. A send costs about as much as
+  PostScript and runs unchanged on Ghostscript, with
+  <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/proto_check.ps">seventeen checks</a>
+  that pass on both. A send costs about as much as
   fifty plain procedure calls, some 400,000 a second: nothing for a document
   or a dashboard, too much for a per-pixel loop.</p>
 
@@ -265,8 +269,9 @@ classend def
       <a href="https://bitsavers.org/pdf/sun/NeWS/800-2379-10_NeWS_2.0_Programmers_Guide_Aug89.pdf">NeWS 2.0 Programmer's Guide</a> (1989).</li>
     <li>David Rosenthal,
       <a href="https://blog.dshr.org/2021/03/history-of-window-systems.html">"History of Window Systems"</a>, 2021.</li>
-    <li>Don Hopkins, "The X-Windows Disaster", in <i>The UNIX-HATERS Handbook</i>, 1994, and his
-      <a href="https://www.donhopkins.com/home/archive/NeWS/">NeWS archive</a>.</li>
+    <li>Don Hopkins, "The X-Windows Disaster", in <i>The UNIX-HATERS Handbook</i>, 1994, his
+      <a href="https://www.donhopkins.com/home/archive/NeWS/">NeWS archive</a>, and the
+      <a href="https://news.ycombinator.com/item?id=18314265">2018 comment</a> quoted above.</li>
     <li>Schärli, Ducasse, Nierstrasz and Black,
       <a href="https://doi.org/10.1007/978-3-540-45070-2_12">"Traits: Composable Units of Behaviour"</a>, ECOOP 2003.</li>
     <li>The full list, with page numbers and what each source was checked

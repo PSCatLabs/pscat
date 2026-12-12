@@ -47,7 +47,15 @@
 /oop--classof { dup /Table known not { /isa get } if } bind def
 
 % ( -- obj ) the receiver of the method that is running.
-/self { //oop--state /self get } bind def
+% restore can roll this record back to a send that has since ended (a save
+% taken inside a method, restored after it). Its dictionaries are then no
+% longer open, which is how a stale record is told from a live one.
+/oop--live {
+  //oop--state /self get null ne {
+    countdictstack //oop--state /base get 2 add lt { //oop--state /self null put } if
+  } if
+} bind def
+/self { //oop--live exec //oop--state /self get } bind def
 
 % ( proc parent -- proc' ) copy a method body, replacing `super send` with a
 % lookup that starts at the parent of the class the method is written in.
@@ -161,6 +169,7 @@
       } ifelse
     } ifelse
   } if
+  //oop--live exec
   dup //oop--state /self get eq { pop exec } {    % a send to self needs no new context
     //oop--state /self get null eq { [ ] } {      % the sender's dictionaries, innermost first
       [ countdictstack //oop--state /base get sub { currentdict end } repeat ]

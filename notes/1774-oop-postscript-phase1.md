@@ -9,9 +9,10 @@ Phase 1 of the epic: no library yet. What landed:
 - `site/oop-postscript.html`: the same research as a page for readers,
   linked from the Guides page. It goes live with the next release, when
   the site deploys.
-- `examples/oop/oop_proto.ps`: a 210-line prototype (`classbegin`,
-  `classend`, `send`, `self`, `super`, `/new`), and three sketches on it:
-  `scene_graph.ps`, `frame_widgets.ps`, `invoice.ps`. They are specimens in
+- `examples/oop/oop_proto.ps`: a 220-line prototype (`classbegin`,
+  `classend`, `send`, `self`, `super`, `/new`), its checks in
+  `proto_check.ps` (17 of 17 on pscat and Ghostscript), and three sketches
+  on it: `scene_graph.ps`, `frame_widgets.ps`, `invoice.ps`. They are specimens in
   the gallery manifest (group `objects`), rendered at site build.
 - `docs/dev/DISPATCH.md` now lists the `model: fable` label.
 
@@ -38,8 +39,14 @@ Findings about pscat worth knowing elsewhere:
   refused (already recorded in `docs/dev/HANDOFF.md`, "Access control").
   They are what sealed classes, frozen instances and capability facets
   would need.
-- A full `send` in the prototype costs 196 interpreter steps against 4 for
+- A full `send` in the prototype costs 205 interpreter steps against 4 for
   a plain call (table in the design doc, section 8).
+
+- A field set between `save` and `restore` reverts, and pscat has no
+  second VM to put an object in, so an object cannot keep state across a
+  `restore`. The prototype's own record of the current receiver was rolled
+  back the same way (a `save` in a method, restored after it, broke the
+  next send); it now detects a stale record.
 
 How the research was done: three sub-agents read the primary documents on
 Bitsavers, the NeWS 1.1 source archive (reference only, nothing copied, its

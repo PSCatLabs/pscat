@@ -13,8 +13,8 @@ what the field learned since; section 6 lists them with their costs. No
 engine change is needed for phases 2 and 3.
 
 A working prototype is in [`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps)
-with three use-case sketches beside it. It runs unchanged on pscat and on
-Ghostscript 10.07.1.
+with three use-case sketches and a check file beside it. It runs unchanged
+on pscat and on Ghostscript 10.07.1.
 
 ## Contents
 
@@ -54,7 +54,7 @@ Every claim about NeWS below carries a source key and one of three marks:
 | BK | Gosling, Rosenthal, Arden, *The NeWS Book*, Springer, 1989. [bitsavers](https://bitsavers.org/pdf/sun/NeWS/The_NeWS_Book_1989.pdf) |
 | DSHR | David Rosenthal, "History of Window Systems", 4 March 2021. [blog.dshr.org](https://blog.dshr.org/2021/03/history-of-window-systems.html) |
 | SRC | The NeWS 1.1 source archive, [github.com/DVRC/NeWS_1.1](https://github.com/DVRC/NeWS_1.1): `lib/NeWS/class.ps` (338 lines, SCCS 9.6 88/01/19) and the server's `moremisc.c`. Read for reference only; see the note below. |
-| DH | Don Hopkins: his NeWS archive at [donhopkins.com](https://www.donhopkins.com/home/archive/NeWS/), "The Shape of PSIBER Space" (1989) and his HyperLook article (both read through the Wayback Machine, since Medium refused the fetch), and "The X-Windows Disaster" in *The UNIX-HATERS Handbook* (1994). |
+| DH | Don Hopkins: his NeWS archive at [donhopkins.com](https://www.donhopkins.com/home/archive/NeWS/), "The Shape of PSIBER Space" (1989) and his HyperLook article (both read through the Wayback Machine, since Medium refused the fetch), "The X-Windows Disaster" in *The UNIX-HATERS Handbook* (1994), and a [Hacker News comment](https://news.ycombinator.com/item?id=18314265) of 27 October 2018 ("NeWS was architecturally similar to what is now called AJAX"). |
 | CHAT | The owner's ChatGPT conversation linked from #1774, read in a browser on 2026-12-12. Secondary throughout. |
 
 **The source archive and its licence.** SRC has no licence file. Its README
@@ -300,7 +300,7 @@ Ghostscript 10.07.1.
 | Dictionary-stack depth | pscat has **no** `dictstackoverflow`: 600 nested `begin`s succeed, and an endless `begin` loop runs until `--max-steps` or memory stops it. `MaxDictStack` is declared as 500 in `src/ops/params.rs` but nothing enforces it. Ghostscript stops at about 507. The design must bound its own depth and may not rely on the limit. |
 | `bind` and early binding | `bind` replaces operator names only. A method named like an operator is then unreachable by bare name from a bound body, and a field named like an operator silently reads as the operator. NeWS 1.1 hit this (section 2.9). Unbound, the opposite happens: the prototype's first version let a method named `scale` capture the `scale` operator inside another method. |
 | `//name` immediates | Work. `//super` cannot implement `super`: a class defined inside a procedure would resolve it when the outer procedure is scanned. The rewrite at `classend` works in both cases. The library's own helpers are reached as `//helper exec`, the repo rule since #1225. |
-| `save` / `restore`, local and global VM | Classes and instances are ordinary local-VM dictionaries. A class defined inside a `save` is rolled back by `restore` like any other definition (`docs/dev/VM.md`). The library keeps one private state dictionary; it is restored with everything else. Nothing here needs global VM. |
+| `save` / `restore`, local and global VM | Probed, same result on both interpreters: a field set between `save` and `restore` reverts, as any dictionary entry does. So an object cannot keep state across a `restore`: a frame loop that wraps each frame in `save` / `restore` must apply its data inside the frame or keep the objects outside the bracket. Global VM does not help in pscat, which has a global-mode flag and no second VM (`docs/dev/VM.md`, "currentglobal / setglobal"): a dictionary made under `true setglobal` is still rolled back (Ghostscript keeps it, but refuses to store a local value in it). One real bug came out of this probe: the library's record of the current receiver is itself rolled back, so a `save` inside a method restored after the method returned left a stale receiver and the next send to that object failed. The prototype now detects a stale record (section 11, question 6). |
 | Read-only dictionaries | **Not enforced.** `readonly` on a dictionary is accepted and `put` and `def` still succeed (`docs/dev/HANDOFF.md`, "Access control": dictionaries have no attribute). Ghostscript refuses. So a class cannot be sealed, and an instance cannot be frozen, by `readonly` today. |
 | `executeonly` procedures | **Not enforced for reading.** `get`, `aload` and `forall` on an `executeonly` array return its elements (same HANDOFF section: reading is never refused for arrays). Ghostscript refuses. So a procedure cannot hide the object it closes over. |
 | `stopped` and the dictionary stack | `stopped` does not restore the dictionary stack, in pscat or in Ghostscript (it is not supposed to). A `send` that pushes dictionaries must unwind them itself. |
@@ -332,7 +332,7 @@ child issues for the dispatcher to weigh:
 
 **`send` as an operator.** NeWS moved `send` into C; 2.0 says "Some class
 operators are implemented in C for performance reasons" (G20 p.222, V). In
-pscat a full `send` costs about 196 interpreter steps against 4 for a plain
+pscat a full `send` costs about 205 interpreter steps against 4 for a plain
 call (section 8). That is fine for documents and widgets and wrong for a
 per-pixel loop. The recommendation is to ship in PostScript, measure the
 phase 3 showcases, and only then decide. An engine `send` would be a
@@ -350,9 +350,9 @@ this design adopts it. The lesson sources are in section 12.
 | # | Lesson | Change | Cost | Why it is worth it |
 |---|---|---|---|---|
 | 1 | Traits flatten: a class built from parts should mean what it would with the methods written in it (Schärli et al. 2003). | Each class keeps **one flattened table** of every method it understands, built at `classend`. A send opens two dictionaries (table, instance) for any depth of class chain. NeWS opened N+1 and lookups slowed "in proportion to the size of the dictionary stack" (G20, V). | A class is fixed when it is defined; changing a superclass later does not reach existing subclasses. A table per class costs memory. | Constant depth with no dictionary-stack limit to lean on; self calls by bare name still work; closed classes are also what change 6 wants. |
-| 2 | Dynamic scope "is unsuitable for constructing procedural abstractions" (Steele and Sussman 1978). In PostScript it became an exploit: "name resolution happens on execution ... someone can change the dictstack" (Ormandy, CVE-2019-6116). | A nested send **swaps** the sender's dictionaries out and back, as NeWS 1.1's C primitive and 2.0 did. One object's fields never shadow names in another object's methods. | About 25 steps more per nested send; an array allocated per send. | Without it, object A's field `x` changes the meaning of `x` in every method A calls on B. That bug is silent. |
+| 2 | Dynamic scope "is unsuitable for constructing procedural abstractions" (Steele and Sussman 1978). In PostScript it became an exploit: "name resolution happens on execution ... someone can change the dictstack" (Ormandy, CVE-2019-6116). | A nested send **swaps** the sender's dictionaries out and back, as NeWS 1.1's C primitive and 2.0 did. One object's fields never shadow names in another object's methods. | About 35 steps more per nested send; an array allocated per send. | Without it, object A's field `x` changes the meaning of `x` in every method A calls on B. That bug is silent. |
 | 3 | Guardrails that fail early help most (Yang et al. 2024: removing an edit-time linter cost SWE-agent 3 points). NeWS's own manual warns of accidental promotion. | **Fields are declared, and that is all there are.** Every instance holds every field from the start. A method that `def`s an undeclared name gets an error naming the field and the class, and the name is removed again. There is no promotion and there are no class variables that turn into instance variables. | No per-instance method overrides by `def` (declare a field that holds a procedure instead). Shared read-only constants are still possible in the class body; shared mutable state needs a dictionary held in a field. Every instance carries every field. | A misspelt field is the commonest mistake in this style, for people and for models, and NeWS let it pass silently. The check is one `length` comparison per send. |
-| 4 | NeWS 1.1 renamed methods that clashed with operators (R11, V). | Method bodies are **bound at `classend`**, and a field or method **may not take an operator's name**. | Natural names are refused: while the sketches and tests for this document were written, the check stopped `/where`, `/mark`, `/scale` and `/quit`. | The alternative is a field that reads as an operator, or a method that captures one, with no error. A refusal at definition time, naming the word, is the cheap place to find out. |
+| 4 | NeWS 1.1 renamed methods that clashed with operators (R11, V). | Method bodies are **bound at `classend`**, and a field or method **may not take an operator's name**. | Natural names are refused: while the sketches and tests for this document were written, the check stopped `/where`, `/mark`, `/scale` and `/quit`. The set of operator names differs between interpreters and grows with each release, so a new operator can break an existing class; the library should test against a fixed list it ships, not against whatever `systemdict` holds. | The alternative is a field that reads as an operator, or a method that captures one, with no error. A refusal at definition time, naming the word, is the cheap place to find out. |
 | 5 | NeWS 2.0 itself replaced the `/new super send begin ... currentdict end` cliché with `/newinit` (G20, V). Metaclass confusion ("`new` on an instance: Yukko", SRC comment, V). | `<< field values >> /new Class send` builds the instance from the declared defaults plus the given values, then sends `/init`. `/new` is a class message; classes answer a small fixed set and there are no metaclasses. An undeclared field in the values is an error. | Constructors take a dictionary, not positional operands. | Keyword construction reads well and is hard to get wrong on a stack machine. Composite defaults are shared, as in NeWS; `/init` is where a fresh array or dictionary is made. |
 | 6 | "Don't modify objects you don't own" (SmooshGate; the Prototype and MooTools breakages in Wirfs-Brock and Eich 2020). Objective-C categories: on a clash the behaviour "is undefined". | **Classes are closed at `classend`.** No categories, no `installmethod`, no later edits. Change is by subclass, trait or decorated subclass (change 9). | No patching of a class in a running system, which NeWS and HyperLook used for live editing. | A class an agent reads is the class that runs. Live editing belongs to the later interactive epics and can be designed there with the security model. |
 | 7 | Smalltalk's `doesNotUnderstand:` and Objective-C forwarding give a failed lookup a second chance and make proxies possible. NeWS just raised an error. | An unknown message raises a named error with the class and the selector: `oop: Circle does not understand /frob`. A class that defines `/doesNotUnderstand` receives the selector instead. | A lookup on the failure path only. | The error says what to fix. The hook is how a proxy, a recorder or a later remote object is written. |
@@ -508,7 +508,8 @@ lines /amount oop-sender fp-map 0 { add } fp-fold  % total an invoice
 
 - `oop-sender` turns a selector into a callback `( obj -- ... )`.
 - `oop-bound` turns a selector and an object into a procedure.
-- `oop-advise` is change 9.
+- `oop-advise` is change 9. It is not in the prototype; the check file does
+  the same thing by hand (section 8).
 - `clone` and a copy-with-changes message return new objects, so `fp-map`
   over objects can stay free of side effects.
 
@@ -535,39 +536,45 @@ else the library adds is prefixed `oop-`, like `fp-` and `aop-`.
 
 ## 8. What the prototype showed
 
-[`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps), about 200
-lines. Each test below was run on pscat and on Ghostscript 10.07.1 with the
-same result.
+[`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps), about 220
+lines. The checks are [`examples/oop/proto_check.ps`](../../examples/oop/proto_check.ps):
+17 of 17 pass on pscat and on Ghostscript 10.07.1, with identical output.
+The rows below are those checks, except the last two.
 
-| Test | Result |
+| Check | Result |
 |---|---|
-| `super` through a three-class chain where the middle class omits the method, and a `super` method that itself calls `super` | Correct, no recursion. The rewrite fixes the starting class at `classend`, so a flattened table loses nothing. |
-| A method that errors with a local dictionary open, caught by a user `stopped` | `countdictstack` back to 3, current receiver back to null, `$error` names the original command. |
-| `exit` in a method, called inside a caller's loop | `invalidexit`, caught; stack and receiver restored. |
+| `super` through a three-class chain where the middle class omits the method, and a `super` call that lands two classes up | Correct. The rewrite fixes the starting class at `classend`, so a flattened table loses nothing. |
+| A method that errors with a local dictionary open, caught by a user `stopped` | `countdictstack` back to 3, no current receiver, `$error` names the original command. |
+| `exit` in a method, called inside a caller's loop | `invalidexit`; stack and receiver restored. |
 | A method that `def`s an undeclared name | Error naming the field and the class; the field is removed; the object stays usable. |
-| An object whose method sends to a second object while holding a local dictionary | The second object sees its own fields; the first gets its dictionary back. |
+| `/new` given a value for an undeclared field; an unknown message; a field named `scale` | Each is refused with its own message (7.4). |
+| An object whose method sends to a second object while holding a local dictionary that shadows a field name | The second object sees its own field. |
 | A procedure returned from a method and run later | It reads the global of the same name, not the field. `oop-bound` works. |
-| A method named `scale`, before binding was added | A sibling method's `2 2 scale` ran the method, not the operator. This is what led to change 4. |
-| The three sketches in section 9 | Render the same on both interpreters. |
+| A class that defines `/doesNotUnderstand` | Receives the selector of an unknown message. |
+| A field set between `save` and `restore`; a `save` inside a method restored after it | The field reverts; later sends still work. |
+| An inherited method wrapped with `aop-count` in a subclass | The new class counts its calls; the old class is unchanged. This is change 9 done by hand; `oop-advise` itself is not written yet. |
+| Before binding was added: a method named `scale` | A sibling method's `2 2 scale` ran the method, not the operator. Not in the check file, since the prototype now refuses the name. This is what led to change 4. |
+| The three sketches in section 9 | Render without error on both interpreters; the frame sketch was compared by eye. |
 
-**Cost of a send**, in interpreter steps per call (measured by finding the
-smallest `--max-steps` that lets 1000 and 3000 iterations finish) and in
-wall time on the development machine (best of three, 200 000 iterations;
-indicative only):
+**Cost of a send**, in interpreter steps per call, measured by finding the
+smallest `--max-steps` that lets 1000 and 3000 iterations finish:
 
-| Call | Steps | Time |
-|---|---|---|
-| Empty loop body | 1 | |
-| Plain procedure call | 4 | 0.06 µs |
-| `d begin proc end` | 7 | 0.12 µs |
-| Self call by bare name inside a method | 4 | 0.05 µs |
-| `/m self send` inside a method | 59 | 0.73 µs |
-| `send` from outside any method | 196 | 2.30 µs |
-| `send` to another object from inside a method | 221 | 2.61 µs |
+| Call | Steps |
+|---|---|
+| Empty loop body | 1 |
+| Plain procedure call | 4 |
+| `d begin proc end` | 7 |
+| Self call by bare name inside a method | 4 |
+| `/m self send` inside a method | 95 |
+| `send` from outside any method | 205 |
+| `send` to another object from inside a method | 239 |
 
-So a full send is about fifty plain calls, or some 400 000 sends a second.
-The scene-graph sketch takes 12.4 million steps, most of them the roughly
-60 000 sends behind its hit map, and renders in about half a second. The guard and the swap were not measured
+So a full send is about fifty plain calls. In wall time that was about
+2.3 microseconds on the development machine (best of three over 200 000
+sends, measured once on an idle machine before the stale-record guard added
+its 9 steps; indicative only), or some 400 000 sends a second. The
+scene-graph sketch makes 36 184 sends (counted) in 13.1 million steps and
+renders in about half a second. The guard and the swap were not measured
 separately. The obvious savings for phase 2: rewrite self sends to bare
 names, and cache the class table lookup.
 
@@ -626,7 +633,8 @@ objects, and the functional library.
    `/init`, the flattened table, receiver swap, guarded unwinding, declared
    fields, operator-name refusal, bound method bodies, the errors of 7.4,
    `/doesNotUnderstand`, the introspection of 7.5, self-send rewriting.
-   Tests on pscat and Ghostscript; step counts recorded.
+   Tests on pscat and Ghostscript, starting from
+   `examples/oop/proto_check.ps`; step counts recorded.
 2. **Traits, protocols and self-description.** 7.6, `/describe` with
    declared stack effects and summaries, the checked mode.
 3. **Working with the other two libraries.** `oop-sender`, `oop-bound`,
@@ -675,6 +683,14 @@ For phase 2 to settle; none blocks it.
    rewrite. NeWS needed `/doit` for that.
 5. Whether the undeclared-field check should also run when a method ends
    in an error. The prototype skips it there.
+6. Where the record of the current receiver lives. The prototype keeps it
+   in a dictionary, which `restore` can roll back to a send that has
+   ended; it detects that by noticing the send's dictionaries are no longer
+   open. That covers a `save` inside a method restored outside it. It does
+   not cover a `restore` inside a method of a `save` taken before the send,
+   which was not tested. NeWS 1.1 found the receiver by searching the
+   dictionary stack (section 2.4), which no `restore` can disturb; phase 2
+   should weigh that against its cost.
 
 ## 12. References
 
