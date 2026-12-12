@@ -86,3 +86,47 @@ Warps are `( x y -- x' y' )` quotations and compose with `fp-compose`. Inside a
 decorated scope, operator names refer to the decorated versions, so a decorator
 that needs the real operator must capture it with `bind` or
 `systemdict /name get`. Details: `docs/functional-postscript/WARP.md`.
+
+## Font functors (lib/fontkit.ps)
+
+A font functor takes a font and a settings dict and returns a new Type 3
+font that works with `show`, `stringwidth`, `kshow` and `ashow`, and feeds
+the next functor. Load `(lib/fontkit.ps) run` after `lib/functional.ps`.
+
+```postscript
+(lib/functional.ps) run
+(lib/fontkit.ps) run
+/Times-Roman findfont << /Metal /Silver /Inflation 0.8 >> ff-balloon
+/Times-Balloon exch definefont pop
+/Times-Balloon findfont 100 scalefont setfont
+30 120 moveto 20 0 (HELLO) ashow
+/Times-Roman findfont [ [ << /Amount 0.15 >> /ff-distress ]
+                        [ << /Offset [30 -30] >> /ff-shadow ] ] ff-pipe
+/Worn exch definefont pop
+/Worn findfont 48 scalefont setfont 30 40 moveto (Worn and shaded) show
+showpage
+```
+
+Functors: `ff-balloon` (`ff-material` + `ff-inflate`; `/Metal /Silver /Gold
+/Chrome /Rose /Copper`), `ff-outline`, `ff-shadow`, `ff-extrude`,
+`ff-distress`, `ff-inkbleed`, `ff-warp` (`/arc /wave /bulge /shear`),
+`ff-handwritten`, `ff-typewriter`, `ff-carved` (`/stone /wood /metal`),
+`ff-glass`, `ff-watercolor` (load artkit and paintkit first),
+`ff-embroidered`, `ff-geom-only`, and `ff-animate` (settings may be
+`{ t -- params }` procedures of `/Time`). `ff-pipe` folds
+`[[params /functor] ...]` over a font.
+
+- Lengths are 1/1000 em at any size. Widths stay the base font's, so add
+  spacing (`ashow`) for effects that grow the letter (balloon, shadow,
+  extrude).
+- Geometry stages (warp, handwritten) and paint compose in any order; a
+  paint functor applied last replaces earlier paint, wrappers (shadow,
+  extrude, distress, ink bleed) keep it.
+- The base must be an outline font: a Type 3 face (HandScript) raises
+  `ff-base-must-be-an-outline-font`.
+- Same `/Seed`, same pixels; `/Vary true` varies repeated letters
+  (`font ff-reset` restarts it).
+- Your own functor: `font params geom paint ff-derive`; the paint runs with
+  the glyph outline as the current path, and `ff-glyphpath` remakes it.
+
+Guide: `docs/guides/functional.md`, "Font functors".

@@ -550,8 +550,8 @@
 % Lightness over depth t (1/1000 em from the inflated outline): a thin
 % light seam, a dark side, a bright crest, a softer middle.
 % @internal
-/ff--profile [ 0 0.40  3 0.62  6 0.66  10 0.36  20 0.26  34 0.55  48 0.95
-  72 1.0  96 0.78  118 0.56  140 0.80  170 0.92 ] def
+/ff--profile [ 0 0.40  3 0.62  6 0.66  10 0.30  20 0.17  34 0.48  48 0.95
+  72 1.0  92 0.70  112 0.40  134 0.72  170 0.92 ] def
 
 % ( t -- L )
 % @internal
@@ -604,7 +604,8 @@
   G 0 gt {
     gsave ug clip
     G DT neg DT 0.01 add { /r exch def /t G r sub def
-      gsave LX K t mul mul LY K t mul mul translate
+      /sh K t mul 1 t G div sub mul 2 mul def
+      gsave LX sh mul LY sh mul translate
         //ff-glyphpath exec r 2 mul setlinewidth strokepath //ff-appendpath exec t band grestore
       P /Seams get r G 12 sub le and r G 12 sub DT sub gt and {
         gsave //ff-glyphpath exec G 2 mul setlinewidth [3 10 2 14 4 9 2 12] 0 setdash 0 setlinecap
@@ -613,7 +614,6 @@
     grestore
   } if
   gsave //ff-glyphpath exec clip
-    gsave LX K G mul mul LY K G mul mul translate //ff-glyphpath exec G band grestore
     gsave clippath G 130 add band grestore
     130 DT neg DT { /s exch def
       gsave //ff-glyphpath exec s 2 mul setlinewidth strokepath G s add band grestore } for

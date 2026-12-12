@@ -4,7 +4,7 @@
 %%EndComments
 % pscat --png fontkit_specimen.png examples/fontkit_specimen.ps
 % Ghostscript: gs -dNOSAFER -sDEVICE=png16m -g900x1240 ... (setalpha
-% effects fall back to opaque tints there; ff-watercolor needs pscat).
+% effects fall back to opaque tints there).
 (lib/functional.ps) run
 (lib/artkit.ps) run
 (lib/paintkit.ps) run
@@ -48,7 +48,10 @@ rows {
   30 y 30 sub moveto label show
   col aload pop setrgbcolor
   /Specimen findfont 52 scalefont setfont
-  250 y 46 sub moveto word show
+  % inflated letters grow past their advance: add tracking, as ashow allows
+  /track label (ff-balloon) eq label (ff-inflate) anchorsearch { pop pop true } { pop false } ifelse or
+    { 8 } { 0 } ifelse def
+  250 y 46 sub moveto track 0 word ashow
   /y y 69 sub def
 } forall
 showpage
