@@ -1271,6 +1271,12 @@
    "blurb": "Fonts where every glyph is a PostScript program."
   },
   {
+   "id": "objects",
+   "title": "Objects (design study)",
+   "guide": "docs/design/oop-postscript.md",
+   "blurb": "Sketches for an object system in the style of NeWS: classes, message sending and inheritance in plain PostScript. They run on a prototype in examples/oop/; the library itself is still to come."
+  },
+  {
    "id": "hybrid",
    "title": "pscat with an image model",
    "guide": "docs/guides/pscat-with-image-models.md",
@@ -1636,6 +1642,33 @@
    "blurb": "Type 3 fonts where every glyph is invented fresh at show time.",
    "source": "examples/type3_ransom.ps",
    "page": "612x792"
+  },
+  {
+   "id": "oop_scene_graph",
+   "group": "objects",
+   "title": "A scene that hit-tests itself",
+   "alt": "A sun, a star and a house on a hill, and beside it the same scene as a grid of dots coloured by the shape under each dot",
+   "blurb": "Shape objects that draw themselves and answer which of them is at a point, from one outline method each.",
+   "source": "examples/oop/scene_graph.ps",
+   "page": "900x470"
+  },
+  {
+   "id": "oop_frame_widgets",
+   "group": "objects",
+   "title": "Picture-frame widgets",
+   "alt": "Two dashboards with a clock, the weather and an agenda: a light one for the morning and a dark one for the evening",
+   "blurb": "The same widget objects fed a morning and an evening data dictionary; no code changes between the two.",
+   "source": "examples/oop/frame_widgets.ps",
+   "page": "900x520"
+  },
+  {
+   "id": "oop_invoice",
+   "group": "objects",
+   "title": "Invoice components",
+   "alt": "Two invoices, one plain and one with a branded letterhead and a discount line",
+   "blurb": "One invoice class, two letterhead classes and three kinds of line that each know their own amount.",
+   "source": "examples/oop/invoice.ps",
+   "page": "900x440"
   },
   {
    "id": "compare_sky_talk",

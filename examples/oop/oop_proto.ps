@@ -188,7 +188,7 @@
   } def
   /init { } def
   /class { self //oop--classof exec } def
-  /respondsto { self //oop--classof exec /Table get exch known } def   % ( /selector -- bool )
+  /understands? { self //oop--classof exec /Table get exch known } def   % ( /selector -- bool )
   % ( class -- bool ) is the receiver's class this class or below it?
   /isa? {
     self //oop--classof exec {

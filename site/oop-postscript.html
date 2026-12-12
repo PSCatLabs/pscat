@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!--@head-->
+<title>pscat — objects in PostScript, after NeWS</title>
+<meta name="description" content="How Sun's NeWS window system added classes to PostScript in 1986 with nothing but dictionaries, what forty years of object-oriented design say about it, and the object system pscat is building from it, with rendered examples.">
+<style>
+.shot { margin: 18px 0 6px; }
+.shot img { width:100%; height:auto; border:1px solid var(--edge); border-radius:6px; background:#fff; }
+.shot figcaption { color:var(--dim); font-size:13px; margin-top:6px; max-width:72ch; }
+.stacks { display:flex; flex-wrap:wrap; gap:22px; margin:16px 0 6px; align-items:flex-end; }
+.stack { flex:1 1 200px; max-width:270px; }
+.stack ol { list-style:none; margin:0; padding:0; display:flex; flex-direction:column-reverse; }
+.stack li { border:1px solid var(--edge); border-radius:4px; padding:5px 10px; margin:2px 0; font:13px var(--mono); max-width:none; background:var(--panel); }
+.stack li.obj { border-color:var(--accent); color:var(--accent); }
+.stack li.other { border-color:var(--accent2); color:var(--accent2); }
+.stack li.base { color:var(--dim); }
+.stack p { font-size:13px; color:var(--dim); margin:8px 0 0; }
+.stack b { display:block; font-size:14px; margin-bottom:6px; }
+.status { border-left:3px solid var(--accent); padding:2px 0 2px 14px; color:var(--dim); }
+td.no { color:var(--dim); }
+</style>
+</head>
+<body>
+<!--@header guides-->
+<main>
+  <h1>Objects in PostScript, after NeWS</h1>
+  <p class="sub">In 1986 a window system at Sun gave PostScript classes,
+  inheritance and message sending without changing the language. pscat is
+  building an object system from that idea, revised by what programmers
+  learned in the forty years since. This page is the story, the design and
+  three pictures drawn by objects.</p>
+
+  <p class="status">Status, December 2026: this is research and a working
+  prototype. The library, <code>lib/oop.ps</code>, is the next phase and is
+  not in a release yet. The full record, with every source and what was and
+  was not checked, is the
+  <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/oop-postscript.md">design document</a>.</p>
+
+  <h2>A window system that ran your program</h2>
+  <p>NeWS, the Network extensible Window System, was James Gosling and David
+  Rosenthal's window system for Sun workstations. Its idea was that a program
+  should not send the screen a stream of drawing commands. It should send the
+  screen a <em>program</em>, in PostScript, and that program would live in the
+  window server, draw, and answer the mouse by itself. A menu did not cross
+  the network each time it popped up; the code for the menu was already
+  there.</p>
+  <p>That needs more than a page-description language. NeWS added lightweight
+  processes, events, and canvases to PostScript. Then, just before the beta
+  release in 1986, Owen Densmore added the piece this page is about: objects.
+  The NeWS Book credits him with having "single-handedly invented
+  object-oriented, interactive programming in the PostScript language".</p>
+  <p>NeWS lost to X11. Rosenthal, looking back in 2021, lists why: an
+  unfamiliar reverse-polish language, programmers who wanted to control
+  pixels from C, the cost of an interpreter on 1980s hardware, and Sun's
+  control of the source. Its ideas kept turning up afterwards. Don Hopkins,
+  who wrote much of the best NeWS software, describes it as architecturally
+  what the web later called AJAX: code, graphics and data all sent as one
+  language to a programmable display.</p>
+
+  <h2>The trick: a class is a dictionary</h2>
+  <p>PostScript looks names up through a stack of dictionaries. Push a
+  dictionary and its names come into scope; pop it and they are gone.
+  Densmore saw that this is already most of an object system. Make a class a
+  dictionary of procedures. Make an instance a dictionary of values. To send
+  a message, push the class and the instance onto the dictionary stack and
+  look the message up as an ordinary name. In his words: "PostScript could
+  implement classes with no modifications!"</p>
+<pre><code>/Circle Shape                        % a name and a superclass
+dictbegin /r 10 def dictend          % instance variables
+classbegin
+  /area { r dup mul 3.14159 mul } def    % r is just a name: the instance is in scope
+classend def
+
+/c /new Circle send def
+/area c send                         % 314.159</code></pre>
+  <p>Inside a method there is no <code>this.r</code> and no
+  <code>self.r</code>. The instance is the top dictionary, so its variables
+  are simply names, and <code>/r 12 def</code> sets one. A subclass's
+  dictionary sits above its parent's, so a name defined in both resolves to
+  the subclass: that is overriding, and nobody wrote any code for it.</p>
+  <p><code>super</code> was the one thing lookup could not do, so it was done
+  by rewriting. When <code>classend</code> closed a class it walked every
+  method, and where it found <code>/draw super send</code> it substituted a
+  call that starts looking in the parent of the class being defined. The
+  same pass turned <code>/draw self send</code> into the bare name
+  <code>draw</code>, which costs nothing.</p>
+
+  <div class="stacks" role="group" aria-label="The dictionary stack during a send, in three systems">
+    <div class="stack">
+      <b>NeWS, 1986</b>
+      <ol>
+        <li class="base">systemdict</li><li class="base">userdict</li>
+        <li class="other">Object, Window (sender's chain)</li><li class="other">a window (the sender)</li>
+        <li class="obj">Object</li><li class="obj">Shape</li><li class="obj">Circle</li><li class="obj">c (the receiver)</li>
+      </ol>
+      <p>One dictionary per class in the chain, pushed on top of whoever is
+      sending. The sender's variables stay in scope underneath.</p>
+    </div>
+    <div class="stack">
+      <b>NeWS 1.1 and 2.0</b>
+      <ol>
+        <li class="base">systemdict</li><li class="base">userdict</li>
+        <li class="obj">Object</li><li class="obj">Shape</li><li class="obj">Circle</li><li class="obj">c (the receiver)</li>
+      </ol>
+      <p><code>send</code> moved into C. It takes the sender's dictionaries
+      off for the duration and puts them back afterwards.</p>
+    </div>
+    <div class="stack">
+      <b>pscat's design</b>
+      <ol>
+        <li class="base">systemdict</li><li class="base">userdict</li>
+        <li class="obj">Circle's table (every method it understands)</li><li class="obj">c (the receiver)</li>
+      </ol>
+      <p>Always two, however deep the class chain. Written in PostScript; the
+      sender's dictionaries are swapped out and back as in 1.1.</p>
+    </div>
+  </div>
+
+  <h2>What forty years taught</h2>
+  <p>Nobody who used the NeWS object system calls it a mistake. Alan Kay said
+  of Densmore's paper that it is "so good" he would not "sully it with any
+  criticisms". But the manuals are honest about where it bit, and the rest of
+  the field spent the following decades on the same questions. Read
+  together, they suggest eleven changes. These are the ones that shape the
+  design most.</p>
+  <table>
+    <tr><th>What went wrong, or was learned</th><th>What pscat does</th></tr>
+    <tr><td>A misspelt variable in a method silently became a new variable.
+      NeWS 2.0's guide has a section called "Avoiding an Accidental
+      Promotion".</td>
+      <td>Fields are declared. A method that defines anything else gets an
+      error naming the field and the class.</td></tr>
+    <tr><td>Method names collided with operators. NeWS 1.1 renamed
+      <code>/show</code> to <code>/popup</code> and <code>/fork</code> to
+      <code>/activate</code>.</td>
+      <td>A field or method may not take an operator's name; you are told at
+      the definition. While this page's examples were written, that check
+      stopped <code>/where</code> and <code>/mark</code>.</td></tr>
+    <tr><td>Name lookup that depends on who called you is how one object's
+      variables leak into another's methods. In Ghostscript the same
+      property became a sandbox escape in 2019.</td>
+      <td>A send swaps the sender's dictionaries out, so an object sees its
+      own fields and nobody else's.</td></tr>
+    <tr><td>Multiple inheritance arrived in NeWS 2.0, and with it a
+      <code>super</code> that meant different things for different
+      receivers. Traits (2003) showed a simpler way to share behaviour.</td>
+      <td>Single inheritance, plus traits that are flattened into the class
+      and report conflicts when the class is defined.</td></tr>
+    <tr><td>"Don't modify objects you don't own": patching shared classes
+      broke the web more than once.</td>
+      <td>A class is closed when it is defined. Change is by subclass, or by
+      wrapping a method in advice to get a new class.</td></tr>
+    <tr><td>An unknown message was just an error.</td>
+      <td>The error names the class and the message, and a class may define
+      <code>/doesNotUnderstand</code> to catch it. That is how proxies and
+      recorders are written.</td></tr>
+    <tr><td>Software agents do better with interfaces that describe
+      themselves and fail with specific messages.</td>
+      <td>Every object answers <code>/describe</code>: its class, fields,
+      and messages with their stack effects. Protocols are checked when a
+      class is defined.</td></tr>
+  </table>
+  <p>Some things were considered and left out, with reasons in the design
+  document: prototypes in the style of Self and JavaScript, private fields
+  (a dictionary cannot keep a secret, and the design does not pretend
+  otherwise), and actors with mailboxes, which belong with processes
+  later.</p>
+  <p>What did not change is the core. A class is a dictionary, a method is a
+  procedure, a message is a name, and inside a method the object's fields are
+  simply in scope. It is why object-oriented PostScript still reads like
+  PostScript.</p>
+
+  <h2>What it looks like</h2>
+<pre><code>/Shape Object &lt;&lt; /x 0 /y 0 /ink [0 0 0] &gt;&gt; classbegin    % fields, with defaults
+  /outline { } def
+  /draw { gsave x y translate newpath outline ink aload pop setrgbcolor fill grestore } def
+classend def
+
+/Disc Shape &lt;&lt; /r 10 &gt;&gt; classbegin
+  /outline { 0 0 r 0 360 arc closepath } def
+classend def
+
+/sun &lt;&lt; /x 150 /y 300 /r 58 &gt;&gt; /new Disc send def
+/draw sun send</code></pre>
+  <p>The five words are NeWS's: <code>classbegin</code>,
+  <code>classend</code>, <code>send</code>, <code>self</code>,
+  <code>super</code>. The prototype is about two hundred lines of Level 2
+  PostScript and runs unchanged on Ghostscript. A send costs about as much as
+  fifty plain procedure calls, some 400,000 a second: nothing for a document
+  or a dashboard, too much for a per-pixel loop.</p>
+
+  <h2>Three things objects are good for</h2>
+  <p>Each picture below was rendered by pscat from the program linked under
+  it. All three run on the prototype.</p>
+
+  <h3>A scene that knows what is where</h3>
+  <figure class="shot">
+    <img src="assets/renders/oop_scene_graph.png" width="900" height="470" loading="lazy"
+      alt="Left: a sun, a star, a house with a door and a roof, on a green hill. Right: the same scene as a grid of dots, each dot in the colour of the shape at that point.">
+    <figcaption>Left, the scene, drawn by sending <code>/draw</code> to its
+    root. Right, the root is asked "who is at this point?" on a grid, and
+    each dot takes the colour of the object that answered.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/scene_graph.ps">Source</a>.</figcaption>
+  </figure>
+  <p>Every shape answers <code>/draw</code> and <code>/hit</code>, and a
+  subclass writes neither. It writes one method, <code>/outline</code>, and
+  the path it fills is the path it is hit-tested against. A group is a shape
+  made of shapes, so the house is one object to its parent and three to
+  itself. This is the base of anything you can point at.</p>
+
+  <h3>A picture frame that needs no second model call</h3>
+  <figure class="shot">
+    <img src="assets/renders/oop_frame_widgets.png" width="900" height="520" loading="lazy"
+      alt="Two dashboards side by side. The left, in a light theme, shows a clock at 8:20, a sun and 11 degrees, and four agenda items. The right, in a dark theme, shows 7:45, a cloud and 16 degrees, and one agenda item.">
+    <figcaption>The same four objects, fed a morning dictionary and an
+    evening one. The frame chose the theme, the clock moved its hands, the
+    agenda dropped what had passed.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/frame_widgets.ps">Source</a>.</figcaption>
+  </figure>
+  <p>This is the NeWS idea in miniature. An agent writes the widget classes
+  once and ships them to the frame. After that, the frame receives data: a
+  small dictionary with the hour, the weather and the day's agenda. It sends
+  <code>/refresh</code> and <code>/paint</code>, and the objects do the
+  rest.</p>
+
+  <h3>Documents built from parts that can be swapped</h3>
+  <figure class="shot">
+    <img src="assets/renders/oop_invoice.png" width="900" height="440" loading="lazy"
+      alt="Two invoices. The left has a plain letterhead and three lines. The right has a branded letterhead with a logo and a rule, the same three lines and a fourth, in red, for a ten percent discount, with lower totals.">
+    <figcaption>One invoice class, two letterhead classes, three kinds of
+    line. The totals are computed from the line objects.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/invoice.ps">Source</a>.</figcaption>
+  </figure>
+  <p>The invoice sends each line <code>/row</code> and <code>/amount</code>
+  and never asks what kind of line it is. A discount is a line with a
+  different <code>/amount</code>; the branded letterhead overrides
+  <code>/logo</code> and calls <code>super</code> for the rest. The totals
+  use pscat's functional library: map <code>/amount</code> over the lines,
+  fold with <code>add</code>.</p>
+
+  <h2>What comes next</h2>
+  <ul>
+    <li><b>The library.</b> <code>lib/oop.ps</code>, with traits, protocols,
+      <code>/describe</code>, and the links to the
+      <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/guides/functional.md">functional
+      and aspect libraries</a>.</li>
+    <li><b>Showcases.</b> The three above grown into gallery pieces, and
+      font functors written as classes.</li>
+    <li><b>The rest of NeWS.</b> Processes, events and canvases, and a way
+      for an agent to ship a class to a running pscat and then talk to it in
+      messages. Security has to be designed into that from the start: it is
+      the one objection to NeWS that has grown stronger with time.</li>
+  </ul>
+
+  <h2>Sources</h2>
+  <ul>
+    <li>Owen Densmore,
+      <a href="https://bitsavers.org/pdf/sun/NeWS/Densmore_-_Object-Oriented_Programming_in_NeWS_Monterey86.pdf">"Object Oriented Programming in NeWS"</a>,
+      USENIX Monterey Graphics Workshop, 1986.</li>
+    <li>Gosling, Rosenthal and Arden,
+      <a href="https://bitsavers.org/pdf/sun/NeWS/The_NeWS_Book_1989.pdf"><i>The NeWS Book</i></a>, Springer, 1989.</li>
+    <li>Sun Microsystems, the
+      <a href="https://bitsavers.org/pdf/sun/NeWS/NeWS_1.1_Manual_198801.pdf">NeWS 1.1 Manual</a> (1988) and the
+      <a href="https://bitsavers.org/pdf/sun/NeWS/800-2379-10_NeWS_2.0_Programmers_Guide_Aug89.pdf">NeWS 2.0 Programmer's Guide</a> (1989).</li>
+    <li>David Rosenthal,
+      <a href="https://blog.dshr.org/2021/03/history-of-window-systems.html">"History of Window Systems"</a>, 2021.</li>
+    <li>Don Hopkins, "The X-Windows Disaster", in <i>The UNIX-HATERS Handbook</i>, 1994, and his
+      <a href="https://www.donhopkins.com/home/archive/NeWS/">NeWS archive</a>.</li>
+    <li>Schärli, Ducasse, Nierstrasz and Black,
+      <a href="https://doi.org/10.1007/978-3-540-45070-2_12">"Traits: Composable Units of Behaviour"</a>, ECOOP 2003.</li>
+    <li>The full list, with page numbers and what each source was checked
+      for, is in the
+      <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/oop-postscript.md#1-sources-and-how-far-each-was-checked">design document</a>.</li>
+  </ul>
+</main>
+<!--@footer-->
+</body>
+</html>
