@@ -328,6 +328,7 @@ Dsc2 oop--describe
 (    /tag \(t\)\n  messages:\n    /Pi = 3.5\n    /Tab = -dicttype-\n) join
 (    /area  \(-- n\)  The area.\n    /class  \(-- class\)  The receiver's class.\n) join
 (    /classname  \(-- name\)  The name of the receiver's class.\n) join
+(    /clone  \(-- copy\)  A new object of the receiver's class with the same field values; composite values are shared and /init is not sent.\n) join
 (    /describe  \(--\)  Print the class, its chain, traits, protocols, fields and messages.\n) join
 (    /hit  \(px py -- obj|null\)\n) join
 (    /init  \(--\)  Set up a new instance; /new sends it once the fields are filled.\n) join
@@ -337,6 +338,7 @@ Dsc2 oop--describe
 (    /superclasses  \(-- array\)  The direct superclass of the receiver's class, in an array; empty for Object.\n) join
 (    /title\n    /understands?  \(selector -- bool\)  Whether the receiver answers the message.\n) join
 (    /who\n) join
+(    /with  \(changes -- copy\)  A copy of the receiver with the given fields changed; the values are a dictionary, as for /new, and /init is not sent.\n) join
 eq (describe lists the chain, traits, protocols, fields and messages with their effects) check
 true setglobal Dsc2 oop--describe /superclasses Dsc2 send false setglobal
   0 get Dsc eq exch Dsc2 oop--describe eq and tidy and
@@ -404,6 +406,138 @@ mark sv /endpage nn { send } marked
   dup (oop: restore in a method undid a save made before the send) eq
   $error /errorname get /invalidrestore eq or exch pop tidy and
   (the same for a class made after the save, which restore takes away) check
+
+% oop-sender and oop-bound with functional.ps (#1782).
+/Line Object << /amount 0 /qty 1 /rate 1 >> classbegin
+  /total { amount qty mul rate mul } def
+  /twicetotal { /total self send 2 mul } def
+  /bump { /amount amount 1 add def } def
+classend def
+/Cart Object << /lines [ ] /rate 100 >> classbegin
+  /sum { lines /total oop-sender fp-map 0 { add } fp-fold } def
+  /bumpall { lines /bump oop-sender fp-each } def
+  /first { /total lines 0 get oop-bound } def
+classend def
+/l1 << /amount 10 /qty 2 >> /new Line send def
+/l2 << /amount 5 /rate 3 >> /new Line send def
+/l3 << /amount 7 >> /new Line send def
+/cart << /lines [ l1 l2 l3 ] >> /new Cart send def
+[ l1 l2 l3 ] /total oop-sender fp-map aload pop add add 42 eq tidy and
+  (oop-sender is an fp-map callback) check
+/sum cart send 42 eq tidy and
+  (a sender run from a method sends to each object, which sees its own fields, not the sender's) check
+l1 /total oop-sender { 1 add } fp-compose exec 21 eq
+  /total oop-sender dup xcheck exch type /arraytype eq and and
+  (a sender is a quotation fp-compose accepts) check
+{ 5 oop-sender } failure (oop: oop-sender takes a selector name such as /draw) eq
+  { /total cvx oop-sender } failure (oop: oop-sender takes a selector name such as /draw) eq and tidy and
+  (a sender needs a literal selector name) check
+/first cart send exec 20 eq { amount } l1 oop-bound exec 10 eq and tidy and
+  (oop-bound keeps its receiver when made in a method, and takes a block) check
+{ /total << >> oop-bound } failure (oop: oop-bound takes a selector name or a block, and an object) eq
+  { 5 l1 oop-bound } failure (oop: oop-bound takes a selector name or a block, and an object) eq and
+  { /total cvx l1 oop-bound } failure (oop: oop-bound takes a selector name or a block, and an object) eq and tidy and
+  (oop-bound refuses a bad receiver or selector when it is made) check
+true setglobal /total l1 oop-bound /total oop-sender false setglobal
+  l1 exch exec exch exec add 40 eq tidy and
+  (oop-bound and oop-sender work under global allocation) check
+true oop-checked
+/sum cart send 42 eq /bumpall cart send /sum cart send 48 eq and tidy and
+  (a sender works in checked mode and runs fp-each over messages that leave nothing) check
+false oop-checked
+
+% oop-advise: a decorated subclass, with aspect.ps's advice.
+/adv << /Calls 0 >> def
+/ltotal [ Line /oop--table get /total get ] def
+/ltable Line /oop--table get length def
+/CLine Line /total { adv aop-count } oop-advise def
+/cl << /amount 3 /qty 2 >> /new CLine send def
+/total cl send 6 eq /total cl send 6 eq and adv /Calls get 2 eq and
+  /twicetotal cl send 12 eq and adv /Calls get 3 eq and
+  /twicetotal l1 send 44 eq and adv /Calls get 3 eq and
+  (aop-count advice reaches sends and self sends inside the decorated subclass)  check
+Line /oop--table get /total get ltotal 0 get eq Line /oop--table get length ltable eq and
+  /total l1 send 22 eq and CLine /oop--super get Line eq and
+  /superclasses CLine send 0 get Line eq and CLine /instanceof? l1 send not and
+  CLine /oop--name get /CLine eq and tidy and
+  (the class that was advised, and its instances, are unchanged) check
+/trail 0 def
+/BLine Line /total { { /trail trail 1 add store } aop-before } oop-advise def
+/AfterLine Line /total { { /trail trail 10 add store } aop-after } oop-advise def
+/AroundLine Line /total { { exec 100 add } aop-around } oop-advise def
+/bl << /amount 3 /qty 2 >> /new BLine send def
+/al << /amount 3 /qty 2 >> /new AfterLine send def
+/ar << /amount 3 /qty 2 >> /new AroundLine send def
+/total bl send 6 eq trail 1 eq and /total al send 6 eq and trail 11 eq and
+  /total ar send 106 eq and /total l1 send 22 eq and trail 11 eq and tidy and
+  (aop-before, aop-after and aop-around advice, each in its own subclass) check
+/DLine CLine /total { { exec 100 add } aop-around } oop-advise def
+/dl << /amount 3 /qty 2 >> /new DLine send def
+/total dl send 106 eq adv /Calls get 4 eq and /twicetotal dl send 212 eq and
+  adv /Calls get 5 eq and tidy and
+  (advice on an advised class wraps the wrapper) check
+/CW C /chain { { } aop-before } oop-advise def
+/chain << >> /new CW send send (AC) eq
+  /who << >> /new CW send send (A under C) eq and tidy and
+  (advice on a method that uses super keeps the super chain) check
+/CkAdv Ck /pair { { 9 } aop-after } oop-advise def
+/ckadv << >> /new CkAdv send def
+true oop-checked
+{ /pair ckadv send } failure (oop: /pair of CkAdv is declared \(-- a b\) but changed the stack by 3) eq tidy and
+  /pair ck send add 3 eq and
+  (a decorated method keeps the inherited declaration, so checked mode holds the wrapper to it) check
+false oop-checked
+{ /Nope Line /frob { } oop-advise } failure (oop: Line has no method /frob to advise) eq
+  { /Nope Line /oop-x { } oop-advise } failure (oop: Line has no method /oop-x to advise) eq and
+  { /Nope Line /total { pop } oop-advise } failure
+    (oop: the decorator given to oop-advise must take the method and leave one procedure) eq and
+  { /Nope Line /total { dup } oop-advise } failure
+    (oop: the decorator given to oop-advise must take the method and leave one procedure) eq and
+  { /Nope Line /total { pop 1 } oop-advise } failure
+    (oop: the decorator given to oop-advise must take the method and leave one procedure) eq and
+  { /Nope Line /total 5 oop-advise } failure
+    (oop: oop-advise takes a new class name, a class, a selector and a decorator) eq and
+  { /Nope Line /total { nosuchthing } oop-advise } failure (nosuchthing) eq and
+  { /Nope Line /total { pop { /nothere super send } } oop-advise } failure
+    (oop: /nothere super send in Nope, but its superclass has no /nothere) eq and
+  tidy and /Nope where not and (a bad advise is refused by name and leaves nothing open) check
+
+% /clone and /with.
+/Pt Object << /x 1 /y 2 /tags [ ] /n 0 >> classbegin
+  /init { /n n 1 add def } def
+classend def
+/Pt3 Pt << /z 0 >> classbegin classend def
+/p1 << /x 5 >> /new Pt send def
+/p2 /clone p1 send def
+p2 p1 ne p2 /x get 5 eq and p2 /n get 1 eq and p2 length p1 length eq and
+  /class p2 send Pt eq and p2 /tags get p1 /tags get eq and tidy and
+  (clone makes an object of the same class and values, shares composites and does not send /init) check
+{ /x 9 def } p2 send p1 /x get 5 eq p2 /x get 9 eq and tidy and (a clone is independent in its simple fields) check
+/q << /x 8 /y 9 >> /with p1 send def
+q /x get 8 eq q /y get 9 eq and q /n get 1 eq and /class q send Pt eq and p1 /x get 5 eq and tidy and
+  (with makes a copy with the given fields changed and leaves the original alone) check
+/clone << /z 4 >> /new Pt3 send send /class exch send Pt3 eq
+  << /z 7 >> /new Pt3 send << /x 2 >> /with 3 -1 roll send /z get 7 eq and tidy and
+  (clone and with keep a subclass's class and fields) check
+{ << /q 1 >> /with p1 send } failure (oop: /with given an undeclared field /q) eq
+  { << /oop--isa Object >> /with p1 send } failure (oop: /with given an undeclared field /oop--isa) eq and
+  { 5 /with p1 send } failure (oop: /with takes a dictionary of field values) eq and
+  { /clone Pt send } failure (oop: only /new and the introspection messages go to a class, here Pt) eq and
+  { << >> /with Pt send } failure (oop: only /new and the introspection messages go to a class, here Pt) eq and
+  tidy and (with checks the keys against the class's fields, and neither message goes to a class) check
+[ p1 p2 ] << /x 77 >> { exch /with exch send } fp-curry fp-map aload pop
+  /x get 77 eq exch /x get 77 eq and p1 /x get 5 eq and tidy and
+  (with is a value update that fp-map can run over objects) check
+[ p1 p2 ] /clone oop-sender fp-map aload pop exch p1 ne exch p2 ne and tidy and
+  (clone is a message fp-map can run over objects) check
+true setglobal /clone p1 send << /x 1 >> /with p1 send false setglobal
+  /x get 1 eq exch /x get 5 eq and tidy and (clone and with work under global allocation) check
+true oop-checked
+/clone p1 send << /x 2 >> /with p1 send /x get 2 eq exch /x get 5 eq and tidy and
+  (clone and with keep their declared effects in checked mode) check
+false oop-checked
+{ 5 oop-trace } failure (oop: oop-trace takes true or false) eq tidy and (oop-trace takes a boolean) check
+
 count 0 eq (no operands left behind) check
 
 passed 4 string cvs print ( of ) print total 4 string cvs print ( checks passed) =
