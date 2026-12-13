@@ -1,0 +1,449 @@
+%!PS-Adobe-3.0
+%%Title: Font functors as classes: lib/fontkit.ps rewritten on lib/oop.ps
+%%BoundingBox: 0 0 900 640
+%%EndComments
+% Issue #1787 (epic #1774). Run from the repository root:
+%   pscat --page 900x640 --png oop_fontkit.png examples/oop_fontkit.ps
+% pscat only: lib/fontkit.ps paints setalpha effects opaque on Ghostscript, and
+% the point of the file (the two forms draw the same pixels) is checked on
+% pscat by tests/oop_fontkit.rs. Design notes: notes/1787-oop-font-functors.md.
+%
+% A font functor ( font params -- font' ) becomes an effect object that
+% answers /apply ( font -- font' ). The settings are the object's fields, so
+% the settings dictionary a functor takes is the dictionary /new takes:
+%
+%   functor:  /Times-Roman findfont << /Offset [90 -90] >> ff-shadow
+%   class:    /Times-Roman findfont << /Offset [90 -90] >> DropShadow fx fapply
+%
+% The classes keep the library's composition rule (lib/fontkit.ps header,
+% notes/1773-font-functors.md): a derived font holds the outline font, a list of
+% geometry stages and one paint made of a core paint inside wrappers. Three
+% subclasses of FontEffect are the three ways an effect meets that rule:
+%
+%   GeometryEffect   appends a stage to the geometry list, keeps the paint
+%   PaintEffect      replaces the core paint, keeps the wrappers
+%   WrapperEffect    adds a wrapper around the core paint, keeps both
+%
+% Each concrete effect fills in one hook, named in a protocol that says what the
+% hook takes: /shapeglyph, /paintglyph or /underlay. Each is the body the
+% functor version hands to ff-derive as a procedure, written as a method, so the
+% settings are bare names in it. The font's BuildChar reaches the method through
+% oop-bound. A wrapper's method makes only the marks that go under the paint it
+% wraps; WrapperEffect runs the wrapped paint itself, outside the method, so that
+% paint does not see the wrapper's settings and method names as bare names.
+%
+% What is re-expressed here and what is not (the notes carry the full table):
+%   written as methods: Outline, DropShadow, Extrude, Distress, Warp, Handwritten,
+%     and TwoTone, the guide's example functor, as the seven-line way to add one
+%   delegated to the library's paint procedure: Material, Inflate (about 250
+%     lines of shading code that have no state for an object to hold)
+%   not ported: ff-inkbleed, ff-typewriter, ff-carved, ff-glass, ff-watercolor,
+%     ff-embroidered (each is one more subclass of a kind), ff-animate (settings
+%     that are procedures of time, which a field does not express)
+%
+% The library's internals this file reads by name: ff--metals, ff--metal-paint,
+% ff--inflate-paint, and a derived font's /FFShaded and /FFParams (Material asks
+% whether the font is already shaded, as ff-material does; /FFShaded is documented
+% only in notes/1773, /FFParams in the fontkit header as introspection). Everything
+% else it uses is public (ff-derive, ff-geom, ff-paint, ff-glyphpath, ff-seed,
+% ff-pathmap) or the documented /FFCore and /FFWraps keys of a derived font.
+(lib/functional.ps) run
+(lib/fontkit.ps) run
+(lib/oop.ps) run
+
+% ---------------------------------------------------------- protocols
+
+% What a pipeline stage must answer, and what each kind of effect must supply.
+/Effect << /apply (font -- font) >> oop-protocol def
+/GlyphShaper << /shapeglyph (--) >> oop-protocol def        % geometry: runs on the glyph's path
+/GlyphPainter << /paintglyph (--) >> oop-protocol def       % paint: makes the marks
+/GlyphWrapper << /underlay (--) >> oop-protocol def         % wrapper: the marks under the wrapped paint
+
+% ------------------------------------------------------------- traits
+
+% Behaviour two effects of different kinds share: Distress is a wrapper and
+% Handwritten a geometry stage, so a common superclass cannot carry it.
+/Seeded << /Seed 1 >> oop-traitbegin
+  /reseed { Seed ff-seed } def                  % this glyph's stream, from Seed and the code
+  /uni { rand 2147483647 div } def              % ( -- r ) uniform in [0, 1)
+oop-traitend def
+
+% -------------------------------------------------------- the base class
+
+% /Vary is on the root because /new refuses a setting no class declares, and
+% any functor takes << /Vary true >>. Its default is null, "not given": only a
+% given /Vary is passed on, so a later << /Vary false >> can turn an earlier
+% << /Vary true >> off, as it does through the functors.
+/FontEffect Object << /Vary null >> classbegin
+  [ Effect ] oop-implements
+  /apply (font -- font) (The font with this effect added.) oop-doc
+  % A bound object stays live, so a font made from it works on a snapshot:
+  % changing the effect later does not change fonts already made.
+  /apply { /clone self send /derive exch send } def
+
+  % /derive is the kind's part: GeometryEffect, PaintEffect and WrapperEffect
+  % each define it, and /apply sends it to a snapshot of the effect.
+  /pad (-- n) (How far past the base's box this effect paints, in 1/1000 em.) oop-doc
+  /pad { 0 } def
+
+  % ( font -- params ) what ff-derive merges into the new font's settings
+  /params (font -- params) (The settings dictionary handed to ff-derive.) oop-doc
+  /params { pop Vary null ne { << /FFPad pad /Vary Vary >> } { << /FFPad pad >> } ifelse } def
+
+  % The pieces of a derived font, read as ff-geom and ff-paint do.
+  /coreof (font -- proc) (The core paint, inside every wrapper.) oop-doc
+  /coreof { dup /FFCore known { /FFCore get } { ff-paint } ifelse } def
+  /wrapsof (font -- array) (The wrappers around the core, innermost first.) oop-doc
+  /wrapsof { dup /FFWraps known { /FFWraps get } { pop [ ] } ifelse } def
+  /wrapall (core wraps -- paint) (The core wrapped, innermost wrapper first.) oop-doc
+  /wrapall { { aload pop 3 -1 roll exch fp-curry fp-curry } forall } def
+  /appended (array item -- array) (A new array with the item added at the end.) oop-doc
+  /appended { [ 3 1 roll exch aload pop counttomark -1 roll ] } def
+  /alpha? (-- bool) (True when setalpha exists; Ghostscript gets opaque fallbacks.) oop-doc
+  /alpha? { /setalpha where { pop true } { false } ifelse } def
+classend def
+
+% ----------------------------------------------------------- the kinds
+
+/GeometryEffect FontEffect << >> classbegin
+  /derive {
+    4 dict begin /src exch def
+    src /params self send
+    dup /FFCore src /coreof self send put
+    dup /FFWraps src /wrapsof self send put
+    src exch
+    src ff-geom /shapeglyph self oop-bound /appended self send
+    src ff-paint
+    ff-derive
+    end
+  } def
+  /derive (font -- font) (Append this effect's stage to the geometry list; the paint and its wrappers stay.) oop-doc
+classend def
+
+/PaintEffect FontEffect << >> classbegin
+  /core (font -- proc) (The core paint this effect puts in place; one that shades with a material overrides it.) oop-doc
+  /core { pop /paintglyph self oop-bound } def
+  /shaded (font -- bool) (Whether the new font's paint reads the font's material.) oop-doc
+  /shaded { pop false } def
+  /derive {
+    6 dict begin /src exch def
+    /newcore src /core self send def
+    /wraps src /wrapsof self send def
+    src /params self send
+    dup /FFShaded src /shaded self send put
+    dup /FFCore /newcore load put           % load: a name bound to a procedure would run it
+    dup /FFWraps wraps put
+    src exch
+    src ff-geom
+    /newcore load wraps /wrapall self send
+    ff-derive
+    end
+  } def
+  /derive (font -- font) (Make this effect's paint the core; the geometry and the wrappers stay.) oop-doc
+classend def
+
+% A wrapper is stored in /FFWraps as the library's [params proc] pair, with the
+% effect itself in the params slot. The proc takes ( effect inner -- ): the effect
+% makes its marks, then the wrapped paint runs on the glyph's outline in a gsave.
+% Every wrapper ends this way, so the tail is written once, here, and not in each
+% /underlay.
+/WrapperEffect FontEffect << >> classbegin
+  /derive {
+    6 dict begin /src exch def
+    /newwraps src /wrapsof self send
+      [ self { /underlay 3 -1 roll send ff-glyphpath gsave exec grestore } ] /appended self send def
+    /core src /coreof self send def
+    src /params self send
+    dup /FFCore /core load put
+    dup /FFWraps newwraps put
+    src exch
+    src ff-geom
+    /core load newwraps /wrapall self send
+    ff-derive
+    end
+  } def
+  /derive (font -- font) (Wrap the core paint in this effect's wrapper; the geometry and the core stay.) oop-doc
+classend def
+
+% A pipeline stage that is not an effect of any of the three kinds: it keeps the
+% geometry and drops the paint and its wrappers, as ff-geom-only does.
+/GeomOnly FontEffect << >> classbegin
+  /derive { dup 0 dict exch ff-geom { fill } ff-derive } def
+  /derive (font -- font) (Keep the geometry; drop the paint and its wrappers.) oop-doc
+classend def
+
+% A list of effects is an effect: it applies its members in order, so
+% sequences nest and a pipeline can be a stage of another pipeline.
+/Sequence FontEffect << /Effects [ ] >> classbegin
+  /apply { Effects exch { /apply exch send } fp-fold } def
+classend def
+
+% ----------------------------------------------------- the geometry stages
+
+/Warp GeometryEffect << /Mode /wave /Amount 0.3 >> classbegin
+  [ GlyphShaper ] oop-implements
+  /init {
+    [ /arc /wave /bulge /shear ] false exch { Mode eq or } forall
+      not { ff-warp-mode-must-be-arc-wave-bulge-or-shear } if
+  } def
+  /pad { Amount abs 200 mul } def
+  /shapeglyph {
+    2 dict begin
+    % the glyph's middle: half its advance, at least 100 units
+    /wc ff.str stringwidth pop 2 div dup 100 lt { pop 100 } if def
+    Mode /wave eq { { exch dup 3 1 roll 0.9 mul sin Amount 60 mul mul add } } {
+    Mode /arc eq { { exch dup 3 1 roll wc sub wc div dup mul Amount 150 mul mul add } } {
+    Mode /bulge eq { { dup 340 sub dup mul 120000 div 1 exch sub Amount mul 1 add
+                       3 -1 roll wc sub mul wc add exch } } {
+      { dup Amount 0.6 mul mul 3 -1 roll add exch } } ifelse } ifelse } ifelse
+    ff-pathmap
+    end
+  } def
+classend def
+
+/Handwritten GeometryEffect << /Jitter 0.4 >> classbegin
+  [ Seeded ] oop-uses
+  [ GlyphShaper ] oop-implements
+  /pad { Jitter 80 mul } def
+  % A small tilt, lift and squash per glyph and a smooth low-frequency wobble of
+  % the outline, so strokes stay strokes and letters stay legible.
+  /shapeglyph {
+    12 dict begin
+    reseed
+    /rot uni 0.5 sub Jitter 12 mul mul def
+    /lift uni 0.5 sub Jitter 60 mul mul def
+    /sq uni 0.5 sub Jitter 0.16 mul mul 1 add def
+    /p1 uni 360 mul def /p2 uni 360 mul def
+    /p3 uni 360 mul def /p4 uni 360 mul def
+    /amp Jitter 18 mul def
+    { /y exch def /x exch def
+      x y p1 add 1.1 mul sin amp mul add  x 0.7 mul p3 add sin amp 0.5 mul mul add
+      y x p2 add 1.3 mul sin amp mul add  y 0.6 mul p4 add sin amp 0.5 mul mul add
+      350 sub /v exch def 300 sub /u exch def
+      u rot cos mul v rot sin mul sub 300 add
+      u rot sin mul v rot cos mul add sq mul 350 add lift add
+    } ff-pathmap
+    end
+  } def
+classend def
+
+% ------------------------------------------------------- the paint effects
+
+/Outline PaintEffect << /Width 30 /Inline false /Gap 30 /InlineColor [1 1 1] >> classbegin
+  [ GlyphPainter ] oop-implements
+  /pad { Width } def
+  /paintglyph {
+    1 setlinejoin
+    Inline {
+      1 dict begin /ink currentrgbcolor 3 array astore def
+      gsave fill grestore
+      gsave ff-glyphpath clip
+        InlineColor aload pop setrgbcolor
+        ff-glyphpath Gap Width add 2 mul setlinewidth stroke
+        ink aload pop setrgbcolor
+        ff-glyphpath Gap 2 mul setlinewidth stroke
+      grestore
+      end
+    } { Width setlinewidth stroke } ifelse
+  } def
+classend def
+
+% Polished metal. It sets the font's material; over a font that Inflate has
+% already shaded it adds no paint, so the two compose in either order.
+/Material PaintEffect << /Metal /Silver /Reflectivity 0.8 >> classbegin
+  /init {
+    ff--metals Metal known not { ff-metal-must-be-silver-gold-chrome-rose-or-copper } if
+  } def
+  /params {
+    /params super send
+    dup /FFMaterial ff--metals Metal get dup length 1 add dict copy
+      dup /Reflectivity Reflectivity cvr put put
+  } def
+  /shaded {
+    dup /FFParams known
+      { /FFParams get dup /FFShaded known { /FFShaded get } { pop false } ifelse }
+      { pop false } ifelse
+  } def
+  /core { dup /shaded self send { /coreof self send } { pop //ff--metal-paint } ifelse } def
+classend def
+
+% Puffy foil letters, shaded with the font's material (silver when it has none).
+/Inflate PaintEffect << /Inflation 0.7 /Light [-0.55 0.83] /Seams true /Shadow true
+  /ShadowColor [0.80 0.78 0.76] >> classbegin
+  [ GlyphPainter ] oop-implements
+  /init { Inflation 0 lt Inflation 1.5 gt or { ff-inflation-must-be-0-to-1.5 } if } def
+  /pad { Inflation 100 mul 60 add } def
+  /shaded { pop true } def
+  /paintglyph {
+    << /Inflation Inflation /Light Light /Seams Seams /Shadow Shadow /ShadowColor ShadowColor >>
+    ff--inflate-paint
+  } def
+classend def
+
+% ------------------------------------------------------ the wrapper effects
+
+/DropShadow WrapperEffect << /Offset [40 -40] /Color [0.35 0.35 0.35] /Blur 0 >> classbegin
+  [ GlyphWrapper ] oop-implements
+  /pad { Offset aload pop abs exch abs 2 copy lt { exch } if pop Blur add } def
+  /underlay {
+    1 dict begin
+    gsave
+      Offset aload pop translate
+      Color aload pop setrgbcolor
+      Blur 0 gt {
+        1 setlinejoin
+        alpha? {
+          0 1 5 { /j exch def gsave 0.16 setalpha
+            ff-glyphpath Blur 2 mul 1 j 6 div sub mul dup 0 gt { setlinewidth stroke } { pop } ifelse
+            grestore } for
+        } {
+          Color aload pop 3 { 0.5 mul 0.5 add 3 1 roll } repeat setrgbcolor
+          ff-glyphpath Blur setlinewidth stroke
+          Color aload pop setrgbcolor
+        } ifelse
+      } if
+      ff-glyphpath fill
+    grestore
+    end
+  } def
+classend def
+
+/Extrude WrapperEffect << /Depth 80 /Angle -45 /Side [0.25 0.20 0.16] >> classbegin
+  [ GlyphWrapper ] oop-implements
+  /pad { Depth } def
+  /underlay {
+    5 dict begin
+    /ca Angle cos def /sa Angle sin def
+    /n Depth 3 div ceiling cvi def n 1 lt { /n 1 def } if
+    n -1 1 { /k exch def /f k n div def
+      gsave Depth f mul ca mul Depth f mul sa mul translate
+        Side aload pop 3 { 1 f 0.45 mul sub mul 3 1 roll } repeat setrgbcolor
+        ff-glyphpath fill
+      grestore } for
+    end
+  } def
+classend def
+
+% Worn print: speckle and scratch holes cut through whatever the font paints.
+/Distress WrapperEffect << /Amount 0.15 >> classbegin
+  [ Seeded ] oop-uses
+  [ GlyphWrapper ] oop-implements
+  /underlay {
+    8 dict begin
+    reseed
+    newpath -500 -600 moveto 2000 0 rlineto 0 2000 rlineto -2000 0 rlineto closepath
+    Amount 900 mul cvi {              % speckles: mostly pinholes, a few blotches
+      /x uni 1000 mul 50 sub def /y uni 900 mul 150 sub def
+      /r uni dup dup mul mul 30 mul 3 add def
+      x r add y moveto x y r 0 360 arc closepath } repeat
+    Amount 40 mul cvi {               % scratches: thin slanted slivers
+      /x uni 1000 mul def /y uni 800 mul 100 sub def
+      /ang uni 60 mul 30 sub def /len uni 300 mul 80 add def
+      /w uni 6 mul 3 add def
+      x y moveto ang cos len mul ang sin len mul rlineto
+      ang 90 add cos w mul ang 90 add sin w mul rlineto
+      ang cos len neg mul ang sin len neg mul rlineto closepath } repeat
+    eoclip newpath
+    end
+  } def
+classend def
+
+% ------------------------------------------------------- a new effect
+
+% The guide's ff-twotone (docs/guides/functional.md, "Writing a functor") as a
+% class: a paint effect with its three settings and one hook. Unlike that
+% functor, which replaces the whole paint, a PaintEffect keeps the wrappers an
+% earlier shadow or distress left, as the library's own paint functors do.
+/TwoTone PaintEffect << /Back [0.8 0.6 0.2] /Front [0.3 0.1 0.4] /Shift 25 >> classbegin
+  [ GlyphPainter ] oop-implements
+  /paintglyph {
+    gsave Shift dup neg translate Back aload pop setrgbcolor ff-glyphpath fill grestore
+    Front aload pop setrgbcolor ff-glyphpath fill
+  } def
+classend def
+
+% --------------------------------------------------------------- the balloon
+
+% ff-balloon is ff-material then ff-inflate with one settings dictionary. As
+% a class it is a Sequence of those two effects, built from its own fields.
+/Balloon Sequence << /Metal /Silver /Reflectivity 0.8 /Inflation 0.7 /Light [-0.55 0.83]
+  /Seams true /Shadow true /ShadowColor [0.80 0.78 0.76] >> classbegin
+  /parts {                                       % ( -- ) the two members, from the current settings
+    /Effects [
+      << /Metal Metal /Reflectivity Reflectivity /Vary Vary >> /new Material send
+      << /Inflation Inflation /Light Light /Seams Seams /Shadow Shadow /ShadowColor ShadowColor
+         /Vary Vary >> /new Inflate send
+    ] def
+  } def
+  /init { parts } def                            % builds them once: a bad setting is refused at /new
+  /apply { parts /apply super send } def         % and again, so /with and later changes are seen
+classend def
+
+% -------------------------------------------------------------------- use
+
+/fx { /new exch send } def                       % ( settings Class -- effect )
+/fapply { /apply exch send } def                 % ( font effect -- font' )
+/chain { << /Effects 3 -1 roll >> Sequence fx } def   % ( [ effect ... ] -- effect )
+
+% The specimen draws each effect twice, a functor on the left and a class on the
+% right. A test sets /oopfk-nodraw to use the classes without drawing it, and
+% /oopfk-form to /functors or /classes to draw both columns with one form, so
+% that two whole pages can be compared with each form drawing at the same places.
+/oopfk-form where { pop } { /oopfk-form /both def } ifelse
+/oopfk-specimen {
+  0.95 0.94 0.91 setrgbcolor 0 0 900 640 rectfill
+  /T /Times-Roman findfont def
+  /TB /Times-Bold findfont def
+  /HB /Helvetica-Bold findfont def
+  % [ label  ink  tracking  { functor font }  { class font } ]
+  [
+    [ (Outline, inline)      [0.75 0.15 0.15] 0
+      { HB << /Inline true /Width 16 /Gap 22 >> ff-outline }
+      { HB << /Inline true /Width 16 /Gap 22 >> Outline fx fapply } ]
+    [ (DropShadow, blur)     [0.15 0.3 0.6] 0
+      { TB << /Offset [50 -50] /Blur 30 >> ff-shadow }
+      { TB << /Offset [50 -50] /Blur 30 >> DropShadow fx fapply } ]
+    [ (Extrude)              [0.98 0.7 0.2] 0
+      { HB << /Depth 110 /Side [0.55 0.25 0.1] >> ff-extrude }
+      { HB << /Depth 110 /Side [0.55 0.25 0.1] >> Extrude fx fapply } ]
+    [ (Distress)             [0.2 0.2 0.2] 0
+      { TB << /Amount 0.3 /Seed 4 >> ff-distress }
+      { TB << /Amount 0.3 /Seed 4 >> Distress fx fapply } ]
+    [ (Warp, wave)           [0.2 0.45 0.3] 0
+      { TB << /Mode /wave /Amount 0.5 >> ff-warp }
+      { TB << /Mode /wave /Amount 0.5 >> Warp fx fapply } ]
+    [ (Handwritten)          [0.15 0.15 0.35] 0
+      { /Helvetica findfont << /Jitter 0.6 /Seed 3 >> ff-handwritten }
+      { /Helvetica findfont << /Jitter 0.6 /Seed 3 >> Handwritten fx fapply } ]
+    [ (Balloon, gold)        [0 0 0] 8
+      { T << /Metal /Gold >> ff-balloon }
+      { T << /Metal /Gold >> Balloon fx fapply } ]
+    [ (Sequence of three)    [0 0 0] 8
+      { T [ [ << /Amount 0.15 >> /ff-distress ] [ << /Metal /Gold >> /ff-balloon ]
+            [ << /Offset [90 -90] >> /ff-shadow ] ] ff-pipe }
+      { T [ << /Amount 0.15 >> Distress fx << /Metal /Gold >> Balloon fx
+            << /Offset [90 -90] >> DropShadow fx ] chain fapply } ]
+  ] /rows exch def
+  /Helvetica-Bold findfont 14 scalefont setfont 0.2 setgray
+  30 612 moveto (Font functors as classes: the same effects, two ways) show
+  /Helvetica findfont 11 scalefont setfont 0.4 setgray
+  250 592 moveto (functor: font params ff-name) show
+  580 592 moveto (class: font params Class fx fapply) show
+  /y 560 def
+  rows {
+    aload pop /classfont exch def /fnfont exch def /track exch def /ink exch def /label exch def
+    oopfk-form /classes eq { /fnfont classfont def } if
+    oopfk-form /functors eq { /classfont fnfont def } if
+    0.35 0.33 0.30 setrgbcolor /Helvetica findfont 11 scalefont setfont
+    30 y 20 sub moveto label show
+    fnfont exec /Specimen exch definefont pop
+    ink aload pop setrgbcolor /Specimen findfont 54 scalefont setfont
+    250 y 46 sub moveto track 0 (Ag Hello) ashow
+    classfont exec /Specimen exch definefont pop
+    ink aload pop setrgbcolor /Specimen findfont 54 scalefont setfont
+    580 y 46 sub moveto track 0 (Ag Hello) ashow
+    /y y 67 sub def
+  } forall
+} def
+
+/oopfk-nodraw where { pop } { oopfk-specimen showpage } ifelse
