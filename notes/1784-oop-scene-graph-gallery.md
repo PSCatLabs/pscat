@@ -49,7 +49,7 @@ What landed:
   caught it: overlapping antialiased stripe edges let about 9% of the white
   page through, so every sky pixel was lighter than `/tint` said.
 - **The water is only questions.** Below the waterline nothing is drawn from the
-  scene: each of about 20 000 dabs asks the root which object lies at its
+  scene: each of about 7 300 dabs asks the root which object lies at its
   mirrored, ripple-shifted point and paints that object's `/tint` there, darkened
   toward the water colour (less for bright things: the sun, the sails and the lit
   window come back brighter). Ripple amplitude and dab size grow toward the viewer.
