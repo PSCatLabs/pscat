@@ -218,7 +218,7 @@ classend def
   /handle { pop (nothing wanted that press but the desk) say } def
   /content {
     0.83 0.8 0.74 setrgbcolor 0 0 w h DeskBox fill
-    0.79 0.76 0.7 setrgbcolor 36 36 w { 30 moveto 0 h rlineto 0.6 setlinewidth stroke } for
+    0.79 0.76 0.7 setrgbcolor 36 36 w { 40 moveto 0 h rlineto 0.6 setlinewidth stroke } for
   } def
   /tick {                                      % one turn of the system
     /ticks ticks 1 add def  /ring ring 1 add def
@@ -232,9 +232,10 @@ classend def
     procs { DeskDt exch /step exch send } forall
   } def
   /overlay {                                   % what the desk paints over its kids
-    0.16 0.17 0.22 setrgbcolor 0 0 w 30 DeskBox fill
-    0.95 0.93 0.88 setrgbcolor 12 DeskFace 12 10 moveto
-    (tick ) show ticks 12 string cvs show (    ) show note show
+    0.16 0.17 0.22 setrgbcolor 0 0 w 40 DeskBox fill
+    0.75 0.74 0.72 setrgbcolor 17 DeskFace 14 13 moveto
+    (tick ) show ticks 12 string cvs show
+    0.98 0.96 0.9 setrgbcolor 17 DeskBold 110 13 moveto note show
     ring 12 lt {                               % a ring where the last press landed
       0.84 0.42 0.26 setrgbcolor 2 setlinewidth newpath px py ring 2 mul 4 add 0 360 arc stroke
     } if

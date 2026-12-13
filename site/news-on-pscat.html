@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!--@head-->
+<title>pscat — NeWS for the age of agents: objects, psanim and a display you send programs to</title>
+<meta name="description" content="Sun's NeWS let a program live inside the display. This page shows pscat's objects running as actors in a psanim clip, a small desk of windows built from them, and a plan for a display system an AI agent sends a program to once and then talks to in small messages.">
+<style>
+.shot { margin: 18px 0 6px; }
+.shot img { width:100%; height:auto; border:1px solid var(--edge); border-radius:6px; background:#fff; }
+.shot figcaption { color:var(--dim); font-size:13px; margin-top:6px; max-width:72ch; }
+.status { border-left:3px solid var(--accent); padding:2px 0 2px 14px; color:var(--dim); }
+.parts { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin:16px 0 6px; }
+.parts div { border:1px solid var(--edge); border-radius:6px; padding:10px 14px; background:var(--panel); }
+.parts b { display:block; margin-bottom:4px; }
+.parts p { font-size:14px; color:var(--dim); margin:0; }
+.layers { list-style:none; margin:16px 0 6px; padding:0; max-width:none; }
+.layers li { border:1px solid var(--edge); border-radius:6px; padding:9px 14px; margin:5px 0; background:var(--panel); max-width:none; display:flex; flex-wrap:wrap; gap:4px 18px; align-items:baseline; }
+.layers b { flex:0 0 200px; }
+.layers span { flex:1 1 320px; font-size:14px; color:var(--dim); }
+.layers em { flex:0 0 auto; font-style:normal; font-size:12px; border:1px solid var(--edge); border-radius:10px; padding:1px 9px; }
+.layers li.have em { border-color:var(--accent); color:var(--accent); }
+.layers li.sketch em, .layers li.plan em { border-color:var(--accent2); color:var(--accent2); }
+.layers li.plan { border-style:dashed; }
+td.no { color:var(--dim); }
+</style>
+</head>
+<body>
+<!--@header guides-->
+<main>
+  <h1>NeWS for the age of agents</h1>
+  <p class="sub">In 1986 Sun's NeWS let a program live inside the display: you
+  sent it once, and it drew its own windows and answered its own mouse. An AI
+  agent that writes a program once and then sends it small messages wants the
+  same thing. This page shows how far pscat's objects and the animation engine
+  psanim already go, with two programs you can run, and what is still to
+  build.</p>
+
+  <p class="status">Status, December 2026: the two programs on this page run
+  today, on pscat and inside psanim 0.2.0. Everything under "The plan" is a
+  proposal. The long form, with every source and measurement, is the
+  <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/news-on-pscat.md">design document</a>.
+  The page before this one is
+  <a href="oop-postscript.html">Objects in PostScript, after NeWS</a>.</p>
+
+  <h2>The question, and the short answer</h2>
+  <p>pscat has an object system, <code>lib/oop.ps</code>: classes, messages
+  and inheritance in plain PostScript.
+  <a href="https://github.com/PSCatLabs/psanim">psanim</a> is a separate
+  program built on pscat that runs a PostScript program once per frame, to
+  make a film or a small live display. The question was whether the two work
+  together: can objects be animated, and can they be the base of a window
+  system in the style of NeWS?</p>
+  <p><b>Yes to the first, today, with no change to either program.</b> The
+  object library is plain PostScript and psanim runs plain PostScript. The
+  picture below was made that way, and the same file plays in psanim as a
+  five-second clip in which every frame matches pscat's pixel for pixel.</p>
+  <p><b>Partly to the second.</b> Windows, buttons, events and things that move
+  can all be written as objects now; the second picture is a small desk built
+  that way. What is missing is on the outside: a way to keep such a program
+  running and hand it a message later. Today every tool call starts from
+  nothing.</p>
+
+  <h2>Objects that move</h2>
+  <figure class="shot">
+    <img src="assets/renders/oop_cast.png" width="2000" height="904" loading="lazy"
+      alt="Six small frames of a harbour at dusk, 25 ticks apart: two clouds drift, a sailboat bobs across the water, a lighthouse lamp is lit in every other frame, and a glowing spark bounces along leaving a fading trail.">
+    <figcaption>Drawn by pscat: six moments of one run, 25 ticks apart. Five
+    objects (two clouds, a boat, a lamp, a spark) each keep their own state.
+    psanim plays the same file as a clip.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_psanim/cast.ps">Source</a>.</figcaption>
+  </figure>
+  <p>An <em>actor</em> is an object that answers two messages:
+  <code>/step</code>, "move on by this much time", and <code>/draw</code>,
+  "paint yourself as you are now". A <em>cast</em> is a list of actors. The
+  whole frame loop is two lines:</p>
+<pre><code>/tick  { cast { CastDt exch /step exch send } fp-each } def     % everyone moves on
+/paint { backdrop  cast /draw oop-sender fp-each  quay } def    % everyone draws</code></pre>
+  <p>Each actor keeps a different kind of memory. A cloud has a position. The
+  lamp has a countdown and an on-off flag. The spark has a speed, and a trail:
+  the last fourteen places it has been. Here is the lamp, complete:</p>
+<pre><code>/Lamp Actor &lt;&lt; /period 0.8 /left 0.8 /lit true &gt;&gt; classbegin
+  /step { left exch sub /left exch def                        % count down
+          left 0 le { /lit lit not def  /left left period add def } if } def
+  /draw { ... } def                                           % a beam when lit
+classend def</code></pre>
+  <p>The file does not know which program is running it. If psanim's word
+  <code>animation</code> exists, it declares a movie and hands psanim a
+  <code>step</code> and a <code>scene</code>. If not, it runs its own loop and
+  paints the strip above.</p>
+
+  <h3>The one thing to know: who keeps the state</h3>
+  <p>A program can be asked for a picture in three ways, and they treat an
+  object's memory differently.</p>
+  <table>
+    <tr><th>How the program is called</th><th>A change an object makes is</th><th>Objects are good for</th></tr>
+    <tr><td>psanim, a plain movie: every frame is drawn from the time alone, so
+      frames can be made in any order.</td>
+      <td class="no">undone before the next frame</td>
+      <td>a scene built once and asked to draw itself at time <i>t</i></td></tr>
+    <tr><td>psanim, a movie that defines <code>step</code>: psanim calls it
+      thirty times a second and keeps what it changes.</td>
+      <td><b>kept</b></td>
+      <td><b>actors</b>: this is the picture above</td></tr>
+    <tr><td>pscat's <code>/redraw</code> convention: a host sets some inputs
+      and asks for a repaint.</td>
+      <td class="no">undone after each repaint</td>
+      <td>widgets that repaint from data, as the
+      <a href="oop-postscript.html">picture frame</a> does</td></tr>
+  </table>
+
+  <h2>What NeWS was, in five parts</h2>
+  <p>NeWS, the Network extensible Window System, was James Gosling and David
+  Rosenthal's window system at Sun, announced in 1986. It added four things to
+  PostScript, and then a fifth made the others pleasant to use.</p>
+  <div class="parts">
+    <div><b>1. The display runs your program</b><p>You did not send drawing
+    commands. You sent a program, and it lived in the display. A menu's code
+    was already there when the mouse went down.</p></div>
+    <div><b>2. Canvases</b><p>Surfaces to draw on, arranged in a tree: a window,
+    and each button inside it. A canvas "can in fact be an arbitrary
+    shape".</p></div>
+    <div><b>3. Lightweight processes</b><p>Many small programs at once in one
+    display, sharing one memory and taking turns by choice. One that did not
+    yield held up the rest.</p></div>
+    <div><b>4. Events and interests</b><p>Input arrives as small dictionaries. A
+    program says which ones it wants to hear, and a press travels down the
+    canvas tree to whoever wants it.</p></div>
+    <div><b>5. Classes</b><p>Owen Densmore's object system, written in
+    PostScript itself. Windows, menus and buttons became classes you could
+    subclass. <a href="oop-postscript.html">Its story is the previous
+    page.</a></p></div>
+  </div>
+  <p>Its weakness was trust. Every program shared one memory, and the manual's
+  security chapter is a list of trusted machines. David Rosenthal, looking
+  back in 2021: "The attack surface of an 'operating system' such as NeWS is
+  much greater than that of a fixed-function server."</p>
+
+  <h2>NeWS in miniature</h2>
+  <figure class="shot">
+    <img src="assets/renders/oop_desk.png" width="2220" height="2148" loading="lazy"
+      alt="Six frames of a small desktop: a Ball window with a bouncing ball and a Pause button, a Build window with a gauge, and a round dial. A pointer presses Pause and the ball stops and turns grey; the gauge rises from 18 to 72 percent; a press lifts the Build window over the Ball window; a press resets the dial; the ball resumes; and a press beside the dial reaches only the desk. A dark status line under each frame says what happened.">
+    <figcaption>Drawn by pscat: six moments of one run. Read the status line
+    under each frame. Top row: nothing yet; a press on Pause stops the ball.
+    Middle row: a message, "the build is at 72%", moves the gauge; a press on
+    the covered window's title bar lifts it. Bottom row: a press on the dial
+    sends its hand back to twelve; a press in the corner of the dial's box,
+    outside its circle, reaches only the desk.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_psanim/desk.ps">Source</a>.</figcaption>
+  </figure>
+  <p>This is about 300 lines of PostScript on the object library. Nothing in
+  it is a window system; it shows that the parts can be written as classes.</p>
+  <ul>
+    <li><b>A canvas is an object.</b> It has a box, a shape, kids, and a list
+      of the events it wants. To paint, it clips to its shape, draws itself,
+      then asks its kids to paint. The dial's shape is a circle, so its
+      corners are not part of it.</li>
+    <li><b>An event is a dictionary</b>, as in NeWS:
+      <code>&lt;&lt; /Name /Down /X 97 /Y 195 &gt;&gt;</code>. A press is
+      offered to the top canvas under the point, and a kid is asked before its
+      parent, which is why the button takes the press and its window does
+      not.</li>
+    <li><b>A message from outside is a dictionary too.</b>
+      <code>&lt;&lt; /Name /Build /Value 0.72 &gt;&gt;</code> has no place on
+      the screen. It goes to every canvas that said it wants
+      <code>/Build</code>, here the gauge.</li>
+    <li><b>Things that move are objects that are stepped.</b> The ball, the
+      gauge and the dial each get <code>/step</code> every tick.</li>
+  </ul>
+  <p>At the end of the file is a list of six such dictionaries, each with the
+  moment it arrives. It stands in for an agent: someone who sent the classes
+  once and now sends forty bytes at a time.</p>
+  <p><b>What is pretended.</b> The stepped objects are not processes: none can
+  stop in the middle of a procedure and wait. The agent is a list in the same
+  file. Every frame repaints everything. There is no keyboard, no dragging and
+  no text entry. When psanim runs the file, the presses can be real: the file
+  turns each psanim click into a <code>/Down</code> event, and a press on the
+  button from psanim's own input pauses the ball.</p>
+
+  <h2>The layers</h2>
+  <p>From the bottom up. The first three exist. The fourth is the sketch
+  above. The top two are the proposal.</p>
+  <ol class="layers">
+    <li class="have"><b>1. The imaging engine</b><span>pscat: the PostScript
+      interpreter. It runs a program within limits on steps, time and memory,
+      with no file writes and no network, and it can report what text a
+      picture shows and which named shape is under a point.</span><em>shipped</em></li>
+    <li class="have"><b>2. Time and surfaces</b><span>psanim: a clock, ticks
+      that keep state, layers, sleeping when nothing changes, numbers and
+      events from outside, and hosts for the web, the Mac desktop and C
+      programs.</span><em>psanim 0.2.0</em></li>
+    <li class="have"><b>3. Objects</b><span><code>lib/oop.ps</code>: classes,
+      messages, traits, protocols, objects that describe
+      themselves.</span><em>in pscat 0.9.0</em></li>
+    <li class="sketch"><b>4. Canvases, events, processes</b><span>Written in
+      PostScript, as classes. The canvas tree is also the scene graph: the
+      same objects draw, and say what is where.</span><em>sketched</em></li>
+    <li class="plan"><b>5. A toolkit</b><span>Windows, buttons, gauges, lists,
+      layout and themes; a stack of cards in the style of
+      HyperLook.</span><em>proposed</em></li>
+    <li class="plan"><b>6. The agent protocol</b><span>Open a surface with a
+      program. Send it a message. Look at it: the picture, the text on it,
+      what can be pressed. Ask it to describe itself. Close it. One sandboxed
+      interpreter for each surface.</span><em>proposed</em></li>
+  </ol>
+
+  <h2>Then and now</h2>
+  <table>
+    <tr><th>NeWS had</th><th>pscat and psanim have</th><th>Still to build</th></tr>
+    <tr><td>A display that runs the program you send</td>
+      <td>The interpreter, sandboxed and metered. A host can hold one for
+      hours. But each tool call an agent makes runs one program and forgets
+      it.</td>
+      <td>A session: send the program now and a message later.</td></tr>
+    <tr><td>Canvases in a tree, with remembered pixels</td>
+      <td>One page, clipping, layers, named shapes that can be
+      pressed.</td>
+      <td>A canvas class in a library. Remembered pixels only if repainting
+      proves slow.</td></tr>
+    <tr><td>Lightweight processes</td>
+      <td>One tick, thirty times a second, that keeps state.</td>
+      <td>Timers and timelines in a library. A procedure that can wait would
+      need work in the interpreter; whether it is worth it is an open
+      question.</td></tr>
+    <tr><td>Events and interests</td>
+      <td>Numbers, short strings and "this happened at time <i>t</i>", which a
+      program has to ask about every tick.</td>
+      <td>Events that carry a dictionary, and a way for a host to hand one to
+      a program.</td></tr>
+    <tr><td>Classes</td>
+      <td><code>lib/oop.ps</code></td>
+      <td>Objects that can write their state out, so it can be saved and
+      read.</td></tr>
+  </table>
+
+  <h2>What changes when the programmer is a model</h2>
+  <p>NeWS was built for a few trusted programmers. Here the author is an AI
+  model, the program may come from a stranger, and the reader of the screen
+  may be a model too. Seven things follow.</p>
+  <ul>
+    <li><b>Nobody shares a memory.</b> Each surface gets its own interpreter,
+      with no file writes, no network and a budget for every message. For
+      programs from strangers, each also gets its own process.</li>
+    <li><b>Messages are data, never code.</b> After the program is loaded,
+      what arrives is numbers, strings and names, read by a scanner and not
+      run. A calendar entry cannot turn into a program.</li>
+    <li><b>A runaway can be stopped.</b> NeWS waited for a process to yield.
+      pscat counts steps, so a message that runs too long is cut off and the
+      surface stays usable.</li>
+    <li><b>Everything describes itself.</b> A model does not remember what it
+      wrote last week. An object can already list its fields and messages;
+      a whole surface should be able to.</li>
+    <li><b>The screen can be read without eyes.</b> With the canvas tree, the
+      text shown and the shapes that can be pressed, an agent can find and
+      press "Pause" without looking at pixels. A screen reader gets the same
+      help.</li>
+    <li><b>A run can be replayed.</b> Fixed ticks, seeded randomness and a
+      list of events give the same pixels every time, so an agent can test
+      its own buttons.</li>
+    <li><b>The saving is model calls.</b> NeWS sent code once to save network
+      round trips. An agent sends a program once, and after that a clock or a
+      sensor can send forty-byte messages with no model involved.</li>
+  </ul>
+
+  <h2>The plan</h2>
+  <p>Proposed, in four phases. The design document has each step with its
+  dependencies.</p>
+  <ol>
+    <li><b>A library for canvases, events and timelines</b>, in plain
+      PostScript on the object system: the desk above, done properly, with a
+      small set of widgets and a card stack as its showcase. No change to the
+      interpreter.</li>
+    <li><b>The host side</b>: a way to hand a running program an event that
+      carries data, in pscat and in psanim, and objects that can write their
+      state out so a host can keep it.</li>
+    <li><b>The agent protocol</b>: sessions in the tool servers, so an agent
+      can open a surface, send to it and look at it. Then the picture frame
+      for real: classes shipped once, a day's data sent by a timer.</li>
+    <li><b>Processes and isolation</b>, starting with research: whether
+      PostScript procedures that can wait are worth building, and how many
+      surfaces share one host safely.</li>
+  </ol>
+
+  <h2>Try it</h2>
+<pre><code># from a checkout of pscat: the two film strips
+pscat --page 1000x452  --png cast.png examples/oop_psanim/cast.ps
+pscat --page 1110x1074 --png desk.png examples/oop_psanim/desk.ps
+
+# with psanim 0.2.0: the same files as clips
+psanim sheet  --read-root . examples/oop_psanim/desk.ps -o sheet.png
+psanim render --read-root . examples/oop_psanim/cast.ps -o cast.gif</code></pre>
+  <p><code>--read-root .</code> lets psanim 0.2.0 find
+  <code>lib/oop.ps</code>, which is newer than the pscat it was built on.</p>
+
+  <h2>Sources</h2>
+  <ul>
+    <li>Gosling, Rosenthal and Arden,
+      <a href="https://bitsavers.org/pdf/sun/NeWS/The_NeWS_Book_1989.pdf"><i>The NeWS Book</i></a>, Springer, 1989:
+      canvases, processes and events.</li>
+    <li>Sun Microsystems, the
+      <a href="https://bitsavers.org/pdf/sun/NeWS/NeWS_1.1_Manual_198801.pdf">NeWS 1.1 Manual</a> (1988) and the
+      <a href="https://bitsavers.org/pdf/sun/NeWS/800-2379-10_NeWS_2.0_Programmers_Guide_Aug89.pdf">NeWS 2.0 Programmer's Guide</a> (1989).</li>
+    <li>David Rosenthal,
+      <a href="https://blog.dshr.org/2021/03/history-of-window-systems.html">"History of Window Systems"</a>, 2021.</li>
+    <li><a href="https://github.com/PSCatLabs/psanim">psanim</a>: its
+      architecture, widget and security notes, read at version 0.2.0.</li>
+    <li>The full list, with what was and was not checked, is in the
+      <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/news-on-pscat.md#10-sources-and-how-far-each-was-checked">design document</a>.</li>
+  </ul>
+</main>
+<!--@footer-->
+</body>
+</html>
