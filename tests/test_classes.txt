@@ -201,6 +201,7 @@ postscript   non_utf8_args.rs
 interpreter  nulldevice.rs
 interpreter  numarray.rs
 postscript   oop.rs
+postscript   oop_frame_widgets.rs
 postscript   oop_invoice.rs
 interpreter  operand_restore.rs
 interpreter  operator_cost_conformance.rs
