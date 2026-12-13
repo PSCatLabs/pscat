@@ -304,8 +304,6 @@ classend def
   sball /spawn sroot send  sgau /spawn sroot send  sdial /spawn sroot send
   sroot end
 } def
-/NxPauseAt [ 86 128 ] def             % a point on the Pause button, in the surface's own units
-
 % =========================================================================================
 % The spark: an actor (cast.ps). A velocity under gravity, and a trail of where it has been.
 % =========================================================================================
@@ -596,11 +594,14 @@ classend def
 %   dims     when the sender steps back.
 %   feed     when a second, model-free sender (a clock) appears; feedsays names it.
 %   back     when the line from the display back to the sender appears.
-%   planned  the wire is not built yet: it is drawn dashed and says so.
+%   planned  the wire, the feed and the line back are not built yet: they are
+%            drawn dashed, and the wire says so.
+%   cuesays  what is written under an event as it lands: [ (for a press) (for a message) ].
 %   tree     draw the canvas tree in place of the sender, and light the path
 %            the first press takes through it.
 /NewsLink NewsScene << /who () /whosub () /screen () /wiresays () /parcels [ ] /cues [ ]
     /shows 0 /dims 999 /feed 999 /feedsays [ () () ] /back 999 /planned false /tree false
+    /cuesays [ (the press, as an event: a dictionary) (a message: a dictionary too) ]
     /surface null /seen 0 >> classbegin
   /step {                                          % ( dt -- )
     cues { aload pop pop exch seen eq { /post surface send } { pop } ifelse } forall
@@ -623,8 +624,8 @@ classend def
     gpx gpy end
   } def
   /lane {                                          % ( n -- x0 y0 x1 y1 )
-    dup 0 eq { pop 290 385 480 385 } {
-      1 eq { 290 205 480 285 } { 480 440 290 440 } ifelse
+    dup 0 eq { pop 330 385 440 385 } {             % a parcel stays on the wire, clear of both ends
+      1 eq { 356 228 440 266 } { 440 440 330 440 } ifelse
     } ifelse
   } def
   /treenode {                                      % ( (label) x y w lit -- )
@@ -679,18 +680,23 @@ classend def
       grestore /NxFadeNow 1 store
       feed NxT le {
         feed NxEnter
-          feedsays aload pop 40 150 250 110 /have NxNode
-          /dim NxC 2 setlinewidth 290 205 476 284 NxArrow
+          feedsays aload pop 40 150 250 110 planned { /plan } { /have } ifelse NxNode
+          planned { /pink NxC [5 6] 0 setdash } { /dim NxC } ifelse 2 setlinewidth
+          290 205 476 284 NxArrow [ ] 0 setdash
         NxLeave
       } if
       back NxT le {
-        back NxEnter /pink NxC 2 setlinewidth 480 440 295 440 NxArrow NxLeave
+        back NxEnter /pink NxC 2 setlinewidth planned { [5 6] 0 setdash } if
+          480 440 295 440 NxArrow [ ] 0 setdash NxLeave
       } if
     } ifelse
     NxLoc begin
     parcels {
       aload pop /fl exch def /fcol exch def /flab exch def /ft exch def
-      ft dup 2 add NxSeen { flab fl lane ft 2 NxAlong fcol NxPill } if
+      ft dup 2 add NxSeen {                        % it fades in as it leaves and out as it lands
+        gsave NxT ft sub 0.3 div NxEase  ft 2 add NxT sub 0.3 div NxEase  2 copy gt { exch } if pop NxSetA
+        flab fl lane ft 2 NxAlong fcol NxPill grestore
+      } if
     } forall
     end
     downs length 0 gt {                            % the pointer, its presses, and the event one becomes
@@ -706,8 +712,7 @@ classend def
         ft NxEnter
           gs 1030 626 /amber NxPill
           /amber NxC 17 NxFace
-          gk { (the press, as an event: a dictionary) } { (a message: a dictionary too) } ifelse
-          1030 592 NxShowC
+          cuesays gk { 0 } { 1 } ifelse get 1030 592 NxShowC
         NxLeave
       } if
     } forall

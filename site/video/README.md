@@ -13,10 +13,10 @@ the PATH:
 ```sh
 psanim render --read-root . examples/oop_psanim/news_explainer.ps \
   -o site/video/news-explainer.mp4 --crf 22 \
-  --poster site/video/news-explainer.png --poster-at 13
+  --poster site/video/news-explainer.png --poster-at 16.5
 psanim render --read-root . examples/oop_psanim/news_product.ps \
   -o site/video/news-product.mp4 --crf 22 \
-  --poster site/video/news-product.png --poster-at 26
+  --poster site/video/news-product.png --poster-at 2.9
 ```
 
 A change to the films also needs the reference frames in

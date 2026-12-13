@@ -45,7 +45,7 @@ psanim's frame k. A late frame replays its ticks first; frame 3449 takes 0.2 s.
 | 54 s | The spark, live, beside its fields counting | "An actor answers /step and /draw. Its fields live on from tick to tick." (14, 10 s) |
 | 64 s | The canvas tree beside the surface; a press lights surface, window, button in turn | "A press becomes an event dictionary, offered down the canvas tree. The button takes it." (15, 11 s) |
 | 75 s | Six layers, bottom up: three solid, one long-dashed, two short-dashed. Then the four roadmap phases of #1813 | "Solid exists today: pscat, psanim 0.2.0, and objects that animate in it unchanged." (13, 9 s). "Long dashes: sketched. Short dashes: planned. A canvas and event library, host calls that keep state, MCP sessions, processes." (19, 10 s) |
-| 94 s | An agent, a dashed wire labelled "a session: planned", a clock sending `/Build` messages, a line back | "The goal: a model sends a program once. Then a clock or a sensor sends forty-byte messages." (17, 9.2 s). "And the surface describes itself back: its text, and what can be pressed." (13, 5.8 s) |
+| 94 s | An agent, a dashed wire labelled "a session: planned", a dashed clock sending `/Build` messages, a dashed line back | "The goal: a model sends a program once. Then a clock or a sensor sends forty-byte messages." (17, 9.2 s). "And the surface describes itself back: its text, and what can be pressed." (13, 5.8 s) |
 | 109 s | End card with the page's address | none |
 
 ### Storyboard: the product cut (58 s)
@@ -53,7 +53,7 @@ psanim's frame k. A late frame replays its ticks first; frame 3449 takes 0.2 s.
 | From | Scene | Caption |
 |---|---|---|
 | 0 s | Title: "Send a program once. Get a living surface." | none |
-| 4 s | One long scene: the agent's one program crosses; the surface appears; a clock sends two messages and the gauge rises; a press pauses the ball and another resumes it | "An AI agent writes one PostScript program. Out comes a surface: a dashboard, a set of widgets, a picture frame." (19, 9 s). "It redraws itself from small messages. No model call for each update." (12, 9 s). "It answers its own clicks. The logic lives in the surface." (11, 9 s) |
+| 4 s | One long scene: the agent's one program crosses; the surface appears; a clock sets a named number twice (`build = 0.45`, then `0.72`) and the gauge rises; a press pauses the ball and another resumes it | "An AI agent writes one PostScript program. Out comes a surface: a dashboard, a set of widgets, a picture frame." (19, 9 s). "It redraws itself from small inputs. No model call for each update." (12, 9 s). "It answers its own clicks. The logic lives in the surface." (11, 9 s) |
 | 31 s | Three cards: exact, print-ready, repeatable | "Exact and checkable: sharp vector output, print-ready PDF, and the same input gives the same pixels." (16, 10 s) |
 | 41 s | Four cards: the browser, the command line, psanim (solid); agent sessions (dashed) | "Runs today in the browser, on the command line and in psanim. Live agent sessions are coming." (17, 10 s) |
 | 51 s | End card: "Send a program once." and the site's address | none |
@@ -74,9 +74,13 @@ transition (the stage fades through its own colour; the caption fades by itself)
 4. **The message flow that is shown as real is the real one.** Part 2 shows what a tool call
    does today: one program down, one picture back, the interpreter forgotten. "Send once,
    then small messages" is shown in part 5 over a dashed wire labelled "a session: planned".
-   The product cut says the surface redraws from messages and answers clicks, which is true
-   inside a host that keeps it running (psanim, the browser), and marks agent sessions as
-   coming.
+   There the clock, its arrow and the line back to the agent are dashed too, and the note
+   under each message reads "planned: a message that carries a dictionary", because the
+   design note's gap 3 stands: only numbers, short strings and event moments reach a running
+   program today. The product cut therefore shows the input that exists, a number a host
+   sets by name (`build = 0.45`, a psanim signal), says "small inputs", and marks agent
+   sessions as coming. Inside the film the surface is still handed a dictionary by the
+   scene, PostScript to PostScript; what the picture claims is only the named number.
 5. **The helpers keep their working names in one dictionary, `NxLoc`.** A method may not
    `def` a name that is not a field. A method that needs loop variables opens `NxLoc` around
    them and sends no message to another object while it is open. No helper name is a field
@@ -104,7 +108,7 @@ pscat 0.8.0), and built there. From the worktree root:
 | `psanim check --read-root .` on each | `ok: no problems found`; mean 2.1 and 4.6 ms a frame at preview size |
 | `psanim frame --scale 0.5 --frame K` against `0.5 0.5 scale /NewsFrameAt K` on pscat at 640 by 360, for the five committed frames | 0 of 230 400 pixels differ in each |
 | a probe with every drawing device the films use (alpha, dashes, `arct`, clip, three faces) at 1280 by 720 and at half size, both hosts | 0 pixels differ |
-| `psanim render --read-root . ... --crf 22 --poster ...` | 21 s and 11 s; 2 277 224 and 974 041 bytes |
+| `psanim render --read-root . ... --crf 22 --poster ...` | 21 s and 11 s; 2 289 152 and 966 516 bytes |
 | `ffprobe` on both files | `h264, High, 1280, 720, yuv420p, 30/1`, 3450 and 1740 frames; `moov` before `mdat` |
 | every `/name` in the three files against `psanim api --json` (381 words) | one match, `animation`, which is meant |
 
@@ -123,8 +127,10 @@ done
 |---|---|
 | The tests compare pscat with committed psanim frames, not with a psanim run | CI has no psanim. `tests/oop_psanim.rs` had no such comparison before; #1811 recorded a hand run. |
 | The films use no psanim drawing word | They must paint on plain pscat. "Made with psanim" is true of the movie mode, the rendering and the encoding. |
-| The NeWS operator names on the 1986 cards (`newcanvas`, `awaitevent`, `expressinterest`, `fork`) | The design note quotes the first, second and fourth from the manuals; `expressinterest` is from memory of the NeWS operator set, not from a source read in this run. |
 | `scripts/build_site.sh` and `tests/site.rs` changed | Outside the lane the dispatch named, and needed: the build copies only `site/*.html`, and the test lists what the built site must hold. Four lines each. |
+
+The four operator names on the 1986 cards (`newcanvas`, `awaitevent`, `expressinterest`,
+`fork`) were each found in the text of the NeWS 1.1 Manual (January 1988).
 
 ### Not done
 

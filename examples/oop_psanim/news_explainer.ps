@@ -42,11 +42,11 @@
     % 1. NeWS in 1986: the program is sent once and then looks after itself
     << /t0 5 /dur 15 /tag (1  NeWS, 1986)
        /who (a client program) /whosub (somewhere on the network)
-       /screen (the display: a NeWS server) /wiresays (sent once)
-       /parcels [ [ 1.6 (a PostScript program) /teal 0 ] ]
+       /screen (the display: a NeWS server) /wiresays (PostScript, sent once)
+       /parcels [ [ 1.6 (a program) /teal 0 ] ]
        /shows 3.6 /dims 7
        /surface NxSurfaceMake
-       /cues [ [ 285 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] [ 390 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] ]
+       /cues [ [ 285 << /Name /Down /X 120 /Y 122 >> (<< /Name /Down /X 120 /Y 122 >>) ] [ 390 << /Name /Down /X 120 /Y 122 >> (<< /Name /Down /X 120 /Y 122 >>) ] ]
        /says [ [ 0 [ (1986, Sun's NeWS: a client sends the display)
                      (a PostScript program, once.) ] ]
                [ 7 [ (From then on the program draws its own windows)
@@ -88,7 +88,7 @@
     << /t0 64 /dur 11 /tag (3  what objects add)
        /screen (a surface: canvases in a tree) /tree true
        /surface NxSurfaceMake
-       /cues [ [ 105 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] [ 255 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] ]
+       /cues [ [ 105 << /Name /Down /X 120 /Y 122 >> (<< /Name /Down /X 120 /Y 122 >>) ] [ 255 << /Name /Down /X 120 /Y 122 >> (<< /Name /Down /X 120 /Y 122 >>) ] ]
        /says [ [ 0 [ (A press becomes an event dictionary, offered down)
                      (the canvas tree. The button takes it.) ] ] ]
     >> /new NewsLink send
@@ -116,10 +116,11 @@
     << /t0 94 /dur 15 /tag (5  why it matters for agents)
        /who (an agent) /whosub (a model)
        /screen (a live surface) /planned true /wiresays (a session: planned)
-       /parcels [ [ 1.0 (a program, once) /teal 0 ]
+       /cuesays [ (a press: a dictionary) (planned: a message that carries a dictionary) ]
+       /parcels [ [ 1.0 (a program) /teal 0 ]
                   [ 5.6 (/Build 0.45) /amber 1 ]
                   [ 7.2 (/Build 0.72) /amber 1 ]
-                  [ 10.4 (its text, what can be pressed) /pink 2 ] ]
+                  [ 10.4 (what it shows) /pink 2 ] ]
        /shows 3 /feed 4.6 /feedsays [ (a clock or a sensor) (no model in the loop) ] /back 9.8
        /surface NxSurfaceMake
        /cues [ [ 228 << /Name /Build /Value 0.45 >> (<< /Name /Build /Value 0.45 >>) ] [ 276 << /Name /Build /Value 0.72 >> (<< /Name /Build /Value 0.72 >>) ] ]

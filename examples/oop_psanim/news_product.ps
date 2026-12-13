@@ -4,7 +4,9 @@
 %%EndComments
 % Issue #1817. The short film, for someone deciding whether to try pscat:
 % an agent writes one program and gets a surface that redraws itself from
-% small messages and answers its own clicks; the output is exact and
+% small inputs (a named number a host sets: what psanim calls a signal, and
+% what exists today; an input that carries a dictionary is planned, and only
+% the engineering cut shows it, dashed) and answers its own clicks; the output is exact and
 % repeatable; it runs today in the browser, on the command line and in
 % psanim, and live agent sessions over MCP are marked as coming, not as
 % shipped. 58 seconds, no sound. It is cut from the same scenes as the
@@ -27,17 +29,18 @@
 
     << /t0 4 /dur 27 /tag (one program, one surface)
        /who (an AI agent) /whosub (writes one program)
-       /screen (a surface) /wiresays (once)
-       /parcels [ [ 1.2 (one PostScript program) /teal 0 ]
-                  [ 11.0 (/Build 0.45) /amber 1 ]
-                  [ 13.5 (/Build 0.72) /amber 1 ] ]
+       /screen (a surface) /wiresays (PostScript, once)
+       /cuesays [ (the press, as an event: a dictionary) (an input by name: a number the host sets) ]
+       /parcels [ [ 1.2 (one program) /teal 0 ]
+                  [ 11.0 (build = 0.45) /amber 1 ]
+                  [ 13.5 (build = 0.72) /amber 1 ] ]
        /shows 3.2 /dims 9.5 /feed 9.5 /feedsays [ (a clock or a sensor) (no model call) ]
        /surface NxSurfaceMake
-       /cues [ [ 390 << /Name /Build /Value 0.45 >> (<< /Name /Build /Value 0.45 >>) ] [ 465 << /Name /Build /Value 0.72 >> (<< /Name /Build /Value 0.72 >>) ]
-               [ 630 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] [ 735 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] ]
+       /cues [ [ 390 << /Name /Build /Value 0.45 >> (build = 0.45) ] [ 465 << /Name /Build /Value 0.72 >> (build = 0.72) ]
+               [ 630 << /Name /Down /X 120 /Y 122 >> (<< /Name /Down /X 120 /Y 122 >>) ] [ 735 << /Name /Down /X 120 /Y 122 >> (<< /Name /Down /X 120 /Y 122 >>) ] ]
        /says [ [ 0 [ (An AI agent writes one PostScript program. Out comes)
                      (a surface: a dashboard, a set of widgets, a picture frame.) ] ]
-               [ 9 [ (It redraws itself from small messages.)
+               [ 9 [ (It redraws itself from small inputs.)
                      (No model call for each update.) ] ]
                [ 18 [ (It answers its own clicks.)
                       (The logic lives in the surface.) ] ] ]
