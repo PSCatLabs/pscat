@@ -1,0 +1,215 @@
+%!PS-Adobe-3.0
+%%Title: A cast of actors: objects that step and draw, on pscat and in a psanim clip (lib/oop.ps)
+%%BoundingBox: 0 0 1000 452
+%%EndComments
+% Use case 5 of docs/design/oop-postscript.md, "psanim actors with behaviour"
+% (issue #1811, docs/design/news-on-pscat.md): an actor is an object that
+% keeps its own state and answers two messages,
+%
+%   dt /step actor send     move on by dt seconds
+%      /draw actor send     paint yourself as you are now
+%
+% and a cast is a list of actors. The frame loop is two lines (/tick and
+% /paint below). Nothing here knows which program is running it:
+%
+% On pscat (from the repository root) the file runs its own loop and paints
+% a film strip, six moments of one run:
+%
+%   pscat --page 1000x452 --png cast.png examples/oop_psanim/cast.ps
+%
+%   /CastFrameAt 45 def (examples/oop_psanim/cast.ps) run
+%       paints one 640 by 360 frame, the cast after 45 ticks, and no strip.
+%
+% In psanim (github.com/PSCatLabs/psanim, checked with psanim 0.2.0 at
+% 61a8413 on pscat 0.8.0) the same file is a clip. psanim defines the word
+% `animation`; the file sees it, declares a movie and hands psanim a `step`
+% and a `scene`. A program that defines `step` is what psanim calls a
+% stateful movie: it calls `step` at /StepRate ticks a second and keeps what
+% the ticks change, so the objects live from frame to frame. lib/oop.ps is
+% newer than the pscat that psanim 0.2.0 builds on, so the read root says
+% where to find it:
+%
+%   psanim sheet  --read-root . examples/oop_psanim/cast.ps -o sheet.png
+%   psanim render --read-root . examples/oop_psanim/cast.ps -o cast.gif
+%
+% Frame k of the clip shows the cast after floor(k / 30 * 30) = k ticks, and
+% frame 0 shows it before any, so /CastFrameAt k on pscat is the clip's
+% frame k.
+%
+% The four actors are four ways of keeping state:
+%
+%   Cloud   a position that wraps round.
+%   Boat    a position and a phase (it bobs).
+%   Lamp    a countdown and a flag: a two-state machine.
+%   Spark   a velocity under gravity, and a trail: the last places it was.
+%           The trail is history, which a frame drawn from the time alone
+%           would have to work out again from the start.
+
+(lib/functional.ps) run
+(lib/oop.ps) run
+
+/CastW 640 def  /CastH 360 def
+/CastRate 30 def                      % ticks a second, in both hosts
+/CastDt 1 CastRate div def
+
+/CastTrail 14 def                     % how many past places a Spark keeps
+
+% Two plain procedures the methods call.
+/CastAlpha { /setalpha where { pop setalpha } { pop } ifelse } def   % ( a -- ) Ghostscript has no setalpha
+/CastMin { 2 copy gt { exch } if pop } def                           % ( a b -- min )
+
+% --- the actors ----------------------------------------------------------------
+
+/Actor Object << /x 0 /y 0 >> classbegin
+  /step (dt --) (move on by dt seconds) oop-doc
+  /draw (--) (paint yourself as you are now) oop-doc
+  /step { pop } def
+  /draw { } def
+classend def
+
+/Cloud Actor << /vx 14 /size 1 /tone 0.93 >> classbegin
+  /step { vx mul x add /x exch def  x CastW 90 add gt { /x -90 def } if } def
+  /puff { 0 360 arc closepath fill } def          % ( cx cy r -- )
+  /draw {
+    gsave x y translate size dup scale tone tone 0.04 sub tone 0.02 add setrgbcolor
+    newpath 0 0 22 puff  26 4 28 puff  56 0 20 puff  28 -8 26 puff
+    grestore
+  } def
+classend def
+
+/Boat Actor << /vx 26 /phase 0 >> classbegin
+  /step { dup vx mul x add /x exch def  150 mul phase add /phase exch def
+          x CastW 60 add gt { /x -60 def } if } def
+  /draw {
+    gsave x y phase sin 2.5 mul add translate phase cos 3 mul rotate
+    0.16 0.13 0.14 setrgbcolor
+    newpath -34 0 moveto 34 0 lineto 24 -12 lineto -26 -12 lineto closepath fill
+    0.32 0.25 0.2 setrgbcolor newpath -1 0 moveto 1 0 lineto 1 54 lineto -1 54 lineto closepath fill
+    0.96 0.93 0.86 setrgbcolor newpath 3 6 moveto 3 52 lineto 30 6 lineto closepath fill
+    0.86 0.42 0.3 setrgbcolor newpath -3 6 moveto -3 44 lineto -22 6 lineto closepath fill
+    grestore
+  } def
+classend def
+
+/Lamp Actor << /period 0.8 /left 0.8 /lit true >> classbegin
+  /step { left exch sub /left exch def
+          left 0 le { /lit lit not def  /left left period add def } if } def
+  /draw {
+    gsave x y translate
+    lit {
+      1 0.93 0.62 setrgbcolor
+      gsave 0.1 CastAlpha newpath 0 0 moveto -420 70 lineto -420 -30 lineto closepath fill grestore
+      gsave 0.12 CastAlpha newpath 0 0 moveto -420 40 lineto -420 0 lineto closepath fill grestore
+      newpath 0 0 7 0 360 arc fill
+    } {
+      0.42 0.4 0.42 setrgbcolor newpath 0 0 5 0 360 arc fill
+    } ifelse
+    grestore
+  } def
+classend def
+
+/Spark Actor << /vx 150 /vy 210 /ground 96 /trail null /steps 0 >> classbegin
+  /init { /trail CastTrail 2 mul array def } def  % a fresh array: a default would be shared
+  /remember {                                     % write ( x y ) over the oldest place
+    trail steps CastTrail mod 2 mul 2 copy x put 1 add y put
+    /steps steps 1 add def
+  } def
+  /step {                                         % ( dt -- )
+    remember
+    dup vx mul x add /x exch def
+    dup vy mul y add /y exch def
+    -520 mul vy add /vy exch def
+    y ground lt { /y ground dup add y sub def  /vy vy neg 0.86 mul def
+                  vy 150 lt { /vy 250 def } if } if
+    x 14 lt { /x 14 def /vx vx abs def } if
+    x CastW 14 sub gt { /x CastW 14 sub def /vx vx abs neg def } if
+  } def
+  /draw {
+    1 1 steps CastTrail CastMin {                 % 1 is the newest place, then back in time
+      dup steps exch sub CastTrail mod 2 mul trail exch 2 getinterval aload pop   % i tx ty
+      3 -1 roll CastTrail div 1 exch sub          % tx ty fade: near 1 newest, 0 oldest
+      1 1 index 0.5 mul 0.4 add 0.25 setrgbcolor
+      4 mul 1 add 0 360 arc fill
+    } for
+    1 0.97 0.8 setrgbcolor newpath x y 7 0 360 arc fill
+  } def
+classend def
+
+% --- the cast, and the frame loop ----------------------------------------------
+
+/CastMake {
+  [
+    << /x 80  /y 300 /vx 12 >> /new Cloud send
+    << /x 360 /y 268 /vx 20 /size 0.7 /tone 0.86 >> /new Cloud send
+    << /x 120 /y 96 >> /new Boat send
+    << /x 548 /y 205 >> /new Lamp send
+    << /x 60  /y 180 >> /new Spark send
+  ]
+} def
+
+/cast CastMake def
+/tick  { cast { CastDt exch /step exch send } fp-each } def
+/paint { backdrop  cast /draw oop-sender fp-each  quay } def
+
+% --- the set: sky, sea, a quay and a lighthouse (no state, so no objects) -------
+
+/backdrop {
+  0.13 0.16 0.3 setrgbcolor 0 0 CastW CastH rectfill
+  0.2 0.22 0.4 setrgbcolor 0 150 CastW 90 rectfill
+  0.42 0.32 0.46 setrgbcolor 0 118 CastW 46 rectfill
+  0.86 0.52 0.4 setrgbcolor 0 104 CastW 18 rectfill
+  0.09 0.17 0.27 setrgbcolor 0 0 CastW 104 rectfill
+  0.14 0.25 0.36 setrgbcolor
+  0 1 4 {                                          % five rows of ripples
+    dup 18 mul 12 add exch 2 mod 70 mul 20 add     % y x0
+    150 CastW { 1 index 46 2 rectfill } for pop
+  } for
+} def
+/quay {
+  0.07 0.08 0.12 setrgbcolor
+  newpath 470 0 moveto 470 62 lineto CastW 62 lineto CastW 0 lineto closepath fill
+  0.82 0.8 0.78 setrgbcolor
+  newpath 532 62 moveto 538 196 lineto 558 196 lineto 564 62 lineto closepath fill
+  0.75 0.3 0.26 setrgbcolor
+  newpath 534 106 moveto 535 132 lineto 561 132 lineto 562 106 lineto closepath fill
+  0.07 0.08 0.12 setrgbcolor
+  newpath 532 196 moveto 548 222 lineto 564 196 lineto closepath fill
+  532 192 32 5 rectfill
+} def
+
+% --- the two hosts ---------------------------------------------------------------
+
+/CastLabel {                                              % ( n -- ) under a film-strip cell
+  /Helvetica findfont 12 scalefont setfont 0.2 setgray
+  0 -18 moveto (tick ) show dup 10 string cvs show
+  (   ) show CastDt mul 100 mul round 100 div 10 string cvs show ( s) show
+} def
+
+/animation where {
+  % psanim: a movie declaration, a tick and a frame. psanim keeps the objects
+  % between ticks and rolls back whatever `scene` itself changes.
+  pop
+  << /Size [CastW CastH] /Duration 5 /FPS CastRate /StepRate CastRate
+     /Background [0.13 0.16 0.3] >> animation
+  /step { tick } def
+  /scene { paint } def
+} {
+  /CastFrameAt where {
+    % pscat, one frame: the cast after CastFrameAt ticks.
+    pop CastFrameAt { tick } repeat paint showpage
+  } {
+    % pscat, the film strip: six cells, 25 ticks apart, of one run. Each
+    % cell is the scene at half size, clipped to its own box.
+    1 setgray 0 0 1000 452 rectfill
+    0 1 5 {
+      dup 0 gt { 25 { tick } repeat } if
+      gsave
+        dup 3 mod 330 mul 10 add  1 index 3 idiv 1 exch sub 222 mul 30 add  translate
+        dup 25 mul CastLabel
+        newpath 0 0 320 180 rectclip 0.5 0.5 scale paint
+      grestore
+      pop
+    } for
+    showpage
+  } ifelse
+} ifelse

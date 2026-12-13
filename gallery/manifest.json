@@ -1325,7 +1325,7 @@
    "id": "objects",
    "title": "Objects",
    "guide": "docs/guides/objects.md",
-   "blurb": "Programs built from classes and messages with lib/oop.ps, an object system in the style of NeWS that ships in 0.9.0: a picture frame that repaints from data, an invoice put together from swappable parts, and font effects written as classes. Still Water, one of the gallery pieces, is its scene-graph showcase."
+   "blurb": "Programs built from classes and messages with lib/oop.ps, an object system in the style of NeWS that ships in 0.9.0: a picture frame that repaints from data, an invoice put together from swappable parts, font effects written as classes, and two sketches of objects that move: a cast of actors and a small desk of windows. Still Water, one of the gallery pieces, is its scene-graph showcase."
   },
   {
    "id": "hybrid",
@@ -1738,6 +1738,24 @@
    "blurb": "The effects of lib/fontkit.ps rewritten as classes: each style is an object that answers apply, and the two columns draw the same pixels.",
    "source": "examples/oop_fontkit.ps",
    "render": "gallery/specimens/oop_fontkit.png"
+  },
+  {
+   "id": "oop_cast",
+   "group": "objects",
+   "title": "A cast of actors",
+   "alt": "Six small frames of a harbour at dusk, 25 ticks apart: two clouds drift, a sailboat bobs across the water, a lighthouse lamp is lit in every other frame, and a glowing spark bounces along leaving a fading trail",
+   "blurb": "Five objects that each keep their own state and answer step and draw, shown as six moments of one run. The same file is a psanim clip, and frame for frame it draws the same pixels there.",
+   "source": "examples/oop_psanim/cast.ps",
+   "render": "gallery/specimens/oop_cast.png"
+  },
+  {
+   "id": "oop_desk",
+   "group": "objects",
+   "title": "A desk of canvases",
+   "alt": "Six frames of a small desktop: a Ball window with a bouncing ball and a Pause button, a Build window with a gauge, and a round dial. A pointer presses Pause and the ball stops, the gauge rises from 18 to 72 percent, a press lifts the Build window over the Ball window, a press resets the dial, the ball resumes, and a press beside the dial reaches only the desk. A status line under each frame says what happened",
+   "blurb": "NeWS in miniature on lib/oop.ps: canvases in a tree, events as dictionaries handed to the top canvas that wants them, objects stepped in turn, and a script of small messages standing in for an agent.",
+   "source": "examples/oop_psanim/desk.ps",
+   "render": "gallery/specimens/oop_desk.png"
   },
   {
    "id": "compare_sky_talk",

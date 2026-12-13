@@ -50,6 +50,7 @@ fn build_site_assembles_everything() {
         "when-to-use.html",
         "hybrid.html",
         "oop-postscript.html",
+        "news-on-pscat.html",
         "guides.html",
         "contribute.html",
         "learn.html",

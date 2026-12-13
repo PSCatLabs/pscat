@@ -204,6 +204,7 @@ postscript   oop.rs
 postscript   oop_fontkit.rs
 postscript   oop_frame_widgets.rs
 postscript   oop_invoice.rs
+postscript   oop_psanim.rs
 postscript   oop_scene_graph.rs
 interpreter  operand_restore.rs
 interpreter  operator_cost_conformance.rs

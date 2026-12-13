@@ -960,6 +960,11 @@ and example, comes from `pscat --capabilities` and the
   has the NeWS research, every decision with its reason, and what the library
   deliberately does not do (no multiple inheritance, no `/subclasses`, no
   processes or events).
+- Objects that move: [`examples/oop_psanim/`](../../examples/oop_psanim/) has a
+  cast of actors that answer `/step` and `/draw`, and a small desk of
+  windows, each one file that pscat draws as a film strip and psanim plays
+  as a clip. [`docs/design/news-on-pscat.md`](../design/news-on-pscat.md)
+  says how a host treats an object's state and what is planned.
 - The `object-postscript` agent skill
   ([`plugin/skills/object-postscript/SKILL.md`](../../plugin/skills/object-postscript/SKILL.md))
   is the short version for a coding agent, and ships with the pscat plugin.
