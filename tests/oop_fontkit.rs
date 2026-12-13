@@ -215,6 +215,18 @@ const CASES: &[(&str, &str, &str)] = &[
         "[ [ << /Amount 0.2 >> Distress fx << /Width 18 >> Outline fx ] chain << /Offset [50 -50] >> DropShadow fx ] chain fapply",
     ),
     (
+        // an explicit /Vary false after /Vary true turns the variation off again
+        "vary true then false",
+        "<< /Vary true /Amount 0.3 >> ff-distress << /Vary false /Amount 0.3 /Seed 2 >> ff-distress",
+        "<< /Vary true /Amount 0.3 >> Distress fx fapply << /Vary false /Amount 0.3 /Seed 2 >> Distress fx fapply",
+    ),
+    (
+        // the balloon passes /Vary to both of its members
+        "balloon with vary, then a seeded stage",
+        "<< /Vary true /Metal /Gold /Inflation 0.4 >> ff-balloon << /Jitter 0.6 /Seed 3 >> ff-handwritten",
+        "<< /Vary true /Metal /Gold /Inflation 0.4 >> Balloon fx fapply << /Jitter 0.6 /Seed 3 >> Handwritten fx fapply",
+    ),
+    (
         // /Vary adds a per-font glyph counter: repeated letters differ, the same way in both forms
         "vary",
         "<< /Amount 0.4 /Vary true >> ff-distress",
@@ -356,6 +368,34 @@ fn a_balloon_copy_with_a_changed_setting_draws_the_change() {
     assert!(copy == gold && copy != silver);
 }
 
+/// What a font carries besides its pixels: the box it may paint in (so every
+/// effect's margin), its stage and wrapper counts, its material and whether its
+/// paint reads the material. Glyphs are not clipped to the box, so a wrong
+/// margin would not show in the pixel comparison.
+fn signature(font_src: &str) -> String {
+    let mut it = interp(100, 100, false);
+    run(
+        &mut it,
+        &format!(
+            "{font_src} dup /FontBBox get == dup /FFPad get == dup /FFGeom get length == \
+             dup /FFWraps get length == dup /FFMaterial known == \
+             /FFParams get dup /FFShaded known {{ /FFShaded get }} {{ pop false }} ifelse =="
+        ),
+    );
+    String::from_utf8_lossy(it.captured_stdout()).into_owned()
+}
+
+#[test]
+fn every_effect_leaves_the_same_box_stages_and_wrappers_as_its_functor() {
+    for (name, functors, classes) in CASES {
+        let (a, b) = (
+            signature(&format!("{BASE} {functors}")),
+            signature(&format!("{BASE} {classes}")),
+        );
+        assert_eq!(a, b, "{name}");
+    }
+}
+
 #[test]
 fn checked_mode_accepts_every_declared_stack_effect() {
     // The classes declare their messages' stack effects with oop-doc; in
@@ -485,9 +525,9 @@ fn the_class_tree_and_its_protocols_say_what_each_kind_is() {
     run(
         &mut it,
         "[ Outline Material Inflate DropShadow Extrude Distress Warp Handwritten \
-           Balloon GeomOnly Sequence ] { << >> exch fx Effect oop-conforms? } fp-map ==",
+           Balloon GeomOnly Sequence TwoTone ] { << >> exch fx Effect oop-conforms? } fp-map ==",
     );
-    let line = "[true true true true true true true true true true true]\n";
+    let line = "[true true true true true true true true true true true true]\n";
     assert_eq!(it.captured_stdout(), line.as_bytes());
     // kinds are subclasses; the trait is shared across kinds, not inherited
     let mut it = interp(100, 100, false);

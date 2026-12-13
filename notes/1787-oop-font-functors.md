@@ -41,10 +41,11 @@ geometry functor appends a stage, a paint functor replaces the core and a
 wrapper functor adds to the wrappers, and that is exactly `ff--add-geom`,
 `ff--set-paint` and `ff--wrap-paint`: three stack-heavy helpers that each take
 `font P x` and rebuild a dictionary. As `GeometryEffect`, `PaintEffect` and
-`WrapperEffect`, each with a `/derive` of ten lines in a local dictionary, the
+`WrapperEffect`, each with a `/derive` of 11 to 14 lines in a local dictionary, the
 rule is the class structure, and a concrete effect only says which kind it is
 and fills in one hook. `Material` over a shaded font is the one place a kind is
-specialised (it overrides `/core` and `/shaded`), which is where the functor
+specialised further (it overrides `/core`, `/shaded` and `/params`; `Inflate` overrides
+`/shaded`), which is where the functor
 version has an `ifelse` on `/FFShaded` inside `ff-material`.
 
 **The functor form reads better for the machinery, and for a one-off.** The
@@ -107,9 +108,9 @@ library's `[params proc]` pair with the effect in the params slot: the effect's
 
 | Asked / expected | Shipped | Why |
 |---|---|---|
-| All of fontkit's functors as classes | Ten: `Outline`, `DropShadow`, `Extrude`, `Distress`, `Warp`, `Handwritten`, `Material`, `Inflate`, `Balloon`, `GeomOnly`, plus `Sequence` and the guide's `TwoTone`. Not ported: `ff-inkbleed`, `ff-typewriter`, `ff-carved`, `ff-glass`, `ff-watercolor`, `ff-embroidered`, `ff-animate` | Each is one more subclass of a kind in the same shape (inkbleed a wrapper, the rest paints); the design question was answered by the ten, and copying 300 more lines of drawing code would only add duplicate paint. `ff-animate` takes `{ t -- params }` settings and has no field-shaped equivalent. |
-| `Material` and `Inflate` written as methods | They call the library's `ff--metal-paint` and `ff--inflate-paint` | About 250 lines of shading and crimping code in the library; they keep no per-effect state a class could hold. The class holds the settings and builds the dictionary the paint reads. Everything else the example uses from the library is public or a documented key (`ff--metals` is the one other internal name). |
-| A font's `/FFParams` carries the settings | It carries only `/FFShaded` (and `/Vary` when true) | The settings are the effect object's fields. `/FFShaded` has to flow through `/FFParams` because `ff-material` reads it back there, and `/Vary` because `BuildChar` does. Nothing in the tests reads the others. |
+| All of fontkit's functors as classes | Ten: `Outline`, `DropShadow`, `Extrude`, `Distress`, `Warp`, `Handwritten`, `Material`, `Inflate`, `Balloon`, `GeomOnly`, plus `Sequence` and the guide's `TwoTone`. Not ported: `ff-inkbleed`, `ff-typewriter`, `ff-carved`, `ff-glass`, `ff-watercolor`, `ff-embroidered`, `ff-animate` | Each is one more subclass of a kind in the same shape (inkbleed a wrapper, typewriter, carved, glass, watercolor and embroidered paints); the design question was answered by the ten, and copying 300 more lines of drawing code would only add duplicate paint. `ff-animate` takes `{ t -- params }` settings and has no field-shaped equivalent. |
+| `Material` and `Inflate` written as methods | They call the library's `ff--metal-paint` and `ff--inflate-paint` | About 250 lines of shading and crimping code in the library; they keep no per-effect state a class could hold. The class holds the settings and builds the dictionary the paint reads. Everything else the example uses from the library is public or a documented key; the other internals it reads are `ff--metals` and a font's `/FFParams` and `/FFShaded` (documented only in `notes/1773-font-functors.md`). |
+| A font's `/FFParams` carries the settings | It carries only `/FFShaded` (and `/Vary` when given) | The settings are the effect object's fields. `/FFShaded` has to flow through `/FFParams` because `ff-material` reads it back there, and `/Vary` because `BuildChar` does. Nothing in the tests reads the others. |
 | A settings dictionary with extra keys is accepted | `/new` refuses an undeclared key | A feature of `lib/oop.ps`: a typo is caught. |
 | `ff-twotone` (guide) drops an earlier wrapper | `TwoTone` as a `PaintEffect` keeps it | The kind's rule is the library's own for paint functors; the guide's hand-written functor passes a new paint to `ff-derive` and says it replaces the wrappers. Compared on a plain base only. |
 | Effects change after use | A font is made from a snapshot (`/apply` sends `/derive` to a `/clone`) | A bound object stays live; without the clone, `{ /Width 60 def } e send` would change fonts already made. Tested. |
@@ -188,15 +189,15 @@ adds one send to each BuildChar.
 
 `tests/oop_fontkit.rs` loads the committed example (specimen off) and
 compares, per case, the pixels of the font a functor chain makes with the font
-the same chain makes with effect objects, 28 cases: every effect alone (four
+the same chain makes with effect objects, 30 cases: every effect alone (four
 warp modes, inline outline, blurred shadow), material and inflate in both
 orders, the balloon, `ff-geom-only` after a warp and a distress, the guide's
 three-stage pipeline, geometry after a wrapper, four kinds in one chain, mixed
 chains (class and functor stages in both orders, including a library material
 over a class's inflation and the reverse, and a wrapper surviving a later
-functor paint), nested sequences, and `/Vary`. Each side must have ink, and the
-cases must give at least 26 distinct renders (two blank pages would compare
-equal). Also: the same cases in checked mode (`true oop-checked`, so every
+functor paint), nested sequences, `/Vary` (given again as false after true; passed through a balloon to both members: found in review). Each side must have ink, and the
+cases must give at least 28 distinct renders (two blank pages would compare
+equal). Also: each case's font box, `/FFPad`, stage and wrapper counts, material and shaded flag equal to the functor font's (glyphs are not clipped to the box, so a wrong margin does not show in pixels; a `/pad { 0 }` mutation fails it); the same cases in checked mode (`true oop-checked`, so every
 declared stack effect is held); a control (one setting apart gives other
 pixels); the snapshot rule; widths equal to the base's; the guards (undeclared
 setting, the functors' guard names, a Type 3 base); the class tree and

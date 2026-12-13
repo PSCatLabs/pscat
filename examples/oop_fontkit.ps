@@ -38,12 +38,14 @@
 %   delegated to the library's paint procedure: Material, Inflate (about 250
 %     lines of shading code that have no state for an object to hold)
 %   not ported: ff-inkbleed, ff-typewriter, ff-carved, ff-glass, ff-watercolor,
-%     ff-embroidered, ff-animate (each is one more subclass of the same shape)
+%     ff-embroidered (each is one more subclass of a kind), ff-animate (settings
+%     that are procedures of time, which a field does not express)
 %
 % The library's internals this file reads by name: ff--metals, ff--metal-paint,
-% ff--inflate-paint. Everything else it uses is public (ff-derive, ff-geom,
-% ff-paint, ff-glyphpath, ff-seed, ff-pathmap) or the documented /FFCore and
-% /FFWraps keys of a derived font.
+% ff--inflate-paint, and a derived font's /FFParams and /FFShaded (Material asks
+% whether the font is already shaded, as ff-material does; notes/1773). Everything
+% else it uses is public (ff-derive, ff-geom, ff-paint, ff-glyphpath, ff-seed,
+% ff-pathmap) or the documented /FFCore and /FFWraps keys of a derived font.
 (lib/functional.ps) run
 (lib/fontkit.ps) run
 (lib/oop.ps) run
@@ -68,8 +70,10 @@ oop-traitend def
 % -------------------------------------------------------- the base class
 
 % /Vary is on the root because /new refuses a setting no class declares, and
-% any functor takes << /Vary true >>.
-/FontEffect Object << /Vary false >> classbegin
+% any functor takes << /Vary true >>. Its default is null, "not given": only a
+% given /Vary is passed on, so a later << /Vary false >> can turn an earlier
+% << /Vary true >> off, as it does through the functors.
+/FontEffect Object << /Vary null >> classbegin
   [ Effect ] oop-implements
   /apply (font -- font) (The font with this effect added.) oop-doc
   % A bound object stays live, so a font made from it works on a snapshot:
@@ -83,7 +87,7 @@ oop-traitend def
 
   % ( font -- params ) what ff-derive merges into the new font's settings
   /params (font -- params) (The settings dictionary handed to ff-derive.) oop-doc
-  /params { pop Vary { << /FFPad pad /Vary true >> } { << /FFPad pad >> } ifelse } def
+  /params { pop Vary null ne { << /FFPad pad /Vary Vary >> } { << /FFPad pad >> } ifelse } def
 
   % The pieces of a derived font, read as ff-geom and ff-paint do.
   /coreof (font -- proc) (The core paint, inside every wrapper.) oop-doc
@@ -365,9 +369,9 @@ classend def
   /Seams true /Shadow true /ShadowColor [0.80 0.78 0.76] >> classbegin
   /parts {                                       % ( -- ) the two members, from the current settings
     /Effects [
-      << /Metal Metal /Reflectivity Reflectivity >> /new Material send
-      << /Inflation Inflation /Light Light /Seams Seams /Shadow Shadow /ShadowColor ShadowColor >>
-        /new Inflate send
+      << /Metal Metal /Reflectivity Reflectivity /Vary Vary >> /new Material send
+      << /Inflation Inflation /Light Light /Seams Seams /Shadow Shadow /ShadowColor ShadowColor
+         /Vary Vary >> /new Inflate send
     ] def
   } def
   /init { parts } def                            % builds them once: a bad setting is refused at /new
