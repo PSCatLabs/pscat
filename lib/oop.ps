@@ -46,6 +46,38 @@
 %     selector. Errors are `undefined` with the message as the offending
 %     command: `oop: Disc does not understand /frob`.
 %
+% Traits, protocols and self-description (#1781):
+%
+%   /Grab << /held false >> oop-traitbegin      % name, fields the methods need
+%     /grab { /held true def } def
+%   oop-traitend def
+%   /Hittable << /hit (px py -- obj|null) >> oop-protocol def
+%   /Handle Disc << >> classbegin
+%     [ Grab ] oop-uses                         % flattened in at classend
+%     [ Hittable ] oop-implements               % checked at classend
+%     /hit (px py -- obj|null) (The object at the point, or null.) oop-doc
+%     /hit { ... } def
+%   classend def
+%   /describe d send                           % class, chain, fields, messages
+%
+%   - A trait's methods are copied into each class that uses it: the class's
+%     own method wins over a trait's, and a trait's over an inherited one.
+%     Two traits with one method, or one field with different defaults, are
+%     an error at classend unless the class defines it. A field the class or
+%     a superclass declares is shared with the trait and keeps that default.
+%     A trait cannot use super.
+%   - A class that claims a protocol and lacks one of its messages is refused
+%     at classend, naming the message (the first by name). oop-conforms? asks
+%     the same of any value; for a class, of its instances.
+%   - oop-doc declares a message's stack effect and a one-line summary. They
+%     are inherited, come with traits and protocols, and /describe prints
+%     them. A class's own declaration must agree with a protocol it claims.
+%   - `true oop-checked` holds every send to its message's declared effect
+%     (one without `...`): a send that changes the operand stack by any other
+%     amount is an error naming the message. A self send compiled to a bare
+%     name is not checked. Off by default; a checked send costs about 200
+%     steps more.
+%
 % Limits:
 %   - `restore` in a method of a save made before the send is refused: the
 %     send raises `oop: restore in a method of A undid a save made before
@@ -59,15 +91,15 @@
 %   - Cost, in interpreter steps per call in a `repeat` loop (an empty loop
 %     body costs 1): a plain procedure call 2; a self send rewritten to a
 %     bare name 2; a self send left a send (under a local dictionary) about
-%     190; a send from outside any method about 270; a send from one
-%     object's method to another about 320.
+%     210; a send from outside any method about 300; a send from one
+%     object's method to another about 350.
 
 % The library's record of the current send: the receiver and the dictionary
 % stack depth below its two dictionaries. `restore` can roll it back, so
 % oop--live checks it against the dictionary stack before trusting it, and
 % each send keeps its own copy in its frame for the way out.
 % @internal
-/oop--state << /self null /base 0 /cdepth 0 /cops 0 >> def
+/oop--state << /self null /base 0 /cdepth 0 /cops 0 /checked false >> def
 
 % The operators a send frame runs, taken from systemdict at load so a user
 % redefinition cannot change them. Order: stopped exec.
@@ -391,7 +423,8 @@
 % @internal
 /oop--recurse [ null ] def
 
-% ( proc parent table depth -- proc' ) compile a method body: a copy with
+% ( proc parent table depth -- proc' ) compile a method body (parent is the
+% trait's name for a trait's method, which may not use super): a copy with
 % `/m super send` turned into a lookup above the class the method is written
 % in, `/m self send` turned into the bare name `m` where m is in the table
 % and no `begin` is open (counted, as NeWS 2.0 did; a dictionary opened by a
@@ -654,7 +687,7 @@
 /oop-protocol { //oop--protocol countdictstack 2 //oop--guard exec } bind def
 
 % @kind: Procedure
-% @summary: True when the value is an object that answers every message of the protocol: ( any protocol -- bool ).
+% @summary: True when the value answers every message of the protocol, a class when its instances do: ( any protocol -- bool ).
 % @example: /Drawable << /draw (--) >> oop-protocol def Object Drawable oop-conforms?
 /oop-conforms? {
   dup //oop--isprotocol exec not { (oop: oop-conforms? takes a value and a protocol) //oop--fail exec } if
@@ -1006,10 +1039,10 @@
 % { << /q 1 >> /new Object send } (oop: /new given an undeclared field /q) cvn (an undeclared field) mustguard
 % /classname << >> /new Object send send /Object eq (introspection) mustbe
 %%EndSelfTest
-% @kind: Procedure
-% @summary: Send a message ( ... /selector obj -- ... ) or run a block as a method ( ... {proc} obj -- ... ).
-% @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send send
-/send {
+% ( ... /selector obj -- ... ) the send itself; /send below picks it or the
+% checked send.
+% @internal
+/oop--send {
   //oop--recv exec not { (oop: send needs an object) //oop--fail exec } if   % sel obj class
   2 copy eq {
     2 index type /nametype eq { //oop--classmsgs 3 index known } { false } ifelse not {
@@ -1050,6 +1083,68 @@
     % restore inside the method would empty the frame before it could leave.
     //oop--ops 0 get 8 1 roll //oop--leave //oop--ops 1 get [ 12 1 roll ] cvx exch setglobal exec
   } ifelse
+} bind def
+
+% ( ... frame -- ... ) after a checked send: the operand stack must have
+% changed by what the message declares. frame: [ depth change /selector
+% classname effect ], depth the operand stack's with the inputs on it.
+% @internal
+/oop--after {
+  count 1 sub 1 index 0 get sub                   % frame change
+  dup 2 index 1 get eq { pop pop } {
+    20 string cvs exch
+    (oop: /) 1 index 2 get //oop--str exec //oop--cat exec ( of ) //oop--cat exec
+    1 index 3 get //oop--cat exec ( is declared \() //oop--cat exec 1 index 4 get //oop--cat exec
+    (\) but changed the stack by ) //oop--cat exec 3 -1 roll //oop--cat exec exch pop //oop--fail exec
+  } ifelse
+} bind def
+
+% ( ... /selector obj -- ... ) a send whose message declares a fixed stack
+% effect, checked when it returns. A send that fails is not checked: its
+% error travels on.
+% @internal
+/oop--checked {
+  1 index type /nametype eq {
+    dup //oop--recv exec {
+      exch pop /oop--docs get 2 index 2 copy known { get } { pop pop null } ifelse
+    } { pop null } ifelse                         % sel obj doc|null
+  } { null } ifelse
+  dup null ne { dup 2 get 0 ge } { false } ifelse {
+    % The frame holds local strings, so it is built in local VM.
+    currentglobal 4 1 roll false setglobal        % mode sel obj doc
+    count 4 sub                                   % ... doc depth
+    1 index 3 get 2 index 2 get sub               % ... doc depth change
+    [ 3 1 roll 5 index 5 index //oop--classof exec //oop--cname exec 5 index 0 get ]
+    exch pop                                      % mode sel obj frame
+    [ //oop--send //oop--ops 1 get 4 -1 roll //oop--after //oop--ops 1 get ] cvx
+    4 -1 roll setglobal exec
+  } { pop //oop--send exec } ifelse
+} bind def
+
+% @kind: Procedure
+% @summary: Send a message ( ... /selector obj -- ... ) or run a block as a method ( ... {proc} obj -- ... ).
+% @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send send
+/send {
+  //oop--state /checked get { //oop--checked } { //oop--send } ifelse exec
+} bind def
+
+%%SelfTest: oop-checked
+% { 5 oop-checked } (oop: oop-checked takes true or false) cvn (a number for the mode) mustguard
+% /P Object << >> classbegin /two (-- a b) () oop-doc /two { 1 } def classend def /p << >> /new P send def
+% true oop-checked { /two p send } stopped false oop-checked { $error /command get 200 string cvs } { () } ifelse
+%   exch pop (oop: /two of P is declared \(-- a b\) but changed the stack by 1) eq (a send that breaks its effect) mustbe
+%%EndSelfTest
+% Checked mode: every send whose message declares a stack effect without
+% `...` (oop-doc, or a protocol the class implements) checks, when it
+% returns, that the operand stack changed by what the effect says. A self
+% send compiled to a bare name is a plain call and is not checked. Costs a
+% frame per checked send; off by default.
+% @kind: Procedure
+% @summary: Turn checked mode on or off: ( bool -- ); on, a send that leaves the stack other than its declared effect says is an error.
+% @example: true oop-checked /classname Object send pop false oop-checked
+/oop-checked {
+  dup type /booleantype ne { pop (oop: oop-checked takes true or false) //oop--fail exec } if
+  //oop--state /checked 3 -1 roll put
 } bind def
 
 % ( class -- string ) what /describe prints: the class and its chain, its

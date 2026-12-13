@@ -1,4 +1,5 @@
-//! lib/oop.ps (#1780): classes, send, self and super. The check corpus in
+//! lib/oop.ps (#1780, #1781): classes, send, self and super, traits,
+//! protocols and self-description. The check corpus in
 //! tests/data/oop_checks.ps runs everything the phase 1 prototype's
 //! examples/oop/proto_check.ps checked, against the library, plus the repros
 //! from that work's review; Ghostscript must print the same lines.
@@ -13,7 +14,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "65 of 65 checks passed\n";
+const ALL_PASSED: &str = "87 of 87 checks passed\n";
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
 /// after the three libraries, with an optional first line.
@@ -168,10 +169,10 @@ fn fewest_steps(body: &str, calls: u64) -> u64 {
 
 #[test]
 fn send_costs_stay_within_their_recorded_bounds() {
-    // Measured for #1780 (notes/1780-oop-core.md), per call in a repeat loop:
-    // a bare call 2, a compiled self send 2, a self send under a local
-    // dictionary about 190, a send from outside about 270, a send to another
-    // object from a method about 320. A compiled self send must fit the bare
+    // Measured for #1780 and again for #1781 (notes/1781-oop-traits-protocols.md),
+    // per call in a repeat loop: a bare call 2, a compiled self send 2, a self
+    // send under a local dictionary about 210, a send from outside about 300,
+    // a send to another object from a method about 350. A compiled self send must fit the bare
     // calls' own budget (slack for the one send that starts the loop); the
     // negative control shows that budget tells a send from a bare call.
     let bare = fewest_steps("N /bare a send", CALLS);

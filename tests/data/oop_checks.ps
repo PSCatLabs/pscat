@@ -18,14 +18,14 @@
 % and drop whatever operands the failed code left behind.
 /failure {
   count 1 sub /depth0 exch def
-  stopped { $error /command get dup type /stringtype ne { 80 string cvs } if } { (none) } ifelse
+  stopped { $error /command get dup type /stringtype ne { 200 string cvs } if } { (none) } ifelse
   count depth0 sub 1 sub /extras exch def
   extras 1 add 1 roll extras { pop } repeat
 } def
 % ( mark ... proc -- string ) the same for a check that restores a save made
 % before it: everything it needs is on the operand stack, which restore leaves alone.
 /marked {
-  stopped { $error /command get dup type /stringtype ne { 80 string cvs } if } { (none) } ifelse
+  stopped { $error /command get dup type /stringtype ne { 200 string cvs } if } { (none) } ifelse
   counttomark 1 sub { exch pop } repeat exch pop
 } def
 /tidy { countdictstack 3 eq self null eq and } def   % nothing left open, no receiver
@@ -233,6 +233,125 @@ classend def
 c oop-object? C oop-object? and << >> oop-object? not and
   C oop-class? and c oop-class? not and 5 oop-class? not and
   (oop-object? and oop-class?) check
+
+% Traits, protocols and self-description (#1781).
+/Grab << /held false /x 5 >> oop-traitbegin
+  /grab { /held true def } def
+  /grab (--) (Pick it up.) oop-doc
+  /isheld { held } def
+  /who { (Grab) } def
+  /heldtwice { /isheld self send /isheld self send and } def
+oop-traitend def
+/Tag << /label (none) >> oop-traitbegin
+  /who { (Tag) } def
+  /title { label } def
+oop-traitend def
+/Hit << /hit (px py -- obj|null) /isheld (-- bool) >> oop-protocol def
+/G A << >> classbegin
+  [ Grab ] oop-uses
+  [ Hit ] oop-implements
+  /hit { pop pop null } def
+classend def
+/g << >> /new G send def
+/grab g send /isheld g send /who g send (Grab) eq and /chain g send (A) eq and
+  (a trait's methods are flattened into the class and override inherited ones) check
+/getx g send 1 eq g /held known and G /oop--fields get /held get false eq and
+  (a trait's field is added; one the superclass declares keeps the superclass's default) check
+G /oop--table get /heldtwice get length 3 eq
+  (a self send in a trait method is compiled against the class's table) check
+/GT A << >> classbegin [ Grab Tag ] oop-uses /who { (own) } def classend def
+/who << >> /new GT send send (own) eq /title << /label (L) >> /new GT send send (L) eq and
+  (the class's own method settles a conflict between two traits) check
+{ /Bad A << >> classbegin [ Grab Tag ] oop-uses classend def } failure
+  (oop: /who comes from both trait Grab and trait Tag; define /who in Bad to choose) eq tidy and
+  (two traits with one method conflict at classend, with nothing left open) check
+/Tag2 << /label (other) >> oop-traitbegin oop-traitend def
+{ /Bad Object << >> classbegin [ Tag Tag2 ] oop-uses classend def } failure
+  (oop: field /label comes from trait Tag and trait Tag2 with different defaults; declare /label in Bad) eq
+  tidy and (two traits that give one field different defaults conflict) check
+/TT Object << /label (mine) >> classbegin [ Tag Tag2 ] oop-uses classend def
+/title << >> /new TT send send (mine) eq (the class's own field settles a field conflict) check
+{ /Bad << >> oop-traitbegin /m { /m super send } def oop-traitend def } failure
+  (oop: super in a method of trait Bad; a trait cannot use super) eq tidy and
+  (super in a trait is refused at oop-traitend, with nothing left open) check
+{ /Bad Object << >> classbegin [ Hit ] oop-implements /hit { } def classend def } failure
+  (oop: Bad claims protocol Hit but has no /isheld) eq tidy and
+  (a protocol missing a method fails at classend and names the method) check
+{ /Bad Object << >> classbegin [ Hit ] oop-implements classend def } failure
+  (oop: Bad claims protocol Hit but has no /hit) eq tidy and
+  (with several missing, the first by name is named) check
+/G2 G << >> classbegin classend def
+g Hit oop-conforms? << >> /new G2 send Hit oop-conforms? and a Hit oop-conforms? not and
+  5 Hit oop-conforms? not and G Hit oop-conforms? and A Hit oop-conforms? not and
+  G2 /oop--protocols get 0 get Hit eq and
+  (oop-conforms? tests any value, a class by its instances; a subclass keeps its superclass's protocols) check
+G /oop--docs get /hit get 0 get (px py -- obj|null) eq G /oop--docs get /grab get 1 get (Pick it up.) eq and
+  (declared effects come from traits and protocols) check
+{ /Bad Object << >> classbegin [ Hit ] oop-implements /hit (x -- obj) () oop-doc
+  /hit { } def /isheld { } def classend def } failure
+  (oop: /hit in Bad is declared \(x -- obj\) but protocol Hit says \(px py -- obj|null\)) eq tidy and
+  (a declaration that disagrees with a protocol is refused) check
+{ { [ Grab ] oop-uses } a send } failure (oop: oop-uses works only in a class or trait body) eq
+  a /oop.uses known not and tidy and (oop-uses in a method is refused and defines nothing) check
+/superclasses c send 0 get B eq /superclasses c send length 1 eq and
+  /superclasses Object send length 0 eq and /superclasses G send 0 get A eq and
+  (superclasses gives the direct superclass) check
+/Dsc Object << /r 10 /ink [0 0.5 1] /tag (t) /on true >> classbegin
+  [ Tag ] oop-uses
+  [ Hit ] oop-implements
+  /Pi 3.5 def
+  /area (-- n) (The area.) oop-doc
+  /area { r r mul Pi mul } def
+  /hit { pop pop null } def
+  /isheld { false } def
+classend def
+/Dsc2 Dsc << >> classbegin classend def
+Dsc2 oop--describe
+(Dsc2 < Dsc < Object\n  traits: Tag\n  protocols: Hit\n  fields:\n    /ink [0 0.5 1]\n)
+(    /label \(none\)\n    /on true\n    /r 10\n    /tag \(t\)\n  messages:\n    /Pi = 3.5\n) join
+(    /area  \(-- n\)  The area.\n    /class  \(-- class\)  The receiver's class.\n) join
+(    /classname  \(-- name\)  The name of the receiver's class.\n) join
+(    /describe  \(--\)  Print the class, its chain, traits, protocols, fields and messages.\n) join
+(    /hit  \(px py -- obj|null\)\n) join
+(    /init  \(--\)  Set up a new instance; /new sends it once the fields are filled.\n) join
+(    /instanceof?  \(class -- bool\)  Whether the receiver's class is this class or one below it.\n) join
+(    /isheld  \(-- bool\)\n) join
+(    /new  \(values -- instance\)  Make an instance from a dictionary of field values, then send it /init.\n) join
+(    /superclasses  \(-- array\)  The direct superclass of the receiver's class, in an array; empty for Object.\n) join
+(    /title\n    /understands?  \(selector -- bool\)  Whether the receiver answers the message.\n) join
+(    /who\n) join
+eq (describe lists the chain, traits, protocols, fields and messages with their effects) check
+
+% Checked mode: a send is held to the stack effect its message declares.
+/Ck Object << >> classbegin
+  [ Hit ] oop-implements
+  /hit { pop pop null } def
+  /isheld { false } def
+  /pair (-- a b) (Two values.) oop-doc
+  /pair { 1 2 } def
+  /bad (-- a) () oop-doc
+  /bad { 1 2 } def
+  /many (n -- ...) (Leaves n zeros.) oop-doc
+  /many { { 0 } repeat } def
+  /broken (-- a) () oop-doc
+  /broken { nosuchthing } def
+  /plain { 1 2 3 } def
+classend def
+/ck << >> /new Ck send def
+true oop-checked
+/pair ck send add 3 eq 1 2 /hit ck send null eq and 3 /many ck send add add 0 eq and
+  /plain ck send add add 6 eq and << >> /new Ck send oop-object? and tidy and
+  (checked sends that keep their declared effects, or declare none, pass) check
+{ /bad ck send } failure (oop: /bad of Ck is declared \(-- a\) but changed the stack by 2) eq tidy and
+  (a checked send that leaves too much is refused by name) check
+{ /broken ck send } failure (nosuchthing) eq tidy and
+  (a method's own error passes through a checked send) check
+{ { /bad ck send } a send } failure (oop: /bad of Ck is declared \(-- a\) but changed the stack by 2) eq
+  tidy and (the check holds for a send from inside a method) check
+true setglobal /pair ck send false setglobal add 3 eq tidy and
+  (a checked send under global allocation) check
+false oop-checked
+/bad ck send add 3 eq tidy and (with checked mode off, nothing is checked) check
 
 % Deep sends between two objects: depth 300 is well inside Ghostscript's limit.
 /p1 << >> /new A send def /p2 << /peer p1 >> /new A send def
