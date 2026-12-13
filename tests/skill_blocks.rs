@@ -49,23 +49,39 @@ use std::process::{Command, Stdio};
 
 const PSCAT: &str = env!("CARGO_BIN_EXE_pscat");
 
-/// One runnable block: where it came from and its source.
+/// One runnable block: where it came from and its source. `expect` is the
+/// text of an ```` ```output ```` fence that follows the block directly (only
+/// the objects guide uses them): the exact standard output the block prints.
 #[derive(Debug, PartialEq, Eq)]
 struct Block {
     file: String,
     line: usize,
     code: String,
+    expect: Option<String>,
+}
+
+/// What an open fence is: a block to run, an `output` fence that belongs to
+/// the block at that index of the result, or anything else.
+#[derive(Clone, Copy)]
+enum Kind {
+    Other,
+    Run,
+    Expect(usize),
 }
 
 /// The runnable `postscript` blocks of one Markdown file. A fence is a
 /// line starting (after indentation) with three backticks; its info
 /// string's first word is the language, the second may be `partial`.
 /// Fences nest inside list items, so a block's own indentation is
-/// stripped from its lines.
+/// stripped from its lines. A fence whose language is `output`, directly
+/// after a runnable block (blank lines may come between), is that block's
+/// expected standard output.
 fn blocks_of(file: &str, text: &str) -> Vec<Block> {
-    let mut out = Vec::new();
-    // (indent, runnable, first line, code so far) while inside a fence.
-    let mut open: Option<(usize, bool, usize, String)> = None;
+    let mut out: Vec<Block> = Vec::new();
+    // (indent, kind, first line, code so far) while inside a fence.
+    let mut open: Option<(usize, Kind, usize, String)> = None;
+    // The block just closed, while only blank lines have followed it.
+    let mut last: Option<usize> = None;
     for (i, line) in text.lines().enumerate() {
         let trimmed = line.trim_start();
         let indent = line.len() - trimmed.len();
@@ -75,18 +91,31 @@ fn blocks_of(file: &str, text: &str) -> Vec<Block> {
                     let mut words = info.split_whitespace();
                     let lang = words.next().unwrap_or("");
                     let partial = words.any(|w| w == "partial");
-                    let runnable = lang.eq_ignore_ascii_case("postscript") && !partial;
-                    open = Some((indent, runnable, i + 2, String::new()));
+                    let kind = match (lang, last) {
+                        (l, _) if l.eq_ignore_ascii_case("postscript") && !partial => Kind::Run,
+                        ("output", Some(n)) => Kind::Expect(n),
+                        _ => Kind::Other,
+                    };
+                    last = None;
+                    open = Some((indent, kind, i + 2, String::new()));
+                } else if !trimmed.is_empty() {
+                    last = None;
                 }
             }
-            Some((fence_indent, runnable, first, code)) => {
+            Some((fence_indent, kind, first, code)) => {
                 if trimmed.starts_with("```") {
-                    if *runnable {
-                        out.push(Block {
-                            file: file.to_string(),
-                            line: *first,
-                            code: std::mem::take(code),
-                        });
+                    match *kind {
+                        Kind::Run => {
+                            out.push(Block {
+                                file: file.to_string(),
+                                line: *first,
+                                code: std::mem::take(code),
+                                expect: None,
+                            });
+                            last = Some(out.len() - 1);
+                        }
+                        Kind::Expect(n) => out[n].expect = Some(std::mem::take(code)),
+                        Kind::Other => {}
                     }
                     open = None;
                 } else {
@@ -196,6 +225,55 @@ fn the_environment_has_no_font_packs() {
     );
 }
 
+/// Run every block through the strict bare run and say, for each that goes
+/// wrong, why: a non-zero exit, a lint finding, a PostScript error, a
+/// font-pack stand-in, or standard output that differs from the block's
+/// `output` fence, or (with `need_fence`) a block that prints with no fence.
+/// `tag` names the scratch directories.
+fn failures_of(tag: &str, blocks: &[Block], need_fence: bool) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (n, b) in blocks.iter().enumerate() {
+        let r = run_bare(&format!("{tag}{n}"), &b.code, true);
+        let mut why = Vec::new();
+        if !r.ok {
+            why.push("exit status is not 0");
+        }
+        if r.stderr.contains("pscat: lint: [") {
+            why.push(
+                "lint finding (stack-leak or blank-page; mark a block that draws nothing partial)",
+            );
+        }
+        if r.stdout.contains("%%[ Error") || r.stderr.contains("%%[ Error") {
+            why.push("PostScript error");
+        }
+        if r.stderr.contains("font pack, which is not installed") {
+            why.push(
+                "asks for a face from a font pack (use a built-in: Helvetica, Times, Courier)",
+            );
+        }
+        if let Some(expect) = &b.expect
+            && r.stdout.trim_end() != expect.trim_end()
+        {
+            why.push("standard output differs from the block's output fence");
+        }
+        if need_fence && b.expect.is_none() && !r.stdout.trim().is_empty() {
+            why.push("prints, but has no output fence directly after it");
+        }
+        if !why.is_empty() {
+            failures.push(format!(
+                "{}:{}: {}\n--- stderr\n{}--- stdout\n{}--- program\n{}",
+                b.file,
+                b.line,
+                why.join("; "),
+                r.stderr,
+                r.stdout,
+                b.code
+            ));
+        }
+    }
+    failures
+}
+
 #[test]
 fn every_skill_postscript_block_runs_on_a_bare_install() {
     let mut files = Vec::new();
@@ -224,40 +302,37 @@ fn every_skill_postscript_block_runs_on_a_bare_install() {
             "{must} has no runnable postscript block"
         );
     }
-    let mut failures = Vec::new();
-    for (n, b) in blocks.iter().enumerate() {
-        let r = run_bare(&format!("block{n}"), &b.code, true);
-        let mut why = Vec::new();
-        if !r.ok {
-            why.push("exit status is not 0");
-        }
-        if r.stderr.contains("pscat: lint: [") {
-            why.push(
-                "lint finding (stack-leak or blank-page; mark a block that draws nothing partial)",
-            );
-        }
-        if r.stdout.contains("%%[ Error") || r.stderr.contains("%%[ Error") {
-            why.push("PostScript error");
-        }
-        if r.stderr.contains("font pack, which is not installed") {
-            why.push(
-                "asks for a face from a font pack (use a built-in: Helvetica, Times, Courier)",
-            );
-        }
-        if !why.is_empty() {
-            failures.push(format!(
-                "{}:{}: {}\n--- stderr\n{}--- program\n{}",
-                b.file,
-                b.line,
-                why.join("; "),
-                r.stderr,
-                b.code
-            ));
-        }
-    }
+    let failures = failures_of("block", &blocks, false);
     assert!(
         failures.is_empty(),
         "{} of {} skill blocks fail on a bare install (mark a fragment ```postscript partial):\n\n{}",
+        failures.len(),
+        blocks.len(),
+        failures.join("\n")
+    );
+}
+
+/// `docs/guides/objects.md` (#1783): every runnable example runs under the
+/// strict lint on a bare install, and prints exactly the `output` fence that
+/// follows it. The objects library is compiled in, so no checkout is needed.
+#[test]
+fn every_objects_guide_block_runs_clean_and_prints_what_it_says() {
+    let rel = "docs/guides/objects.md";
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap();
+    let blocks = blocks_of(rel, &text);
+    assert!(
+        blocks.len() >= 15,
+        "the objects guide lost blocks: {}",
+        blocks.len()
+    );
+    assert!(
+        blocks.iter().filter(|b| b.expect.is_some()).count() >= 10,
+        "the objects guide lost its output fences"
+    );
+    let failures = failures_of("objects", &blocks, true);
+    assert!(
+        failures.is_empty(),
+        "{} of {} objects-guide blocks fail:\n\n{}",
         failures.len(),
         blocks.len(),
         failures.join("\n")
@@ -324,6 +399,38 @@ untagged
     assert_eq!(got.len(), 2, "{got:?}");
     assert_eq!((got[0].line, got[0].code.as_str()), (3, "1 2 add pop\n"));
     assert_eq!(got[1].code, "indented 1\n  deeper\n");
+}
+
+/// An `output` fence belongs to the runnable block directly before it, with
+/// only blank lines between; anything else in between detaches it.
+#[test]
+fn an_output_fence_belongs_to_the_block_before_it() {
+    let md = "\
+```postscript
+1 =
+```
+
+```output
+1
+```
+```postscript
+2 =
+```
+prose
+```output
+not attached
+```
+```postscript partial
+3 =
+```
+```output
+not attached either
+```
+";
+    let got = blocks_of("x.md", md);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0].expect.as_deref(), Some("1\n"));
+    assert_eq!(got[1].expect, None);
 }
 
 /// The skill counts a text states: every "<number> skill(s)" phrase, where

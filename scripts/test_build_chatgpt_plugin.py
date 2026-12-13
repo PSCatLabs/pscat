@@ -423,7 +423,7 @@ class Repo(unittest.TestCase):
 
 SEVEN_TOOLS = ("chalkboard_math", "describe_art_capabilities", "get_renderer_info", "handwrite",
                "render_postscript", "review_sheet", "validate_postscript")
-CORE_SKILLS = ("pscat", "psart", "psviz", "functional-postscript")
+CORE_SKILLS = ("pscat", "psart", "psviz", "functional-postscript", "object-postscript")
 # What the local plugin does that the hosted server cannot (#1256).
 LOCAL_ONLY = ("scripts/pscat-mcp", "--locate", "cargo install", "pscat-release",
               "CLAUDE_PLUGIN_ROOT")

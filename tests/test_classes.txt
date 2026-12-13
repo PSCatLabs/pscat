@@ -202,6 +202,7 @@ interpreter  nulldevice.rs
 interpreter  numarray.rs
 postscript   oop.rs
 postscript   oop_fontkit.rs
+postscript   oop_invoice.rs
 interpreter  operand_restore.rs
 interpreter  operator_cost_conformance.rs
 interpreter  operator_cost_memory.rs

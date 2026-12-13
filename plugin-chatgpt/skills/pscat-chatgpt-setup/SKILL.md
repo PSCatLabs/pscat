@@ -6,7 +6,7 @@ description: Get the pscat PostScript renderer working in a ChatGPT session befo
 
 # pscat in ChatGPT: install it, then render with it
 
-The other pscat skills (`pscat`, `psart`, `psviz`, `functional-postscript`)
+The other pscat skills (`pscat`, `psart`, `psviz`, `functional-postscript`, `object-postscript`)
 assume a `pscat` command or the pscat MCP tools. In a ChatGPT session in the
 cloud neither is there at first: ChatGPT on the web does not start the
 plugin's local MCP server, and the sandbox often cannot reach github.com.

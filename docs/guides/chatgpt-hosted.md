@@ -192,7 +192,7 @@ python3 scripts/build_chatgpt_plugin.py --sums SHA256SUMS \
   edits differ; every other file is the same.
 - The cloud profile (#1256) leaves out `scripts/` (the local launchers),
   `pscat-release` (a binary version pin) and the `pscat-chatgpt-setup` skill, so
-  the ZIP holds `plugin.json`, `mcp.json`, the icon and the four skills with
+  the ZIP holds `plugin.json`, `mcp.json`, the icon and the five skills with
   their references. The shared skills' local-only wording (the install and
   `--locate` steps, the command-line examples, `out_path`, render jobs, local
   files) is rewritten at build time from `plugin-chatgpt/cloud/`: one overlay

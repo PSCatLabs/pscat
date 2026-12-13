@@ -227,7 +227,8 @@ one short file can do.
   and `graph`, the page templates, the QR encoder and the chalk math are
   PostScript procedures your program calls, not files you copy from. Even
   higher-order code works: [Functional PostScript](functional.md) maps,
-  filters and folds lists of records into marks.
+  filters and folds lists of records into marks, and [Objects in PostScript](objects.md)
+  gives shapes and widgets classes and messages.
 - **One program, three outputs.** The same program renders to PNG, vector PDF
   and SVG (`--png`, `--pdf`, `--svg`). pscat writes SVG, so picking it does
   not rule SVG out: it is another route to SVG, not a rival. (A dense
