@@ -15,7 +15,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "121 of 121 checks passed\n";
+const ALL_PASSED: &str = "133 of 133 checks passed\n";
 const TRACE: &str = include_str!("data/oop_trace.ps");
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
@@ -285,6 +285,47 @@ fn loading_the_library_defines_only_its_own_names() {
     assert_eq!(it.operand_stack()[0].repr(), "0", "a name outside oop-");
 }
 
+// --- oop-scratch (#1803) with the real libraries. The check corpus uses a
+// stand-in procedure so that it runs on Ghostscript; these are artkit and
+// pagekit themselves, on pscat. ---
+
+#[test]
+fn a_method_calls_artkit_and_pagekit_through_oop_scratch() {
+    let mut it = Interp::with_page(200, 100).expect("test page");
+    for lib in [
+        include_str!("../lib/artkit.ps"),
+        include_str!("../lib/pagekit.ps"),
+        OOP,
+    ] {
+        it.run_str(lib).expect("library");
+    }
+    it.run_str(
+        "/Label Object << /text (Total due) /x 100 /y 40 >> classbegin
+           /bare { /Helvetica findfont 40 scalefont setfont text 80 pgzfitmax text x y showctr } def
+           /draw {
+             { /Helvetica findfont 40 scalefont setfont currentfont /FontMatrix get 0 get
+               text 80 pgzfitmax text x y showctr
+               currentfont /FontMatrix get 0 get gt } oop-scratch
+           } def
+         classend def
+         /l << >> /new Label send def
+         { /bare l send } stopped { $error /command get 200 string cvs } { (none) } ifelse
+         /draw l send
+         l length countdictstack",
+    )
+    .expect("label");
+    let stack: Vec<String> = it.operand_stack().iter().map(|v| v.repr()).collect();
+    assert_eq!(stack.len(), 4, "{stack:?}");
+    assert_eq!(
+        stack[0],
+        "(oop: undeclared field /pgzw defined in a method of Label)"
+    );
+    assert_eq!(stack[1], "true", "pgzfitmax did not shrink the font");
+    // The instance holds its three fields and its class link, nothing of
+    // pgzfitmax's or showctr's working names, and no dictionary is left open.
+    assert_eq!(&stack[2..], ["4", "3"]);
+}
+
 // --- Send cost, in interpreter steps, through the CLI's step limit. ---
 
 const COST_PREAMBLE: &str = "(lib/oop.ps) run
@@ -294,6 +335,8 @@ const COST_PREAMBLE: &str = "(lib/oop.ps) run
   /bare { { noop } repeat } def
   /local { 1 dict begin { /noop self send } repeat end } def
   /other { { /noop peer send } repeat } def
+  /inscratch { { { /noop self send } repeat } oop-scratch } def
+  /scratches { { { } oop-scratch } repeat } def
 classend def
 /a << >> /new A send def /b << /peer a >> /new A send def
 ";
@@ -336,6 +379,7 @@ fn fewest_steps(body: &str, calls: u64) -> u64 {
 #[test]
 fn send_costs_stay_within_their_recorded_bounds() {
     // Measured for #1780, #1781 and #1782 (notes/1782-oop-functional-aspect.md),
+    // and again for #1803 (293 and 343: unchanged),
     // per call in a repeat loop: a bare call 2, a compiled self send 2, a self
     // send under a local dictionary about 205, a send from outside about 295,
     // a send to another object from a method about 345. The ceilings below
@@ -359,5 +403,16 @@ fn send_costs_stay_within_their_recorded_bounds() {
     assert!(
         finishes("N /other b send", CALLS, base + CALLS * 400),
         "a send to another object costs more than 400 steps"
+    );
+    // oop-scratch (#1803) measured about 30 steps a call, and a self send in
+    // its body is still compiled to a bare call (its `begin` is inside the
+    // library word, so the compiler does not see a local dictionary).
+    assert!(
+        finishes("N /inscratch a send", CALLS, bare + 60),
+        "a self send inside oop-scratch was not a bare call"
+    );
+    assert!(
+        finishes("N /scratches a send", CALLS, base + CALLS * 50),
+        "oop-scratch costs more than 50 steps"
     );
 }

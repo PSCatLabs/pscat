@@ -81,9 +81,12 @@ showpage
   `init` and the other `Object` messages cannot be fields either.
 - `def` in a method sets a declared field only: `/oops 3 def` for a name that
   is not a field is `oop: undeclared field /oops defined in a method of C`.
-  Use `store` for a field inside a local dictionary. In advice, a `def` or a
-  `store` of a name defined nowhere is the same error: keep the advice's own
-  variables in a global you defined first.
+  Use `store` for a field inside a local dictionary. A library procedure
+  that keeps working names with `def` (artkit, pagekit, fontkit, most of
+  `lib/`) is called inside `{ ... } oop-scratch`, which gives it a dictionary
+  of its own; a field `def` inside that body is lost, so wrap only the call.
+  In advice, a `def` or a `store` of a name defined nowhere is the same
+  error: keep the advice's own variables in a global you defined first.
 - `oop-sender` takes only a selector name (`/draw`), never a block; for
   anything else write the callback `{ /amount exch send 2 mul }`.
   `oop-bound` takes a name or a block. `fp-map` wants one result per call and
