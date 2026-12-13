@@ -79,6 +79,34 @@
 %     name is not checked. Off by default; a checked send costs about 200
 %     steps more.
 %
+% Working with functional.ps and aspect.ps (#1782). The library stands alone;
+% these need the other two loaded first only where they say so:
+%
+%   shapes /draw oop-sender fp-each                 % send /draw to each object
+%   lines /amount oop-sender fp-map 0 { add } fp-fold
+%   /redraw /draw sun oop-bound def                 % a callback that keeps its receiver
+%   /TracedDisc Disc /draw { (Disc.draw) aop-trace } oop-advise def
+%   true oop-trace                                  % every send prints enter and leave
+%   /twin /clone sun send def                       % same class, same field values
+%   << /r 20 >> /with sun send                      % a copy with fields changed
+%
+%   - oop-sender makes the callback ( obj -- ... ) for a selector; oop-bound
+%     makes the procedure ( -- ... ) for a selector and one object. Both are
+%     quotations built in local VM (their `send` is a local procedure).
+%   - oop-advise ( /Name class /selector decorator -- /Name class ) makes a
+%     subclass whose one own method is the decorator applied to the class's
+%     method: ( method -- wrapper ), as aspect.ps's advice is. The class given
+%     and its instances are not changed. Sends to the selector from other
+%     methods, compiled self sends included, reach the wrapper.
+%   - oop-trace prints enter and leave lines for each send that is not a
+%     compiled self send, through aspect.ps's aop-trace (needed at the time the
+%     switch is turned on). Off by default.
+%   - /clone and /with are Object messages: a shallow copy (composite field
+%     values are shared, /init is not sent), and a copy with the given fields
+%     changed, each key checked against the class's declared fields. Because
+%     every class inherits them, `clone` and `with` are not available as field
+%     names.
+%
 % Limits:
 %   - `restore` in a method of a save made before the send is refused: the
 %     send raises `oop: restore in a method of A undid a save made before
@@ -86,27 +114,30 @@
 %     invalidrestore). Take a save and its restore on the same side of a send.
 %   - Each send nests a few execution-stack frames. Ghostscript 10.07 raises
 %     execstackoverflow at 1000 nested sends between objects (mutual
-%     recursion A -> B -> A ...; 950 finish), at 850 in checked mode; pscat
-%     finishes 3000.
+%     recursion A -> B -> A ...; 950 finish), at 850 in checked mode and at
+%     840 with tracing on (820 finish); pscat finishes 3000.
 %   - No encapsulation: an instance is a dictionary, and anything holding it
 %     can read and write its fields.
 %   - Cost, in interpreter steps per call in a `repeat` loop (an empty loop
 %     body costs 1): a plain procedure call 2; a self send rewritten to a
 %     bare name 2; a self send left a send (under a local dictionary) about
-%     210; a send from outside any method about 300; a send from one
-%     object's method to another about 350.
+%     205; a send from outside any method about 295; a send from one
+%     object's method to another about 345. Checked mode and tracing add to
+%     that only while they are on.
 
 % The library's record of the current send: the receiver and the dictionary
 % stack depth below its two dictionaries. `restore` can roll it back, so
 % oop--live checks it against the dictionary stack before trusting it, and
 % each send keeps its own copy in its frame for the way out.
 % @internal
-/oop--state << /self null /base 0 /cdepth 0 /cops 0 /checked false >> def
+/oop--state << /self null /base 0 /cdepth 0 /cops 0 /checked false
+  /traced false /tracer null /inner null /entry null >> def
 
 % The operators a send frame runs, taken from systemdict at load so a user
-% redefinition cannot change them. Order: stopped exec.
+% redefinition cannot change them. Order: stopped exec exch begin end.
 % @internal
-/oop--ops [ systemdict /stopped get systemdict /exec get ] def
+/oop--ops [ systemdict /stopped get systemdict /exec get systemdict /exch get
+  systemdict /begin get systemdict /end get ] def
 
 % @internal
 /oop--empty [ ] def
@@ -443,6 +474,12 @@
     dup //oop--isproc exec {
       oop.p oop.t oop.d //oop--recurse 0 get exec
     } {
+      % A body that was compiled before (oop-advise compiles its wrapper again)
+      % holds begin and end as operators; they count as the names do.
+      dup type /operatortype eq {
+        dup //oop--ops 3 get eq { /oop.d oop.d 1 add def } if
+        dup //oop--ops 4 get eq oop.d 0 gt and { /oop.d oop.d 1 sub def } if
+      } if
       dup type /nametype eq {
         dup xcheck {
           dup /begin eq { /oop.d oop.d 1 add def } if
@@ -1159,11 +1196,50 @@
   } { pop //oop--send exec } ifelse
 } bind def
 
+% ( ... /selector obj -- ... ) a send under `true oop-trace`: the same send
+% run inside aspect.ps's aop-trace, so it prints `enter Class.selector` and,
+% when the method returns, `leave Class.selector` (a block is Class.{block}).
+% A receiver that is not an object, or a selector that is neither a name
+% nor a block, gets the plain send, so its error is the same and nothing is
+% printed. The label and the quotation hold local
+% objects, so they are built in local VM and the method runs under the
+% caller's allocation mode.
+% @internal
+/oop--traced {
+  dup //oop--recv exec {                          % sel obj obj class
+    exch pop                                      % sel obj class
+    2 index dup type /nametype eq exch //oop--isproc exec or {
+      //oop--cname exec                            % sel obj cname
+      currentglobal false setglobal 4 1 roll      % mode sel obj cname
+      (.) //oop--cat exec
+      2 index type /nametype eq { 2 index //oop--str exec } { ({block}) } ifelse
+      //oop--cat exec                              % mode sel obj label
+      3 1 roll                                    % mode label sel obj
+      exch dup type /nametype eq { cvlit } if exch  % an executable name stays data
+      [ 3 1 roll //oop--state /inner get //oop--ops 1 get ] cvx
+      exch //oop--state /tracer get exec          % mode wrapper
+      exch setglobal exec
+    } { pop //oop--state /inner get exec } ifelse
+  } {
+    pop //oop--state /inner get exec
+  } ifelse
+} bind def
+
+% ( -- ) pick what /send runs: the plain send, the checked send or the traced
+% send, from the two switches. Everything is chosen here, once, so a send
+% pays one lookup whichever mode is on.
+% @internal
+/oop--mode {
+  //oop--state /inner //oop--state /checked get { //oop--checked } { //oop--send } ifelse put
+  //oop--state /entry //oop--state /traced get { //oop--traced } { //oop--state /inner get } ifelse put
+} bind def
+//oop--mode exec
+
 % @kind: Procedure
 % @summary: Send a message ( ... /selector obj -- ... ) or run a block as a method ( ... {proc} obj -- ... ).
 % @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send send
 /send {
-  //oop--state /checked get { //oop--checked } { //oop--send } ifelse exec
+  //oop--state /entry get exec
 } bind def
 
 %%SelfTest: oop-checked
@@ -1183,6 +1259,30 @@
 /oop-checked {
   dup type /booleantype ne { pop (oop: oop-checked takes true or false) //oop--fail exec } if
   //oop--state /checked 3 -1 roll put
+  //oop--mode exec
+} bind def
+
+% Tracing: every send that is not a compiled self send prints `enter
+% Class.selector`, runs, and prints `leave Class.selector` when the method
+% returns normally (an error prints no leave), through aspect.ps's aop-trace,
+% which must be loaded when the switch is turned on. The lines come from
+% aop-trace, so they read as the ones it prints for a procedure of your own.
+% A self send the compiler turned into a bare call is a call, not a send, and
+% prints nothing; oop-advise with aop-trace traces those calls too, because
+% the bare name finds the decorated method. Off by default.
+% @kind: Procedure
+% @summary: Turn send tracing on or off: ( bool -- ); on, each send prints enter and leave lines through aspect.ps's aop-trace.
+% @example: false oop-trace
+/oop-trace {
+  dup type /booleantype ne { pop (oop: oop-trace takes true or false) //oop--fail exec } if
+  dup {
+    /aop-trace where { /aop-trace get dup //oop--isproc exec } { false } ifelse not {
+      pop (oop: oop-trace needs lib/aspect.ps, which needs lib/functional.ps, loaded first) //oop--fail exec
+    } if
+    //oop--state exch /tracer exch put
+  } if
+  //oop--state exch /traced exch put
+  //oop--mode exec
 } bind def
 
 % ( class -- string ) what /describe prints: the class and its chain, its
@@ -1270,6 +1370,32 @@
   /instanceof? (class -- bool) (Whether the receiver's class is this class or one below it.) oop-doc
   /describe { self //oop--classof exec //oop--describe exec print } def
   /describe (--) (Print the class, its chain, traits, protocols, fields and messages.) oop-doc
+  % ( -- copy ) a new instance of the receiver's class with the same field
+  % values. The copy is made in local VM, like a send's frame, because it holds
+  % the (local) class. A shallow copy: arrays and dictionaries in fields are
+  % shared, and /init is not sent (it is for construction, not copying).
+  /clone {
+    currentglobal false setglobal
+    self dup length 1 add dict copy
+    exch setglobal
+  } def
+  /clone (-- copy) (A new object of the receiver's class with the same field values; composite values are shared and /init is not sent.) oop-doc
+  % ( changes -- copy ) the copy-with-changes message: /clone, then the given
+  % fields set. Every key is checked against the class's declared fields (not
+  % against the copy, which also holds the class link) before anything is built.
+  /with {
+    dup type /dicttype ne { (oop: /with takes a dictionary of field values) //oop--fail exec } if
+    dup {
+      pop self //oop--classof exec /oop--fields get 1 index known { pop } {
+        //oop--str exec (oop: /with given an undeclared field /) exch //oop--cat exec //oop--fail exec
+      } ifelse
+    } forall
+    currentglobal false setglobal
+    self dup length 1 add dict copy
+    exch setglobal
+    exch { 2 index 3 1 roll put } forall
+  } def
+  /with (changes -- copy) (A copy of the receiver with the given fields changed; the values are a dictionary, as for /new, and /init is not sent.) oop-doc
 classend def
 } exec
 % The catalog entry for the class just built; the def changes nothing.
@@ -1288,9 +1414,103 @@ classend def
 % @example: Object oop-class?
 /oop-class? { //oop--recv exec { eq } { pop false } ifelse } bind def
 
+% The procedures below build quotations that hold the library's own `send`
+% (a local-VM procedure), so they are built in local VM: a global array cannot
+% hold it on Ghostscript. They run under the caller's allocation mode again
+% as soon as they return.
+
 % ( /selector obj -- proc ) a procedure that sends the message later, for a
-% callback kept after the method that made it has returned.
+% callback kept after the method that made it has returned. Checked now, not
+% when it runs: the receiver must be an object and the selector a literal
+% name or a block.
 % @kind: Procedure
-% @summary: Make a procedure that sends a selector to an object when run, keeping its receiver.
+% @summary: Make a procedure that sends a selector to an object when run, keeping its receiver: ( /selector obj -- proc ).
 % @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send oop-bound exec
-/oop-bound { [ 3 1 roll //send //oop--ops 1 get ] cvx } bind def
+/oop-bound {
+  dup //oop--recv exec { pop pop true } { pop false } ifelse
+  2 index dup type /nametype eq { xcheck not } { //oop--isproc exec } ifelse and not {
+    (oop: oop-bound takes a selector name or a block, and an object) //oop--fail exec
+  } if
+  currentglobal 3 1 roll false setglobal
+  [ 3 1 roll //send //oop--ops 1 get ] cvx
+  exch setglobal
+} bind def
+
+% A selector as a callback ( obj -- ... ): it sends the message to each object
+% it is given, so it is what fp-map, fp-each and fp-fold run over a list of
+% objects. The message runs as in any send, and what it leaves on the stack
+% is what the combinator sees (fp-map wants one result, fp-each none).
+% @kind: Procedure
+% @summary: Make a callback ( obj -- ... ) that sends a selector to the object it is given, for fp-map, fp-each and fp-fold.
+% @example: /getx oop-sender
+/oop-sender {
+  dup type /nametype ne 1 index xcheck or {
+    pop (oop: oop-sender takes a selector name such as /draw) //oop--fail exec
+  } if
+  currentglobal exch false setglobal
+  [ exch //oop--ops 2 get //send //oop--ops 1 get ] cvx
+  exch setglobal
+} bind def
+
+%%SelfTest: oop-functional-and-aspect
+% { 5 oop-sender } (oop: oop-sender takes a selector name such as /draw) cvn (a number as a selector) mustguard
+% { /draw cvx oop-sender } (oop: oop-sender takes a selector name such as /draw) cvn (an executable name as a selector) mustguard
+% { /draw << >> oop-bound } (oop: oop-bound takes a selector name or a block, and an object) cvn (a dictionary as the receiver) mustguard
+% { 5 Object oop-bound } (oop: oop-bound takes a selector name or a block, and an object) cvn (a number as a selector) mustguard
+% { /draw cvx Object oop-bound } (oop: oop-bound takes a selector name or a block, and an object) cvn (an executable name as a selector) mustguard
+% { /classname Object oop-bound pop } (a selector and a class) mustpass
+% { { } Object oop-bound pop } (a block as the selector) mustpass
+% { 5 Object /init { } oop-advise } (oop: oop-advise takes a new class name, a class, a selector and a decorator) cvn (a number for the name) mustguard
+% { /N << >> /init { } oop-advise } (oop: oop-advise takes a new class name, a class, a selector and a decorator) cvn (a dictionary for the class) mustguard
+% { /N Object (init) { } oop-advise } (oop: oop-advise takes a new class name, a class, a selector and a decorator) cvn (a string for the selector) mustguard
+% { /N Object /init 5 oop-advise } (oop: oop-advise takes a new class name, a class, a selector and a decorator) cvn (a number for the decorator) mustguard
+% { /N Object /frob { } oop-advise } (oop: Object has no method /frob to advise) cvn (a message the class lacks) mustguard
+% { /N Object /init { pop } oop-advise } (oop: the decorator given to oop-advise must take the method and leave one procedure) cvn (a decorator that leaves nothing) mustguard
+% { /N Object /init { dup } oop-advise } (oop: the decorator given to oop-advise must take the method and leave one procedure) cvn (a decorator that leaves two) mustguard
+% { /N Object /init { pop 5 } oop-advise } (oop: the decorator given to oop-advise must take the method and leave one procedure) cvn (a decorator that leaves a number) mustguard
+% { /N Object /init { } oop-advise pop pop } (an identity decorator) mustpass
+% { 5 oop-trace } (oop: oop-trace takes true or false) cvn (a number for the mode) mustguard
+% { << >> /new Object send << >> /new Object send /clone exch send pop } (a clone) mustpass
+% { << /q 1 >> /with << >> /new Object send send } (oop: /with given an undeclared field /q) cvn (an undeclared field) mustguard
+%%EndSelfTest
+% Advice, the decorated subclass of design change 9. A decorator is
+% ( method -- wrapper ), as for aop-wrap-def: it gets the class's current
+% method (what the table holds) and leaves one procedure, typically what
+% aspect.ps's aop-before, aop-after, aop-around, aop-count or aop-trace
+% returns for it. The new class is /Name, a subclass of the given class whose
+% only own method is the wrapper, built by classbegin and classend so every
+% check and the compile step apply to it. The given class is not touched, and
+% neither are its instances; to advise, make objects from the new class. Sends
+% to the selector from other methods, including compiled self sends, reach the
+% wrapper, because the bare name is looked up in the new table. The decorator
+% runs with no library dictionary open. One that fails leaves the operand
+% stack as it left it, as any PostScript error does. The wrapper it returns
+% runs as a method does, with the receiver's dictionaries open: names in
+% advice read fields first, and `def` in advice is a field `def` (use `store`
+% for a variable of your own).
+% @kind: Procedure
+% @summary: Make a decorated subclass: ( /Name class /selector decorator -- /Name class ); the decorator takes the method and leaves a wrapper, as aspect.ps's do.
+% @example: /Q Object << >> classbegin /hi { 1 } def classend def /Q2 Q /hi { } oop-advise def
+/oop-advise {
+  3 index dup type /nametype ne exch xcheck or
+  3 index //oop--isclass exec not or
+  2 index dup type /nametype ne exch xcheck or or
+  1 index //oop--isproc exec not or {
+    (oop: oop-advise takes a new class name, a class, a selector and a decorator) //oop--fail exec
+  } if
+  2 index /oop--table get 2 index 2 copy known { get //oop--isproc exec } { pop pop false } ifelse not {
+    2 index //oop--cname exec ( has no method /) //oop--cat exec
+    2 index //oop--str exec //oop--cat exec ( to advise) //oop--cat exec
+    (oop: ) exch //oop--cat exec //oop--fail exec
+  } if
+  countdictstack
+  [ 4 index /oop--table get 4 index get 3 index exec ]   % N C S D depth [ wrapper ]
+  exch countdictstack ne {
+    pop (oop: the decorator given to oop-advise left a dictionary open) //oop--fail exec
+  } if
+  dup length 1 eq { 0 get dup //oop--isproc exec } { pop null false } ifelse not {
+    pop (oop: the decorator given to oop-advise must take the method and leave one procedure)
+    //oop--fail exec
+  } if
+  exch pop 4 2 roll << >> classbegin def classend
+} bind def

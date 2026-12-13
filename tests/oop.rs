@@ -1,5 +1,6 @@
-//! lib/oop.ps (#1780, #1781): classes, send, self and super, traits,
-//! protocols and self-description. The check corpus in
+//! lib/oop.ps (#1780, #1781, #1782): classes, send, self and super, traits,
+//! protocols, self-description, and the callbacks, advice and tracing that
+//! work with lib/functional.ps and lib/aspect.ps. The check corpus in
 //! tests/data/oop_checks.ps runs everything the phase 1 prototype's
 //! examples/oop/proto_check.ps checked, against the library, plus the repros
 //! from that work's review; Ghostscript must print the same lines.
@@ -14,7 +15,8 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "92 of 92 checks passed\n";
+const ALL_PASSED: &str = "121 of 121 checks passed\n";
+const TRACE: &str = include_str!("data/oop_trace.ps");
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
 /// after the three libraries, with an optional first line.
@@ -82,6 +84,143 @@ fn ghostscript_prints_the_same_checks() {
     assert_eq!(
         String::from_utf8_lossy(&gs_output("true setpacking", "oop-gs-packed")),
         String::from_utf8_lossy(&native)
+    );
+}
+
+// --- Send tracing through lib/aspect.ps (#1782). aop-trace prints, so the
+// lines cannot go in the check corpus: tests/data/oop_trace.ps has its own
+// expected output, which pscat and Ghostscript must both print. ---
+
+const TRACE_OUTPUT: &str = r#"advice
+enter A.getx
+leave A.getx
+4
+enter A.getx
+leave A.getx
+8
+1
+switch on
+enter A.getx
+leave A.getx
+1
+enter A.twice
+leave A.twice
+2
+enter A.viablock
+enter A.getx
+leave A.getx
+leave A.viablock
+1
+enter A.{block}
+leave A.{block}
+1
+a failing send prints no leave
+enter A.boom
+undefined
+enter A.frob
+undefined
+undefined
+undefined
+an executable name is still a selector
+enter A.getx
+leave A.getx
+1
+inside a method, and with fp-map
+enter B.ask
+enter A.getx
+leave A.getx
+leave B.ask
+1
+enter A.getx
+leave A.getx
+enter T.getx
+enter A.getx
+leave A.getx
+leave T.getx
+5
+checked as well
+enter K.two
+leave K.two
+3
+global allocation
+enter A.getx
+leave A.getx
+1
+advice and the switch together
+enter T.getx
+enter A.getx
+leave A.getx
+leave T.getx
+4
+switch off
+1
+enter A.getx
+leave A.getx
+4
+"#;
+
+fn trace_program(prefix: &str) -> String {
+    format!("{prefix}\n{FUNCTIONAL}\n{ASPECT}\n{OOP}\n{TRACE}")
+}
+
+fn run_trace(prefix: &str) -> String {
+    let mut it = Interp::with_page(100, 100).expect("test page");
+    it.capture_stdout();
+    it.run_str(&trace_program(prefix))
+        .unwrap_or_else(|e| panic!("trace: {}", it.error_report(&e)));
+    assert_eq!(it.dict_stack_len(), 3, "a dictionary was left open");
+    assert!(it.operand_stack().is_empty(), "operands were left behind");
+    String::from_utf8_lossy(it.captured_stdout()).into_owned()
+}
+
+#[test]
+fn sends_trace_through_aspect_on_pscat() {
+    assert_eq!(run_trace(""), TRACE_OUTPUT);
+    assert_eq!(run_trace("true setpacking"), TRACE_OUTPUT);
+}
+
+#[test]
+fn ghostscript_prints_the_same_trace() {
+    if !common::gs_available() {
+        return;
+    }
+    for (prefix, tag) in [
+        ("", "oop-trace-gs"),
+        ("true setpacking", "oop-trace-gs-packed"),
+    ] {
+        let scratch = common::scratch_dir(tag);
+        let file = scratch.join("oop_trace.ps");
+        std::fs::write(&file, trace_program(prefix)).expect("write gs program");
+        let out = Command::new("gs")
+            .args(["-q", "-dNODISPLAY", "-dBATCH", "-dNOPAUSE"])
+            .arg(&file)
+            .output_deadline()
+            .expect("gs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), TRACE_OUTPUT, "{tag}");
+    }
+}
+
+#[test]
+fn the_trace_switch_needs_aspect_loaded() {
+    // oop.ps stands alone: tracing is an optional link to aspect.ps, refused
+    // by name when the switch is turned on without it, and off is always fine.
+    let mut it = Interp::with_page(100, 100).expect("test page");
+    it.capture_stdout();
+    it.run_str(OOP).expect("oop library");
+    it.run_str(
+        "false oop-trace
+         { true oop-trace } stopped { $error /command get 200 string cvs print } if
+         /traced oop--state /traced get def traced = ",
+    )
+    .unwrap_or_else(|e| panic!("trace switch: {}", it.error_report(&e)));
+    assert_eq!(
+        String::from_utf8_lossy(it.captured_stdout()),
+        "oop: oop-trace needs lib/aspect.ps, which needs lib/functional.ps, loaded firstfalse\n"
     );
 }
 
@@ -196,10 +335,11 @@ fn fewest_steps(body: &str, calls: u64) -> u64 {
 
 #[test]
 fn send_costs_stay_within_their_recorded_bounds() {
-    // Measured for #1780 and again for #1781 (notes/1781-oop-traits-protocols.md),
+    // Measured for #1780, #1781 and #1782 (notes/1782-oop-functional-aspect.md),
     // per call in a repeat loop: a bare call 2, a compiled self send 2, a self
-    // send under a local dictionary about 210, a send from outside about 300,
-    // a send to another object from a method about 350. A compiled self send must fit the bare
+    // send under a local dictionary about 205, a send from outside about 295,
+    // a send to another object from a method about 345. The ceilings below
+    // leave room. A compiled self send must fit the bare
     // calls' own budget (slack for the one send that starts the loop); the
     // negative control shows that budget tells a send from a bare call.
     let bare = fewest_steps("N /bare a send", CALLS);
