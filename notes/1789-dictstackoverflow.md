@@ -19,7 +19,13 @@ included: 497 user `begin`s fit. `PsError::DictStackOverflow` is a new variant
   stops at the declared 500 and, as the issue asks, leaves the dictionary
   operand and the dictionary stack as they were. A program nesting 501 to 510
   `begin`s runs in gs and raises here.
-- The kernel compiler's own `begin` scopes (`src/kernel/compile.rs`) are
-  static source nesting inside one compiled procedure, never recursive, and
-  its fallback runs the interpreter's `begin`; nothing to change there.
+- The kernel compiler models `begin` with its own static scopes and had no
+  such error, so under `/auto` and `/strict` a kernel could succeed where the
+  interpreter raised (Codex round 1, PR #1794). Its `begin` now refuses to
+  compile when the host's dictionaries, the one each pixel's fallback call
+  pushes, the kernel's open scopes and this `begin` could pass 500: `/auto`
+  runs the interpreter (and gets its error), `/strict` reports "not
+  compiled" as it does for anything else it cannot compile. The check is
+  static, so a `begin` in a branch that is never taken still keeps the
+  program in the interpreter at that depth.
 - Tests: `tests/dictstackoverflow.rs`.

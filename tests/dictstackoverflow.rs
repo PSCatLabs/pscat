@@ -140,3 +140,56 @@ fn eexec_pushes_systemdict_under_the_same_bound() {
         "/dictstackoverflow\n500\n1"
     );
 }
+
+/// Run `src` under `.kernelmode` `mode` with a step limit.
+fn in_kernel_mode(mode: &str, src: &str) -> (Result<(), PsError>, Interp) {
+    let mut it = Interp::new();
+    it.set_limits(Limits::none().with_max_steps(5_000_000))
+        .expect("no memory limit");
+    let r = it.run_str(&format!("/{mode} .kernelmode {src}"));
+    assert!(it.steps_used() > 0, "{mode}");
+    (r, it)
+}
+
+/// Codex round 1 on PR #1794: a compiled kernel has no dictionary stack of
+/// its own, so a `begin` in its procedure used to succeed under `/auto` and
+/// `/strict` where the interpreter raised `dictstackoverflow`. The
+/// interpreter's own run holds the host's dictionaries, one more for each
+/// pixel's fallback call, and the procedure's. A kernel whose `begin`s could
+/// pass 500 is left to the interpreter: `/auto` gives the interpreter's
+/// error, `/strict` (which refuses what does not compile) its own.
+#[test]
+fn a_kernel_begin_past_the_bound_is_the_interpreters_error_in_every_mode() {
+    // 3 + 496 host dictionaries, 1 per pixel, 1 in the procedure: 501.
+    let src = "496 { 1 dict begin } repeat 1 1 [1 0 0 -1 0 1] \
+               { 0 dict begin pop pop 0 end } 1 kernelimage";
+    for mode in ["interpret", "auto"] {
+        let (r, _) = in_kernel_mode(mode, src);
+        assert_eq!(r, Err(PsError::DictStackOverflow), "{mode}");
+    }
+    let (r, _) = in_kernel_mode("strict", src);
+    match r {
+        Err(PsError::Undefined(m)) => assert!(m.contains("not compiled"), "{m}"),
+        other => panic!("strict: {other:?}"),
+    }
+    // Nested `begin`s in the procedure count too: 3 + 494 host, 1 per pixel
+    // and 2 in the procedure is 500 and fits,
+    // one more does not.
+    let nested = |host: u32, begins: &str, ends: &str| {
+        format!(
+            "{host} {{ 1 dict begin }} repeat 1 1 [1 0 0 -1 0 1] \
+             {{ {begins} pop pop 0 {ends} }} 1 kernelimage"
+        )
+    };
+    let two = ("0 dict begin 0 dict begin", "end end");
+    let three = ("0 dict begin 0 dict begin 0 dict begin", "end end end");
+    for mode in ["interpret", "auto", "strict"] {
+        let (r, it) = in_kernel_mode(mode, &nested(494, two.0, two.1));
+        assert_eq!(r, Ok(()), "{mode} at the bound");
+        assert_eq!(it.dict_stack_len(), 497, "{mode}");
+    }
+    for mode in ["interpret", "auto"] {
+        let (r, _) = in_kernel_mode(mode, &nested(494, three.0, three.1));
+        assert_eq!(r, Err(PsError::DictStackOverflow), "{mode} past the bound");
+    }
+}
