@@ -220,6 +220,62 @@ oop: send needs an object
   an instance does not take `/new`.
 - Inside a local dictionary (`3 dict begin ... end`) a name you `def` is
   local; set a field with `store` there (`/r 12 store`).
+- A library procedure that keeps working names with `def` is called inside
+  `oop-scratch` (next section), or its names are undeclared fields.
+
+## Calling library procedures from a method
+
+Most of `lib/` (artkit, pagekit, fontkit and the rest) keeps a procedure's
+working values in names it defines with `def` (`/tkx exch def`). In a method
+the top dictionary is the receiver, so those names would land in the object,
+and the field check refuses them when the send returns. Run the call inside
+`oop-scratch` ( `... proc -- ...` ): the procedure runs with a fresh
+dictionary on top, its `def`s land there, and the dictionary is dropped when
+it returns. Fields and methods are still readable inside it.
+
+```postscript
+(lib/oop.ps) run
+/Helvetica findfont 11 scalefont setfont
+% A procedure written the way lib/ writes them, keeping a working name with def.
+/centred {                                            % ( string cx y -- )
+  3 -1 roll /cs exch def
+  exch cs stringwidth pop 2 div sub exch moveto cs show
+} def
+/Tag Object << /text (Total due) /x 150 /y 700 /shown 0 >> classbegin
+  /draw { text x y centred } def                      % centred's def lands in the tag
+  /draw2 {
+    { text x y centred } oop-scratch                  % here it lands in a dictionary of its own
+    /shown shown 1 add def                            % outside it, def sets a field as usual
+  } def
+classend def
+/t << >> /new Tag send def
+mark { /draw t send } stopped { $error /command get 200 string cvs dup = 54 740 moveto show } if
+cleartomark
+/draw2 t send
+t /shown get 20 string cvs dup = 54 680 moveto show
+t length 20 string cvs dup = 54 666 moveto show       % four fields and the class link
+showpage
+```
+
+```output
+oop: undeclared field /cs defined in a method of Tag
+1
+5
+```
+
+The failed `draw` still drew: the check runs when the send returns, takes the
+stray name out again and raises the error then. `draw2` is the same call
+inside `oop-scratch`, and the object keeps only its four fields and its class
+link. A stray `def` written in the method itself, outside `oop-scratch`, is
+still an error.
+
+Wrap the library call, not the whole method. Inside `oop-scratch` a `def` of
+a field goes into the scratch dictionary as well, so it is lost ([What stays
+hazardous](#what-stays-hazardous) shows it); set a field with `store` there,
+or after the call. The fields stay in scope for the library code too, as
+they are for anything a method calls. `oop-scratch` costs about 30 steps,
+and a self send inside it is still compiled to a bare call. It works outside
+any method too.
 
 ## Working with lists (functional.ps)
 
@@ -759,6 +815,48 @@ showpage
 25
 ```
 
+**Inside `oop-scratch`, `def` does not reach the object.** The scratch
+dictionary is on top, so a field `def` in its body, and a setter called from
+its body, write there and are dropped when it returns. `store` finds the
+field. A library procedure that defines a name the receiver also has as a
+field (`/x exch def` is common in `lib/`) hides that field for the rest of
+the body; the field itself is untouched.
+
+```postscript
+(lib/oop.ps) run
+/Helvetica findfont 11 scalefont setfont
+/place { /x exch def x 2 mul } def                    % a library procedure with a working name x
+/Pin Object << /x 10 >> classbegin
+  /setx { /x exch def } def
+  /lost { { /x 1 def } oop-scratch x } def            % def lands in the scratch dictionary
+  /viasetter { { 2 setx } oop-scratch x } def         % so does the setter's
+  /stored { { 3 /x exch store } oop-scratch x } def   % store finds the field
+  /shadow { { 4 place pop x } oop-scratch } def       % place's x hides the field to the end
+classend def
+/p << >> /new Pin send def
+/yy 740 def
+/say { 20 string cvs dup = 54 yy moveto show /yy yy 14 sub def } def
+/lost p send say
+/viasetter p send say
+/stored p send say
+/shadow p send say
+p /x get say
+showpage
+```
+
+```output
+10
+10
+3
+4
+3
+```
+
+An error inside `oop-scratch` leaves its dictionary open until the send that
+runs the method returns (a send closes whatever its method left open), and
+so does an `exit` out of it to a loop in the method; outside any method the
+dictionary stays open, as after any failed `N dict begin`.
+
 **`exit` in a method cannot leave a loop in the caller.** It is `invalidexit`,
 as it was in NeWS. A send to self is the exception: a self send is a plain
 call, and an `exit` in the method it reaches leaves the caller's loop, as a
@@ -815,6 +913,7 @@ call costs over an empty loop body (pscat, `--max-steps`):
 | `send` from outside any method | about 295 |
 | `send` to another object from inside a method | about 345 |
 | The same two, in checked mode | about 495, 545 |
+| `{ } oop-scratch` (a self send inside it stays a bare call) | about 30 |
 
 So a send to another object is worth its price for what it does (the
 receiver swap, the field check, the error handling) but not for the inner
@@ -843,6 +942,7 @@ loop of a per-pixel procedure: keep that in plain procedures, or in a
 | `oop-advise` | `/Name class /sel decorator -- /Name class` | a subclass whose `/sel` is decorated |
 | `oop-trace` | `bool --` | trace every send through `aop-trace` |
 | `oop-checked` | `bool --` | hold sends to their declared stack effects |
+| `oop-scratch` | `... proc -- ...` | run a procedure under a dictionary of its own, so a library call's `def`s stay out of the object |
 
 Messages every object answers: `/new` (a class), `/init`, `/class`,
 `/classname`, `/superclasses`, `/understands?`, `/instanceof?`, `/describe`,

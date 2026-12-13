@@ -558,6 +558,13 @@ lines /amount oop-sender fp-map 0 { add } fp-fold  % total an invoice
   leaving. Both need `currentdict ... undef` written on purpose. Phase 2
   can refuse them only with a per-send walk of the fields, or with
   read-only dictionaries in the engine (section 5).
+- **Library procedures keep working names with `def`** (artkit, pagekit,
+  fontkit), so in a method their names land in the instance and the field
+  check refuses them. Found in #1786; `oop-scratch` (#1803) runs such a
+  call under a dictionary of its own. Inside it a field `def` is lost, so
+  only the call is wrapped. A dictionary above the instance on every send
+  was rejected: it would hide a direct stray `def` from the check and drop
+  field `def`s (`notes/1803-oop-scratch.md`).
 - **Which names count as operators differs by interpreter.** The refusal
   asks `systemdict`, and the two disagree at the edges: Ghostscript's has
   `start`, `prompt`, `echo`, `arccos`, `arcsin`; pscat's has `setalpha`,
