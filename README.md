@@ -135,13 +135,14 @@ Everything else is in [`docs/guides/`](docs/guides/README.md):
 - [Charts and plots](docs/guides/charts.md)
 - [QR codes](docs/guides/qr-codes.md): encode a URL or other text as a QR symbol, drawn as vector geometry
 - [Functional PostScript](docs/guides/functional.md): map, filter, fold and composed procedures for art built from lists of records
+- [Objects in PostScript](docs/guides/objects.md): classes, messages, traits and protocols (`lib/oop.ps`), for shapes and widgets that draw themselves
 
 ## For AI agents
 
 pscat works well from a coding agent. **[pscat in every AI client](docs/guides/clients.md)**
 has one table of where it works (Claude Code, claude.ai, ChatGPT, Codex, Muse and more),
 how to connect, and when to install pscat or use the hosted server. The skills in `plugin/skills/` (`pscat`,
-`psart`, `psviz`, `functional-postscript`) are plain Markdown any agent can read, and `pscat-mcp` is an
+`psart`, `psviz`, `functional-postscript`, `object-postscript`) are plain Markdown any agent can read, and `pscat-mcp` is an
 MCP server with ten tools. In Claude Code, both come as one plugin:
 `/plugin install pscat --marketplace PSCatLabs/pscat`
 (after installing pscat; see [plugin/README.md](plugin/README.md)). In Codex:

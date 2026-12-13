@@ -5,13 +5,14 @@ paper-ready charts from Claude Code or Codex, with the
 [pscat](https://github.com/PSCatLabs/pscat) PostScript
 interpreter. The plugin bundles:
 
-- **Four skills**: `pscat` (the tool reference: render to PNG/SVG/PDF,
+- **Five skills**: `pscat` (the tool reference: render to PNG/SVG/PDF,
   debug, lint, seed sweeps, handwriting-style notes, typed letters and memos,
   photo-to-engraving), `psart` (the render-look-refine loop for generative
   art, painting, dry media, chalkboard maths and style packs), `psviz`
-  (function plots and bar/line/area/scatter/pie charts for papers) and
+  (function plots and bar/line/area/scatter/pie charts for papers),
   `functional-postscript` (map, filter and fold over lists of records, and
-  wrapping procedures to count or trace calls).
+  wrapping procedures to count or trace calls) and `object-postscript`
+  (classes, messages, traits and protocols with `lib/oop.ps`).
 - **The `pscat-mcp` server**, which gives the agent ten tools:
   `render_postscript` (pages come back as images the agent can look at; the
   user usually cannot, so the agent saves a file with `out_path` to show one),
