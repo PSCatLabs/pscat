@@ -56,9 +56,11 @@
 %     recursion A -> B -> A ...); pscat went past 3000.
 %   - No encapsulation: an instance is a dictionary, and anything holding it
 %     can read and write its fields.
-%   - Cost, in interpreter steps per call: a plain procedure call 4, a
-%     self send rewritten to a bare name 4, a send from outside any method
-%     about 220, a send from one object's method to another about 260.
+%   - Cost, in interpreter steps per call in a `repeat` loop (an empty loop
+%     body costs 1): a plain procedure call 2; a self send rewritten to a
+%     bare name 2; a self send left a send (under a local dictionary) about
+%     190; a send from outside any method about 270; a send from one
+%     object's method to another about 320.
 
 % The library's record of the current send: the receiver and the dictionary
 % stack depth below its two dictionaries. `restore` can roll it back, so
@@ -328,6 +330,18 @@
 } bind def
 //oop--recurse 0 //oop--compile put
 
+%%SelfTest: oop-classbegin-arguments
+% { (Bad) Object << >> classbegin }
+%   (oop: classbegin takes a class name, a superclass or null, and the fields) cvn (a string for the name) mustguard
+% { /Bad 5 << >> classbegin }
+%   (oop: the superclass given to classbegin is not a class) cvn (a number for the superclass) mustguard
+% { /Bad << /oop--class 1 >> << >> classbegin }
+%   (oop: the superclass given to classbegin is not a class) cvn (a forged superclass) mustguard
+% { /Bad Object 5 classbegin }
+%   (oop: the fields given to classbegin must be a dictionary or an array of names) cvn (a number for the fields) mustguard
+% { /Bad Object { /x } classbegin }
+%   (oop: the fields given to classbegin must be a dictionary or an array of names) cvn (a procedure for the fields) mustguard
+%%EndSelfTest
 % @kind: Procedure
 % @summary: Open a class body: ( /Name superclass fields -- ); fields is a dictionary of defaults or an array of names.
 % @example: /Point Object << /x 0 /y 0 >> classbegin /sum { x y add } def classend def
@@ -397,6 +411,26 @@
   end
 } bind def
 
+%%SelfTest: oop-classend-refusals
+% { /Bad Object << /scale 1 >> classbegin classend }
+%   (oop: /scale is an operator name, choose another for a field or method) cvn (an operator's name) mustguard
+% { /Bad Object [ /arcsin ] classbegin classend }
+%   (oop: /arcsin is an operator name, choose another for a field or method) cvn (a Ghostscript operator's name) mustguard
+% { /Bad Object << >> classbegin /oop--x { } def classend }
+%   (oop: /oop--x is reserved, choose another for a field or method) cvn (a library name) mustguard
+% { /Bad Object << /self 1 >> classbegin classend }
+%   (oop: /self is reserved, choose another for a field or method) cvn (the vocabulary) mustguard
+% { /Bad Object << /new 1 >> classbegin classend }
+%   (oop: /new is a method of a superclass, choose another name for the field) cvn (a field over a method) mustguard
+% { /Bad Object << /m 1 >> classbegin /m { } def classend }
+%   (oop: /m is both a field and a method of Bad) cvn (a method over a field) mustguard
+% { /Bad null << >> classbegin /m { /m super send } def classend }
+%   (oop: super used in a class with no superclass) cvn (super with no superclass) mustguard
+% { /Bad Object << >> classbegin /m { /m super send } def classend }
+%   (oop: /m super send in Bad, but its superclass has no /m) cvn (super to a missing method) mustguard
+% { classend } (oop: classend with no classbegin open) cvn (no class open) mustguard
+% { /Ok Object << /x 1 >> classbegin /getx { x } def classend pop pop } (a plain class) mustpass
+%%EndSelfTest
 % A refused class leaves no dictionary open and no operand behind.
 % @kind: Procedure
 % @summary: Close a class body and leave /Name and the class for def; checks names and compiles the methods.
@@ -475,6 +509,16 @@
   dup null eq { pop } { //oop--fail exec } ifelse
 } bind def
 
+%%SelfTest: oop-send-refusals
+% { /x << >> send } (oop: send needs an object) cvn (a plain dictionary) mustguard
+% { /x << /oop--class 1 >> send } (oop: send needs an object) cvn (a forged class) mustguard
+% { /x << /oop--isa << /oop--table 1 >> >> send } (oop: send needs an object) cvn (a forged instance) mustguard
+% { /frob << >> /new Object send send } (oop: Object does not understand /frob) cvn (an unknown message) mustguard
+% { /init Object send } (oop: only /new and the introspection messages go to a class, here Object) cvn (an instance message to a class) mustguard
+% { 5 << >> /new Object send send } (oop: send needs a selector name or a procedure) cvn (a number as selector) mustguard
+% { << /q 1 >> /new Object send } (oop: /new given an undeclared field /q) cvn (an undeclared field) mustguard
+% /classname << >> /new Object send send /Object eq (introspection) mustbe
+%%EndSelfTest
 % @kind: Procedure
 % @summary: Send a message ( ... /selector obj -- ... ) or run a block as a method ( ... {proc} obj -- ... ).
 % @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send send
@@ -514,7 +558,7 @@
     5 index /oop--table get begin 6 index begin
     % Built with [ ], not astore: pscat journals a store into a new array, so a
     % restore inside the method would empty the frame before it could leave.
-    //oop--ops 0 get 8 1 roll //oop--leave //oop--ops 1 get mark 12 1 roll ] cvx exec
+    //oop--ops 0 get 8 1 roll //oop--leave //oop--ops 1 get [ 12 1 roll ] cvx exec
   } ifelse
 } bind def
 

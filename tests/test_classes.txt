@@ -199,6 +199,7 @@ postscript   noise.rs
 postscript   non_utf8_args.rs
 interpreter  nulldevice.rs
 interpreter  numarray.rs
+postscript   oop.rs
 interpreter  operand_restore.rs
 interpreter  operator_cost_conformance.rs
 interpreter  operator_cost_memory.rs
