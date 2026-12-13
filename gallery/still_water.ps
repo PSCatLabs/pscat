@@ -105,6 +105,8 @@ classend def
   /Encode [ 1 1 sky-stops length 1 sub { pop 0 1 } for ]
 >> def
 
+% Sky's /tint reads a page point against its own y, so the sky sits at the
+% root, unplaced, as it does here
 /Sky Slab << >> classbegin
   /tint { exch pop y sub h div sky-ramp } def
   /draw {

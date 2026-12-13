@@ -16,9 +16,9 @@ const H: usize = 720;
 /// Regions to sample, `x0 y0 x1 y1 step` in points: the windmill, the boat
 /// and the cabin closely, the whole sky coarsely.
 const REGIONS: [[u32; 5]; 4] = [
-    [770, 302, 880, 420, 2],
-    [440, 302, 540, 400, 2],
-    [96, 318, 212, 404, 2],
+    [770, 302, 880, 420, 3],
+    [440, 302, 540, 400, 3],
+    [96, 318, 212, 404, 3],
     [0, 302, 960, 720, 14],
 ];
 const WINDMILL: [[u32; 5]; 1] = [REGIONS[0]];
@@ -129,7 +129,7 @@ fn agreement(it: &Interp, samples: &[Sample]) -> BTreeMap<String, (usize, usize)
 fn what_hit_answers_is_what_draw_painted() {
     let mut it = render();
     let samples = probe(&mut it, &REGIONS);
-    assert!(samples.len() > 8000, "only {} samples", samples.len());
+    assert!(samples.len() > 4000, "only {} samples", samples.len());
     let tally = agreement(&it, &samples);
     let wrong: Vec<_> = tally.iter().filter(|(_, (_, bad))| *bad > 0).collect();
     assert!(

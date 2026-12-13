@@ -12,12 +12,12 @@ What landed:
   entry whose guide is the design doc for now; point it at the objects guide
   once that is on `main`.
 - `tests/oop_scene_graph.rs`: draw and hit must agree. The test runs the piece,
-  then asks the root `/hit` at about 11 000 points above the waterline (closely
+  then asks the root `/hit` at about 5 800 points above the waterline (closely
   over the windmill, the boat and the cabin, coarsely over the sky), and at each
   point whose 3x3 pixel neighbourhood is flat checks that the page shows the
   colour the answering object's `/tint` gives there. Every sample agrees, and the
   sails of the rotor, the boat's sails, the forest silhouette and the clouds are
-  all among them. A second test turns the rotor after the page is drawn and
+  all among them. The test then turns the rotor after the page is drawn and
   checks the same probe then disagrees, so the test measures the transforms and
   not only the inks.
 
