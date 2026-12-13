@@ -104,7 +104,7 @@ while IFS= read -r lib; do
         continue
     fi
     [ -n "$blocks" ] || continue
-    if ! printf '%s\n' "$listed" | grep -qxF "$rel"; then
+    if ! grep -qxF "$rel" <<<"$listed"; then
         echo "selftest.sh: $rel has %%SelfTest blocks but is not listed in $MANIFEST" >&2
         status=1
     fi

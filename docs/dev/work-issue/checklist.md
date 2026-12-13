@@ -10,7 +10,7 @@ repo checklist").
 
 Cheapest first, before the long gate:
 
-1. `cargo fmt --all -- --check` (seconds) before everything else.
+1. `cargo fmt --all -- --check` (seconds) before everything else. With it, `python3 scripts/check_test_classes.py` (seconds): a new `tests/*.rs` file must have its line in `tests/test_classes.txt`, or CI's `source-lints` fails.
 2. A new library's first `%%SelfTest` block needs a line in
    `selftest/libraries.txt`. A new top-level artkit name needs an entry in
    `ARTKIT_INTERNAL` in `src/capabilities.rs`. Check with
