@@ -42,8 +42,9 @@
 %     that are procedures of time, which a field does not express)
 %
 % The library's internals this file reads by name: ff--metals, ff--metal-paint,
-% ff--inflate-paint, and a derived font's /FFParams and /FFShaded (Material asks
-% whether the font is already shaded, as ff-material does; notes/1773). Everything
+% ff--inflate-paint, and a derived font's /FFShaded and /FFParams (Material asks
+% whether the font is already shaded, as ff-material does; /FFShaded is documented
+% only in notes/1773, /FFParams in the fontkit header as introspection). Everything
 % else it uses is public (ff-derive, ff-geom, ff-paint, ff-glyphpath, ff-seed,
 % ff-pathmap) or the documented /FFCore and /FFWraps keys of a derived font.
 (lib/functional.ps) run
