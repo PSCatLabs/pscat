@@ -167,7 +167,7 @@
   },
   "oop": {
    "title": "oop",
-   "guide": "docs/design/oop-postscript.md"
+   "guide": "docs/guides/objects.md"
   }
  },
  "pieces": [
@@ -1324,7 +1324,7 @@
   {
    "id": "objects",
    "title": "Objects (design study)",
-   "guide": "docs/design/oop-postscript.md",
+   "guide": "docs/guides/objects.md",
    "blurb": "Sketches for an object system in the style of NeWS: classes, message sending and inheritance in plain PostScript. They run on a prototype in examples/oop/; the library itself is still to come."
   },
   {

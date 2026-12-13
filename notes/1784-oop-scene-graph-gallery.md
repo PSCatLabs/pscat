@@ -9,8 +9,7 @@ What landed:
 
 - `gallery/still_water.ps`, its 2x still and a manifest entry (category
   "Programs about programs", library `oop`). The manifest gains a `libraries.oop`
-  entry whose guide is the design doc for now; point it at the objects guide
-  once that is on `main`.
+  entry whose guide is `docs/guides/objects.md`.
 - `tests/oop_scene_graph.rs`: draw and hit must agree. The test runs the piece,
   then asks the root `/hit` at about 5 800 points above the waterline (closely
   over the windmill, the boat and the cabin, coarsely over the sky), and at each
