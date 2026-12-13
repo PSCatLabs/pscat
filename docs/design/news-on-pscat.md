@@ -89,13 +89,13 @@ two lines:
 | 2 | `oop.ps` refuses a field or method named like a PostScript operator, but knows nothing of psanim's words. | `lib/oop.ps` | A field called `width` hides psanim's `width` inside that object's methods, silently (found by the research run). Avoid `now`, `dt`, `frame`, `width`, `height`, `span` as field names. The sketches themselves reuse three psanim words they never call: `cast.ps` defines its own `backdrop` and has a field `ground`, and `desk.ps` has a field `note` (review of this PR; `psanim api backdrop` shows the word). Harmless there, and proof that the collision is easy to walk into. |
 | 3 | Nothing reaches a running movie except numbers, short strings and "an event happened at time t". There is no way to hand it a dictionary. | psanim | A message such as "the build is at 72%" has to be squeezed into a number signal, and "here is today's agenda" cannot be sent at all. The desk sketch reads its messages from a list inside the file. |
 | 4 | A program hears about input only by asking every tick (`/click eventcount`). The host cannot call a procedure. | psanim | Works (the desk sketch does it), but every interactive program writes the same polling loop. |
-| 5 | The state exists only inside one running interpreter. `psanim frame`, and each call through `psanim mcp`, starts a new process and replays every tick from zero. pscat's own MCP server and the separate `pscat-mcp` server keep nothing between calls either. | psanim, the MCP servers | An agent cannot send a program now and a message later. This is the largest gap between what exists and NeWS. |
+| 5 | The state exists only inside one running interpreter. `psanim frame`, and each call through `psanim mcp`, starts a new process and replays every tick from zero. pscat's own MCP server and the separate `pscat-mcp` server keep no interpreter between calls either (the first holds only a table of render jobs). | psanim, the MCP servers | An agent cannot send a program now and a message later. This is the largest gap between what exists and NeWS. |
 | 6 | An object cannot write itself out. | `lib/oop.ps` | State cannot be saved, moved to another host or shown to an agent as text. |
 | 7 | Objects that are stepped are not processes: one cannot wait in the middle of a procedure for an event. | pscat (the interpreter has one thread of control) | Behaviour is written as small state machines (a countdown and a flag), not as straight-line code. Fine for actors, awkward for a dialogue. |
 
 Cost is not on the list. A send costs about 270 to 320 interpreter steps
 ([`notes/1780-oop-core.md`](../../notes/1780-oop-core.md)). One tick of the
-cast or of the desk is about 1 900 steps, measured with `--max-steps`
+cast or of the desk is under 1 900 steps (1 884 and 1 845), measured with `--max-steps`
 (section 7); psanim's budget for one tick of a program it does not trust is
 200 million.
 
@@ -231,7 +231,8 @@ signals. And `psanim mcp`, eight tools for agents (`check`, `sheet`,
   process of its own executable" (`crates/psanim-cli/src/mcp.rs`, checked).
   That is a sound safety choice, and it means a stateful movie is replayed
   from tick zero on every call. The same holds on the pscat side: the
-  server in this repository runs each render as a `pscat` child process
+  server in this repository runs each render as a `pscat` child process and
+  keeps a table of render jobs, not an interpreter
   (`src/mcp_server.rs`, checked), and the hosted server's README says
   "Stateless: no sessions, no storage"
   ([PSCatLabs/pscat-mcp](https://github.com/PSCatLabs/pscat-mcp), checked).
