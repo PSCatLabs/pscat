@@ -207,6 +207,145 @@ pscat has) drawn through a warp:
 [WARP.md](../functional-postscript/WARP.md) has the warps, the path
 transforms and the limits.
 
+## Font functors
+
+`lib/fontkit.ps`, loaded after `lib/functional.ps`, has **font functors**:
+procedures that take a font and a settings dictionary and return a new font.
+The result is an ordinary Type 3 font, so `show`, `stringwidth`, `kshow`,
+`ashow` and `widthshow` all work with it, and it can go into the next
+functor.
+
+```postscript
+(lib/functional.ps) run
+(lib/fontkit.ps) run
+/Times-Roman findfont << /Metal /Silver /Inflation 0.8 /Seams true >> ff-balloon
+/Times-Balloon exch definefont pop
+/Times-Balloon findfont 120 scalefont setfont
+40 300 moveto 24 0 (HELLO) ashow
+```
+
+![Silver foil balloons spelling HELLO, made from Times-Roman](../../gallery/renders/balloon_hello.png)
+
+A pipeline is an array of `[params /functor]` stages folded over a base font
+with `fp-fold`:
+
+```postscript
+(lib/functional.ps) run
+(lib/fontkit.ps) run
+/Times-Roman findfont [
+  [ << /Amount 0.15 >>      /ff-distress ]
+  [ << /Metal /Gold >>      /ff-balloon  ]
+  [ << /Offset [90 -90] >>  /ff-shadow   ]
+] ff-pipe /GoldenTimes exch definefont pop
+/GoldenTimes findfont 90 scalefont setfont 40 200 moveto (Gold) show
+```
+
+![One line per font functor](../functional-postscript/fontkit_specimen.png)
+
+| Functor | Settings (defaults) | Does |
+|---|---|---|
+| `ff-geom-only` | none | fills the (transformed) outline in the current colour |
+| `ff-balloon` | `/Metal /Silver /Reflectivity 0.8 /Inflation 0.7 /Seams true /Shadow true` | metallic foil balloon: `ff-material` then `ff-inflate` |
+| `ff-inflate` | `/Inflation 0.7 /Light [-0.55 0.83] /Seams true /Shadow true` | puffs the letters up and shades them by depth with the font's material |
+| `ff-material` | `/Metal /Silver` (`/Gold /Chrome /Rose /Copper`) `/Reflectivity 0.8` | polished metal with mirror-like reflection bands |
+| `ff-outline` | `/Width 30 /Inline false /Gap 30 /InlineColor [1 1 1]` | stroked outline, or a filled letter with an inline |
+| `ff-shadow` | `/Offset [40 -40] /Color [0.35 0.35 0.35] /Blur 0` | drop shadow under the font's own paint |
+| `ff-extrude` | `/Depth 80 /Angle -45 /Side [0.25 0.20 0.16]` | 3-D block letters |
+| `ff-distress` | `/Amount 0.15 /Seed 1` | worn print: speckle and scratch holes |
+| `ff-inkbleed` | `/Amount 0.5 /Seed 1` | ink spreading into paper |
+| `ff-warp` | `/Mode /wave` (`/arc /bulge /shear`) `/Amount 0.3` | bends each glyph's outline |
+| `ff-handwritten` | `/Jitter 0.4 /Seed 1` | seeded wobble, sloppy but legible |
+| `ff-typewriter` | `/Ink 0.8 /Wear 0.4 /Seed 1` | uneven strikes, ink fill-in, dry-ribbon speckle |
+| `ff-carved` | `/Material /stone` (`/wood /metal`) `/Depth 80 /Seed 1` | engraved V-cut over a grain |
+| `ff-glass` | `/Tint [0.55 0.78 0.92] /Opacity 0.35` | translucent tint, highlights, caustic, rim |
+| `ff-watercolor` | `/Alpha 0.35 /Wet 25 /Layers 3 /Bloom 0.6 /Grain 0.3 /Seed 1` | paintkit's `pkwash`; load artkit and paintkit first |
+| `ff-embroidered` | `/StitchLength 40 /Thread null /Seed 1` | satin-stitch fill and a running stitch |
+| `ff-animate` | `/Time 0 /Stages []` | a pipeline whose settings may be `{ t -- params }` procedures |
+
+Lengths are in thousandths of an em at any point size. `--capabilities`
+lists every setting with its unit.
+
+**The composition rule.** `charpath` cannot recover what an earlier Type 3
+glyph painted, so a derived font never paints from a painted glyph. It
+keeps the original outline font (`/FFBase`), a list of geometry stages that
+run on the outline (`/FFGeom`: warp, handwritten), and one paint procedure
+(`/FFPaint`), itself a core paint (`/FFCore`) inside a list of wrappers
+(`/FFWraps`). Geometry functors add a stage; paint functors replace the
+core paint; wrapper functors (shadow, extrude, distress, ink bleed) add a
+wrapper around it, which stays when a later functor replaces the core. So
+stages compose in any order: `[distress][balloon][shadow]` is a worn,
+shadowed balloon, and `ff-material` and `ff-inflate` give the same font in
+either order. Two paint functors in one pipe keep only the later one, and
+`ff-geom-only` drops the paint and the wrappers.
+
+**Metrics and spacing.** Every glyph advances by the base glyph's width, so
+`stringwidth` is the base font's. Effects that paint outside the outline
+(inflation, shadow, extrusion) overlap the next letter at the base spacing:
+add room with `ashow` (`24 0 (HELLO) ashow`) or place letters one by one, as
+`gallery/balloon_hello.ps` does. A glyph paints in string order, so what it
+paints to its left can cover the letter before it.
+
+**Seeds.** Random functors seed from their `/Seed` and the character code,
+so a repeated letter repeats and the same seed gives the same pixels.
+`/Vary true` on a functor adds a per-font glyph counter, so repeated letters
+differ; `stringwidth` advances it too, so run `ff-reset` (`font ff-reset`)
+before a show that must look the same however often the text was measured.
+The caller's `rand` stream is restored after every glyph.
+
+**Writing a functor.** `ff-derive` (`base params geom paint -- font`) is the
+primitive; `ff-geom` and `ff-paint` read a font's stages and paint. Paint
+procedures run inside `gsave` with the glyph's outline as the current path,
+in glyph space (1000 units per em); `ff-glyphpath` remakes the outline
+(after a `translate`, for a shifted copy), `ff-seed` seeds `rand` for the
+glyph and `ff-pathmap` bends the current path point by point. A geometry
+functor passes its input's `ff-paint` on unchanged, and then its font keeps
+the input's wrappers (shadow, distress) for later stages; a functor with a
+paint of its own, like the one below, replaces them.
+
+```postscript
+(lib/functional.ps) run
+(lib/fontkit.ps) run
+% a two-tone paint: a pale copy down and right, the letter on top
+/ff-twotone { % font params -- font
+  1 index ff-geom
+  { gsave 25 -25 translate 0.8 0.6 0.2 setrgbcolor ff-glyphpath fill grestore
+    0.3 0.1 0.4 setrgbcolor ff-glyphpath fill }
+  ff-derive
+} def
+/Helvetica-Bold findfont << >> ff-twotone /TwoTone exch definefont pop
+/TwoTone findfont 72 scalefont setfont 30 60 moveto (Two tone) show
+```
+
+**For animation**, call `ff-animate` once per frame with that frame's
+`/Time` and `definefont` the result under the same name:
+
+```postscript
+(lib/functional.ps) run
+(lib/fontkit.ps) run
+0 1 3 { 3 div /t exch def
+  /Times-Roman findfont << /Time t /Stages [
+      [ { 0.6 mul << /Mode /wave /Amount 5 -1 roll >> } /ff-warp ]
+      [ << /Offset [30 -30] >> /ff-shadow ] ] >> ff-animate
+  /Frame exch definefont pop
+  1 setgray clippath fill 0.4 0.1 0.5 setrgbcolor
+  /Frame findfont 80 scalefont setfont 30 60 moveto (Wave) show
+  showpage
+} for
+```
+
+The base is used at its own design size: a `scalefont` or `makefont`
+applied to the base before the functor (an oblique slant, condensing) is
+dropped, so slant or condense the derived font instead
+(`/Slanted findfont [1 0 0.25 1 0 0] makefont`).
+
+Limits: the base must be an outline font (Type 1, TrueType or OpenType; a
+Type 3 face such as HandScript raises `ff-base-must-be-an-outline-font` and
+names the face on stderr); text is single-byte; `charpath` on a derived
+font gives no outline, as for every Type 3 font; and `stringwidth` runs the
+glyph procedures, so measuring a balloon line costs about as much as
+drawing it. Performance per functor is in `notes/1773-font-functors.md`;
+`ff-balloon`, `ff-inflate` and `ff-watercolor` are the slow ones.
+
 ## Further reading
 
 The library was built as an experiment, and its design notes are kept in

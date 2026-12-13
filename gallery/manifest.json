@@ -153,6 +153,10 @@
    "title": "aspect",
    "guide": "docs/functional-postscript/README.md"
   },
+  "fontkit": {
+   "title": "fontkit",
+   "guide": "docs/guides/functional.md"
+  },
   "warp": {
    "title": "warp",
    "guide": "docs/functional-postscript/WARP.md"
@@ -1030,6 +1034,26 @@
    }
   },
   {
+   "id": "balloon_hello",
+   "title": "Hello Balloons",
+   "category": "lettering",
+   "tags": [],
+   "libraries": [
+    "functional",
+    "fontkit"
+   ],
+   "featured": false,
+   "playground": false,
+   "added": "2026-12-12",
+   "source": "gallery/balloon_hello.ps",
+   "render": "gallery/renders/balloon_hello.png",
+   "page": "1000x600",
+   "speed": 200,
+   "alt": "Hello Balloons, five silver foil letter balloons spelling HELLO, each tilted a little and hung on a thin curling string against a pale blush wall",
+   "blurb": "Silver foil letter balloons spelling HELLO, made from plain Times-Roman by one font functor.",
+   "technique": "One call turns Times-Roman into a new font whose letters are inflated and mirror-shaded. Each letter's outline is stroked many times with narrowing widths, which paints the puffed-up edge band by band, and every band is filled with a reflected room (a bright sky, a soft dark horizon, a warm floor), so dark and bright streaks run along each stroke as they do on mylar. A crimped seam, pinch creases at the inner corners and a soft cast shadow finish the balloon."
+  },
+  {
    "tags": [],
    "featured": false,
    "playground": false,
@@ -1409,6 +1433,15 @@
    "blurb": "A two-sided apparel graphic template: front, back and optional sleeve artwork from one configuration, each its own print area, exported transparent with a manifest (proof sheet shown).",
    "source": "examples/apparel_shirt.ps",
    "page": "1400x760"
+  },
+  {
+   "id": "specimen_fontkit",
+   "group": "lettering",
+   "title": "fontkit.ps",
+   "alt": "A font functor specimen: one sample word per functor, from a plain outline through foil balloon, gold, chrome, inline, shadow, extrude, distressed, ink bleed, wave, hand-lettered, typewriter, carved, glass, watercolor, stitched and animated",
+   "blurb": "Font functors: each line is one call that turns an outline font into a new font, from foil balloons and polished metal to carved stone, embroidery and watercolor.",
+   "source": "examples/fontkit_specimen.ps",
+   "render": "docs/functional-postscript/fontkit_specimen.png"
   },
   {
    "id": "drykit_specimen",

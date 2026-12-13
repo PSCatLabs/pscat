@@ -1,0 +1,66 @@
+%!PS-Adobe-3.0
+%%BoundingBox: 0 0 1000 600
+%%Title: Hello Balloons
+%%EndComments
+% Silver foil letter balloons spelling HELLO, made from Times-Roman with
+% lib/fontkit.ps's ff-balloon: a font functor that turns an outline font
+% into a font of inflated, mirror-shaded letters.
+%
+%   pscat --png hello.png --page 1000x600 gallery/balloon_hello.ps
+%   gs -q -dNOSAFER -dBATCH -dNOPAUSE -sDEVICE=png16m -g1000x600 \
+%      -sOutputFile=hello.png gallery/balloon_hello.ps
+% (gs: -dNOSAFER because it reads lib/; without pscat's setalpha the
+% creases and streaks are drawn as opaque tints.)
+(lib/functional.ps) run
+(lib/fontkit.ps) run
+
+% the wall: warm white at the top, a soft blush toward the floor
+<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 600 0 0] /Extend [true true]
+   /Function << /FunctionType 2 /Domain [0 1] /N 1
+     /C0 [0.97 0.95 0.93] /C1 [0.93 0.86 0.85] >> >> shfill
+
+/Times-Roman findfont
+  << /Metal /Silver /Reflectivity 0.85 /Inflation 0.75 /Seams true
+     /ShadowColor [0.86 0.80 0.79] >> ff-balloon
+/HelloBalloon exch definefont pop
+
+/size 190 def
+/HelloBalloon findfont size scalefont setfont
+
+% ribbon: a thin curling string from a balloon's knot down past the page
+/ribbon { % x y seed --
+  srand /ry exch def /rx exch def
+  gsave 1 setlinecap
+  /c1 rand 1000 mod 500 div 1 sub 40 mul def
+  /c2 rand 1000 mod 500 div 1 sub 50 mul def
+  [ [ 2.2 [0.62 0.62 0.66] 0 ] [ 1.2 [0.96 0.96 0.98] 0.8 ] ] {
+    aload pop /dx exch def aload pop setrgbcolor setlinewidth
+    newpath rx dx add ry moveto
+    rx c1 add dx add ry 90 sub rx c2 sub dx add ry 160 sub rx c1 0.5 mul add dx add ry 230 sub curveto
+    rx c2 add dx add ry 300 sub rx c1 sub dx add ry 360 sub rx dx add -10 curveto
+    stroke } forall
+  grestore
+} def
+
+% letters: each its own tilt and bob, as hung balloons sit
+/letters [ [ (H) -4 6 ] [ (E) 3 -8 ] [ (L) -2 4 ] [ (L) 5 -4 ] [ (O) -3 8 ] ] def
+/gap 34 def
+/total 0 letters { 0 get stringwidth pop gap add add } forall gap sub def
+/x 1000 total sub 2 div def
+/base 250 def
+% strings first, so the balloons hang in front of them
+/k 0 def
+letters { aload pop /bob exch def pop 0 get /ch exch def
+  /w ( ) dup 0 ch put stringwidth pop def
+  x w 2 div add base bob add 8 add k 17 mul 5 add ribbon
+  /x x w add gap add def /k k 1 add def } forall
+/x 1000 total sub 2 div def
+letters { aload pop /bob exch def /tilt exch def
+  /s exch def /w s stringwidth pop def
+  gsave
+    x w 2 div add base bob add translate tilt rotate
+    w -2 div 0 moveto s show
+  grestore
+  /x x w add gap add def } forall
+
+showpage

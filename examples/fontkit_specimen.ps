@@ -1,0 +1,57 @@
+%!PS-Adobe-3.0
+%%BoundingBox: 0 0 900 1240
+%%Title: Font functors specimen: one line per functor in lib/fontkit.ps
+%%EndComments
+% pscat --png fontkit_specimen.png examples/fontkit_specimen.ps
+% Ghostscript: gs -dNOSAFER -sDEVICE=png16m -g900x1240 ... (setalpha
+% effects fall back to opaque tints there).
+(lib/functional.ps) run
+(lib/artkit.ps) run
+(lib/paintkit.ps) run
+(lib/fontkit.ps) run
+
+0.95 0.94 0.91 setrgbcolor 0 0 900 1240 rectfill
+
+/T /Times-Roman findfont def
+/TB /Times-Bold findfont def
+/HB /Helvetica-Bold findfont def
+
+% [ label  base  stages  colour  word ]  -- stages as for ff-pipe
+/rows [
+  [ (ff-geom-only)   T  []                                                  [0.1 0.1 0.1]  (Plain outline) ]
+  [ (ff-balloon)     T  [ [ << /Metal /Silver >> /ff-balloon ] ]            [0 0 0]        (Balloon) ]
+  [ (ff-inflate + ff-material /Gold) T [ [ << >> /ff-inflate ] [ << /Metal /Gold >> /ff-material ] ] [0 0 0] (Golden) ]
+  [ (ff-material /Chrome) HB [ [ << /Metal /Chrome >> /ff-material ] ]      [0 0 0]        (Chrome) ]
+  [ (ff-outline /Inline) HB [ [ << /Inline true /Width 16 /Gap 22 >> /ff-outline ] ] [0.75 0.15 0.15] (Inline) ]
+  [ (ff-shadow /Blur) TB [ [ << /Offset [50 -50] /Blur 30 >> /ff-shadow ] ] [0.15 0.3 0.6] (Shadow) ]
+  [ (ff-extrude)     HB [ [ << /Depth 110 /Side [0.55 0.25 0.1] >> /ff-extrude ] ] [0.98 0.7 0.2] (Extrude) ]
+  [ (ff-distress)    TB [ [ << /Amount 0.3 /Seed 4 >> /ff-distress ] ]       [0.2 0.2 0.2]  (Distressed) ]
+  [ (ff-inkbleed)    T  [ [ << /Amount 0.7 >> /ff-inkbleed ] ]               [0.1 0.12 0.3] (Ink bleed) ]
+  [ (ff-warp /wave)  TB [ [ << /Mode /wave /Amount 0.5 >> /ff-warp ] ]       [0.2 0.45 0.3] (Wavy warp) ]
+  [ (ff-handwritten) /Helvetica findfont [ [ << /Jitter 0.6 /Seed 3 >> /ff-handwritten ] ] [0.15 0.15 0.35] (Hand-lettered) ]
+  [ (ff-typewriter)  /Courier findfont [ [ << /Ink 0.85 /Wear 0.5 >> /ff-typewriter ] ] [0.1 0.1 0.12] (Typewriter) ]
+  [ (ff-carved /stone) TB [ [ << /Material /stone >> /ff-carved ] ]          [0 0 0]        (Carved) ]
+  [ (ff-glass)       HB [ [ << /Tint [0.45 0.75 0.95] >> /ff-glass ] ]       [0 0 0]        (Glass) ]
+  [ (ff-watercolor)  TB [ [ << /Wet 30 /Seed 2 >> /ff-watercolor ] ]         [0.2 0.4 0.75] (Watercolor) ]
+  [ (ff-embroidered) HB [ [ << /Thread [0.75 0.15 0.25] >> /ff-embroidered ] ] [0 0 0]     (Stitched) ]
+  [ (ff-animate t=0.7) TB [ [ { 0.6 mul << /Mode /wave /Amount 5 -1 roll >> } /ff-warp ] [ << /Offset [30 -30] >> /ff-shadow ] ] [0.5 0.2 0.6] (Animated) ]
+] def
+
+/y 1190 def
+rows {
+  aload pop /word exch def /col exch def /stages exch def /base exch def /label exch def
+  label (ff-animate t=0.7) eq
+    { base << /Time 0.7 /Stages stages >> ff-animate }
+    { base stages ff-pipe } ifelse
+  /Specimen exch definefont pop
+  0.35 0.33 0.30 setrgbcolor /Helvetica findfont 12 scalefont setfont
+  30 y 30 sub moveto label show
+  col aload pop setrgbcolor
+  /Specimen findfont 52 scalefont setfont
+  % inflated letters grow past their advance: add tracking, as ashow allows
+  /track label (ff-balloon) eq label (ff-inflate) anchorsearch { pop pop true } { pop false } ifelse or
+    { 8 } { 0 } ifelse def
+  250 y 46 sub moveto track 0 word ashow
+  /y y 69 sub def
+} forall
+showpage

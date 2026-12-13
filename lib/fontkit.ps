@@ -1,0 +1,1344 @@
+%!PS-Adobe-3.0
+%%Title: Font functors -- font-to-font combinators
+%%EndComments
+% @requires: (lib/functional.ps) run
+% Prerequisite check (#1455): one line per @requires entry, in order, naming the
+% library to load first. It runs before any `//name` below is scanned and
+% defines nothing. tests/lib_requires_check.rs keeps it in step with that line.
+/fp-map where { pop } { (fontkit needs (lib/functional.ps) run first) errordict /undefined get exec } ifelse
+
+% A font functor takes a font and a settings dictionary and returns a new
+% font: an ordinary Type 3 font, so show, stringwidth, kshow, ashow and
+% widthshow all work on it, and the result is valid input to the next
+% functor. Guide: docs/guides/functional.md, "Font functors".
+%
+%   /Times-Roman findfont << /Metal /Silver >> ff-balloon
+%   /Times-Balloon exch definefont pop
+%
+% Why geometry and paint are kept apart: charpath on a Type 3 glyph does
+% not capture what its BuildChar paints (docs/dev/FONTS.md), so a later
+% functor could never recover an earlier one's outline from the painted
+% glyph. Every derived font carries the original outline font instead, and
+% two lists of work:
+%
+%   /FFBase   the outline font the glyphs come from (never Type 3)
+%   /FFGeom   geometry stages { -- }, run in order on the current path
+%             after charpath of the base glyph (warp, jitter)
+%   /FFPaint  the paint procedure { -- }: called inside gsave with the
+%             glyph path as the current path; it makes the marks
+%   /FFParams every functor's settings merged, for introspection
+%
+% Geometry functors append a stage and keep the paint; paint functors
+% replace the core paint (/FFCore), and wrapper functors (shadow, extrude,
+% distress, ink bleed) add to /FFWraps, a list of [params proc] around the
+% core that a later paint functor keeps. /FFPaint is the core inside its
+% wrappers. So any order of geometry and paint stages composes.
+%
+% Glyph space in BuildChar is 1000 units per em whatever the base's own
+% FontMatrix, so every length below is in 1/1000 em, at any point size.
+% Each glyph advances by the base glyph's width (setcharwidth, never
+% setcachedevice: the glyphs are painted in colour), so text metrics never
+% move. Painting outside the outline (shadow, extrude, bleed, inflation)
+% widens /FontBBox; a glyph still paints in string order, so what it paints
+% to the left can overlap the glyph before it.
+%
+% Random functors seed from their /Seed and the character code, so a
+% repeated letter repeats exactly and the same seed gives the same pixels.
+% << /Vary true >> on any functor adds a per-font glyph counter (kept in a
+% writable side dictionary, /FFState, since a font is read-only after
+% definefont) so repeated letters differ; stringwidth advances it too, so
+% call ff-reset before a show whose look must not depend on earlier
+% measuring. The caller's rand stream is saved and restored around every
+% glyph.
+%
+% Public names start ff-; ff-- names are internal. Text must be single-byte
+% (ASCII or the base's Encoding); a Unicode-mode base is not supported.
+
+%%SelfTest: fontkit-guards
+% { << /FontType 3 /FontName /Probe3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [0 0 1 1] /Encoding StandardEncoding /BuildChar { pop pop } >> << >> ff-outline } /ff-base-must-be-an-outline-font (a Type 3 face) mustguard
+% { 5 << >> ff-outline } /ff-font-must-be-a-dictionary (a number for the font) mustguard
+% { /Times-Roman findfont 5 ff-outline } /ff-params-must-be-a-dict (a number for the settings) mustguard
+% { /Times-Roman findfont << >> 5 {} ff-derive } /ff-geometry-must-be-an-array-of-procedures (a number for the stages) mustguard
+% { /Times-Roman findfont << >> [ 5 ] {} ff-derive } /ff-geometry-must-be-an-array-of-procedures (a number in the stages) mustguard
+% { /Times-Roman findfont << >> [] 5 ff-derive } /ff-paint-must-be-a-procedure (a number for the paint) mustguard
+% { /Times-Roman findfont [ 5 ] ff-pipe } /ff-stage-must-be-params-and-functor (a one-element stage) mustguard
+% { /Times-Roman findfont [ [ << >> 5 ] ] ff-pipe } /ff-stage-must-be-params-and-functor (a number as the functor) mustguard
+% { /Times-Roman findfont << /Metal /Tin >> ff-material } /ff-metal-must-be-silver-gold-chrome-rose-or-copper (an unknown metal) mustguard
+% { /Times-Roman findfont << /Mode /twist >> ff-warp } /ff-warp-mode-must-be-arc-wave-bulge-or-shear (an unknown mode) mustguard
+% { /Times-Roman findfont << /Material /glass >> ff-carved } /ff-carved-material-must-be-stone-wood-or-metal (an unknown material) mustguard
+% { /Times-Roman findfont << /Stages 5 >> ff-animate } /ff-stages-must-be-an-array (a number for the stages) mustguard
+%%EndSelfTest
+
+% ---------------------------------------------------------------- core
+
+% Path operators taken from systemdict at load, so a replayed glyph path
+% and a rebuilt warp path never pick up a user redefinition.
+% Order: moveto lineto curveto closepath.
+% @internal
+/ff--ops [ systemdict /moveto get systemdict /lineto get
+  systemdict /curveto get systemdict /closepath get ] def
+
+% ( x -- bool ) a procedure, packed or not
+% @internal
+/ff--proc? {
+  dup type dup /arraytype eq exch /packedarraytype eq or
+  exch xcheck and
+} bind def
+
+% ( font -- font ) checks the operand is a font dictionary
+% @internal
+/ff--font {
+  dup type /dicttype ne { ff-font-must-be-a-dictionary } if
+  dup /FontType known not { ff-font-must-be-a-dictionary } if
+} bind def
+
+% ( defaults params -- dict ) a new dictionary: defaults, then params on top
+% @internal
+/ff--merge {
+  dup type /dicttype ne { ff-params-must-be-a-dict } if
+  1 index length 1 index length add 4 add dict
+  3 -1 roll { 2 index 3 1 roll put } forall
+  exch { 2 index 3 1 roll put } forall
+} bind def
+
+% ( params key default -- value )
+% @internal
+/ff--get {
+  3 1 roll 2 copy known { get exch pop } { pop pop } ifelse
+} bind def
+
+% Writes one line naming a rejected face to %stderr, so the error that
+% follows can be traced to the font (the error name alone cannot carry it).
+% ( font -- font )
+% @internal
+/ff--say-type3 {
+  (%stderr) (w) file
+  dup (fontkit: ) writestring
+  1 index /FontName known
+    { dup 2 index /FontName get 64 string cvs writestring }
+    { dup (this font) writestring } ifelse
+  dup ( is a Type 3 font; font functors need an outline font \(Type 1, TrueType, OpenType\)\n) writestring
+  pop
+} bind def
+
+% ( font -- base unit bbox ) the outline base, the same font at 1000 units
+% per em with an identity FontMatrix (so a pre-scaled or oblique base is
+% normalised), and its FontBBox in those units.
+% @internal
+/ff--base {
+  dup /FontType get 3 eq { //ff--say-type3 exec ff-base-must-be-an-outline-font } if
+  dup dup /FontMatrix get matrix invertmatrix makefont
+  1 index /FontBBox get aload pop 4 array astore
+  % a font with no real box ([0 0 0 0]) gets a generous em box
+  dup aload pop exch 4 -1 roll sub 3 1 roll exch sub mul abs 1 lt
+    { pop [ -200 -300 1200 1000 ] } if
+} bind def
+
+% Remakes the current glyph's final path (after every geometry stage) as
+% the current path, under the current CTM: translate first to draw a
+% shifted copy. Only valid inside a paint or geometry procedure.
+% @kind: Procedure
+% @summary: Remake the glyph's outline as the current path, inside a font functor's paint procedure.
+% @example: /Times-Roman findfont << >> [] { gsave 30 -30 translate 0.7 setgray ff-glyphpath fill grestore ff-glyphpath fill } ff-derive pop
+/ff-glyphpath { newpath ff.path } bind def
+
+% Appends the glyph's path to the current path without clearing it first.
+% @kind: Procedure
+% @summary: Append the glyph's outline to the current path inside a functor's paint procedure.
+% @example: /Times-Roman findfont << >> [] { ff-glyphpath 0 0 moveto 50 0 rlineto 50 setlinewidth stroke } ff-derive pop
+/ff-appendpath { ff.path } bind def
+
+% ( seed -- ) reseeds rand from a functor's /Seed, the character code and,
+% with /Vary, the glyph counter. The caller's stream is restored after
+% the glyph, so this never leaks out of the font.
+% @kind: Procedure
+% @summary: Seed rand for this glyph from a functor's seed, the character code and the per-font counter.
+% @example: /Times-Roman findfont << >> [] { 7 ff-seed rand 100 mod 0 translate fill } ff-derive pop
+/ff-seed {
+  cvi abs 100003 mod 7919 mul ff.code 104729 mul add
+  ff.count 9973 mod 12289 mul add srand
+} bind def
+
+% ( -- r ) a uniform random number in [0, 1)
+% @internal
+/ff--uni { rand 2147483647 div } bind def
+
+% Rebuilds the current path, flattened, with every point passed through
+% a warp ( x y -- x' y' ). Long edges are split first, so they bend too.
+% @kind: Procedure
+% @summary: Map every point of the current path through a ( x y -- x' y' ) warp, splitting long edges so they bend.
+% @example: newpath 0 0 moveto 100 0 lineto { 10 add } ff-pathmap
+/ff-pathmap {
+  dup //ff--proc? exec not { ff-warp-must-be-a-procedure } if
+  12 dict begin
+  /ff.pm.wp exch def /ff.pm.step 12 def
+  flattenpath
+  /ff.pm.recs [ { /m 3 1 roll } { /l 3 1 roll } {} { /z } pathforall ] def
+  newpath
+  /ff.pm.cx 0 def /ff.pm.cy 0 def /ff.pm.sx 0 def /ff.pm.sy 0 def
+  /ff.pm.emit { ff.pm.wp } def
+  /ff.pm.seg { % x y -- line to x y from ff.pm.cx ff.pm.cy in short steps
+    /ff.pm.ty exch def /ff.pm.tx exch def
+    /ff.pm.n ff.pm.tx ff.pm.cx sub dup mul ff.pm.ty ff.pm.cy sub dup mul add sqrt ff.pm.step div ceiling cvi def
+    ff.pm.n 1 lt { /ff.pm.n 1 def } if
+    1 1 ff.pm.n { ff.pm.n div /ff.pm.f exch def
+      ff.pm.cx ff.pm.tx ff.pm.cx sub ff.pm.f mul add ff.pm.cy ff.pm.ty ff.pm.cy sub ff.pm.f mul add ff.pm.emit
+      //ff--ops 1 get exec } for
+    /ff.pm.cx ff.pm.tx def /ff.pm.cy ff.pm.ty def } def
+  0 1 ff.pm.recs length 1 sub {
+    /ff.pm.i exch def ff.pm.recs ff.pm.i get
+    dup /m eq { pop ff.pm.recs ff.pm.i 1 add get ff.pm.recs ff.pm.i 2 add get
+                /ff.pm.cy exch def /ff.pm.cx exch def /ff.pm.sx ff.pm.cx def /ff.pm.sy ff.pm.cy def
+                ff.pm.cx ff.pm.cy ff.pm.emit //ff--ops 0 get exec } {
+    dup /l eq { pop ff.pm.recs ff.pm.i 1 add get ff.pm.recs ff.pm.i 2 add get ff.pm.seg } {
+    dup /z eq { pop ff.pm.sx ff.pm.sy ff.pm.seg //ff--ops 3 get exec } { pop } ifelse } ifelse } ifelse
+  } for
+  end
+} bind def
+
+% ( -- proc ) the current path as a procedure that rebuilds it
+% @internal
+/ff--capture {
+  [ { //ff--ops 0 get } { //ff--ops 1 get } { //ff--ops 2 get }
+    { //ff--ops 3 get } pathforall ] cvx
+} bind def
+
+% BuildChar: the glyph from the base at 1000 units per em, the geometry
+% stages, then the paint in gsave, inside a per-glyph context dictionary
+% that the paint and stages read (ff.code, ff.count, ff.font, ff.path).
+% @internal
+/ff--build {
+  12 dict begin
+  /ff.code exch def /ff.font exch def
+  /ff.str 1 string dup 0 ff.code put def
+  ff.font /FFUnit get setfont
+  ff.str stringwidth setcharwidth
+  /ff.saved rrand def
+  ff.font /FFState get dup /Count get /ff.count exch def
+  ff.font /FFParams get /Vary false //ff--get exec
+    { dup /Count 2 copy get 1 add put } if pop
+  newpath 0 0 //ff--ops 0 get exec ff.str false charpath
+  ff.font /FFGeom get { exec } forall
+  /ff.path //ff--capture exec def
+  gsave ff.font /FFPaint get exec grestore
+  ff.saved srand
+  end
+} bind def
+
+% @internal
+/ff--buildchar { //ff--build exec } bind def
+
+% The plain paint: fill the glyph in the colour current at show.
+% @internal
+/ff--fill { fill } bind def
+
+% Derives a font: base is an outline font or a derived font, params the
+% settings to merge into /FFParams (the keys /FFPad and /FFMaterial are
+% taken by the core: a bbox margin to add and a material to set), geom the
+% complete stage array and paint the complete paint procedure. Functors
+% build both from ff-geom and ff-paint of their input. /FFCore and
+% /FFWraps are reserved too. A paint passed on unchanged (the input's
+% ff-paint, as a geometry functor does) keeps the input's wrappers, so a
+% later paint functor still finds them; any other paint is the new core
+% with no wrappers.
+% @kind: Procedure
+% @summary: Derive a Type 3 font from an outline or derived font, given merged settings, geometry stages and a paint procedure.
+% @example: /Times-Roman findfont << >> [] { 0.8 0 0 setrgbcolor fill } ff-derive /RedTimes exch definefont pop
+/ff-derive {
+  dup //ff--proc? exec not { ff-paint-must-be-a-procedure } if
+  1 index dup type dup /arraytype ne exch /packedarraytype ne and
+    { ff-geometry-must-be-an-array-of-procedures } if
+  dup xcheck { ff-geometry-must-be-an-array-of-procedures } if
+  { //ff--proc? exec not { ff-geometry-must-be-an-array-of-procedures } if } forall
+  2 index type /dicttype ne { ff-params-must-be-a-dict } if
+  3 index //ff--font exec pop
+  16 dict begin
+  /paint exch def /geom exch def /params exch def /src exch def
+  src /FFBase known {
+    /base src /FFBase get def /unit src /FFUnit get def
+    /bbox src /FFBaseBBox get def /pad src /FFPad get def
+    /mat src /FFMaterial known { src /FFMaterial get } { null } ifelse def
+    /old src /FFParams get def
+  } {
+    src //ff--base exec /bbox exch def /unit exch def /base exch def
+    /pad 0 def /mat null def /old 0 dict def
+  } ifelse
+  /merged old params //ff--merge exec def
+  params /FFPad known { /pad pad params /FFPad get add def } if
+  params /FFMaterial known { /mat params /FFMaterial get def } if
+  % a paint passed through unchanged (a user's geometry functor) keeps the
+  % source's core and wrappers; any other paint becomes the whole core
+  /inh params /FFCore known not
+    src /FFPaint known { src /FFPaint get /paint load eq } { false } ifelse and def
+  /core params /FFCore known { params /FFCore get }
+    { inh { src /FFCore known { src /FFCore get } { src /FFPaint get } ifelse }
+          { /paint load } ifelse } ifelse def
+  /wraps params /FFWraps known { params /FFWraps get }
+    { inh { src /FFWraps known { src /FFWraps get } { [] } ifelse } { [] } ifelse } ifelse def
+  [ /FFPad /FFMaterial /FFCore /FFWraps ]
+    { merged 1 index known { merged exch undef } { pop } ifelse } forall
+  /font 24 dict def
+  font begin
+    /FontType 3 def
+    /FontMatrix [0.001 0 0 0.001 0 0] def
+    /FontBBox [ bbox 0 get pad sub bbox 1 get pad sub
+                bbox 2 get pad add bbox 3 get pad add ] def
+    /Encoding base /Encoding get def
+    /FFBase base def /FFUnit unit def /FFBaseBBox bbox def
+    /FFGeom geom def /FFPaint /paint load def /FFParams merged def /FFPad pad def
+    /FFCore /core load def /FFWraps wraps def
+    mat null ne { /FFMaterial mat def } if
+    /FFState 2 dict dup /Count 0 put def
+    /BuildChar //ff--buildchar def
+  end
+  font
+  end
+} bind def
+
+% ( font -- array ) the geometry stages of a derived font; [] for an outline font
+% @kind: Procedure
+% @summary: The geometry stage array of a font, empty for a plain outline font.
+% @example: /Times-Roman findfont ff-geom length
+/ff-geom {
+  //ff--font exec dup /FFGeom known { /FFGeom get } { pop [] } ifelse
+} bind def
+
+% ( font -- proc ) the paint procedure of a derived font; fill for an outline font
+% @kind: Procedure
+% @summary: The paint procedure of a font, a plain fill for an outline font.
+% @example: /Times-Roman findfont ff-paint pop
+/ff-paint {
+  //ff--font exec dup /FFPaint known { /FFPaint get } { pop //ff--fill } ifelse
+} bind def
+
+% ( font -- proc ) the core paint, inside every wrapper (shadow, extrude,
+% distress, ink bleed); fill for an outline font
+% @internal
+/ff--core {
+  //ff--font exec dup /FFCore known { /FFCore get } { //ff-paint exec } ifelse
+} bind def
+
+% ( font -- array ) the wrappers around the core paint, innermost first,
+% each [ params proc ]; the proc takes ( params inner -- )
+% @internal
+/ff--wraps {
+  //ff--font exec dup /FFWraps known { /FFWraps get } { pop [] } ifelse
+} bind def
+
+% ( core wraps -- paint ) wraps the core paint, innermost first
+% @internal
+/ff--wrapall {
+  { aload pop 3 -1 roll exch //fp-curry exec //fp-curry exec } forall
+} bind def
+
+% ( font -- ) sets a derived font's glyph counter (for /Vary) back to 0
+% @kind: Procedure
+% @summary: Reset a derived font's per-glyph counter, so a /Vary font repeats its looks from the start.
+% @example: /Times-Roman findfont << /Vary true >> ff-geom-only ff-reset
+/ff-reset {
+  dup /FFState known { /FFState get /Count 0 put } { pop } ifelse
+} bind def
+
+% ( array value -- array' ) a new array with value appended
+% @internal
+/ff--append {
+  exch dup length 1 add array
+  dup 0 3 index putinterval exch pop
+  dup dup length 1 sub 4 -1 roll put
+} bind def
+
+% ( font params defaults -- font P ) checks and merges a functor's settings
+% @internal
+/ff--setup {
+  exch //ff--merge exec exch //ff--font exec exch
+} bind def
+
+% ( font P stage -- font' ) a geometry functor's result
+% @internal
+/ff--add-geom {
+  exch dup length 2 add dict copy exch
+  1 index /FFCore 4 index //ff--core exec put
+  1 index /FFWraps 4 index //ff--wraps exec put
+  2 index //ff-geom exec exch //ff--append exec
+  2 index //ff-paint exec //ff-derive exec
+} bind def
+
+% ( font P newpaint -- font' ) a paint functor's result
+% @internal
+/ff--set-paint {
+  1 index /FFShaded known not { 1 index /FFShaded false put } if
+  exch dup length 2 add dict copy exch
+  1 index /FFCore 2 index put
+  1 index /FFWraps 4 index //ff--wraps exec put
+  2 index //ff--wraps exec //ff--wrapall exec
+  2 index //ff-geom exec exch //ff-derive exec
+} bind def
+
+% ( font P newpaint -- font' ) a wrapper functor's result: the inner paint
+% is still there, so /FFShaded (a material-aware paint) is kept
+% @internal
+/ff--wrap-paint {
+  1 index 1 index 2 array astore
+  3 index //ff--wraps exec exch //ff--append exec
+  3 -1 roll dup length 2 add dict copy
+  dup /FFWraps 3 index put
+  dup /FFCore 5 index //ff--core exec put
+  3 1 roll exch pop
+  2 index //ff--core exec exch //ff--wrapall exec
+  2 index //ff-geom exec exch //ff-derive exec
+} bind def
+
+% Returns a font that only fills the (transformed) outline in the colour
+% current at show. Over an outline font it looks like the font itself;
+% over a derived font it drops the paint and keeps the geometry. Takes
+% ( font -- font ) or, like every other functor, ( font params -- font ),
+% so it can be a pipe stage; the settings are ignored.
+% @kind: Procedure
+% @summary: Derive a font that fills the transformed outline in the current colour, dropping any paint.
+% @example: /Times-Roman findfont ff-geom-only /PlainTimes exch definefont pop
+/ff-geom-only {
+  dup type /dicttype eq { dup /FontType known not { pop } if } if
+  //ff--font exec dup //ff-geom exec 0 dict exch //ff--fill //ff-derive exec
+} bind def
+
+% Folds a stage array over a font: each stage is [params /functor] or
+% [params {procedure}], and runs as  font params functor -> font.
+% @kind: Procedure
+% @summary: Apply a pipeline of [params /functor] stages to a font, left to right, with fp-fold.
+% @example: /Times-Roman findfont [ [ << /Amount 0.1 >> /ff-distress ] [ << /Offset [40 -40] >> /ff-shadow ] ] ff-pipe pop
+/ff-pipe {
+  dup type dup /arraytype ne exch /packedarraytype ne and
+    { ff-stages-must-be-an-array } if
+  exch {
+    dup type dup /arraytype ne exch /packedarraytype ne and
+      { ff-stage-must-be-params-and-functor } if
+    dup length 2 ne { ff-stage-must-be-params-and-functor } if
+    aload pop
+    dup type /nametype eq { load } if
+    dup //ff--proc? exec not { ff-stage-must-be-params-and-functor } if
+    exec
+  } //fp-fold exec
+} bind def
+
+% ----------------------------------------------------------- helpers
+
+% ( a b -- clip ) clips to the glyph shifted by a minus the glyph shifted
+% by b, both along (sx, sy): a crescent along the edges facing -(sx, sy).
+% Built from two copies of the glyph path, which even-odd clips cleanly.
+% Needs sx sy defined.
+% @internal
+/ff--cres {
+  2 dict begin /cb exch def /ca exch def
+  newpath
+  sx ca mul sy ca mul translate //ff-appendpath exec sx ca mul neg sy ca mul neg translate
+  clip newpath
+  sx ca mul sy ca mul translate //ff-appendpath exec sx ca mul neg sy ca mul neg translate
+  sx cb mul sy cb mul translate //ff-appendpath exec sx cb mul neg sy cb mul neg translate
+  eoclip newpath
+  end
+} bind def
+
+% true when setalpha exists (pscat); Ghostscript gets opaque fallbacks
+% @internal
+/ff--alpha? { /setalpha where { pop true } { false } ifelse } bind def
+
+% ( a0 a1 n r g b peak sx sy -- ) a soft streak along the glyph's edges
+% facing -(sx, sy): n nested crescents shrinking to the middle of [a0, a1],
+% each adding a little alpha (a bell-shaped band). Without setalpha the
+% nested bands are opaque blends toward the colour over a light grey.
+% @internal
+/ff--streak {
+  16 dict begin
+  /sy exch def /sx exch def /pk exch def /cb3 exch def /cg3 exch def /cr3 exch def
+  /sn exch def /sa1 exch def /sa0 exch def
+  /mid sa0 sa1 add 2 div def /hw sa1 sa0 sub 2 div def
+  0 1 sn 1 sub { /j exch def /f 1 j sn div sub def
+    gsave //ff-glyphpath exec clip
+      mid hw f mul sub mid hw f mul add //ff--cres exec
+      //ff--alpha? exec
+        { cr3 cg3 cb3 setrgbcolor pk sn div 1.6 mul setalpha }
+        { /w j 1 add sn div pk mul def
+          0.80 1 w sub mul cr3 w mul add 0.82 1 w sub mul cg3 w mul add
+          0.86 1 w sub mul cb3 w mul add setrgbcolor } ifelse
+      clippath fill
+    grestore } for
+  end
+} bind def
+
+% ----------------------------------------------------------- material
+
+% Each metal: the mid tone, the darkest reflection, the brightest
+% highlight, and a warm multiplier for what the lower half reflects.
+% @internal
+/ff--metals <<
+  /Silver << /Base [0.76 0.78 0.82] /Dark [0.12 0.14 0.20] /Hi [1 1 1] /Floor [1.0 0.97 0.92] >>
+  /Gold   << /Base [0.86 0.66 0.24] /Dark [0.30 0.17 0.03] /Hi [1 0.97 0.80] /Floor [1.0 0.92 0.84] >>
+  /Chrome << /Base [0.68 0.72 0.80] /Dark [0.04 0.06 0.12] /Hi [1 1 1] /Floor [0.98 0.95 0.90] >>
+  /Rose   << /Base [0.90 0.64 0.62] /Dark [0.36 0.16 0.18] /Hi [1 0.95 0.93] /Floor [1.0 0.95 0.92] >>
+  /Copper << /Base [0.80 0.46 0.28] /Dark [0.26 0.09 0.03] /Hi [1 0.88 0.74] /Floor [1.0 0.93 0.88] >>
+>> def
+
+% ( L mat -- r g b ) a lightness 0..1 through a material's ramp:
+% Dark at 0, Base at 0.5, Hi at 1. Reflectivity stretches the contrast.
+% @internal
+/ff--col {
+  6 dict begin /m exch def
+  0.5 sub m /Reflectivity get 0.6 mul 0.4 add mul 0.5 add
+  dup 0 lt { pop 0 } if dup 1 gt { pop 1 } if /L exch def
+  0 1 2 { /k exch def
+    L 0.5 lt
+      { m /Dark get k get m /Base get k get m /Dark get k get sub L 2 mul mul add }
+      { m /Base get k get m /Hi get k get m /Base get k get sub L 0.5 sub 2 mul mul add }
+    ifelse } for
+  end
+} bind def
+
+% ( L t mat -- ) fills the clip with a vertical environment reflection at
+% lightness L: a warm floor below, a soft dark horizon whose height
+% follows depth t (so the horizon bends along the tubes), sky above.
+% @internal
+/ff--env {
+  12 dict begin /m exch def /t exch def /Lt exch def
+  /c3 { 3 array astore } def
+  /flr { aload pop m /Floor get aload pop 4 -1 roll mul 5 1 roll
+           3 -1 roll mul 4 1 roll mul 3 1 roll c3 } def
+  /hz 170 t 0.9 mul add 1020 div 0.22 add def
+  /cG Lt 0.92 mul m //ff--col exec c3 flr def
+  /cD Lt 0.62 mul m //ff--col exec c3 def
+  /cB Lt 0.12 add dup 1 gt { pop 1 } if m //ff--col exec c3 def
+  /cS Lt 0.96 mul 0.04 add m //ff--col exec c3 def
+  /hz hz 0.11 lt { 0.11 } { hz } ifelse 0.94 2 copy gt { exch } if pop def
+  << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 -220 0 800] /Extend [true true]
+     /Function << /FunctionType 3 /Domain [0 1]
+        /Bounds [ hz 0.10 sub hz hz 0.05 add ] /Encode [0 1 0 1 0 1 0 1]
+        /Functions [
+          << /FunctionType 2 /Domain [0 1] /N 1 /C0 cG /C1 cD >>
+          << /FunctionType 2 /Domain [0 1] /N 1 /C0 cD /C1 cD >>
+          << /FunctionType 2 /Domain [0 1] /N 1 /C0 cD /C1 cB >>
+          << /FunctionType 2 /Domain [0 1] /N 1 /C0 cB /C1 cS >> ] >> >> shfill
+  end
+} bind def
+
+% ( -- mat ) the material in force for this glyph: the font's /FFMaterial,
+% else a silver one
+% @internal
+/ff--mat {
+  ff.font /FFMaterial known { ff.font /FFMaterial get }
+    { //ff--metals /Silver get dup length 1 add dict copy dup /Reflectivity 0.8 put } ifelse
+} bind def
+
+% Flat metal paint: the glyph filled with the environment reflection,
+% a specular streak on the lit edges and a dark one on the far edges.
+% @internal
+/ff--metal-paint {
+  4 dict begin /m //ff--mat exec def
+  gsave clip 0.78 140 m //ff--env exec grestore
+  4 40 8 1 1 1 0.9 0.55 -0.83 //ff--streak exec
+  8 50 8 m /Dark get aload pop 0.5 -0.55 0.83 //ff--streak exec
+  end
+} bind def
+
+% @internal
+/ff--material-defaults << /Metal /Silver /Reflectivity 0.8 >> def
+
+% Sets a font's material: a metal ramp with environment-band reflections
+% (light, dark, light, as in a mirror foil). Over a plain or flat font it
+% paints the glyph as polished metal; over ff-inflate (in either order)
+% the inflation reads it at draw time, so both orders give the same font.
+% @kind: Procedure
+% @summary: Paint a font as polished metal (silver, gold, chrome, rose or copper) with mirror-like reflection bands.
+% @example: /Times-Roman findfont << /Metal /Gold >> ff-material /GoldTimes exch definefont pop
+% @param: /Metal [name] /Silver, /Gold, /Chrome, /Rose or /Copper (default /Silver)
+% @param: /Reflectivity [0..1] How mirror-like: contrast between the dark and bright reflections (default 0.8)
+/ff-material {
+  //ff--material-defaults //ff--setup exec
+  8 dict begin /P exch def /src exch def
+  //ff--metals P /Metal get known not
+    { ff-metal-must-be-silver-gold-chrome-rose-or-copper } if
+  /m //ff--metals P /Metal get get dup length 1 add dict copy def
+  m /Reflectivity P /Reflectivity get cvr put
+  /Q P dup length 1 add dict copy def Q /FFMaterial m put
+  src /FFParams known { src /FFParams get /FFShaded false //ff--get exec } { false } ifelse
+    { Q /FFShaded true put src Q src //ff--core exec //ff--set-paint exec }
+    { src Q //ff--metal-paint //ff--set-paint exec } ifelse
+  end
+} bind def
+
+% ----------------------------------------------------------- inflate
+
+% Concave corners of the glyph: [x y dx dy] with (dx, dy) the unit
+% direction into the material. Found on the flattened path; the contour
+% with the largest area gives the winding, so it works for Type 1 and
+% TrueType orientation alike.
+% @internal
+/ff--corners {
+  24 dict begin
+  //ff-glyphpath exec flattenpath /pts [] def /cl [] def
+  /flushc { pts length 3 ge { /cl [ cl aload pop pts ] def } if /pts [] def } def
+  { flushc 2 array astore 1 array astore /pts exch def }
+  { 2 array astore /pt exch def /pts [ pts aload pop pt ] def }
+  {} {} pathforall flushc newpath
+  /best 0 def
+  cl { /c exch def /ar 0 def
+       0 1 c length 1 sub { /i exch def /p c i get def /q c i 1 add c length mod get def
+         /ar ar p 0 get q 1 get mul q 0 get p 1 get mul sub add def } for
+       ar abs best abs gt { /best ar def } if } forall
+  /osg best 0 lt { -1 } { 1 } ifelse def
+  [ cl { /c exch def /n c length def
+     0 1 n 1 sub { /i exch def
+       /p c i get def /q c i 1 sub n add n mod get def /r c i 1 add n mod get def
+       /ax p 0 get q 0 get sub def /ay p 1 get q 1 get sub def
+       /bx r 0 get p 0 get sub def /by r 1 get p 1 get sub def
+       /la ax dup mul ay dup mul add sqrt def /lb bx dup mul by dup mul add sqrt def
+       la 0.5 gt lb 0.5 gt and {
+         /ax ax la div def /ay ay la div def /bx bx lb div def /by by lb div def
+         ax bx mul ay by mul add 0.6 lt  ax by mul ay bx mul sub osg mul 0 lt and {
+           /dx ax bx sub def /dy ay by sub def /dl dx dup mul dy dup mul add sqrt def
+           dl 0.01 gt { [ p 0 get p 1 get dx dl div dy dl div ] } if } if } if
+     } for } forall ]
+  end
+} bind def
+
+% Lightness over depth t (1/1000 em from the inflated outline): a thin
+% light seam, a dark side, a bright crest, a softer middle.
+% @internal
+/ff--profile [ 0 0.40  3 0.62  6 0.66  10 0.30  20 0.17  34 0.48  48 0.95
+  72 1.0  92 0.70  112 0.40  134 0.72  170 0.92 ] def
+
+% ( t -- L )
+% @internal
+/ff--prof {
+  8 dict begin /tt exch def /pr //ff--profile def
+  /i 0 def
+  0 2 pr length 4 sub { /i exch def tt pr i 2 add get le { exit } if } for
+  /t0 pr i get def /L0 pr i 1 add get def /t1 pr i 2 add get def /L1 pr i 3 add get def
+  tt t0 sub t1 t0 sub div dup 0 lt { pop 0 } if dup 1 gt { pop 1 } if
+  L1 L0 sub mul L0 add
+  end
+} bind def
+
+% @internal
+/ff--inflate-defaults << /Inflation 0.7 /Light [-0.55 0.83] /Seams true /Shadow true
+  /ShadowColor [0.80 0.78 0.76] >> def
+
+% The inflation paint: P is the merged settings.
+% The depth below the inflated outline is painted by stroking the glyph
+% outline: outside the outline (the grown rim) from the edge inward, each
+% layer shifted toward the light so the lit side brightens sooner; inside,
+% deepest first with narrowing strokes. Each band is a strokepath clip
+% filled with the material's environment reflection at that depth.
+% @internal
+/ff--inflate-paint {
+  40 dict begin /P exch def
+  /m //ff--mat exec def
+  /G P /Inflation get 100 mul def
+  P /Light get aload pop 2 copy dup mul exch dup mul add sqrt
+    dup 0 eq { pop pop pop -0.55 0.83 } { dup 3 1 roll div 3 1 roll div exch } ifelse
+  /LY exch def /LX exch def
+  % band step: about 1.5 device pixels, never finer than 3 units
+  1.5 0 idtransform dup mul exch dup mul add sqrt
+  dup 3 lt { pop 3 } if dup 24 gt { pop 24 } if /DT exch def
+  /K 0.8 def
+  /ug { //ff-glyphpath exec G 2 mul setlinewidth strokepath //ff-appendpath exec } def
+  /band { /tb exch def clip tb //ff--prof exec tb m //ff--env exec newpath } def
+  1 setlinejoin 1 setlinecap
+  % soft cast shadow, down and to the right of the light
+  P /Shadow get G 0 gt and {
+    /sc P /ShadowColor get def
+    0 1 5 { /j exch def
+      gsave LX -40 mul LY -40 mul translate
+        sc aload pop 3 { 1 j 0.04 mul sub mul 3 1 roll } repeat setrgbcolor
+        //ff-glyphpath exec G 2 mul 30 add j 10 mul sub dup 0 gt
+          { setlinewidth gsave stroke grestore } { pop } ifelse
+        newpath //ff-glyphpath exec fill
+      grestore } for
+  } if
+  G 0 gt {
+    gsave ug clip
+    G DT neg DT 0.01 add { /r exch def /t G r sub def
+      /sh K t mul 1 t G div sub mul 2 mul def
+      gsave LX sh mul LY sh mul translate
+        //ff-glyphpath exec r 2 mul setlinewidth strokepath //ff-appendpath exec t band grestore
+      P /Seams get r G 12 sub le and r G 12 sub DT sub gt and {
+        gsave //ff-glyphpath exec G 2 mul setlinewidth [3 10 2 14 4 9 2 12] 0 setdash 0 setlinecap
+          m /Base get aload pop 3 { 0.78 mul 3 1 roll } repeat setrgbcolor stroke grestore } if
+    } for
+    grestore
+  } if
+  gsave //ff-glyphpath exec clip
+    gsave clippath G 130 add band grestore
+    130 DT neg DT { /s exch def
+      gsave //ff-glyphpath exec s 2 mul setlinewidth strokepath G s add band grestore } for
+  grestore
+  P /Seams get G 0 gt and {
+    gsave ug clip
+    //ff--corners exec { aload pop /dy exch def /dx exch def /py exch def /px exch def
+      [ -0.45 0.5 ] { /da exch def
+        /ex dx dy da mul sub def /ey dy dx da mul add def
+        /crl G 0.8 mul da abs 20 mul sub def
+        /cx px ex crl 0.5 mul mul add ey 6 mul add def
+        /cy py ey crl 0.5 mul mul add ex 6 mul sub def
+        /qx px ex crl mul add def /qy py ey crl mul add def
+        gsave //ff--alpha? exec
+          { 0.12 setalpha m /Dark get aload pop setrgbcolor }
+          { m /Base get aload pop 3 { 0.85 mul 3 1 roll } repeat setrgbcolor } ifelse
+          9 setlinewidth newpath px py moveto cx cy cx cy qx qy curveto stroke grestore
+        gsave //ff--alpha? exec { 0.45 setalpha } if m /Hi get aload pop setrgbcolor 3 setlinewidth
+          newpath px 4 add py 4 add moveto cx 4 add cy 4 add cx 4 add cy 4 add qx 4 add qy 4 add curveto
+          stroke grestore
+      } forall
+    } forall
+    grestore
+  } if
+  2 46 10 m /Hi get aload pop 0.95 LX neg LY neg //ff--streak exec
+  10 70 12 m /Dark get aload pop 0.55 LX LY //ff--streak exec
+  end
+} bind def
+
+% Inflates the letters into foil-balloon pillows: the outline grows and
+% rounds, then is shaded by depth with the font's material (silver when
+% none is set): a crimped seam round the edge, a dark side band and a
+% bright crest offset toward the light, specular streaks, pinch creases
+% at inner corners (/Seams) and a soft cast shadow. Slow: about 60 bands
+% per glyph at gallery resolution (notes/1773-font-functors.md).
+% @kind: Procedure
+% @summary: Inflate letters into puffy foil-balloon pillows shaded with the font's material, with crimped seams and a soft shadow.
+% @example: /Times-Roman findfont << /Inflation 0.7 >> ff-inflate /PuffyTimes exch definefont pop
+% @param: /Inflation [ratio] How far the outline grows and rounds, 0 to 1.5; 1 is a tenth of the em (default 0.7)
+% @param: /Light [array] Direction toward the light as [dx dy] in glyph space (default [-0.55 0.83], upper left)
+% @param: /Seams [boolean] Crimped seam round the edge and pinch creases at inner corners (default true)
+% @param: /Shadow [boolean] A soft cast shadow below the letter (default true)
+% @param: /ShadowColor [rgb array] Colour of the cast shadow on its darkest step (default [0.80 0.78 0.76])
+/ff-inflate {
+  //ff--inflate-defaults //ff--setup exec
+  dup /Inflation get dup 0 lt exch 1.5 gt or { ff-inflation-must-be-0-to-1.5 } if
+  dup length 2 add dict copy dup /FFShaded true put
+  dup /FFPad 1 index /Inflation get 100 mul 60 add put
+  dup { //ff--inflate-paint exec } //fp-curry exec
+  //ff--set-paint exec
+} bind def
+
+% @internal
+/ff--balloon-defaults << /Metal /Silver /Reflectivity 0.8 /Inflation 0.7
+  /Light [-0.55 0.83] /Seams true /Shadow true /ShadowColor [0.80 0.78 0.76] >> def
+
+% A metallic foil balloon: ff-material then ff-inflate with one settings
+% dictionary.
+% @kind: Procedure
+% @summary: Turn letters into metallic foil balloons: ff-material composed with ff-inflate.
+% @example: /Times-Roman findfont << /Metal /Silver /Inflation 0.8 /Seams true >> ff-balloon /Times-Balloon exch definefont pop
+% @param: /Metal [name] /Silver, /Gold, /Chrome, /Rose or /Copper (default /Silver)
+% @param: /Reflectivity [0..1] How mirror-like the foil is (default 0.8)
+% @param: /Inflation [ratio] How far the outline grows and rounds, 0 to 1.5 (default 0.7)
+% @param: /Light [array] Direction toward the light as [dx dy] in glyph space (default [-0.55 0.83])
+% @param: /Seams [boolean] Crimped seams and pinch creases (default true)
+% @param: /Shadow [boolean] A soft cast shadow (default true)
+% @param: /ShadowColor [rgb array] Colour of the cast shadow on its darkest step (default [0.80 0.78 0.76])
+/ff-balloon {
+  //ff--balloon-defaults //ff--setup exec
+  dup 3 1 roll //ff-material exec exch //ff-inflate exec
+} bind def
+
+% ----------------------------------------------------------- outline
+
+% @internal
+/ff--outline-defaults << /Width 30 /Inline false /Gap 30 /InlineColor [1 1 1] >> def
+
+% @internal
+/ff--outline-paint {
+  4 dict begin /P exch def
+  1 setlinejoin
+  P /Inline get {
+    currentrgbcolor 3 array astore /ink exch def
+    gsave fill grestore
+    gsave //ff-glyphpath exec clip
+      P /InlineColor get aload pop setrgbcolor
+      //ff-glyphpath exec P /Gap get P /Width get add 2 mul setlinewidth stroke
+      ink aload pop setrgbcolor
+      //ff-glyphpath exec P /Gap get 2 mul setlinewidth stroke
+    grestore
+  } {
+    P /Width get setlinewidth stroke
+  } ifelse
+  end
+} bind def
+
+% Strokes the outline instead of filling it (in the colour current at
+% show); with /Inline true the letter is filled and a thin line of
+% /InlineColor runs inside it, /Gap in from the edge.
+% @kind: Procedure
+% @summary: Draw letters as outlines, or filled with an inline: a thin contrasting line inside each stroke.
+% @example: /Times-Bold findfont << /Width 24 >> ff-outline /HollowTimes exch definefont pop
+% @param: /Width [multiple of 1/1000 em] Outline stroke width, or the inline's width with /Inline (default 30)
+% @param: /Inline [boolean] Fill the letter and cut a thin line inside it instead (default false)
+% @param: /Gap [multiple of 1/1000 em] How far in from the edge the inline runs (default 30)
+% @param: /InlineColor [rgb array] The inline's colour (default [1 1 1])
+/ff-outline {
+  //ff--outline-defaults //ff--setup exec
+  dup length 1 add dict copy dup /FFPad 1 index /Width get put
+  dup { //ff--outline-paint exec } //fp-curry exec
+  //ff--set-paint exec
+} bind def
+
+% ----------------------------------------------------------- shadow
+
+% @internal
+/ff--shadow-defaults << /Offset [40 -40] /Color [0.35 0.35 0.35] /Blur 0 >> def
+
+% ( P inner -- )
+% @internal
+/ff--shadow-paint {
+  4 dict begin /inner exch def /P exch def
+  gsave
+    P /Offset get aload pop translate
+    P /Color get aload pop setrgbcolor
+    P /Blur get dup 0 gt {
+      /b exch def 1 setlinejoin
+      //ff--alpha? exec {
+        0 1 5 { /j exch def gsave 0.16 setalpha
+          //ff-glyphpath exec b 2 mul 1 j 6 div sub mul dup 0 gt { setlinewidth stroke } { pop } ifelse
+          grestore } for
+      } {
+        P /Color get aload pop 3 { 0.5 mul 0.5 add 3 1 roll } repeat setrgbcolor
+        //ff-glyphpath exec b setlinewidth stroke
+        P /Color get aload pop setrgbcolor
+      } ifelse
+    } { pop } ifelse
+    //ff-glyphpath exec fill
+  grestore
+  //ff-glyphpath exec gsave inner grestore
+  end
+} bind def
+
+% A drop shadow under whatever the font already paints.
+% @kind: Procedure
+% @summary: Add a drop shadow, optionally blurred, under a font's own paint.
+% @example: /Times-Roman findfont << /Offset [40 -40] /Blur 20 >> ff-shadow /ShadowTimes exch definefont pop
+% @param: /Offset [array] Shadow offset [dx dy] in 1/1000 em (default [40 -40])
+% @param: /Color [rgb array] Shadow colour (default [0.35 0.35 0.35])
+% @param: /Blur [multiple of 1/1000 em] Soft edge width; 0 is a hard shadow (default 0)
+/ff-shadow {
+  //ff--shadow-defaults //ff--setup exec
+  dup length 1 add dict copy
+  dup /FFPad 1 index /Offset get aload pop abs exch abs 2 copy lt { exch } if pop
+    2 index /Blur get add put
+  { //ff--shadow-paint exec }
+  //ff--wrap-paint exec
+} bind def
+
+% ----------------------------------------------------------- extrude
+
+% @internal
+/ff--extrude-defaults << /Depth 80 /Angle -45 /Side [0.25 0.20 0.16] >> def
+
+% ( P inner -- )
+% @internal
+/ff--extrude-paint {
+  8 dict begin /inner exch def /P exch def
+  /d P /Depth get def /ca P /Angle get cos def /sa P /Angle get sin def
+  /n d 3 div ceiling cvi def n 1 lt { /n 1 def } if
+  n -1 1 { /k exch def /f k n div def
+    gsave d f mul ca mul d f mul sa mul translate
+      P /Side get aload pop 3 { 1 f 0.45 mul sub mul 3 1 roll } repeat setrgbcolor
+      //ff-glyphpath exec fill
+    grestore } for
+  //ff-glyphpath exec gsave inner grestore
+  end
+} bind def
+
+% 3-D block letters: stacked copies of the glyph toward /Angle in /Side's
+% colour (darker toward the back), with the font's own paint as the face.
+% @kind: Procedure
+% @summary: Extrude letters into 3-D blocks: stacked offset copies in a side colour, the face on top.
+% @example: /Helvetica-Bold findfont << /Depth 90 /Angle -40 >> ff-extrude /BlockHelv exch definefont pop
+% @param: /Depth [multiple of 1/1000 em] How far the block extends (default 80)
+% @param: /Angle [degrees] Direction of the extrusion (default -45, down and right)
+% @param: /Side [rgb array] Colour of the sides at the face; it darkens toward the back (default [0.25 0.20 0.16])
+/ff-extrude {
+  //ff--extrude-defaults //ff--setup exec
+  dup length 1 add dict copy dup /FFPad 1 index /Depth get put
+  { //ff--extrude-paint exec }
+  //ff--wrap-paint exec
+} bind def
+
+% ----------------------------------------------------------- distress
+
+% @internal
+/ff--distress-defaults << /Amount 0.15 /Seed 1 >> def
+
+% ( P inner -- ) clips the inner paint with speckle and scratch holes:
+% an even-odd clip of a big box and the holes
+% @internal
+/ff--distress-paint {
+  12 dict begin /inner exch def /P exch def
+  P /Seed get //ff-seed exec
+  /a P /Amount get def
+  newpath -500 -600 moveto 2000 0 rlineto 0 2000 rlineto -2000 0 rlineto closepath
+  a 900 mul cvi { % speckles: mostly pinholes, a few blotches
+    /x //ff--uni exec 1000 mul 50 sub def /y //ff--uni exec 900 mul 150 sub def
+    /r //ff--uni exec dup dup mul mul 30 mul 3 add def
+    x r add y moveto x y r 0 360 arc closepath } repeat
+  a 40 mul cvi { % scratches: thin slanted slivers
+    /x //ff--uni exec 1000 mul def /y //ff--uni exec 800 mul 100 sub def
+    /ang //ff--uni exec 60 mul 30 sub def /len //ff--uni exec 300 mul 80 add def
+    /w //ff--uni exec 6 mul 3 add def
+    x y moveto ang cos len mul ang sin len mul rlineto
+    ang 90 add cos w mul ang 90 add sin w mul rlineto
+    ang cos len neg mul ang sin len neg mul rlineto closepath } repeat
+  eoclip newpath
+  //ff-glyphpath exec gsave inner grestore
+  end
+} bind def
+
+% Worn print: speckle and scratch holes cut through whatever the font
+% paints, seeded per glyph.
+% @kind: Procedure
+% @summary: Wear letters like old print: seeded speckle and scratch holes cut through the paint.
+% @example: /Times-Bold findfont << /Amount 0.2 /Seed 3 >> ff-distress /WornTimes exch definefont pop
+% @param: /Amount [0..1] How worn: the number of speckles and scratches (default 0.15)
+% @param: /Seed [integer] Texture seed (default 1)
+/ff-distress {
+  //ff--distress-defaults //ff--setup exec
+  { //ff--distress-paint exec }
+  //ff--wrap-paint exec
+} bind def
+
+% ----------------------------------------------------------- inkbleed
+
+% @internal
+/ff--inkbleed-defaults << /Amount 0.5 /Seed 1 >> def
+
+% ( P inner -- ) a rough, slightly grown halo in a lighter tint of the
+% current colour, then the inner paint
+% @internal
+/ff--inkbleed-paint {
+  12 dict begin /inner exch def /P exch def
+  P /Seed get //ff-seed exec
+  /a P /Amount get def
+  gsave
+    currentrgbcolor 3 array astore /ink exch def
+    1 setlinejoin 1 setlinecap
+    % two rough halos: a wide faint one, a narrower darker one
+    [ [ 90 0.62 0.30 ] [ 44 0.40 0.55 ] ] { aload pop /al exch def /lit exch def /wd exch def
+      gsave
+        ink aload pop 3 { lit mul 1 lit sub add 3 1 roll } repeat setrgbcolor
+        //ff--alpha? exec { al setalpha } { ink aload pop 3 { 0.5 mul lit mul 1 0.5 lit mul sub add 3 1 roll } repeat setrgbcolor } ifelse
+        //ff-glyphpath exec
+        { exch //ff--uni exec 0.5 sub a 30 mul mul add
+          exch //ff--uni exec 0.5 sub a 30 mul mul add } //ff-pathmap exec
+        a wd mul setlinewidth gsave stroke grestore fill
+      grestore } forall
+  grestore
+  gsave
+    //ff-glyphpath exec a 10 mul setlinewidth 1 setlinejoin stroke
+  grestore
+  //ff-glyphpath exec gsave inner grestore
+  end
+} bind def
+
+% Ink spreading into paper: a rough halo grown round each letter, in a
+% lighter tint, under the font's own paint, which is fattened slightly.
+% @kind: Procedure
+% @summary: Bleed ink into the paper: a rough lighter halo and a slight spread round each letter.
+% @example: /Times-Roman findfont << /Amount 0.6 >> ff-inkbleed /BledTimes exch definefont pop
+% @param: /Amount [0..1] How far the ink spreads (default 0.5)
+% @param: /Seed [integer] Texture seed for the rough halo (default 1)
+/ff-inkbleed {
+  //ff--inkbleed-defaults //ff--setup exec
+  dup length 1 add dict copy dup /FFPad 1 index /Amount get 80 mul put
+  { //ff--inkbleed-paint exec }
+  //ff--wrap-paint exec
+} bind def
+
+% ----------------------------------------------------------- warp
+
+% @internal
+/ff--warp-defaults << /Mode /wave /Amount 0.3 >> def
+
+% ( P -- ) a geometry stage
+% @internal
+/ff--warp-stage {
+  4 dict begin /P exch def /a P /Amount get def
+  % the glyph's middle: half its advance, at least 100 units
+  /ff.wc ff.str stringwidth pop 2 div dup 100 lt { pop 100 } if def
+  P /Mode get
+  dup /wave eq { pop { exch dup 3 1 roll 0.9 mul sin a 60 mul mul add } } if
+  dup /arc eq { pop { exch dup 3 1 roll ff.wc sub ff.wc div dup mul a 150 mul mul add } } if
+  dup /bulge eq { pop { dup 340 sub dup mul 120000 div 1 exch sub a mul 1 add
+                        3 -1 roll ff.wc sub mul ff.wc add exch } } if
+  dup /shear eq { pop { dup a 0.6 mul mul 3 -1 roll add exch } } if
+  //ff-pathmap exec
+  end
+} bind def
+
+% Bends each glyph's outline with a nonlinear warp, by flattening the path
+% and rebuilding it point by point. Each mode works on the glyph alone
+% (BuildChar does not know where in the string a glyph sits): /arc lifts
+% each letter's sides like a smile, /wave ripples it, /bulge swells its middle,
+% /shear slants it.
+% @kind: Procedure
+% @summary: Bend each glyph's outline with a nonlinear warp: arc, wave, bulge or shear.
+% @example: /Times-Roman findfont << /Mode /wave /Amount 0.4 >> ff-warp /WavyTimes exch definefont pop
+% @param: /Mode [name] /arc, /wave, /bulge or /shear (default /wave)
+% @param: /Amount [ratio] Strength; 0 leaves the glyph as it is (default 0.3)
+/ff-warp {
+  //ff--warp-defaults //ff--setup exec
+  [ /arc /wave /bulge /shear ] false exch { 2 index /Mode get eq or } forall
+    not { ff-warp-mode-must-be-arc-wave-bulge-or-shear } if
+  dup length 1 add dict copy dup /FFPad 1 index /Amount get abs 200 mul put
+  dup { //ff--warp-stage exec } //fp-curry exec
+  //ff--add-geom exec
+} bind def
+
+% ----------------------------------------------------------- handwritten
+
+% @internal
+/ff--handwritten-defaults << /Jitter 0.4 /Seed 1 >> def
+
+% ( P -- ) a geometry stage: a small per-glyph tilt, lift and squash, and a
+% smooth low-frequency wobble of the outline (a few sines with seeded
+% phases), so strokes stay strokes and letters stay legible
+% @internal
+/ff--hand-stage {
+  16 dict begin /P exch def /j P /Jitter get def
+  P /Seed get //ff-seed exec
+  /rot //ff--uni exec 0.5 sub j 12 mul mul def
+  /lift //ff--uni exec 0.5 sub j 60 mul mul def
+  /sq //ff--uni exec 0.5 sub j 0.16 mul mul 1 add def
+  /p1 //ff--uni exec 360 mul def /p2 //ff--uni exec 360 mul def
+  /p3 //ff--uni exec 360 mul def /p4 //ff--uni exec 360 mul def
+  /amp j 18 mul def
+  { /y exch def /x exch def
+    x y p1 add 1.1 mul sin amp mul add  x 0.7 mul p3 add sin amp 0.5 mul mul add
+    y x p2 add 1.3 mul sin amp mul add  y 0.6 mul p4 add sin amp 0.5 mul mul add
+    % tilt about the glyph's middle, squash, lift
+    350 sub /v exch def 300 sub /u exch def
+    u rot cos mul v rot sin mul sub 300 add
+    u rot sin mul v rot cos mul add sq mul 350 add lift add
+  } //ff-pathmap exec
+  end
+} bind def
+
+% A controlled per-glyph wobble of the outline: tilt, lift, squash and a
+% smooth wiggle, seeded per character (sloppy but legible: strokes bend,
+% letters never break).
+% @kind: Procedure
+% @summary: Wobble each glyph like a hand-lettered sign: seeded tilt, lift and a smooth wiggle that keeps letters legible.
+% @example: /Helvetica findfont << /Jitter 0.5 /Seed 2 >> ff-handwritten /HandHelv exch definefont pop
+% @param: /Jitter [0..1] How sloppy (default 0.4)
+% @param: /Seed [integer] Seed for the wobble (default 1)
+/ff-handwritten {
+  //ff--handwritten-defaults //ff--setup exec
+  dup length 1 add dict copy dup /FFPad 1 index /Jitter get 80 mul put
+  dup { //ff--hand-stage exec } //fp-curry exec
+  //ff--add-geom exec
+} bind def
+
+% ----------------------------------------------------------- typewriter
+
+% @internal
+/ff--typewriter-defaults << /Ink 0.8 /Wear 0.4 /Seed 1 >> def
+
+% ( P -- ) a type slug's strike: each glyph its own strike force (ink
+% density) and a slight offset; the ink fills in (a hairline spread), the
+% stronger half of the strike is darker, and a dry ribbon drops speckles.
+% Ideas from lib/typewriter.ps, written fresh for a single glyph.
+% @internal
+/ff--typewriter-paint {
+  16 dict begin /P exch def
+  P /Seed get //ff-seed exec
+  /ink P /Ink get def /wear P /Wear get def
+  /force //ff--uni exec 0.22 mul 0.78 add ink mul def
+  /tilt //ff--uni exec 0.5 sub def
+  currentrgbcolor /cb exch def /cg exch def /cr exch def
+  /tone { % k -- set the ink colour at density k over paper white
+    dup cr mul 1 2 index sub add exch dup cg mul 1 2 index sub add exch
+    dup cb mul 1 3 -1 roll sub add setrgbcolor } def
+  //ff--uni exec 0.5 sub 14 mul //ff--uni exec 0.5 sub 18 mul translate
+  gsave //ff-glyphpath exec clip
+    force tone //ff-glyphpath exec fill
+    % the side the slug hit harder prints a little darker, in soft steps
+    1 1 4 { /k exch def
+      force 1 k 0.025 mul add mul 1 2 copy gt { exch } if pop tone
+      tilt 0 gt { -100 -300 1300 450 k 90 mul sub }
+                { -100 300 k 90 mul add 1300 700 } ifelse rectfill } for
+  grestore
+  % ink fill-in: a hairline spread round the strike
+  gsave force 0.85 mul tone //ff-glyphpath exec 9 ink mul setlinewidth 1 setlinejoin stroke grestore
+  % dry ribbon: light speckles inside the letter
+  gsave //ff-glyphpath exec clip newpath 1 1 1 setrgbcolor
+    wear 120 mul cvi {
+      //ff--uni exec 1000 mul //ff--uni exec 900 mul 150 sub
+      //ff--uni exec dup mul 10 mul 2 add 0 360 arc fill } repeat
+  grestore
+  end
+} bind def
+
+% Typewritten strikes: uneven strike force per letter, ink fill-in, a
+% darker half where the slug hit harder, and dry-ribbon speckles. Use it
+% on a typewriter-like base such as Courier.
+% @kind: Procedure
+% @summary: Make letters look typewritten: uneven strike force, ink fill-in and dry-ribbon speckle.
+% @example: /Courier findfont << /Ink 0.85 /Wear 0.5 >> ff-typewriter /TypedCourier exch definefont pop
+% @param: /Ink [0..1] Ribbon ink: how dark a full strike prints (default 0.8)
+% @param: /Wear [0..1] Dry-ribbon speckle (default 0.4)
+% @param: /Seed [integer] Seed for the strikes (default 1)
+/ff-typewriter {
+  //ff--typewriter-defaults //ff--setup exec
+  dup length 1 add dict copy dup /FFPad 30 put
+  dup { //ff--typewriter-paint exec } //fp-curry exec
+  //ff--set-paint exec
+} bind def
+
+% ----------------------------------------------------------- carved
+
+% @internal
+/ff--carved-defaults << /Material /stone /Depth 80 /Seed 1 >> def
+
+% @internal
+/ff--carved-looks <<
+  /stone << /Face [0.62 0.60 0.56] /Dark [0.30 0.29 0.27] /Light [0.88 0.86 0.82] >>
+  /wood  << /Face [0.50 0.33 0.18] /Dark [0.22 0.13 0.06] /Light [0.78 0.60 0.40] >>
+  /metal << /Face [0.62 0.64 0.68] /Dark [0.22 0.24 0.28] /Light [0.95 0.96 0.98] >>
+>> def
+
+% ( P -- ) a V-cut: grain inside, a dark wall on the upper-left inner edge
+% (in shadow), a light wall on the lower-right, a dark line at the bottom
+% of the cut
+% @internal
+/ff--carved-paint {
+  16 dict begin /P exch def
+  P /Seed get //ff-seed exec
+  /look //ff--carved-looks P /Material get get def
+  /d P /Depth get def
+  gsave clip
+    look /Face get aload pop setrgbcolor clippath fill
+    P /Material get
+    dup /stone eq { % speckle grain
+      look /Dark get aload pop setrgbcolor
+      260 { //ff--uni exec 1100 mul 50 sub //ff--uni exec 1000 mul 200 sub
+            //ff--uni exec 4 mul 1 add 0 360 arc fill } repeat
+      look /Light get aload pop setrgbcolor
+      160 { //ff--uni exec 1100 mul 50 sub //ff--uni exec 1000 mul 200 sub
+            //ff--uni exec 3 mul 1 add 0 360 arc fill } repeat } if
+    dup /wood eq { % wavy grain lines
+      look /Dark get aload pop setrgbcolor 3 setlinewidth
+      /ph //ff--uni exec 360 mul def
+      -200 22 900 { /gy exch def
+        newpath -100 gy moveto
+        -100 40 1200 { dup gy exch 0.6 mul ph add gy 0.9 mul add sin 9 mul add lineto } for
+        stroke } for } if
+    dup /metal eq { % brushed lines
+      0 1 140 { pop
+        //ff--uni exec 0.3 mul 0.75 add setgray 1.5 setlinewidth
+        newpath -100 //ff--uni exec 1000 mul 200 sub dup 3 1 roll moveto 1300 exch lineto stroke } for } if
+    pop
+  grestore
+  % walls: shadowed wall faces the light (upper left), lit wall the lower right
+  /sx 0.6 def /sy -0.8 def
+  [ [ 0.6 -0.8 /Dark ] [ -0.6 0.8 /Light ] ] { aload pop /wall exch def /sy exch def /sx exch def
+    1 1 4 { /k exch def
+      gsave //ff-glyphpath exec clip
+        0 d 1 k 1 sub 0.22 mul sub mul //ff--cres exec
+        look /Face get aload pop look wall get aload pop
+        4 { pop } repeat pop pop
+        /fk k 4 div def
+        0 1 2 { /c exch def look /Face get c get dup look wall get c get exch sub fk mul add } for
+        setrgbcolor clippath fill
+      grestore } for } forall
+  % the bottom of the V: a thin dark line along the middle, approximated
+  % by the outline shifted half the depth into the cut
+  gsave //ff-glyphpath exec clip look /Dark get aload pop setrgbcolor 2 setlinewidth
+    d 0.5 mul 0.6 mul d -0.5 mul 0.8 mul translate //ff-glyphpath exec stroke
+  grestore
+  end
+} bind def
+
+% Letters engraved into stone, wood or metal: a grain texture inside the
+% glyph, a bevelled V-cut lit from the upper left (dark wall facing the
+% light, light wall opposite).
+% @kind: Procedure
+% @summary: Carve letters into stone, wood or metal: grain texture and a bevelled V-cut lit from the upper left.
+% @example: /Times-Bold findfont << /Material /stone >> ff-carved /CarvedTimes exch definefont pop
+% @param: /Material [name] /stone, /wood or /metal (default /stone)
+% @param: /Depth [multiple of 1/1000 em] Width of the bevelled walls (default 80)
+% @param: /Seed [integer] Grain seed (default 1)
+/ff-carved {
+  //ff--carved-defaults //ff--setup exec
+  //ff--carved-looks 1 index /Material get known not
+    { ff-carved-material-must-be-stone-wood-or-metal } if
+  dup { //ff--carved-paint exec } //fp-curry exec
+  //ff--set-paint exec
+} bind def
+
+% ----------------------------------------------------------- glass
+
+% @internal
+/ff--glass-defaults << /Tint [0.55 0.78 0.92] /Opacity 0.35 >> def
+
+% ( P -- ) a tinted see-through body, an edge rim, a highlight on the lit
+% edges and a brighter caustic on the far ones. With setalpha the body is
+% translucent; without it, a pale opaque tint.
+% @internal
+/ff--glass-paint {
+  8 dict begin /P exch def
+  /tc P /Tint get def /op P /Opacity get def
+  gsave
+    //ff--alpha? exec { tc aload pop setrgbcolor op setalpha }
+      { tc aload pop 3 { op mul 1 op sub add 3 1 roll } repeat setrgbcolor } ifelse
+    fill
+  grestore
+  % the background seen through the glass, displaced: a faint copy of the
+  % edges shifted down and right, as a lens shifts what is behind it
+  gsave //ff-glyphpath exec clip
+    //ff--alpha? exec { tc aload pop 3 { 0.6 mul 3 1 roll } repeat setrgbcolor 0.25 setalpha }
+      { tc aload pop 3 { 0.55 mul 0.4 add 3 1 roll } repeat setrgbcolor } ifelse
+    18 -18 translate //ff-glyphpath exec 10 setlinewidth stroke
+  grestore
+  8 44 10 1 1 1 1.0 0.55 -0.83 //ff--streak exec
+  2 22 6 tc 0 get 0.4 mul 0.6 add tc 1 get 0.4 mul 0.6 add tc 2 get 0.4 mul 0.6 add
+    0.6 -0.55 0.83 //ff--streak exec
+  gsave //ff-glyphpath exec clip
+    tc aload pop 3 { 0.55 mul 3 1 roll } repeat setrgbcolor
+    //ff-glyphpath exec 22 setlinewidth 1 setlinejoin stroke
+    tc aload pop 3 { 0.30 mul 3 1 roll } repeat setrgbcolor
+    //ff-glyphpath exec 7 setlinewidth stroke
+  grestore
+  end
+} bind def
+
+% Glass letters: a translucent tinted body (with pscat's setalpha; a pale
+% tint elsewhere), a faintly displaced copy of the edges where light bends
+% through, a specular highlight on the lit edges, a caustic on the far
+% ones and a darker rim.
+% @kind: Procedure
+% @summary: Make letters glass: a translucent tint, highlights, a caustic and an edge rim.
+% @example: /Helvetica-Bold findfont << /Tint [0.5 0.8 0.6] >> ff-glass /GlassHelv exch definefont pop
+% @param: /Tint [rgb array] The glass colour (default [0.55 0.78 0.92])
+% @param: /Opacity [0..1] How much of the tint covers what is behind (default 0.35)
+/ff-glass {
+  //ff--glass-defaults //ff--setup exec
+  dup { //ff--glass-paint exec } //fp-curry exec
+  //ff--set-paint exec
+} bind def
+
+% ----------------------------------------------------------- watercolor
+
+% @internal
+/ff--watercolor-defaults << /Alpha 0.35 /Wet 25 /Layers 3 /Bloom 0.6 /Grain 0.3 /Seed 1 >> def
+
+% ( P -- ) pkwash over the glyph path; pkwash reads the current colour
+% @internal
+/ff--watercolor-paint {
+  2 dict begin /P exch def
+  /pkwash where { pop } { ff-watercolor-needs-paintkit } ifelse
+  << /Alpha P /Alpha get /Wet P /Wet get /Layers P /Layers get
+     /Bloom P /Bloom get /Grain P /Grain get
+     /Seed P /Seed get ff.code 7919 mul add ff.count 104729 mul add >>
+  /pkwash load exec
+  end
+} bind def
+
+% Paints each glyph as a watercolor wash in the colour current at show,
+% with lib/paintkit.ps's pkwash (wobbly wet edges, a darker drying rim,
+% granulation). Load (lib/artkit.ps) and (lib/paintkit.ps) first; this
+% functor checks for pkwash when it is called and when a glyph is drawn.
+% @kind: Procedure
+% @summary: Paint letters as watercolor washes with paintkit's pkwash (load artkit and paintkit first).
+% @example: /pkwash where { pop /Times-Bold findfont << /Wet 30 >> ff-watercolor pop } if
+% @param: /Alpha [0..1] Per-layer wash strength (default 0.35)
+% @param: /Wet [multiple of 1/1000 em] How far the wet edge wanders (default 25)
+% @param: /Layers [count] Translucent passes (default 3)
+% @param: /Bloom [0..1] Darker drying rim (default 0.6)
+% @param: /Grain [0..1] Pigment granulation (default 0.3)
+% @param: /Seed [integer] Seed for the wash (default 1)
+/ff-watercolor {
+  /pkwash where { pop } { ff-watercolor-needs-paintkit } ifelse
+  //ff--watercolor-defaults //ff--setup exec
+  dup length 1 add dict copy dup /FFPad 1 index /Wet get 2 mul put
+  dup { //ff--watercolor-paint exec } //fp-curry exec
+  //ff--set-paint exec
+} bind def
+
+% ----------------------------------------------------------- embroidered
+
+% @internal
+/ff--embroidered-defaults << /StitchLength 40 /Thread null /Seed 1 >> def
+
+% ( P -- ) satin stitches: close slanted threads across the glyph, each a
+% dark line with a lighter offset sheen and a little seeded unevenness;
+% then a running stitch along the outline
+% @internal
+/ff--embroidered-paint {
+  16 dict begin /P exch def
+  P /Seed get //ff-seed exec
+  P /Thread get dup null eq { pop currentrgbcolor 3 array astore } if /th exch def
+  /sl P /StitchLength get def
+  /shade { % k -- thread colour scaled by k
+    /kk exch def th aload pop 3 { kk mul 3 1 roll } repeat setrgbcolor } def
+  1 setlinecap
+  gsave //ff-glyphpath exec clip
+    0.55 shade clippath fill
+    % satin: lines at 60 degrees, about 11 units apart
+    -700 20 1200 { /u exch def
+      /jit //ff--uni exec 0.5 sub 5 mul def
+      0.80 //ff--uni exec 0.12 mul add shade 15 setlinewidth
+      newpath u jit add -300 moveto 700 1212 rlineto stroke
+      1.25 //ff--uni exec 0.2 mul add shade 4 setlinewidth
+      newpath u jit add 3 sub -300 moveto 700 1212 rlineto stroke
+    } for
+  grestore
+  % running stitch: a dashed thread a little in from the edge
+  gsave //ff-glyphpath exec clip
+    //ff-glyphpath exec 0.30 shade 30 setlinewidth stroke
+    //ff-glyphpath exec 0.95 shade 14 setlinewidth [sl sl 0.4 mul] 0 setdash stroke
+    //ff-glyphpath exec 1.35 shade 4 setlinewidth [sl sl 0.4 mul] 0 setdash stroke
+  grestore
+  end
+} bind def
+
+% Embroidered letters: a satin-stitch fill of close slanted threads with a
+% sheen, and a running stitch round the outline. The thread is /Thread or
+% the colour current at show.
+% @kind: Procedure
+% @summary: Embroider letters: a satin-stitch fill of slanted threads and a running stitch round the outline.
+% @example: /Helvetica-Bold findfont << /Thread [0.8 0.15 0.2] >> ff-embroidered /StitchHelv exch definefont pop
+% @param: /StitchLength [multiple of 1/1000 em] Length of one running stitch (default 40)
+% @param: /Thread [rgb array] Thread colour; null uses the colour current at show (default null)
+% @param: /Seed [integer] Seed for the stitch unevenness (default 1)
+/ff-embroidered {
+  //ff--embroidered-defaults //ff--setup exec
+  dup { //ff--embroidered-paint exec } //fp-curry exec
+  //ff--set-paint exec
+} bind def
+
+% ----------------------------------------------------------- animate
+
+% A time-dependent font for animation: each stage is [params /functor]
+% as in ff-pipe, but params may be a procedure { t -- params } that is
+% called with /Time. Call it once per frame and definefont the result
+% under the same name; the frame then shows with the new font.
+% @kind: Procedure
+% @summary: Build a font for one animation frame: a pipeline whose stage settings may be { t -- params } procedures of /Time.
+% @example: /Times-Roman findfont << /Time 0.5 /Stages [ [ { 0.4 mul << /Amount 3 -1 roll >> } /ff-warp ] ] >> ff-animate pop
+% @param: /Time [ratio] The frame's time, passed to each settings procedure (default 0)
+% @param: /Stages [array] Stages [params /functor], params a dict or a { t -- dict } procedure (default [])
+/ff-animate {
+  exch //ff--font exec exch
+  dup type /dicttype ne { ff-params-must-be-a-dict } if
+  6 dict begin
+  dup /Time 0 //ff--get exec /t exch def
+  /Stages [] //ff--get exec
+  dup type dup /arraytype ne exch /packedarraytype ne and
+    { ff-stages-must-be-an-array } if
+  [ exch {
+      dup type dup /arraytype ne exch /packedarraytype ne and
+        { ff-stage-must-be-params-and-functor } if
+      dup length 2 ne { ff-stage-must-be-params-and-functor } if
+      aload pop /fn exch def
+      dup //ff--proc? exec { t exch exec } if
+      /fn load 2 array astore
+    } forall ]
+  end
+  //ff-pipe exec
+} bind def
