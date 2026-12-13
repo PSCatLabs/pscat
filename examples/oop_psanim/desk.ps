@@ -13,7 +13,7 @@
 %   -----------------------   ---------------------------------------------
 %   canvases, in a tree       Canvas objects: a box, a shape (/outline), kids.
 %                             /paint clips to the shape and paints the kids.
-%   events, as dictionaries   dictionaries: << /Name /Down /X 97 /Y 174 >>.
+%   events, as dictionaries   dictionaries: << /Name /Down /X 97 /Y 195 >>.
 %   interests                 a canvas lists the event names it /wants.
 %   distribution              a pointer event goes down the tree to the top
 %                             canvas under the point; a kid is asked before
@@ -49,7 +49,7 @@
 %
 %   psanim sheet --read-root . --signals clicks.csv examples/oop_psanim/desk.ps -o sheet.png
 %       with clicks.csv:   t,mousex,mousey,click!
-%                          4.2,97,174,1
+%                          4.2,97,195,1
 
 (lib/functional.ps) run
 (lib/oop.ps) run

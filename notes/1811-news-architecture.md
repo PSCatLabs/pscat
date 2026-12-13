@@ -35,11 +35,11 @@ psanim was cloned read-only into the session's scratch directory and its CLI bui
 | Command | Result |
 |---|---|
 | `psanim info --read-root . examples/oop_psanim/cast.ps` | `mode stateful (30 ticks/s, frames in order)`, 150 frames |
-| `psanim check --read-root . examples/oop_psanim/{cast,desk}.ps` | `ok: no problems found`; mean 0.3 and 4.0 ms a frame at preview size |
-| `psanim frame ... cast.ps --frame 50` against `pscat --page 640x360 -e '/CastFrameAt 50 def (examples/oop_psanim/cast.ps) run'` | 0 of 691 200 colour values differ |
-| `psanim frame ... desk.ps --frame 80` against `/DeskFrameAt 80` | 0 of 972 000 differ |
+| `psanim check --read-root . examples/oop_psanim/{cast,desk}.ps` | `ok: no problems found`; mean 0.3 ms a frame (cast), 1.6 to 4.0 ms over two runs (desk), at preview size |
+| `psanim render --read-root . --format png` (150 frames) against `pscat --page 640x360 -e '/CastFrameAt k def (examples/oop_psanim/cast.ps) run'` for k = 0..149 | all 150 pairs identical, pixel for pixel |
+| the same for `desk.ps` and `/DeskFrameAt k` at 720x450 | all 150 pairs identical |
 | `psanim frame --signals clicks.csv ... desk.ps --frame 140`, the CSV being `t,mousex,mousey,click!` / `4.2,97,195,1` | the ball is paused again: psanim's own click reached the Button object |
-| `--max-steps` by bisection, at 0 and at 150 ticks | cast 243 613 and 525 899; desk 307 699 and 585 408: about 1 900 steps a tick |
+| `--max-steps` by bisection, at 0 and at 150 ticks | cast 243 613 and 525 899; desk 309 225 and 585 408: about 1 900 steps a tick |
 | `gs -dNOSAFER` 10.07.1 on both strips | render without error (not compared) |
 
 CI has no psanim, so those rows are a record of a hand run. The psanim contact sheets are

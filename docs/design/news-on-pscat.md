@@ -85,11 +85,11 @@ two lines:
 
 | # | Gap | Where | What it costs today |
 |---|---|---|---|
-| 1 | psanim 0.2.0 is built on pscat 0.8.0, which does not carry `lib/oop.ps`. | psanim (its pscat version) | The clip needs `--read-root .` to find the file, or the library pasted into the clip. The browser and C hosts read built-in libraries only, so there it must be pasted in. Goes away when psanim moves to pscat 0.9.0. |
+| 1 | psanim 0.2.0 is built on pscat 0.8.0, which does not carry `lib/oop.ps`. | psanim (its pscat version) | The clip needs `--read-root .` to find the file, or the library pasted into the clip. The browser host and the C library read built-in libraries only (`crates/psanim-ffi/src/lib.rs` sets empty read roots; checked), so there it must be pasted in. Goes away when psanim moves to pscat 0.9.0. |
 | 2 | `oop.ps` refuses a field or method named like a PostScript operator, but knows nothing of psanim's words. | `lib/oop.ps` | A field called `width` hides psanim's `width` inside that object's methods, silently (found by the research run). Avoid `now`, `dt`, `frame`, `width`, `height`, `span` as field names. |
 | 3 | Nothing reaches a running movie except numbers, short strings and "an event happened at time t". There is no way to hand it a dictionary. | psanim | A message such as "the build is at 72%" has to be squeezed into a number signal, and "here is today's agenda" cannot be sent at all. The desk sketch reads its messages from a list inside the file. |
 | 4 | A program hears about input only by asking every tick (`/click eventcount`). The host cannot call a procedure. | psanim | Works (the desk sketch does it), but every interactive program writes the same polling loop. |
-| 5 | The state exists only inside one running interpreter. `psanim frame`, and each call through `psanim mcp`, starts a new process and replays every tick from zero. | psanim, both MCP servers | An agent cannot send a program now and a message later. This is the largest gap between what exists and NeWS. |
+| 5 | The state exists only inside one running interpreter. `psanim frame`, and each call through `psanim mcp`, starts a new process and replays every tick from zero. pscat's own MCP server and the separate `pscat-mcp` server keep nothing between calls either. | psanim, the MCP servers | An agent cannot send a program now and a message later. This is the largest gap between what exists and NeWS. |
 | 6 | An object cannot write itself out. | `lib/oop.ps` | State cannot be saved, moved to another host or shown to an agent as text. |
 | 7 | Objects that are stepped are not processes: one cannot wait in the middle of a procedure for an event. | pscat (the interpreter has one thread of control) | Behaviour is written as small state machines (a countdown and a flag), not as straight-line code. Fine for actors, awkward for a dialogue. |
 
@@ -102,8 +102,8 @@ cast or of the desk is about 1 900 steps, measured with `--max-steps`
 ## 2. What NeWS was, in five parts
 
 NeWS, the Network extensible Window System, began in 1984 at Sun as James
-Gosling's SunDew; David Rosenthal joined it, and Sun announced it in October
-1986 (BK ch. 1 and §2.1, V). The class system is covered in
+Gosling's SunDew; David Rosenthal joined it (BK §2.1, V), and Sun announced
+it in 1986. The class system is covered in
 [`oop-postscript.md`](oop-postscript.md); this section is about the rest.
 Source keys and the V / S / I marks are those of section 10.
 
@@ -230,7 +230,13 @@ signals. And `psanim mcp`, eight tools for agents (`check`, `sheet`,
 - **No memory between tool calls.** "The server runs each tool as a child
   process of its own executable" (`crates/psanim-cli/src/mcp.rs`, checked).
   That is a sound safety choice, and it means a stateful movie is replayed
-  from tick zero on every call.
+  from tick zero on every call. The same holds on the pscat side: the
+  server in this repository runs each render as a `pscat` child process
+  (`src/mcp_server.rs`, checked), and the hosted server's README says
+  "Stateless: no sessions, no storage"
+  ([PSCatLabs/pscat-mcp](https://github.com/PSCatLabs/pscat-mcp), checked).
+  `psanim-mcp`, a separate repository, holds a README and one open issue
+  to scaffold it.
 - **No processes, no event handlers, no retained canvases, no scene
   graph.** The last is on purpose: "There is no timeline and no scene
   graph."
@@ -246,6 +252,20 @@ follows for deciding where a feature goes:
 > A feature goes to PSCat if a host with no timeline would need it [...]. It
 > stays in psanim if it involves time, scenes or the catalog. It goes to
 > the host if it touches the OS or the page.
+
+**What psanim uses from pscat** (its `docs/pscat-integration.md`; each name
+below was found in its source by search; the pscat side is in `docs/dev/HANDOFF.md`):
+`register_operator` for its roughly 70 native words; a save object held by
+the host (`host::Value`) for the per-frame rollback; `swap_canvas` with a
+transparent page for layers and the persistent canvas; `current_path` and
+`set_current_path`; the canvas pixels; `Limits`, read roots and
+`set_interrupt`; `set_clock_source`, so `realtime` reads movie time; the
+group and graphics-state queries (`open_group_count`,
+`innermost_group_serial`, `gsave_depth`); `hit_regions_at`; and shown text. It does not use the `/redraw` convention.
+HANDOFF marks three behaviours as ones psanim relies on, which roadmap items
+2.1 and 2.5 must leave alone: `swap_canvas` clears the 16-bit fill shadow
+and leaves the hit regions in place, the clip cache starts empty for every
+new clip, and the group queries are pure reads.
 
 Its list of what pscat would have to add for a widget without psanim is
 partly out of date, in pscat's favour. In this repository today: the
@@ -452,11 +472,11 @@ pscat 0.8.0) built from a read-only clone:
 | Check | Result |
 |---|---|
 | `psanim info --read-root . examples/oop_psanim/cast.ps` | `mode  stateful (30 ticks/s, frames in order)`, 150 frames |
-| `psanim check` on both files | `ok: no problems found`; mean 0.3 ms a frame (cast), 4.0 ms (desk), at preview size |
-| Frame 50 of `cast.ps` from psanim against `/CastFrameAt 50` on pscat (640 by 360) | 0 of 691 200 colour values differ |
-| Frame 80 of `desk.ps` from psanim against `/DeskFrameAt 80` on pscat (720 by 450) | 0 of 972 000 colour values differ |
-| `psanim frame --signals clicks.csv ... --frame 140` on `desk.ps`, the file holding one click at 4.2 s on the button | The ball is paused again and the button reads Resume: psanim's own pointer events reach the objects |
-| Steps to load and paint, then for 150 ticks more (`--max-steps`, by bisection) | cast: 243 613, then 525 899, so about 1 880 a tick. desk: 307 699, then 585 408, so about 1 850 a tick |
+| `psanim check` on both files | `ok: no problems found`; mean 0.3 ms a frame (cast) and 1.6 to 4.0 ms over two runs (desk), at preview size; `psanim render` writes all 150 desk frames as PNG in 0.8 s on one thread |
+| All 150 frames of `cast.ps` from `psanim render --format png` against `/CastFrameAt k` on pscat, k from 0 to 149 (640 by 360) | every pair identical, pixel for pixel |
+| All 150 frames of `desk.ps` against `/DeskFrameAt k` (720 by 450) | every pair identical |
+| `psanim frame --signals clicks.csv ... --frame 140` on `desk.ps`, the file holding one click at 4.2 s on the button (`4.2,97,195,1`) | The ball is paused again and the button reads Resume: psanim's own pointer events reach the objects |
+| Steps to load and paint, then for 150 ticks more (`--max-steps`, by bisection) | cast: 243 613, then 525 899, so about 1 880 a tick. desk: 309 225, then 585 408, so about 1 840 a tick |
 | Ghostscript 10.07.1, `-dNOSAFER` | Both film strips render without error (not compared pixel by pixel) |
 | psanim's `check` on the first draft of `desk.ps` | It refused the scene: "`scene` left 1 operand on the stack; `DeskPaint` returned with 1 more operand than it was called with". A stray `0`, which pscat had drawn without complaint. Fixed. |
 
@@ -504,8 +524,8 @@ its tickets edit one library file, so they run one after another.
 
 ### Phase 3: the agent protocol
 
-MCP work is the business of the `pscat-mcp` and `psanim-mcp` repositories
-(owner, 2026-11-29), so these are proposals for those sessions.
+The servers an agent reaches are the `pscat-mcp` and `psanim-mcp`
+repositories, so these are proposals for the sessions that own them.
 
 | # | Title | Repo | Scope | Depends on |
 |---|---|---|---|---|
@@ -517,7 +537,7 @@ MCP work is the business of the `pscat-mcp` and `psanim-mcp` repositories
 
 | # | Title | Repo | Scope | Depends on |
 |---|---|---|---|---|
-| 4.1 | Research and design: execution contexts for pscat | pscat (`model: fable`) | Whether a procedure that can wait is worth engine work. Compare (a) staying with stepped objects, (b) Display PostScript's contexts (`fork`, `join`, `detach`, `yield`, `lock`, `monitor`, `wait`, `notify`), which are Adobe's own operators and which Ghostscript implements (`zcontext.c`), so they are general PostScript and not domain logic in the engine, (c) NeWS's `fork`, `pause`, `awaitevent`. Cover step budgets per context, what `save` and `restore` mean with several contexts, and what `lib/oop.ps` must change (its record of the current receiver is one dictionary; each context needs its own). | 1.2 |
+| 4.1 | Research and design: execution contexts for pscat | pscat (`model: fable`) | Whether a procedure that can wait is worth engine work. Compare (a) staying with stepped objects, (b) Display PostScript's contexts (`fork`, `join`, `detach`, `yield`, `lock`, `monitor`, `wait`, `notify`), which are Adobe's own operators and for which Ghostscript's source has an implementation (`zcontext.c`; whether its builds enable it was not checked), so they would be general PostScript and not domain logic in the engine, (c) NeWS's `fork`, `pause`, `awaitevent`. Cover step budgets per context, what `save` and `restore` mean with several contexts, and what `lib/oop.ps` must change (its record of the current receiver is one dictionary; each context needs its own). | 1.2 |
 | 4.2 | Access attributes on dictionaries and arrays | pscat | Already filed: #1790, #1791, #983. They are what a facet (an object that passes on only chosen messages) needs. | none |
 | 4.3 | Many surfaces in one host | pscat, psanim | One interpreter per surface, messages between surfaces copied through the host, memory counted per interpreter (#1670), a scheduler that decides who draws (psanim's brainstorm, "Scheduling across many widgets"). | 3.2 |
 | 4.4 | `send` in the engine | pscat | Only if a phase 1 showcase measures a need. The first design recommends waiting; nothing here changes that. | 1.6 |

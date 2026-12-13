@@ -66,7 +66,8 @@ td.no { color:var(--dim); }
       alt="Six small frames of a harbour at dusk, 25 ticks apart: two clouds drift, a sailboat bobs across the water, a lighthouse lamp is lit in every other frame, and a glowing spark bounces along leaving a fading trail.">
     <figcaption>Drawn by pscat: six moments of one run, 25 ticks apart. Five
     objects (two clouds, a boat, a lamp, a spark) each keep their own state.
-    psanim plays the same file as a clip.
+    psanim plays the same file as a clip; all 150 of its frames were
+    compared with pscat's.
     <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_psanim/cast.ps">Source</a>.</figcaption>
   </figure>
   <p>An <em>actor</em> is an object that answers two messages:
@@ -98,7 +99,8 @@ classend def</code></pre>
       <td class="no">undone before the next frame</td>
       <td>a scene built once and asked to draw itself at time <i>t</i></td></tr>
     <tr><td>psanim, a movie that defines <code>step</code>: psanim calls it
-      thirty times a second and keeps what it changes.</td>
+      thirty times a second (each call is a <em>tick</em>) and keeps what it
+      changes.</td>
       <td><b>kept</b></td>
       <td><b>actors</b>: this is the picture above</td></tr>
     <tr><td>pscat's <code>/redraw</code> convention: a host sets some inputs
@@ -192,11 +194,12 @@ classend def</code></pre>
       messages, traits, protocols, objects that describe
       themselves.</span><em>in pscat 0.9.0</em></li>
     <li class="sketch"><b>4. Canvases, events, processes</b><span>Written in
-      PostScript, as classes. The canvas tree is also the scene graph: the
-      same objects draw, and say what is where.</span><em>sketched</em></li>
+      PostScript, as classes. The canvas tree is also the scene graph, the
+      list of what is in the picture: the same objects draw, and say what is
+      where.</span><em>sketched</em></li>
     <li class="plan"><b>5. A toolkit</b><span>Windows, buttons, gauges, lists,
       layout and themes; a stack of cards in the style of
-      HyperLook.</span><em>proposed</em></li>
+      HyperLook, the card-based interface builder that ran on NeWS.</span><em>proposed</em></li>
     <li class="plan"><b>6. The agent protocol</b><span>Open a surface with a
       program. Send it a message. Look at it: the picture, the text on it,
       what can be pressed. Ask it to describe itself. Close it. One sandboxed
