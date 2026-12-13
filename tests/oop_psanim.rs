@@ -237,6 +237,12 @@ fn both_films_paint_their_strip_and_the_scenes_file_alone_draws_nothing() {
             it.operand_stack().is_empty(),
             "{file}: operands left behind"
         );
+        let page = it.gfx().pixmap.data();
+        let lit = (0..page.len() / 4).filter(|p| page[p * 4] < 128).count();
+        assert!(
+            lit > 100_000,
+            "{file}: the strip is nearly empty ({lit} dark pixels)"
+        );
     }
     let mut it = Interp::with_page(64, 64).expect("test page");
     let blank = it.gfx().pixmap.data().to_vec();
@@ -405,30 +411,39 @@ fn a_film_frame_is_repeatable_and_frames_differ() {
 /// pscat. When they were made the two were identical, pixel for pixel, at
 /// this size and at 1280 by 720. The test allows a little: the references
 /// come from an older rasteriser, and a later change to anti-aliasing here
-/// must not fail it, while a scene that moved or lost its type must.
+/// must not fail it, while a scene that moved or lost its type must. Every
+/// frame is taken while something moves, and the frame one tick later must
+/// fail the same bound: that is what shows tick k is psanim's frame k.
 #[test]
 fn frames_match_the_ones_psanim_rendered() {
     for (file, ticks) in [
         ("news_explainer", 436),
         ("news_explainer", 1700),
-        ("news_explainer", 2640),
+        ("news_explainer", 3000),
+        ("news_product", 500),
         ("news_product", 700),
-        ("news_product", 1400),
     ] {
         let path = format!("tests/data/oop_psanim/{file}_{ticks}.png");
         let want = tiny_skia::Pixmap::load_png(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        let it = film(&format!("{file}.ps"), ticks, 640, 360, "0.5 0.5 scale");
-        let got = it.gfx().pixmap.data();
-        assert_eq!(got.len(), want.data().len(), "{path}: size");
-        let far = got
-            .chunks_exact(4)
-            .zip(want.data().chunks_exact(4))
-            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 24))
-            .count();
-        let pixels = got.len() / 4;
+        let want = want.data();
+        let pixels = want.len() / 4;
+        let far = |ticks: u32| {
+            let it = film(&format!("{file}.ps"), ticks, 640, 360, "0.5 0.5 scale");
+            let got = it.gfx().pixmap.data();
+            assert_eq!(got.len(), want.len(), "{path}: size");
+            (0..pixels)
+                .filter(|p| (0..4).any(|c| got[p * 4 + c].abs_diff(want[p * 4 + c]) > 24))
+                .count()
+        };
+        let same = far(ticks);
         assert!(
-            far * 500 <= pixels,
-            "{path}: {far} of {pixels} pixels differ from psanim's frame by more than 24 levels"
+            same * 10_000 <= pixels,
+            "{path}: {same} of {pixels} pixels differ from psanim's frame by more than 24 levels"
+        );
+        let late = far(ticks + 1);
+        assert!(
+            late * 10_000 > pixels,
+            "{path}: one tick later differs in only {late} pixels, so this frame cannot tell ticks apart"
         );
     }
 }

@@ -3,7 +3,7 @@
 %%EndComments
 % Issue #1817. Two explainer films are cut from this one file:
 %
-%   examples/oop_psanim/news_explainer.ps   the engineering cut (about 114 s)
+%   examples/oop_psanim/news_explainer.ps   the engineering cut (115 s)
 %   examples/oop_psanim/news_product.ps     the product cut (about 58 s)
 %
 % Each of those runs this file, lists its scenes and hands them to a film.
@@ -596,11 +596,12 @@ classend def
 %   back     when the line from the display back to the sender appears.
 %   planned  the wire, the feed and the line back are not built yet: they are
 %            drawn dashed, and the wire says so.
+%   whokind  the sender's card: /have, or /plain for the client of 1986.
 %   cuesays  what is written under an event as it lands: [ (for a press) (for a message) ].
 %   tree     draw the canvas tree in place of the sender, and light the path
 %            the first press takes through it.
 /NewsLink NewsScene << /who () /whosub () /screen () /wiresays () /parcels [ ] /cues [ ]
-    /shows 0 /dims 999 /feed 999 /feedsays [ () () ] /back 999 /planned false /tree false
+    /whokind /have /shows 0 /dims 999 /feed 999 /feedsays [ () () ] /back 999 /planned false /tree false
     /cuesays [ (the press, as an event: a dictionary) (a message: a dictionary too) ]
     /surface null /seen 0 >> classbegin
   /step {                                          % ( dt -- )
@@ -625,12 +626,13 @@ classend def
   } def
   /lane {                                          % ( n -- x0 y0 x1 y1 )
     dup 0 eq { pop 330 385 440 385 } {             % a parcel stays on the wire, clear of both ends
-      1 eq { 356 228 440 266 } { 440 440 330 440 } ifelse
+      1 eq { 356 228 440 266 } { 440 440 376 440 } ifelse
     } ifelse
   } def
   /treenode {                                      % ( (label) x y w lit -- )
     NxLoc begin /tl exch def /tw exch def /ty exch def /tx exch def /ts exch def
-    tx ty tw 44 tl { /have } { /plain } ifelse NxCard
+    tx ty tw 44 /plain NxCard                    % lit is a bright edge, not a status: the tree is a sketch
+    tl { gsave /text NxC 2 setlinewidth tx ty tw 44 10 NxRound stroke grestore } if
     tl { /text } { /dim } ifelse NxC 17 NxBold ts tx tw 2 div add ty 16 add NxShowC end
   } def
   /twig { /rule NxC 1.5 setlinewidth newpath moveto lineto stroke } def   % ( x0 y0 x1 y1 -- )
@@ -673,7 +675,7 @@ classend def
     tree { drawtree } {
       gsave                                        % the sender and the wire
         0.2 0.5 NxU  1 dims 0.6 NxU 0.65 mul sub mul  dup /NxFadeNow exch store NxSetA
-        who whosub 40 300 250 170 /have NxNode
+        who whosub 40 300 250 170 whokind NxNode
         planned { /pink NxC [5 6] 0 setdash } { /dim NxC } ifelse 2 setlinewidth
         290 385 476 385 NxArrow [ ] 0 setdash
         planned { /pink } { /dim } ifelse NxC 17 NxFace wiresays 384 350 NxShowC
@@ -706,16 +708,19 @@ classend def
       } if
     } if
     NxLoc begin                                    % each event, as text, while it lands
-    cues {
-      aload pop /gs exch def /X known /gk exch def NxDt mul /ft exch def
-      ft dup 2.6 add NxSeen {
+    0 1 cues length 1 sub {                        % until the next one lands, or for 2.6 s
+      /gi exch def
+      /gend gi 1 add cues length lt { cues gi 1 add get 0 get NxDt mul } { 99999 } ifelse def
+      cues gi get aload pop /gs exch def /X known /gk exch def NxDt mul /ft exch def
+      ft 2.6 add gend lt { /gend ft 2.6 add def } if
+      ft gend NxSeen {
         ft NxEnter
           gs 1030 626 /amber NxPill
           /amber NxC 17 NxFace
           cuesays gk { 0 } { 1 } ifelse get 1030 592 NxShowC
         NxLeave
       } if
-    } forall
+    } for
     end
   } def
 classend def

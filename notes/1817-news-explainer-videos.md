@@ -38,13 +38,13 @@ psanim's frame k. A late frame replays its ticks first; frame 3449 takes 0.2 s.
 | From | Scene | Caption (words, seconds on screen) |
 |---|---|---|
 | 0 s | Title: "NeWS for the age of agents" | none |
-| 5 s | 1986: a client, a wire, the display. One parcel, "a PostScript program", crosses once; the surface appears; the client dims; a press pauses the ball and is shown as its event dictionary | "1986, Sun's NeWS: a client sends the display a PostScript program, once." (12, 7 s). "From then on the program draws its own windows and answers its own input." (14, 8 s) |
+| 5 s | 1986: a client, a wire, the display. One parcel, "a program", crosses once; the surface appears; the client dims; a press pauses the ball and is shown as its event dictionary | "1986, Sun's NeWS: a client sends the display a PostScript program, once." (12, 7 s). "From then on the program draws its own windows and answers its own input." (14, 8 s) |
 | 20 s | Four cards: canvases, events, interests, light processes | "Canvases in a tree. Events as dictionaries. Interests. Lightweight processes." (10, 7 s) |
 | 27 s | The pieces in a row: agent, MCP, host, pscat, lib/oop.ps, canvases. Then a program goes down, a picture comes back, and a brace says nothing is kept | "Today the pieces stack like this, from an agent down to canvases and events." (14, 9 s). "Each tool call sends one program, gets one picture back, and the interpreter is forgotten." (15, 9 s) |
 | 45 s | `/draw sun send`: the selector goes to the class's table, the method runs in the instance, a sun is drawn | "send: one message to one object. The class's method runs with the object's fields as plain names." (17, 9 s) |
 | 54 s | The spark, live, beside its fields counting | "An actor answers /step and /draw. Its fields live on from tick to tick." (14, 10 s) |
 | 64 s | The canvas tree beside the surface; a press lights surface, window, button in turn | "A press becomes an event dictionary, offered down the canvas tree. The button takes it." (15, 11 s) |
-| 75 s | Six layers, bottom up: three solid, one long-dashed, two short-dashed. Then the four roadmap phases of #1813 | "Solid exists today: pscat, psanim 0.2.0, and objects that animate in it unchanged." (13, 9 s). "Long dashes: sketched. Short dashes: planned. A canvas and event library, host calls that keep state, MCP sessions, processes." (19, 10 s) |
+| 75 s | Six layers, bottom up: three solid, one long-dashed, two short-dashed. Then roadmap phases 1 to 4 of #1813 (phase 0, making what works easy to find, is not drawn) | "Solid exists today: pscat, psanim 0.2.0, and objects that animate in it unchanged." (13, 9 s). "Long dashes: sketched. Short dashes: planned. A canvas and event library, host calls that keep state, MCP sessions, processes." (19, 10 s) |
 | 94 s | An agent, a dashed wire labelled "a session: planned", a dashed clock sending `/Build` messages, a dashed line back | "The goal: a model sends a program once. Then a clock or a sensor sends forty-byte messages." (17, 9.2 s). "And the surface describes itself back: its text, and what can be pressed." (13, 5.8 s) |
 | 109 s | End card with the page's address | none |
 
@@ -88,8 +88,10 @@ transition (the stage fades through its own colour; the caption fades by itself)
 6. **Surfaces are made outside methods.** `NxSurfaceMake` sends while it has a dictionary of
    its own open, so a cut calls it at the top level and hands the surface to the scene.
 7. **Reference frames are compared with a tolerance.** Five frames that psanim rendered at
-   half size are committed, and the test allows 0.2% of pixels to differ by more than 24
-   levels. Today the difference is zero. An exact comparison would tie this repository's
+   half size are committed, each taken while something moves, and the test allows 1 pixel
+   in 10 000 to differ by more than 24 levels. Today the difference is zero. The test also
+   renders one tick later and requires that to fail the same bound, so it can tell frame k
+   from frame k+1. An exact comparison would tie this repository's
    rasteriser to the one in pscat 0.8.0, which psanim 0.2.0 is built on.
 8. **The MP4s are committed.** The site build has no psanim and CI has no ffmpeg. Together
    they are 3.3 MB. `site/video/README.md` has the commands that make them.
@@ -108,14 +110,14 @@ pscat 0.8.0), and built there. From the worktree root:
 | `psanim check --read-root .` on each | `ok: no problems found`; mean 2.1 and 4.6 ms a frame at preview size |
 | `psanim frame --scale 0.5 --frame K` against `0.5 0.5 scale /NewsFrameAt K` on pscat at 640 by 360, for the five committed frames | 0 of 230 400 pixels differ in each |
 | a probe with every drawing device the films use (alpha, dashes, `arct`, clip, three faces) at 1280 by 720 and at half size, both hosts | 0 pixels differ |
-| `psanim render --read-root . ... --crf 22 --poster ...` | 21 s and 11 s; 2 289 152 and 966 516 bytes |
+| `psanim render --read-root . ... --crf 22 --poster ...` | 21 s and 11 s; 2 276 274 and 967 861 bytes |
 | `ffprobe` on both files | `h264, High, 1280, 720, yuv420p, 30/1`, 3450 and 1740 frames; `moov` before `mdat` |
 | every `/name` in the three files against `psanim api --json` (381 words) | one match, `animation`, which is meant |
 
 To make the reference frames again after a change to the films:
 
 ```sh
-for f in news_explainer:436 news_explainer:1700 news_explainer:2640 news_product:700 news_product:1400; do
+for f in news_explainer:436 news_explainer:1700 news_explainer:3000 news_product:500 news_product:700; do
   psanim frame --read-root . examples/oop_psanim/${f%%:*}.ps --frame ${f##*:} --scale 0.5 \
     -o tests/data/oop_psanim/${f%%:*}_${f##*:}.png
 done
@@ -127,7 +129,7 @@ done
 |---|---|
 | The tests compare pscat with committed psanim frames, not with a psanim run | CI has no psanim. `tests/oop_psanim.rs` had no such comparison before; #1811 recorded a hand run. |
 | The films use no psanim drawing word | They must paint on plain pscat. "Made with psanim" is true of the movie mode, the rendering and the encoding. |
-| `scripts/build_site.sh` and `tests/site.rs` changed | Outside the lane the dispatch named, and needed: the build copies only `site/*.html`, and the test lists what the built site must hold. Four lines each. |
+| `scripts/build_site.sh` and `tests/site.rs` changed | Outside the lane the dispatch named, and needed: the build copies only `site/*.html`, and the test lists what the built site must hold. A few lines each. |
 
 The four operator names on the 1986 cards (`newcanvas`, `awaitevent`, `expressinterest`,
 `fork`) were each found in the text of the NeWS 1.1 Manual (January 1988).

@@ -14,7 +14,7 @@
 % says where to find it:
 %
 %   psanim sheet  --read-root . examples/oop_psanim/news_explainer.ps -o sheet.png
-%   psanim render --read-root . examples/oop_psanim/news_explainer.ps -o news-explainer.mp4 --crf 24
+%   psanim render --read-root . examples/oop_psanim/news_explainer.ps -o news-explainer.mp4 --crf 22
 %
 % It is a stateful movie, as cast.ps is: psanim calls `step` thirty times a
 % second and keeps what it changes. The surface in the display and the spark
@@ -42,7 +42,7 @@
     % 1. NeWS in 1986: the program is sent once and then looks after itself
     << /t0 5 /dur 15 /tag (1  NeWS, 1986)
        /who (a client program) /whosub (somewhere on the network)
-       /screen (the display: a NeWS server) /wiresays (PostScript, sent once)
+       /screen (the display: a NeWS server) /whokind /plain /wiresays (PostScript, sent once)
        /parcels [ [ 1.6 (a program) /teal 0 ] ]
        /shows 3.6 /dims 7
        /surface NxSurfaceMake
@@ -101,7 +101,7 @@
                  [ (canvases, events, processes) (as classes: desk.ps) /sketch ]
                  [ (a toolkit) (windows, buttons, layout) /plan ]
                  [ (the agent protocol) (open, send, look, describe) /plan ] ]
-       /plansat 9 /plansays (the roadmap, in four phases: epic #1813)
+       /plansat 9 /plansays (the roadmap, phases 1 to 4: epic #1813)
        /plans [ [ 5 (1  a library, in PostScript) (canvases, events, timelines, a small widget set) ]
                 [ 4 (2  the host side) (events with contents; calls that keep state) ]
                 [ 3 (3  the agent protocol) (sessions for a live surface, over MCP) ]
