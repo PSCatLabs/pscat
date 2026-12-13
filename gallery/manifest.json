@@ -1726,7 +1726,7 @@
    "group": "objects",
    "title": "Invoice components",
    "alt": "A letterpress studio's invoice on US Letter paper: a brown letterhead with a monogram logo, a billed-to block, five lines with quantities, rates and amounts, a totals block with a ten percent discount, sales tax and a deposit, and a boxed balance due",
-   "blurb": "An invoice made of classes: a branded letterhead that overrides one part of a plain one, lines that each know their own amount, and totals worked out in whole cents.",
+   "blurb": "An invoice made of classes: a branded letterhead that overrides three parts of a plain one, lines that each know their own amount, and totals worked out in whole cents.",
    "source": "examples/oop_invoice.ps",
    "render": "gallery/specimens/oop_invoice.png"
   },

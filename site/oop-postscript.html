@@ -203,7 +203,7 @@ classend def
 
   <h2>Four things objects are good for</h2>
   <p>Each picture below was rendered by pscat from the program linked under
-  it. All four run on <code>lib/oop.ps</code>, and each is also a specimen in
+  it. All four run on <code>lib/oop.ps</code>, and each is in
   the <a href="gallery.html">gallery</a>.</p>
 
   <h3>A scene that knows what is where</h3>
@@ -238,7 +238,7 @@ classend def
     the painted scene changed, and the agenda moved on to tomorrow.
     <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_frame_widgets.ps">Source</a>, with the two
     data files in
-    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_frame_data/">examples/oop_frame_data</a>.</figcaption>
+    <a href="https://github.com/PSCatLabs/pscat/tree/main/examples/oop_frame_data/">examples/oop_frame_data</a>.</figcaption>
   </figure>
   <p>This is the NeWS idea in miniature. An agent writes the widget classes
   once and ships them to the frame. After that, the frame receives data: a
@@ -251,13 +251,13 @@ classend def
     <img class="portrait" src="assets/renders/oop_invoice.png" width="612" height="792" loading="lazy"
       alt="An invoice on US Letter paper from a letterpress studio: a brown letterhead with a monogram logo, a billed-to block, five lines with quantities, rates and amounts, a totals block with a ten percent discount, sales tax and a deposit, and a boxed balance due.">
     <figcaption>One invoice class, a plain and a branded letterhead class,
-    and several kinds of line. The totals are computed from the line objects,
+    a line class and a line of hours, and the totals rows. The totals are computed from the line objects,
     in whole cents.
     <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_invoice.ps">Source</a>.</figcaption>
   </figure>
   <p>The invoice sends each line <code>/row</code> and <code>/amount</code>
-  and never asks what kind of line it is. A line of hours is a line with a
-  different quantity text; the branded letterhead overrides
+  and never asks what kind of line it is. A line of hours is a line that shows
+  a unit after its quantity; the branded letterhead overrides
   <code>/logo</code>, <code>/rules</code> and <code>/nameX</code> and inherits
   the rest; swapping the letterhead is one field. The totals use pscat's
   functional library, and the page furniture comes from
