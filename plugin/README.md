@@ -9,7 +9,7 @@ interpreter. The plugin bundles:
   debug, lint, seed sweeps, handwriting-style notes, typed letters and memos,
   photo-to-engraving), `psart` (the render-look-refine loop for generative
   art, painting, dry media, chalkboard maths and style packs), `psviz`
-  (function plots and bar/line/area/scatter/pie charts for papers) and
+  (function plots and bar/line/area/scatter/pie charts for papers),
   `functional-postscript` (map, filter and fold over lists of records, and
   wrapping procedures to count or trace calls) and `object-postscript`
   (classes, messages, traits and protocols with `lib/oop.ps`).

@@ -85,7 +85,7 @@ Read it as follows.
   sets one. A method reaches its own class's other methods, and the
   inherited ones, by bare name too.
 - A subclass inherits fields and methods and overrides by defining the same
-  name. `Disc` and `Square` change only `/outline`; `/draw` is `Shape`'s,
+  name. `Disc` and `Square` add their own fields and `/outline`; `/draw` is `Shape`'s,
   and it calls whichever `/outline` the receiver has.
 - `{ ... } object send` runs a block as if it were a method of that object.
 
@@ -163,7 +163,8 @@ the class has no such method; it receives the selector on top of the stack
 The library refuses mistakes while the class is built or when a method
 runs, with a one-line error. Each is the PostScript error `undefined` with
 the message as the offending command, so a handler can read it from
-`$error` and an unhandled one prints as a single line.
+`$error`. An unhandled one prints the message as its error line, followed by
+the library's context lines.
 
 ```postscript
 (lib/oop.ps) run
@@ -361,7 +362,6 @@ h Hittable oop-conforms? { (conforms) } { (does not) } ifelse say
 { /Bad Object << >> classbegin [ Hittable ] oop-implements classend def } try
 showpage
 ```
-
 
 ```output
 miss is null
@@ -678,7 +678,7 @@ that same depth, would fool the check. No such case is known.
 
 **Which names count as operators differs by interpreter**, so the library
 refuses against one fixed list (the operators of pscat and of Ghostscript
-10.07, 388 names), and compiles method bodies against the 315 that exist on
+10.07, about 390 names), and compiles method bodies against the 315 that exist on
 both. A local variable in a method that has the name of a shared operator is
 captured by the operator, as under `bind`. A name that exists only on
 pscat or only on Ghostscript is refused as a field on both, so a class loads
@@ -765,10 +765,12 @@ call, and an `exit` in the method it reaches leaves the caller's loop, as a
 bare-name call does.
 
 **Recursion depth is the interpreter's.** A send nests a few frames on the
-execution stack. Mutual recursion between two objects finishes 3000 sends on
+execution stack, so the depth depends on the method. In the library's own
+test, a method that only sends to the other object finishes 3000 sends on
 pscat; Ghostscript 10.07 finishes 950 and raises `execstackoverflow` at 1000,
-at 850 in checked mode, and at 840 with tracing on (820 finish). A loop
-beats recursion for anything deep.
+at 850 in checked mode, and at 840 with tracing on (820 finish). A method that
+guards its send with an `if` nests more: about 2400 on pscat and about 490 on
+Ghostscript. A loop beats recursion for anything deep.
 
 **A class cannot be defined under `true setglobal` on Ghostscript** (the
 dictionaries are local objects, and global VM refuses to hold them:

@@ -228,8 +228,9 @@ fn the_environment_has_no_font_packs() {
 /// Run every block through the strict bare run and say, for each that goes
 /// wrong, why: a non-zero exit, a lint finding, a PostScript error, a
 /// font-pack stand-in, or standard output that differs from the block's
-/// `output` fence. `tag` names the scratch directories.
-fn failures_of(tag: &str, blocks: &[Block]) -> Vec<String> {
+/// `output` fence, or (with `need_fence`) a block that prints with no fence.
+/// `tag` names the scratch directories.
+fn failures_of(tag: &str, blocks: &[Block], need_fence: bool) -> Vec<String> {
     let mut failures = Vec::new();
     for (n, b) in blocks.iter().enumerate() {
         let r = run_bare(&format!("{tag}{n}"), &b.code, true);
@@ -254,6 +255,9 @@ fn failures_of(tag: &str, blocks: &[Block]) -> Vec<String> {
             && r.stdout.trim_end() != expect.trim_end()
         {
             why.push("standard output differs from the block's output fence");
+        }
+        if need_fence && b.expect.is_none() && !r.stdout.trim().is_empty() {
+            why.push("prints, but has no output fence directly after it");
         }
         if !why.is_empty() {
             failures.push(format!(
@@ -298,7 +302,7 @@ fn every_skill_postscript_block_runs_on_a_bare_install() {
             "{must} has no runnable postscript block"
         );
     }
-    let failures = failures_of("block", &blocks);
+    let failures = failures_of("block", &blocks, false);
     assert!(
         failures.is_empty(),
         "{} of {} skill blocks fail on a bare install (mark a fragment ```postscript partial):\n\n{}",
@@ -325,7 +329,7 @@ fn every_objects_guide_block_runs_clean_and_prints_what_it_says() {
         blocks.iter().filter(|b| b.expect.is_some()).count() >= 10,
         "the objects guide lost its output fences"
     );
-    let failures = failures_of("objects", &blocks);
+    let failures = failures_of("objects", &blocks, true);
     assert!(
         failures.is_empty(),
         "{} of {} objects-guide blocks fail:\n\n{}",

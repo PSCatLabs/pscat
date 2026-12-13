@@ -105,7 +105,7 @@ showpage
   in plain procedures.
 
 Errors are `undefined` with the library's message as the offending command, so
-an unhandled one prints as one line, and `$error /command get` reads it in a
+the error line of an unhandled one is the message, and `$error /command get` reads it in a
 handler.
 
 Guide: [Objects in PostScript](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/objects.md).
