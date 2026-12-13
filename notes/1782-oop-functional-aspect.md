@@ -37,6 +37,11 @@ What landed:
    and it means advice may use `/m self send` (compiled) and `/m super send`
    (which then reaches the original). The class given is not changed, so objects
    that exist keep their behaviour; to advise, make objects from the new class.
+   The second compile counts `begin` and `end` when they are already operators
+   (a compiled body holds them so), so a `/m self send` that the first compile
+   left a send, because a local dictionary was open, is still left one (found in
+   review: it had become a bare call that a local `/m` shadowed, for every
+   decorator that keeps the method as a nested procedure).
 2. **Self sends reach the wrapper.** A compiled self send is a bare name, and a
    bare name is looked up in the receiver's table, which in the decorated class
    holds the wrapper. So `oop-advise` with `aop-count` counts the calls a
@@ -117,12 +122,23 @@ pscat's own limit is far above (3000 finished in 2a).
 |---|---|
 | A self send the compiler turned into a bare call is not traced and not checked | It is a call, not a send. `oop-advise` with `aop-trace` traces those calls, because the bare name finds the decorated method. |
 | `oop-advise` decorates one selector per call | Chain calls for more: each returns a class the next can take. A selector array would be a spelling to add when someone needs it. |
-| A decorator that fails leaves the operand stack as it left it | User code in a library call; the dictionary stack is clean. Errors after the decorator (a refused class, say) leave nothing behind. |
+| A decorator that fails leaves the operand stack as it left it (a `[` mark included, as the decorator runs inside one) | User code in a library call; the dictionary stack is clean. Errors after the decorator (a refused class, say) leave nothing behind. |
 | Advice on a class made under `true setglobal` | Defining a class under global allocation already fails on Ghostscript (2a, 2b), so it is not tested here. |
+| A decorator that changes the method it is given in place changes the old class too | It receives the table's own procedure, not a copy. aspect.ps's advice builds new procedures and never edits its target. |
+| A decorator that leaves a dictionary open is refused; one that leaves the allocation mode changed is not checked | The dictionary depth is compared around the decorator; the mode is the decorator's own business, as for any code. |
+| The argument checks of `oop-sender`, `oop-bound` and `oop-advise` consume or leave their operands unevenly | Review nitpick; the 2a and 2b guards that open a body clean up, these open nothing. |
 | `/clone` is shallow | Composite field values are shared, as `/new`'s defaults are. `/with` with a fresh array is the way to give a copy its own. |
 | No `oop-trace` label for the receiver, only the class | `Class.selector` is what `aop-trace` prints for a procedure of your own; an instance has no name. |
 | A traced send of a message to a class prints the class's name | `Disc.new` for `/new Disc send`. |
 | The `fp-callback` stack-effect check applies to a sender | `fp-map` wants exactly one result and `fp-each` none, so a message that leaves another count raises `fp-callback-stack-effect`; that is `functional.ps` working as designed. |
+
+### Review
+
+Round 1 (a blank-context agent, same family; the diff has no cross-family
+path): one blocking defect, the recompile above, fixed with a corpus check
+that runs the same method under four decorators (it fails without the fix);
+`oop-trace` now refuses an `aop-trace` that is not a procedure; a decorator that
+leaves a dictionary open is refused. The rest are in the table above.
 
 ### Left for later phases
 

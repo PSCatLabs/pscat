@@ -134,9 +134,10 @@
   /traced false /tracer null /inner null /entry null >> def
 
 % The operators a send frame runs, taken from systemdict at load so a user
-% redefinition cannot change them. Order: stopped exec exch.
+% redefinition cannot change them. Order: stopped exec exch begin end.
 % @internal
-/oop--ops [ systemdict /stopped get systemdict /exec get systemdict /exch get ] def
+/oop--ops [ systemdict /stopped get systemdict /exec get systemdict /exch get
+  systemdict /begin get systemdict /end get ] def
 
 % @internal
 /oop--empty [ ] def
@@ -473,6 +474,12 @@
     dup //oop--isproc exec {
       oop.p oop.t oop.d //oop--recurse 0 get exec
     } {
+      % A body that was compiled before (oop-advise compiles its wrapper again)
+      % holds begin and end as operators; they count as the names do.
+      dup type /operatortype eq {
+        dup //oop--ops 3 get eq { /oop.d oop.d 1 add def } if
+        dup //oop--ops 4 get eq oop.d 0 gt and { /oop.d oop.d 1 sub def } if
+      } if
       dup type /nametype eq {
         dup xcheck {
           dup /begin eq { /oop.d oop.d 1 add def } if
@@ -1269,9 +1276,9 @@
 /oop-trace {
   dup type /booleantype ne { pop (oop: oop-trace takes true or false) //oop--fail exec } if
   dup {
-    /aop-trace where { /aop-trace get } {
+    /aop-trace where { /aop-trace get dup //oop--isproc exec } { false } ifelse not {
       pop (oop: oop-trace needs lib/aspect.ps, which needs lib/functional.ps, loaded first) //oop--fail exec
-    } ifelse
+    } if
     //oop--state exch /tracer exch put
   } if
   //oop--state exch /traced exch put
@@ -1496,7 +1503,11 @@ classend def
     2 index //oop--str exec //oop--cat exec ( to advise) //oop--cat exec
     (oop: ) exch //oop--cat exec //oop--fail exec
   } if
-  [ 3 index /oop--table get 3 index get 2 index exec ]   % N C S D [ wrapper ]
+  countdictstack
+  [ 4 index /oop--table get 4 index get 3 index exec ]   % N C S D depth [ wrapper ]
+  exch countdictstack ne {
+    pop (oop: the decorator given to oop-advise left a dictionary open) //oop--fail exec
+  } if
   dup length 1 eq { 0 get dup //oop--isproc exec } { pop null false } ifelse not {
     pop (oop: the decorator given to oop-advise must take the method and leave one procedure)
     //oop--fail exec

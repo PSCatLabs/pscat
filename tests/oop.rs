@@ -15,7 +15,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "118 of 118 checks passed\n";
+const ALL_PASSED: &str = "121 of 121 checks passed\n";
 const TRACE: &str = include_str!("data/oop_trace.ps");
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus

@@ -505,6 +505,21 @@ false oop-checked
     (oop: /nothere super send in Nope, but its superclass has no /nothere) eq and
   tidy and /Nope where not and (a bad advise is refused by name and leaves nothing open) check
 
+/VB Object << /x 1 >> classbegin
+  /getx { x } def
+  /viablock { 4 dict begin /getx { 99 } def /getx self send end } def
+classend def
+/VB2 VB /viablock { } oop-advise def
+/VB3 VB /viablock { { } aop-before } oop-advise def
+/VB4 VB /viablock { { exec } aop-around } oop-advise def
+/viablock << >> /new VB send send 1 eq /viablock << >> /new VB2 send send 1 eq and
+  /viablock << >> /new VB3 send send 1 eq and /viablock << >> /new VB4 send send 1 eq and tidy and
+  (advising a method does not change a self send under a local dictionary, whatever the decorator) check
+{ /Nope VB /viablock { 5 dict begin pop { } } oop-advise } failure
+  (oop: the decorator given to oop-advise left a dictionary open) eq
+  countdictstack 4 eq and { end } stopped pop countdictstack 3 eq and
+  (a decorator that leaves a dictionary open is refused) check
+
 % /clone and /with.
 /Pt Object << /x 1 /y 2 /tags [ ] /n 0 >> classbegin
   /init { /n n 1 add def } def
@@ -540,6 +555,10 @@ true oop-checked
   (clone and with keep their declared effects in checked mode) check
 false oop-checked
 { 5 oop-trace } failure (oop: oop-trace takes true or false) eq tidy and (oop-trace takes a boolean) check
+/aop-trace-saved [ /aop-trace load ] def
+/aop-trace 5 def
+{ true oop-trace } failure (oop: oop-trace needs lib/aspect.ps, which needs lib/functional.ps, loaded first) eq
+/aop-trace aop-trace-saved 0 get def tidy and (oop-trace refuses an aop-trace that is not a procedure) check
 
 count 0 eq (no operands left behind) check
 
