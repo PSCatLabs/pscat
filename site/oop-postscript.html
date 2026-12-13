@@ -3,10 +3,13 @@
 <head>
 <!--@head-->
 <title>pscat — objects in PostScript, after NeWS</title>
-<meta name="description" content="How Sun's NeWS window system added classes to PostScript in 1986 with nothing but dictionaries, what forty years of object-oriented design say about it, and the object system pscat is building from it, with rendered examples.">
+<meta name="description" content="How Sun's NeWS window system added classes to PostScript in 1986 with nothing but dictionaries, what forty years of object-oriented design say about it, and the object system pscat built from it, lib/oop.ps, with rendered examples.">
 <style>
 .shot { margin: 18px 0 6px; }
 .shot img { width:100%; height:auto; border:1px solid var(--edge); border-radius:6px; background:#fff; }
+.shot .pair { display:flex; gap:10px; }
+.shot .pair img { width:calc(50% - 5px); }
+.shot img.portrait { width:auto; max-width:min(100%, 440px); }
 .shot figcaption { color:var(--dim); font-size:13px; margin-top:6px; max-width:72ch; }
 .stacks { display:flex; flex-wrap:wrap; gap:22px; margin:16px 0 6px; align-items:flex-end; }
 .stack { flex:1 1 200px; max-width:270px; }
@@ -26,14 +29,16 @@ td.no { color:var(--dim); }
 <main>
   <h1>Objects in PostScript, after NeWS</h1>
   <p class="sub">In 1986 a window system at Sun gave PostScript classes,
-  inheritance and message sending without changing the language. pscat is
-  building an object system from that idea, revised by what programmers
+  inheritance and message sending without changing the language. pscat has
+  an object system built from that idea, revised by what programmers
   learned in the forty years since. This page is the story, the design and
-  three pictures drawn by objects.</p>
+  four programs that draw with objects.</p>
 
-  <p class="status">Status, December 2026: this is research and a working
-  prototype. The library, <code>lib/oop.ps</code>, is the next phase and is
-  not in a release yet. The full record, with every source and what was and
+  <p class="status">Status, December 2026: the library,
+  <code>lib/oop.ps</code>, is on <code>main</code> and ships in 0.9.0.
+  The how-to is the guide,
+  <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/guides/objects.md">Objects in PostScript</a>.
+  The full research record, with every source and what was and
   was not checked, is the
   <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/oop-postscript.md">design document</a>.</p>
 
@@ -187,70 +192,100 @@ classend def
 /draw sun send</code></pre>
   <p>The five words are NeWS's: <code>classbegin</code>,
   <code>classend</code>, <code>send</code>, <code>self</code>,
-  <code>super</code>. The prototype is under three hundred lines of Level 2
-  PostScript and runs unchanged on Ghostscript, with
-  <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/proto_check.ps">thirty checks</a>
-  that pass on both. A send costs about as much as
-  sixty plain procedure calls, some 350,000 a second: nothing for a document
-  or a dashboard, too much for a per-pixel loop.</p>
+  <code>super</code>. The library is plain Level 2 PostScript with no
+  dependencies, and it runs unchanged on Ghostscript. Its
+  <a href="https://github.com/PSCatLabs/pscat/blob/main/tests/data/oop_checks.ps">133 checks</a> print the same lines
+  on pscat and on Ghostscript. A send from outside a method costs about 270
+  interpreter steps, where a plain procedure call costs 2; a send to
+  <code>self</code> inside a method is compiled into a plain call and costs the
+  same as one, unless the method has a local dictionary open. That is nothing for a document or a dashboard, and too much for
+  a per-pixel loop.</p>
 
-  <h2>Three things objects are good for</h2>
+  <h2>Four things objects are good for</h2>
   <p>Each picture below was rendered by pscat from the program linked under
-  it. All three run on the prototype.</p>
+  it. All four run on <code>lib/oop.ps</code>, and each is in
+  the <a href="gallery.html">gallery</a>.</p>
 
   <h3>A scene that knows what is where</h3>
   <figure class="shot">
-    <img src="assets/renders/oop_scene_graph.png" width="900" height="470" loading="lazy"
-      alt="Left: a sun, a star, a house with a door and a roof, on a green hill. Right: the same scene as a grid of dots, each dot in the colour of the shape at that point.">
-    <figcaption>Left, the scene, drawn by sending <code>/draw</code> to its
-    root. Right, the root is asked "who is at this point?" on a grid, and
-    each dot takes the colour of the object that answered.
-    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/scene_graph.ps">Source</a>.</figcaption>
+    <img src="assets/renders/still_water.png" width="960" height="720" loading="lazy"
+      alt="Still Water, a lake at dusk: a lit cabin among dark pines on the left shore, a white sailboat leaning in the wind, a low pale sun on purple hills and a windmill on an island at right, all mirrored in rippled water, with cattails in the foreground and stars above.">
+    <figcaption>Everything above the waterline is a tree of objects, drawn by
+    sending <code>/draw</code> to its root. The water is drawn by asking the
+    root, about seven thousand times, "who is at the point this dab mirrors?"
+    and painting the colour of the object that answered.
+    <a href="gallery-still-water.html">Gallery page</a>,
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/gallery/still_water.ps">source</a>.</figcaption>
   </figure>
   <p>Every shape answers <code>/draw</code> and <code>/hit</code>, and a
   leaf shape writes neither. It writes one method, <code>/outline</code>, and
-  the path it fills is the path it is hit-tested against. A group is a shape
-  made of shapes, so the house is one object to its parent and three to
-  itself. This is the base of anything you can point at.</p>
+  the path it fills is the path it is hit-tested against, under the same
+  rotation and scale, so the sails of a windmill turned inside a turned rotor
+  answer exactly where they were painted. A group is a shape made of shapes,
+  so the far forest is one object to its parent and many to itself. This
+  is the base of anything you can point at.</p>
 
   <h3>A picture frame that needs no second model call</h3>
   <figure class="shot">
-    <img src="assets/renders/oop_frame_widgets.png" width="900" height="520" loading="lazy"
-      alt="Two dashboards side by side. The left, in a light theme, shows a clock at 8:20, a sun and 11 degrees, and four agenda items. The right, in a dark theme, shows 7:45, a cloud and 16 degrees, and one agenda item.">
-    <figcaption>The same four objects, fed a morning dictionary and an
-    evening one. The frame chose the theme, the clock moved its hands, the
-    agenda dropped what had passed.
-    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/frame_widgets.ps">Source</a>.</figcaption>
+    <div class="pair">
+      <img src="assets/renders/oop_frame_morning.png" width="1280" height="800" loading="lazy"
+        alt="A wall display in a light theme: a clock reading 08:20, clear weather at 6 degrees, a painted sunrise over hills with a small house, a five-item agenda and a home panel.">
+      <img src="assets/renders/oop_frame_evening.png" width="1280" height="800" loading="lazy"
+        alt="The same display in a dark theme: a clock reading 19:45, steady rain at 9 degrees, a moonlit hill, an agenda with one item tonight and four tomorrow, and a home panel with an unlocked back door.">
+    </div>
+    <figcaption>The same widget classes, fed a morning dictionary and an
+    evening one. The frame chose the theme, the clock moved, the weather and
+    the painted scene changed, and the agenda moved on to tomorrow.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_frame_widgets.ps">Source</a>, with the two
+    data files in
+    <a href="https://github.com/PSCatLabs/pscat/tree/main/examples/oop_frame_data/">examples/oop_frame_data</a>.</figcaption>
   </figure>
   <p>This is the NeWS idea in miniature. An agent writes the widget classes
   once and ships them to the frame. After that, the frame receives data: a
   small dictionary with the hour, the weather and the day's agenda. It sends
   <code>/refresh</code> and <code>/paint</code>, and the objects do the
-  rest.</p>
+  rest. A third day is a third data file and no change to the program.</p>
 
   <h3>Documents built from parts that can be swapped</h3>
   <figure class="shot">
-    <img src="assets/renders/oop_invoice.png" width="900" height="440" loading="lazy"
-      alt="Two invoices. The left has a plain letterhead and three lines. The right has a branded letterhead with a logo and a rule, the same three lines and a fourth, in red, for a ten percent discount, with lower totals.">
-    <figcaption>One invoice class, two letterhead classes, three kinds of
-    line. The totals are computed from the line objects.
-    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop/invoice.ps">Source</a>.</figcaption>
+    <img class="portrait" src="assets/renders/oop_invoice.png" width="612" height="792" loading="lazy"
+      alt="An invoice on US Letter paper from a letterpress studio: a brown letterhead with a monogram logo, a billed-to block, five lines with quantities, rates and amounts, a totals block with a ten percent discount, sales tax and a deposit, and a boxed balance due.">
+    <figcaption>One invoice class, a plain and a branded letterhead class,
+    a line class and a line of hours, and the totals rows. The totals are computed from the line objects,
+    in whole cents.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_invoice.ps">Source</a>.</figcaption>
   </figure>
   <p>The invoice sends each line <code>/row</code> and <code>/amount</code>
-  and never asks what kind of line it is. A discount is a line with a
-  different <code>/amount</code>; the branded letterhead overrides
-  <code>/logo</code> and calls <code>super</code> for the rest. The totals
-  use pscat's functional library: map <code>/amount</code> over the lines,
-  fold with <code>add</code>.</p>
+  and never asks what kind of line it is. A line of hours is a line that shows
+  a unit after its quantity; the branded letterhead overrides
+  <code>/logo</code>, <code>/rules</code> and <code>/nameX</code> and inherits
+  the rest; swapping the letterhead is one field. The totals use pscat's
+  functional library, and the page furniture comes from
+  <code>lib/pagekit.ps</code>.</p>
+
+  <h3>Font effects written as classes</h3>
+  <figure class="shot">
+    <img src="assets/renders/oop_fontkit.png" width="900" height="640" loading="lazy"
+      alt="Two columns of the words Ag Hello in eight styles, from an outlined red face to a gold balloon face; the left column is drawn by font functors and the right by effect classes, and they look the same.">
+    <figcaption>Left, the effects as font functors; right, the same effects as
+    objects. The two columns draw the same pixels.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_fontkit.ps">Source</a>.</figcaption>
+  </figure>
+  <p>A font functor takes a font and a settings dictionary and returns a new
+  font. As a class, the settings are the object's fields and the effect
+  answers <code>/apply</code>. Three subclasses of one base class cover the
+  three ways an effect fits the library's rule for composing effects (it adds
+  a geometry stage, replaces the paint, or wraps the paint), and a new effect
+  is one more subclass that fills in one method.</p>
 
   <h2>What comes next</h2>
   <ul>
-    <li><b>The library.</b> <code>lib/oop.ps</code>, with traits, protocols,
-      <code>/describe</code>, and the links to the
+    <li><b>Try it.</b> The guide,
+      <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/guides/objects.md">Objects in PostScript</a>, walks
+      through classes, traits, protocols and the links to the
       <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/guides/functional.md">functional
-      and aspect libraries</a>.</li>
-    <li><b>Showcases.</b> The three above grown into gallery pieces, and
-      font functors written as classes.</li>
+      and aspect libraries</a>. The short version for a coding agent is the
+      <a href="https://github.com/PSCatLabs/pscat/blob/main/plugin/skills/object-postscript/SKILL.md">object-postscript skill</a>.</li>
     <li><b>The rest of NeWS.</b> Processes, events and canvases, and a way
       for an agent to ship a class to a running pscat and then talk to it in
       messages. Security has to be designed into that from the start: it is

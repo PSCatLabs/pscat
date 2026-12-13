@@ -1369,6 +1369,7 @@
       "paths": [
         "gallery/*.ps",
         "gallery/renders/**",
+        "gallery/specimens/**",
         "examples/**",
         "site/learn/*.ps",
         "site/learn/*.out",

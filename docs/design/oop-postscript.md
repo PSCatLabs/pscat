@@ -12,9 +12,11 @@ feel inside a method (fields are bare names), written in pure PostScript as
 what the field learned since; section 6 lists them with their costs. No
 engine change is needed for phases 2 and 3.
 
-A working prototype is in [`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps)
-with three use-case sketches and a check file beside it. It runs unchanged
-on pscat and on Ghostscript 10.07.1.
+The phase 1 prototype, [`oop_proto.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/oop_proto.ps), with three
+use-case sketches and a check file beside it, ran unchanged on pscat and on
+Ghostscript 10.07.1. It is retired (#1788): `lib/oop.ps` replaced it, the
+showcases in section 9 run on the library, and the files stay readable in
+git history at the commit the links here name.
 
 ## Contents
 
@@ -305,7 +307,7 @@ Ghostscript 10.07.1.
 | `executeonly` procedures | **Not enforced for reading.** `get`, `aload` and `forall` on an `executeonly` array return its elements (same HANDOFF section: reading is never refused for arrays). Ghostscript refuses. So a procedure cannot hide the object it closes over. |
 | `stopped` and the dictionary stack | `stopped` does not restore the dictionary stack, in pscat or in Ghostscript (it is not supposed to). A `send` that pushes dictionaries must unwind them itself. |
 | `lib/aspect.ps` advice | Advice wraps a captured procedure and never edits a binding (`aop-wrap-def` is the one opt-in). A method is a procedure in a class table, so advice applies to it. Where the wrapper goes is a design choice: section 7.7. |
-| `lib/functional.ps` | Its combinators never run a callback under a library dictionary (`docs/functional-postscript/DESIGN-DECISIONS.md`). `send` does the opposite on purpose. The two meet cleanly because a `send` inside an `fp-map` callback opens and closes its own context: `examples/oop/invoice.ps` totals an invoice with `fp-map` and `fp-fold` over line objects. |
+| `lib/functional.ps` | Its combinators never run a callback under a library dictionary (`docs/functional-postscript/DESIGN-DECISIONS.md`). `send` does the opposite on purpose. The two meet cleanly because a `send` inside an `fp-map` callback opens and closes its own context: `examples/oop_invoice.ps` totals an invoice with `fp-map` and `fp-fold` over line objects. |
 
 One fact follows from this table and should not be softened: **the design
 gives no encapsulation.** An instance is a dictionary; anything holding it
@@ -451,7 +453,8 @@ A send to self gets none of the three: a local dictionary the method has
 open stays open and can shadow a field in the method it calls, the frame
 is the caller's, and `exit` in the called method leaves the caller's
 loop. That is what a bare-name call does too, and what NeWS's rewrite of
-self sends amounted to. `proto_check.ps` records the shadowing as a check.
+self sends amounted to. [`proto_check.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/proto_check.ps) recorded the shadowing as a check;
+`tests/data/oop_checks.ps` keeps it.
 
 ### 7.3 Inside a method
 
@@ -581,8 +584,8 @@ else the library adds is prefixed `oop-`, like `fp-` and `aop-`.
 
 ## 8. What the prototype showed
 
-[`examples/oop/oop_proto.ps`](../../examples/oop/oop_proto.ps), about 270
-lines. The checks are [`examples/oop/proto_check.ps`](../../examples/oop/proto_check.ps):
+[`oop_proto.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/oop_proto.ps), about 270
+lines (retired in #1788; the link is to the commit that added it). The checks were [`proto_check.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/proto_check.ps):
 30 of 30 pass on pscat and on Ghostscript 10.07.1, with identical output.
 The rows below are those checks, except the last two. Thirteen of the checks,
 and the fixes behind them, came from the review of this work (the PR's
@@ -638,10 +641,10 @@ editing the code that uses them.
 
 | # | Use case | What objects add | Showcase |
 |---|---|---|---|
-| 1 | **A scene graph that draws and hit-tests itself.** Shapes, groups, transforms; "what is at this point?" | One `/outline` method per shape gives both drawing and hit testing; a group is a shape. New shapes need no change to the renderer. The base of anything interactive. | **Pick.** `examples/oop/scene_graph.ps` |
-| 2 | **Widgets that update from data** for a picture frame or magic mirror. An agent writes the classes once; afterwards new data arrives as a dictionary and no model is called. | State between refreshes; one `/refresh` and `/paint` protocol; themes passed down a tree. This is the NeWS idea in miniature: send the program once, then send data. | **Pick.** `examples/oop/frame_widgets.ps` |
-| 3 | **Document components**: letterhead, invoice lines, totals, a chart block. | Subclass and override one part (a discount line, a branded letterhead) and inherit the layout. Works with `fp-map` and `fp-fold` for totals. Natural partner to `lib/pagekit.ps`. | **Pick.** `examples/oop/invoice.ps` |
-| 4 | **Font functors (#1773) as classes.** | A functor's parameters, geometry stages and paint are fields and methods; a new functor subclasses one. Depends on #1773 landing. | Phase 3, after #1773 |
+| 1 | **A scene graph that draws and hit-tests itself.** Shapes, groups, transforms; "what is at this point?" | One `/outline` method per shape gives both drawing and hit testing; a group is a shape. New shapes need no change to the renderer. The base of anything interactive. | **Pick; shipped.** `gallery/still_water.ps` (the phase 1 sketch, [`scene_graph.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/scene_graph.ps), is retired) |
+| 2 | **Widgets that update from data** for a picture frame or magic mirror. An agent writes the classes once; afterwards new data arrives as a dictionary and no model is called. | State between refreshes; one `/refresh` and `/paint` protocol; themes passed down a tree. This is the NeWS idea in miniature: send the program once, then send data. | **Pick; shipped.** `examples/oop_frame_widgets.ps` (sketch: [`frame_widgets.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/frame_widgets.ps), retired) |
+| 3 | **Document components**: letterhead, invoice lines, totals, a chart block. | Subclass and override one part (a discount line, a branded letterhead) and inherit the layout. Works with `fp-map` and `fp-fold` for totals. Natural partner to `lib/pagekit.ps`. | **Pick; shipped.** `examples/oop_invoice.ps` (sketch: [`invoice.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/invoice.ps), retired) |
+| 4 | **Font functors (#1773) as classes.** | A functor's parameters, geometry stages and paint are fields and methods; a new functor subclasses one. Depends on #1773 landing. | Phase 3, shipped: `examples/oop_fontkit.ps` |
 | 5 | **psanim actors with behaviour.** | An actor holds its state and answers `/step` and `/draw`; a cast is a list. The per-frame loop is `fp-each`. | Phase 3 candidate |
 | 6 | **A HyperLook-style card stack.** Cards, backgrounds, buttons with scripts; clone a prototype from a "warehouse". | Delegation from button to card to stack through `/doesNotUnderstand`; `clone`. Needs events to be more than a picture. | Catalogue; wait for events |
 | 7 | **Chart components.** Axes, series, legends as objects over `lib/dataviz.ps`. | A new series type is a subclass. | Catalogue |
@@ -685,7 +688,7 @@ objects, and the functional library.
    fields, operator-name refusal, bound method bodies, the errors of 7.4,
    `/doesNotUnderstand`, the introspection of 7.5, self-send rewriting.
    Tests on pscat and Ghostscript, starting from
-   `examples/oop/proto_check.ps`; step counts recorded.
+   the prototype's `proto_check.ps` (section 8); step counts recorded.
 2. **Traits, protocols and self-description.** 7.6, `/describe` with
    declared stack effects and summaries, the checked mode.
 3. **Working with the other two libraries.** `oop-sender`, `oop-bound`,
@@ -700,9 +703,10 @@ objects, and the functional library.
 2. **Picture-frame widgets**: the two-state sketch grown into a showcase
    with a data file, and a psanim clip if it reads well.
 3. **Document components** over `lib/pagekit.ps`.
-4. **Font functors as classes**, once #1773 is on `main`.
-5. **Retire the prototype**: move the site page's examples to
-   `lib/oop.ps` and delete `examples/oop/oop_proto.ps`.
+4. **Font functors as classes**, once #1773 is on `main` (done, #1787).
+5. **Retire the prototype** (done, #1788): the site page's examples run on
+   `lib/oop.ps`, the gallery specimens point at the library programs, and
+   `examples/oop/` is deleted.
 
 ### Later epics, with what phase 1 found for each
 

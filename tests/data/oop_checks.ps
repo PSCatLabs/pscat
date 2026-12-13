@@ -1,7 +1,8 @@
 % Checks for lib/oop.ps (#1780). tests/oop.rs runs this after lib/functional.ps,
 % lib/aspect.ps and lib/oop.ps, on pscat and on Ghostscript, and compares the
 % output. Prints one line per check and a count at the end; draws nothing.
-% It starts from examples/oop/proto_check.ps (the phase 1 prototype's checks)
+% It starts from proto_check.ps (the phase 1 prototype's checks; retired, in git
+% history at commit dea2c67f)
 % and adds the repros from that work's review and the rules lib/oop.ps adds.
 
 /join {                                 % ( a b -- ab )
