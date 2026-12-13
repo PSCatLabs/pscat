@@ -9,7 +9,7 @@ What landed:
   `/instanceof?` and a plain `/describe`), `oop-object?`, `oop-class?` and
   `oop-bound`. Tag-catalogued, three `%%SelfTest` blocks, listed in
   `selftest/libraries.txt`. No `@requires`.
-- `tests/oop.rs` with `tests/data/oop_checks.ps`: 60 checks. Every check of
+- `tests/oop.rs` with `tests/data/oop_checks.ps`: 63 checks. Every check of
   `examples/oop/proto_check.ps`, the repros from #1776's review (R2, R3,
   R4, restin2, forged receivers, killisa) and the rules below. The corpus
   runs on pscat, under `true setpacking`, and on Ghostscript 10.07.1, which
@@ -25,11 +25,15 @@ What landed:
    readable unhandled, and a test can match the whole text.
 2. **Operator names** are refused for fields and methods alike, against a
    fixed list in the library: the systemdict operators of pscat and of
-   Ghostscript 10.07 (gs's dot names left out), 389 names. Compiled method
-   bodies bind only names on that list (the library's own walk, not
-   `bind`), so a field can never be captured by an operator, on any
-   interpreter, and pscat and gs refuse the same classes. A test fails when
-   pscat gains an operator the list lacks.
+   Ghostscript 10.07 (gs's dot names left out), 388 names. Compiled method
+   bodies bind (by the library's own walk, not `bind`) only the 316 of them
+   that both interpreters have, so a field can never be captured by an
+   operator, pscat and gs refuse the same classes, and they run them the
+   same: a local named `max` in a method reads as the local on both (binding
+   pscat-only operators made it `max` the operator on pscat only; found in
+   review). A local named like a shared operator (`count`) is captured on
+   both, as under `bind`. A test fails when pscat gains an operator the
+   list lacks.
 3. **Spellings for traits and protocols**: left to #1781.
 4. **Block sends are not compiled.** `super` in a block is refused by name
    (`super` is a procedure that raises `oop: super works only as /name super
@@ -134,6 +138,28 @@ inside the method then emptied the frame while it ran, and the send never
 returned through its exit. Built with `[ ... ]` the frame is never
 journaled. Not a pscat bug for conforming programs (they cannot touch such
 an array after the restore); noted here for anyone writing similar code.
+
+### Found in review (PR #1795), and what was done
+
+- A send at top level under `true setglobal` failed on Ghostscript
+  (`invalidaccess`: the frame array cannot hold local objects in global VM)
+  after it had changed the record, leaving the receiver open. The frame and
+  the record check's dictionary-stack copy are now built in local VM; the
+  method still runs under the caller's mode. Checked.
+- A refused selector (`5 a send`) left the class as an extra operand. Fixed
+  and checked.
+- A message longer than about 1000 characters (a very long selector) became
+  Ghostscript's `limitcheck` in `cvn`; messages are now cut to 200
+  characters.
+- Known and documented, not changed:
+  - a `begin` inside a nested procedure (`true { 1 dict begin } if`) is
+    not seen by the self-send rewrite, the same caveat as a dictionary opened
+    by a called procedure;
+  - a self send left a send under a local dictionary also writes into that
+    dictionary, so a setter called that way does not change the field (the
+    shadowing of 7.2, for writes);
+  - a method that overwrites `/oop--isa` with another class is not caught by
+    the key count.
 
 ### Left for later phases
 

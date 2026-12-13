@@ -38,8 +38,8 @@
 %   - A class is closed at classend. Method bodies are compiled then:
 %     `/m super send` starts the lookup above the class the method is
 %     written in; `/m self send` becomes the bare name `m` where m is a
-%     method and no `begin` is open at that point; and the operators on a
-%     fixed list (oop--operators) are bound. A field or method may not take a
+%     method and no `begin` is open at that point; and the operators that
+%     pscat and Ghostscript both have are bound (oop--operators). A field or method may not take a
 %     name on that list, so pscat and Ghostscript accept the same classes.
 %   - An unknown message is an error naming the class and the selector,
 %     unless the class defines /doesNotUnderstand, which receives the
@@ -93,65 +93,71 @@
 /oop--reserved << /classbegin true /classend true /send true /self true
   /super true /true true /false true /null true >> def
 
-% Operator names a field or method may not take, and the only names compiled
-% method bodies bind. Fixed, so that every interpreter refuses the same
-% names: the operators in the systemdict of pscat and of Ghostscript 10.07
-% (Ghostscript's names starting with a dot left out). tests/oop.rs checks
-% that it covers every operator pscat has.
+% Operator names a field or method may not take. Fixed, so that every
+% interpreter refuses the same names: the operators in the systemdict of
+% pscat and of Ghostscript 10.07 (Ghostscript's names starting with a dot
+% left out). Compiled method bodies bind only the first group, the
+% operators both have (true), so a class runs the same on both; the second
+% group (false) is the operators only one of them has. tests/oop.rs checks
+% that the list covers every operator pscat has.
 % @internal
 /oop--operators << [
-  /.appendovals /.kernelcaps /.kernelmath /.kernelmode /.kernelshare /.kernelstats /.max /.min 
-  /.permnoise2 /.sameclip /= /== /==only /=only /=print /abs /add /aload /anchorsearch /and /arc 
-  /arccos /arcn /arcsin /arct /arcto /array /ashow /astore /atan /awidthshow /begin /begingroup 
-  /bind /bitshift /bytesavailable /cachestatus /ceiling /charpath /clear /cleardictstack 
-  /cleartomark /clip /clippath /cliprestore /clipsave /closefile /closepath /colorimage 
-  /composefont /concat /concatmatrix /copy /copypage /copyscanlines /cos /count /countdictstack 
-  /countexecstack /counttomark /cshow /currentalpha /currentblackgeneration /currentblendmode 
-  /currentcacheparams /currentcmykcolor /currentcolor /currentcolorrendering /currentcolorscreen 
-  /currentcolorspace /currentcolortransfer /currentdash /currentdevice /currentdevparams 
-  /currentdict /currentdistillerparams /currentfile /currentfilename /currentflat /currentfont 
-  /currentglobal /currentgray /currentgstate /currenthalftone /currenthsbcolor /currentlinecap 
-  /currentlinejoin /currentlinewidth /currentmatrix /currentmiterlimit /currentobjectformat 
-  /currentoverprint /currentoverprintmode /currentpacking /currentpagedevice /currentpoint 
-  /currentrgbcolor /currentscreen /currentshared /currentsmoothness /currentstrokeadjust 
-  /currentsystemparams /currenttransfer /currentundercolorremoval /currentuserparams /curveto 
-  /cvi /cvlit /cvn /cvr /cvrs /cvs /cvx /def /defaultmatrix /definefont /defineresource 
-  /defineuserobject /deletefile /devforall /devstatus /dict /dictstack /div /dtransform /dup 
-  /echo /eexec /end /endgroup /eoclip /eofill /eohitregion /eq /erasepage /exch /exec /execform 
-  /execstack /execuserobject /executeonly /exit /exp /fbm2 /fbm3 /file /filenameforall 
-  /fileposition /fill /filter /findcolorrendering /findencoding /findfont /findlibfile 
-  /findresource /flattenpath /floor /flush /flushfile /flushpage /for /forall /gcheck /ge /get 
-  /getenv /getinterval /getsystemparam /getuserparam /glyphshow /gnoise2 /gnoise2d /gnoise3 
-  /grestore /grestoreall /gsave /gstate /gt /handleerror /hitregion /identmatrix /idiv 
-  /idtransform /if /ifelse /image /imagemask /index /ineofill /infill /initclip /initgraphics 
-  /initmatrix /instroke /internaldict /inueofill /inufill /inustroke /invertmatrix /itransform 
-  /kernelarray /kernelarrays /kernelcompile /kernelimage /known /kshow /le /length /lineto /ln 
-  /load /log /loop /lt /M /makefont /makeimagedevice /makepattern /mark /matrix /max /maxlength 
-  /min /mod /moveto /mul /ne /neg /newpath /noaccess /noiseseed /not /nulldevice /or /packedarray 
-  /pathbbox /pathforall /pdfmark /pop /print /printobject /pstack /purgedevicecache /put 
-  /putinterval /quit /rand /rcheck /rcurveto /read /readhexstring /readline /readonly /readreals 
-  /readstring /realtime /rectclip /rectfill /rectstroke /renamefile /repeat /resetfile 
-  /resourceforall /resourcestatus /restore /reversepath /ridged2 /ridged3 /rlineto /rmoveto /roll 
-  /rootfont /rotate /round /rrand /rsearch /run /runpdf /save /scale /scalefont /scheck /search 
-  /selectfont /serialnumber /setalpha /setbbox /setblackgeneration /setblendmode /setcachedevice 
-  /setcachedevice2 /setcachelimit /setcacheparams /setcharwidth /setcmykcolor /setcolor 
-  /setcolorrendering /setcolorscreen /setcolorspace /setcolortransfer /setdash /setdevice 
-  /setdevparams /setdistillerparams /setfileposition /setflat /setfont /setglobal /setgray 
-  /setgstate /sethalftone /sethsbcolor /setlinecap /setlinejoin /setlinewidth /setmatrix 
-  /setmiterlimit /setobjectformat /setoverprint /setoverprintmode /setpacking /setpagedevice 
-  /setpattern /setrgbcolor /setscreen /setshared /setsmoothness /setstrokeadjust /setsystemparams 
-  /settransfer /setucacheparams /setundercolorremoval /setuserparams /setvmthreshold /shfill 
-  /show /showpage /sin /sqrt /srand /stack /startjob /status /stop /stopped /store /string 
-  /stringwidth /stroke /strokepath /sub /token /transform /translate /truncate /type /uappend 
-  /ucache /ucachestatus /ueofill /ufill /uncachedevice /undef /undefinefont /undefineresource 
-  /undefineuserobject /upath /usertime /ustroke /ustrokepath /vfbm2 /vfbm3 /vmreclaim /vmstatus 
-  /vnoise2 /vnoise3 /wcheck /where /widthshow /write /writehexstring /writeobject /writereals 
-  /writestring /xcheck /xor /xshow /xyshow /yshow 
-] { true } forall >> def
+  /=only /abs /add /aload /anchorsearch /and /arc /arcn /arct /arcto /array /ashow /astore
+  /atan /awidthshow /begin /bind /bitshift /bytesavailable /cachestatus /ceiling /charpath
+  /clear /cleardictstack /cleartomark /clip /clippath /cliprestore /clipsave /closefile
+  /closepath /colorimage /concat /concatmatrix /copy /copypage /cos /count /countdictstack
+  /countexecstack /counttomark /cshow /currentblackgeneration /currentcacheparams
+  /currentcmykcolor /currentcolor /currentcolorrendering /currentcolorscreen /currentcolorspace
+  /currentcolortransfer /currentdash /currentdevparams /currentdict /currentfile /currentflat
+  /currentfont /currentglobal /currentgray /currentgstate /currenthalftone /currenthsbcolor
+  /currentlinecap /currentlinejoin /currentlinewidth /currentmatrix /currentmiterlimit
+  /currentobjectformat /currentoverprint /currentpacking /currentpagedevice /currentpoint
+  /currentrgbcolor /currentscreen /currentshared /currentsmoothness /currentstrokeadjust
+  /currentsystemparams /currenttransfer /currentundercolorremoval /currentuserparams /curveto
+  /cvi /cvlit /cvn /cvr /cvrs /cvs /cvx /def /defaultmatrix /definefont /defineresource
+  /defineuserobject /deletefile /dict /dictstack /div /dtransform /dup /eexec /end /eoclip
+  /eofill /eq /erasepage /exch /exec /execform /execstack /execuserobject /executeonly /exit
+  /exp /file /filenameforall /fileposition /fill /filter /findcolorrendering /findresource
+  /flattenpath /floor /flush /flushfile /for /forall /gcheck /ge /get /getinterval /glyphshow
+  /grestore /grestoreall /gsave /gstate /gt /identmatrix /idiv /idtransform /if /ifelse /image
+  /imagemask /index /ineofill /infill /initclip /initgraphics /initmatrix /instroke
+  /internaldict /inueofill /inufill /inustroke /invertmatrix /itransform /known /kshow /le
+  /length /lineto /ln /load /log /loop /lt /makefont /makepattern /matrix /maxlength /mod
+  /moveto /mul /ne /neg /newpath /noaccess /not /nulldevice /or /packedarray /pathbbox
+  /pathforall /pdfmark /pop /print /printobject /put /putinterval /quit /rand /rcheck /rcurveto
+  /read /readhexstring /readline /readonly /readstring /realtime /rectclip /rectfill
+  /rectstroke /renamefile /repeat /resetfile /resourceforall /resourcestatus /restore
+  /reversepath /rlineto /rmoveto /roll /rootfont /rotate /round /rrand /run /save /scale
+  /scalefont /scheck /search /selectfont /serialnumber /setbbox /setblackgeneration
+  /setcachedevice /setcachedevice2 /setcachelimit /setcacheparams /setcharwidth /setcmykcolor
+  /setcolor /setcolorrendering /setcolorscreen /setcolorspace /setcolortransfer /setdash
+  /setdevparams /setfileposition /setflat /setfont /setglobal /setgray /setgstate /sethalftone
+  /sethsbcolor /setlinecap /setlinejoin /setlinewidth /setmatrix /setmiterlimit
+  /setobjectformat /setoverprint /setpacking /setpagedevice /setpattern /setrgbcolor /setscreen
+  /setshared /setsmoothness /setstrokeadjust /setsystemparams /settransfer /setucacheparams
+  /setundercolorremoval /setuserparams /setvmthreshold /shfill /show /showpage /sin /sqrt
+  /srand /startjob /status /stop /stopped /store /string /stringwidth /stroke /strokepath /sub
+  /token /transform /translate /truncate /type /uappend /ucache /ucachestatus /ueofill /ufill
+  /undef /undefinefont /undefineresource /undefineuserobject /upath /usertime /ustroke
+  /ustrokepath /vmreclaim /vmstatus /wcheck /where /widthshow /write /writehexstring
+  /writeobject /writestring /xcheck /xor /xshow /xyshow /yshow
+] { true } forall [
+  /.appendovals /.kernelcaps /.kernelmath /.kernelmode /.kernelshare /.kernelstats /.max /.min
+  /.permnoise2 /.sameclip /= /== /==only /=print /arccos /arcsin /begingroup /composefont
+  /copyscanlines /currentalpha /currentblendmode /currentdevice /currentdistillerparams
+  /currentfilename /currentoverprintmode /devforall /devstatus /echo /endgroup /eohitregion
+  /fbm2 /fbm3 /findencoding /findfont /findlibfile /flushpage /getenv /getsystemparam
+  /getuserparam /gnoise2 /gnoise2d /gnoise3 /handleerror /hitregion /kernelarray /kernelarrays
+  /kernelcompile /kernelimage /M /makeimagedevice /mark /max /min /noiseseed /pstack
+  /purgedevicecache /readreals /ridged2 /ridged3 /rsearch /runpdf /setalpha /setblendmode
+  /setdevice /setdistillerparams /setoverprintmode /stack /uncachedevice /vfbm2 /vfbm3 /vnoise2
+  /vnoise3 /writereals
+] { false } forall >> def
 
-% ( string -- ) raise `undefined` with the message as the offending command.
+% ( string -- ) raise `undefined` with the message as the offending command,
+% cut to 200 characters: Ghostscript refuses a longer name with limitcheck.
 % @internal
-/oop--fail { cvn cvx exec } bind def
+/oop--fail { dup length 200 gt { 0 200 getinterval } if cvn cvx exec } bind def
 
 % ( a b -- ab )
 % @internal
@@ -218,7 +224,9 @@
     countdictstack //oop--state /base get 2 add
     2 copy lt { pop pop false } {
       eq { currentdict } {
+        currentglobal false setglobal
         countdictstack array dictstack //oop--state /base get 1 add get
+        exch setglobal
       } ifelse
       //oop--state /self get eq
     } ifelse
@@ -311,7 +319,7 @@
             } if
           } if
           dup type /nametype eq { dup xcheck } { false } ifelse {
-            //oop--operators 1 index known {
+            //oop--operators 1 index 2 copy known { get } { pop pop false } ifelse {
               dup where { 1 index get dup type /operatortype eq { exch pop } { pop } ifelse } if
             } if
           } if
@@ -551,11 +559,14 @@
     } ifelse
   } {
     2 index //oop--isproc exec not {
-      (oop: send needs a selector name or a procedure) //oop--fail exec
+      pop (oop: send needs a selector name or a procedure) //oop--fail exec
     } if
   } ifelse
   //oop--live exec
   1 index //oop--state /self get eq { pop pop exec } {   % a send to self needs no new context
+    % The frame holds local objects, so it is built in local VM; the method
+    % runs under the caller's allocation mode.
+    currentglobal 4 1 roll false setglobal
     //oop--state /self get null eq { //oop--empty } {     % the sender's dictionaries, innermost first
       [ countdictstack //oop--state /base get sub { currentdict end } repeat ]
     } ifelse
@@ -566,7 +577,7 @@
     5 index /oop--table get begin 6 index begin
     % Built with [ ], not astore: pscat journals a store into a new array, so a
     % restore inside the method would empty the frame before it could leave.
-    //oop--ops 0 get 8 1 roll //oop--leave //oop--ops 1 get [ 12 1 roll ] cvx exec
+    //oop--ops 0 get 8 1 roll //oop--leave //oop--ops 1 get [ 12 1 roll ] cvx exch setglobal exec
   } ifelse
 } bind def
 

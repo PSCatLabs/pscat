@@ -13,7 +13,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "60 of 60 checks passed\n";
+const ALL_PASSED: &str = "63 of 63 checks passed\n";
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
 /// after the three libraries, with an optional first line.

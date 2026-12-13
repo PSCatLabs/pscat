@@ -205,6 +205,17 @@ false A /oop--table get /shadow get { /send eq or } forall
 /D A << >> classbegin /getx { 50 } def classend def
 /twice << >> /new D send send 100 eq (a compiled self send still reaches a subclass's method) check
 
+% From the review of this work (PR #1795).
+true setglobal /getx a send false setglobal 1 eq tidy and
+  (a send under global allocation works and leaves nothing open) check
+/L Object << /x 1 >> classbegin
+  /big { 2 dict begin /max 10 def /min 2 def max min sub end } def
+classend def
+/big << >> /new L send send 8 eq
+  (a local named like an operator only one interpreter has reads as the local) check
+{ 5 a send } stopped pop count 2 eq 3 1 roll pop pop
+  (a refused selector leaves only its own operands) check
+
 % Introspection.
 /classname c send /C eq /class c send C eq and
   A /instanceof? c send and C /instanceof? a send not and
@@ -223,9 +234,9 @@ c oop-object? C oop-object? and << >> oop-object? not and
 % restore of a save made before the send (the #1776 review's R2, R3, R4 and
 % restin2). pscat raises the library's error when the send returns;
 % Ghostscript refuses the restore itself.
-/refused {                              % ( string -- bool )
-  (oop: restore in a method of A undid a save made before the send) eq
-  $error /errorname get /invalidrestore eq or
+/refused {                              % ( string -- bool ) the library's error, or gs's own refusal
+  dup (oop: restore in a method of A undid a save made before the send) eq
+  exch (none) ne $error /errorname get /invalidrestore eq and or
 } def
 /b << /x 2 >> /new A send def
 mark save /endpage a { send } marked refused tidy and
