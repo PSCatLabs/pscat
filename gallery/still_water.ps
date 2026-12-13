@@ -1,0 +1,331 @@
+%!PS-Adobe-3.0
+%%Title: Still Water
+%%BoundingBox: 0 0 960 720
+%%Creator: Claude, resident artist
+%%EndComments
+
+% A lake at dusk. Everything above the waterline is a scene graph of objects
+% made with lib/oop.ps, and the root is told /draw. Nothing below the
+% waterline is drawn from the scene: the reflection is twenty thousand
+% questions. Each brush dab asks the root "who is at the point you mirror
+% to?" and paints the answer's colour, darkened by the water.
+%
+% Every shape class writes one method, /outline, a path at its own origin.
+% Shape's /draw fills that path and Shape's /hit tests a point against it
+% with infill, both inside the same /place (translate, rotate, scale). The
+% query point travels in device space, so a shape nested in a rotated rotor
+% on a scaled windmill hit-tests exactly where it was painted, with no matrix
+% inverted by hand. A Group's outline is all its parts' outlines, placed:
+% the far forest is one Group, drawn and hit as one silhouette. A Layer is a
+% Group that draws its parts one by one and asks them topmost first.
+%
+%   pscat --page 960x720 --png still_water.png gallery/still_water.ps
+%   gs -dNOSAFER -g960x720 -sDEVICE=png16m -o still_water.png gallery/still_water.ps
+% (run from the repository root: the piece reads lib/oop.ps; gs needs
+% -dNOSAFER or --permit-file-read=lib/ for that)
+
+(lib/oop.ps) run
+
+/horizon 300 def
+
+% ---- the classes ----
+
+/Shape Object << /x 0 /y 0 /angle 0 /sx 1 /sy 1 /ink [0.3 0.3 0.3] /tag (shape) >> classbegin
+  /place { x y translate angle rotate sx sy scale } def
+  /outline { } def                      % each subclass: a path at its own origin
+  % the outline, added to the current path under this shape's placement,
+  % without a gsave (a grestore would take the path away)
+  /placed-outline { matrix currentmatrix place outline setmatrix } def
+  /draw { gsave place newpath outline ink aload pop setrgbcolor fill grestore } def
+  % ( dx dy -- shape|null ): a point in device space
+  /hit { gsave place newpath outline itransform infill grestore { self } { null } ifelse } def
+  % ( ux uy -- r g b ): the colour at a point of the page
+  /tint { pop pop ink aload pop } def
+classend def
+
+/Disc Shape << /r 10 >> classbegin
+  /outline { r 0 moveto 0 0 r 0 360 arc closepath } def
+classend def
+
+/Slab Shape << /w 40 /h 20 >> classbegin
+  /outline { 0 0 moveto w 0 rlineto 0 h rlineto w neg 0 rlineto closepath } def
+classend def
+
+% a polygon through a flat list of points: [ x0 y0 x1 y1 ... ]
+/Poly Shape << /pts [ 0 0 10 0 0 10 ] >> classbegin
+  /outline {
+    pts 0 get pts 1 get moveto
+    2 2 pts length 1 sub { dup pts exch get exch 1 add pts exch get lineto } for
+    closepath
+  } def
+classend def
+
+% a pine: a trunk and three tiers, h tall and w wide at the base
+/Pine Shape << /h 60 /w 26 >> classbegin
+  /outline {
+    w -0.06 mul 0 moveto w 0.12 mul 0 rlineto 0 h 0.2 mul rlineto w -0.12 mul 0 rlineto closepath
+    0 1 2 {
+      dup 0.24 mul 0.1 add h mul                 % i base
+      exch 0.22 mul 1 exch sub w 0.5 mul mul     % base half-width
+      2 copy neg exch moveto
+      2 copy exch lineto
+      pop h 0.48 mul add 0 exch h min lineto closepath
+    } for
+  } def
+classend def
+
+% the sky: its colour is a ramp in height, and /draw paints that same /tint
+% inside the outline, so the sky and its reflection cannot disagree
+/sky-stops [ [0 1.0 0.82 0.60] [0.10 0.99 0.64 0.45] [0.40 0.60 0.42 0.58] [1 0.12 0.14 0.31] ] def
+/sky-ramp {                              % t -- r g b
+  0 max 1 min
+  1 { dup sky-stops exch get 0 get 2 index ge { exit } if 1 add } loop
+  sky-stops exch 2 copy get 3 1 roll 1 sub get   % t upper lower
+  3 -1 roll 1 index 0 get sub 2 index 0 get 2 index 0 get sub div
+  1 1 3 {                                % upper lower f j
+    3 index 1 index get 3 index 2 index get
+    exch 1 index sub 3 index mul add exch pop 4 1 roll
+  } for
+  pop pop pop
+} def
+
+/Sky Slab << >> classbegin
+  /tint { exch pop y sub h div sky-ramp } def
+  /draw {
+    gsave place newpath outline clip
+    0 0.5 h { dup 0 exch y add tint setrgbcolor 0 exch w 0.75 rectfill } for
+    grestore
+  } def
+classend def
+
+% a Group's outline is every part's outline under that part's placement, so
+% it draws and hits as one silhouette through Shape's own /draw and /hit
+/Group Shape << /kids [ ] >> classbegin
+  /outline { kids { /placed-outline exch send } forall } def
+classend def
+
+% a Layer draws its parts in order and asks them topmost first
+/Layer Group << >> classbegin
+  /draw { gsave place kids { /draw exch send } forall grestore } def
+  /hit {
+    gsave place
+    null kids length 1 sub -1 0 {
+      kids exch get 3 index 3 index /hit 4 -1 roll send
+      dup null ne { exch pop exit } { pop } ifelse
+    } for
+    3 1 roll pop pop grestore
+  } def
+classend def
+
+% ---- the scene ----
+
+/new-pine {                             % x y size lean ink -- pine
+  5 dict begin
+  /c exch def /lean exch def /size exch def /py exch def /px exch def
+  << /x px /y py /sx size /sy size /angle lean /ink c /h 62 /w 28 >>
+  end /new Pine send
+} def
+
+/sky << /x 0 /y horizon /w 960 /h 420 /tag (sky) >> /new Sky send def
+/sun << /x 628 /y 356 /r 38 /ink [1.0 0.87 0.60] /tag (sun) >> /new Disc send def
+
+/far-range << /ink [0.66 0.50 0.62] /tag (far mountains) /pts [
+  -10 300  -10 352  60 372 130 396 175 388 230 418 300 380 360 362
+  420 376  480 352 540 340 600 344 680 330 740 352 800 336 880 362 970 340 970 300 ] >> /new Poly send def
+/near-range << /ink [0.44 0.33 0.46] /tag (near hills) /pts [
+  -10 300  -10 340  70 350 150 334 230 342 330 318 420 312 520 306 600 300 ] >> /new Poly send def
+
+% the far forest: one Group of small pines, one silhouette
+/forest-ink [0.20 0.20 0.30] def
+/forest << /tag (forest) /ink forest-ink /kids [
+  0 1 23 {
+    dup 17 mul 6 add exch                          % x i
+    dup 7 mul 5 mod 3 mul 326 add exch            % x y i
+    dup 3 mod 0.14 mul 0.42 add exch              % x y size i
+    2 mod 2 mul 1 sub                              % x y size lean
+    forest-ink new-pine
+  } for
+] >> /new Group send def
+
+/shore << /ink [0.10 0.12 0.15] /tag (shore) /pts [
+  -10 299  -10 344  40 340 90 330 150 326 230 320 300 312 350 305 380 299 ] >> /new Poly send def
+
+/pine-ink [0.08 0.13 0.14] def
+/pines << /tag (pines) /ink pine-ink /kids [
+   26 326 1.45 -2 pine-ink new-pine
+   58 322 1.85  3 pine-ink new-pine
+  262 314 1.20 -4 pine-ink new-pine
+  290 309 0.92  5 pine-ink new-pine
+] >> /new Group send def
+
+/cabin << /x 108 /y 318 /tag (cabin) /kids [
+  << /w 92 /h 46 /ink [0.36 0.19 0.15] /tag (wall) >> /new Slab send
+  << /x 70 /y 40 /w 12 /h 26 /ink [0.24 0.13 0.11] /tag (chimney) >> /new Slab send
+  << /pts [ -8 44  100 44  46 82 ] /ink [0.20 0.10 0.10] /tag (roof) >> /new Poly send
+  << /x 14 /y 14 /w 24 /h 18 /ink [1.0 0.76 0.38] /tag (window) >> /new Slab send
+  << /x 56 /y 0 /w 16 /h 30 /ink [0.98 0.68 0.32] /tag (door) >> /new Slab send
+] >> /new Layer send def
+
+% the boat leans into the wind: one rotation for hull, mast and sails
+/boat << /x 446 /y 296 /angle -6 /tag (boat) /kids [
+  << /pts [ 0 4  86 4  76 -2  10 -2 ] /ink [0.20 0.12 0.10] /tag (hull) >> /new Poly send
+  << /x 41 /y 4 /w 3 /h 92 /ink [0.24 0.16 0.12] /tag (mast) >> /new Slab send
+  << /pts [ 46 12  84 12  46 92 ] /ink [0.98 0.92 0.80] /tag (mainsail) >> /new Poly send
+  << /pts [ 38 14  12 14  38 80 ] /ink [0.96 0.78 0.62] /tag (jib) >> /new Poly send
+] >> /new Layer send def
+
+% the windmill: a rotor turned 24 degrees, whose four sails are one Slab
+% each turned a quarter more, on a tower scaled down to sit far away
+/sail-ink [0.92 0.84 0.70] def
+/rotor << /y 96 /angle 24 /tag (rotor) /kids [
+  0 90 270 {
+    << /angle 3 -1 roll /tag (sail) /kids [
+      << /x -1.5 /w 3 /h 64 /ink [0.24 0.15 0.12] /tag (spar) >> /new Slab send
+      << /x 2 /y 14 /w 13 /h 48 /ink sail-ink /tag (sail cloth) >> /new Slab send
+    ] >> /new Layer send
+  } for
+  << /r 4.5 /ink [0.24 0.15 0.12] /tag (hub) >> /new Disc send
+] >> /new Layer send def
+/windmill << /x 822 /y 322 /sx 0.78 /sy 0.78 /tag (windmill) /kids [
+  << /pts [ -17 0  17 0  10 92  -10 92 ] /ink [0.30 0.22 0.24] /tag (tower) >> /new Poly send
+  << /pts [ -13 90  13 90  8 106  -8 106 ] /ink [0.20 0.13 0.14] /tag (cap) >> /new Poly send
+  rotor
+] >> /new Layer send def
+/island << /ink [0.10 0.12 0.15] /tag (island) /pts [
+  700 299  730 314  790 322  850 324  905 316  950 306  970 299 ] >> /new Poly send def
+
+% birds: one chevron, five times, each turned and scaled its own way
+/bird-pts [ -12 3  -6 6  0 0  6 6  12 3  6 4  0 -1.5  -6 4 ] def
+/bird {                                 % x y size turn -- bird
+  4 dict begin
+  /turn exch def /size exch def /py exch def /px exch def
+  << /x px /y py /sx size /sy size /angle turn /pts bird-pts /ink [0.16 0.12 0.20] /tag (bird) >>
+  end /new Poly send
+} def
+/birds << /x 300 /y 636 /tag (birds) /kids [
+    0   0 1.00 -8  bird
+   34 -14 0.80  6  bird
+   70  12 0.65 -3  bird
+  -44  26 0.55 12  bird
+   96 -30 0.90  2  bird
+] >> /new Layer send def
+
+% clouds: each one Group of discs, squashed by the group's own scale, so a
+% cloud draws and answers as one soft-edged mass
+/cloud {                                % x y length ink -- cloud
+  4 dict begin
+  /c exch def /len exch def /py exch def /px exch def
+  << /x px /y py /sy 0.34 /ink c /tag (cloud) /kids [
+       0 1 8 {
+         dup 8 div len mul exch                        % cx i
+         dup 4 sub abs 0.16 mul 1.15 exch sub len 0.12 mul mul exch   % cx r i
+         dup 4 sub abs 4 exch sub 5 mul exch 3 mod 4 mul add exch     % cx cy r
+         << /r 3 -1 roll /y 5 -1 roll /x 7 -1 roll >> /new Disc send
+       } for ] >>
+  end /new Group send
+} def
+/clouds << /tag (clouds) /kids [
+  100 500 200 [0.74 0.50 0.62] cloud
+  330 462 160 [0.86 0.58 0.60] cloud
+  660 540 240 [0.64 0.45 0.62] cloud
+  520 432 110 [0.95 0.68 0.56] cloud
+] >> /new Layer send def
+
+% stars: one Group of dots, too high for the lake to give back
+/stars << /ink [0.93 0.90 0.98] /tag (stars) /kids [
+  41 srand
+  40 {
+    << /x rand 960 mod /y rand 90 mod 628 add /r rand 3 mod 0.35 mul 0.5 add >> /new Disc send
+  } repeat
+] >> /new Group send def
+
+/scene << /tag (scene) /kids [ sky stars clouds sun far-range forest near-range shore pines cabin island windmill boat birds ] >> /new Layer send def
+
+% ---- the page ----
+
+/draw scene send
+
+% the water: dabs from the waterline down, each painted with the colour the
+% scene gives at its mirror point, pushed sideways by ripples that grow
+% toward the viewer
+2026 srand
+/unit { rand 16#7fffffff div } def
+/water [0.06 0.09 0.16] def
+/who { transform /hit scene send } def        % ux uy -- obj|null
+0.06 0.09 0.16 setrgbcolor 0 0 960 horizon rectfill
+1 setlinecap
+/wy horizon 1 sub def
+{
+  wy 0 lt { exit } if
+  /depth horizon wy sub horizon div def          % 0 at the waterline, 1 at the bottom
+  /dab 3.5 depth 11 mul add def                  % dabs grow toward the viewer
+  /row dab 0.32 mul 0.8 add def
+  row 0.9 mul setlinewidth
+  /amp depth 16 mul 0.8 add def
+  /k 0.92 depth 0.40 mul sub def                 % how much of the scene the water gives back
+  /wx unit dab mul neg def
+  {
+    wx 960 gt { exit } if
+    /len dab unit 1.8 mul 0.6 add mul def
+    /mx wx len 2 div add
+        wx 0.023 mul wy 0.37 mul add sin amp mul add
+        unit 0.5 sub amp 0.6 mul mul add def
+    /my horizon 2 mul wy sub unit 0.5 sub depth 5 mul mul add def
+    mx my who
+    dup null eq { pop sky } if
+    mx my /tint 4 -1 roll send                  % r g b
+    % bright things (the sun, the sails, a lit window) come back brighter
+    3 copy 0.11 mul exch 0.59 mul add exch 0.30 mul add 0.72 sub 0.28 div 0 max
+    1 k sub mul k add /kk exch def
+    /kk kk unit 0.12 mul 0.94 add mul def
+    3 { kk mul 1 min 3 1 roll } repeat
+    water { 1 kk 1 min sub mul } forall         % r g b wr wg wb
+    4 -1 roll add 5 1 roll 3 -1 roll add 4 1 roll add 3 1 roll
+    setrgbcolor
+    newpath wx wy moveto len 0 rlineto stroke
+    /wx wx len add unit dab 0.45 mul mul add def
+  } loop
+  /wy wy row sub def
+} loop
+
+% reeds in the near water, drawn over the reflection: each blade one curved
+% outline, and each cattail a Group of stem and head turned as one
+/Blade Shape << /w 3 /h 80 /bend 10 >> classbegin
+  /outline {
+    0 0 moveto w 0 lineto
+    w h 0.5 mul  bend w 0.4 mul add h 0.8 mul  bend h curveto
+    bend h 0.8 mul  0 h 0.5 mul  0 0 curveto closepath
+  } def
+classend def
+/reed-ink [0.05 0.06 0.09] def
+/blade {                                % x height bend -- blade
+  3 dict begin /b exch def /tall exch def /px exch def
+  << /x px /w 3.2 /h tall /bend b /ink reed-ink /tag (reed) >>
+  end /new Blade send
+} def
+/cattail {                              % x height lean -- cattail
+  3 dict begin /lean exch def /tall exch def /px exch def
+  << /x px /angle lean /ink reed-ink /tag (cattail) /kids [
+       << /x -1 /w 2 /h tall /tag (stem) >> /new Slab send
+       << /y tall 0.82 mul /r 4.2 /sy 3.6 /tag (head) >> /new Disc send ] >>
+  end /new Group send
+} def
+/reeds << /tag (reeds) /ink reed-ink /kids [
+  7 srand
+  0 1 30 {
+    dup 6 mul rand 5 mod add -6 add                % x
+    exch dup 13 mod 4 mul rand 50 mod add 40 add   % x height
+    exch 7 mod 3 sub 6 mul rand 11 mod 5 sub add   % x height bend
+    blade
+  } for
+  86 150 -4 cattail
+  122 128 5 cattail
+  58 112 -9 cattail
+] >> /new Group send def
+/draw reeds send
+
+% a seam of light along the waterline
+1.0 0.86 0.66 setrgbcolor 0.8 setlinewidth
+newpath 380 horizon moveto 700 horizon lineto stroke
+
+showpage
