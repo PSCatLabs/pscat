@@ -91,12 +91,10 @@ fn blocks_of(file: &str, text: &str) -> Vec<Block> {
                     let mut words = info.split_whitespace();
                     let lang = words.next().unwrap_or("");
                     let partial = words.any(|w| w == "partial");
-                    let kind = if lang.eq_ignore_ascii_case("postscript") && !partial {
-                        Kind::Run
-                    } else if lang == "output" && last.is_some() {
-                        Kind::Expect(last.unwrap())
-                    } else {
-                        Kind::Other
+                    let kind = match (lang, last) {
+                        (l, _) if l.eq_ignore_ascii_case("postscript") && !partial => Kind::Run,
+                        ("output", Some(n)) => Kind::Expect(n),
+                        _ => Kind::Other,
                     };
                     last = None;
                     open = Some((indent, kind, i + 2, String::new()));

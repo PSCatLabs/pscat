@@ -9,9 +9,9 @@ description: Write pscat PostScript with classes and messages using lib/oop.ps (
 `lib/oop.ps` gives pscat NeWS-style classes: a class is a dictionary of
 methods and field defaults, an object is a dictionary of field values, and
 `send` runs a method with the object's fields as bare names. It is compiled
-into pscat builds made after 0.8.0 (0.8.0 itself lacks it; on an older build
-`(lib/oop.ps) run` stops with `undefinedfilename`), so load it with
-`(lib/oop.ps) run`. It also runs on Ghostscript. The full guide is
+into builds of pscat's `main` made after 0.8.0 and is not in a release yet (on
+a build without it `(lib/oop.ps) run` stops with `undefinedfilename`), so load
+it with `(lib/oop.ps) run`. It also runs on Ghostscript. The full guide is
 [objects.md](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/objects.md);
 the design is
 [oop-postscript.md](https://github.com/PSCatLabs/pscat/blob/main/docs/design/oop-postscript.md).
@@ -81,8 +81,9 @@ showpage
   `init` and the other `Object` messages cannot be fields either.
 - `def` in a method sets a declared field only: `/oops 3 def` for a name that
   is not a field is `oop: undeclared field /oops defined in a method of C`.
-  Use `store` inside a local dictionary, and `store` for a variable of your
-  own in advice.
+  Use `store` for a field inside a local dictionary. In advice, a `def` or a
+  `store` of a name defined nowhere is the same error: keep the advice's own
+  variables in a global you defined first.
 - `oop-sender` takes only a selector name (`/draw`), never a block; for
   anything else write the callback `{ /amount exch send 2 mul }`.
   `oop-bound` takes a name or a block. `fp-map` wants one result per call and

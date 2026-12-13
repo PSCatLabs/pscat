@@ -8,9 +8,10 @@ is pure Level 2 PostScript with no dependencies, so `(lib/oop.ps) run` works
 from the command line, from `pscat-mcp` and in the browser build, with no
 checkout, and the same file runs unchanged on Ghostscript (10.07.1 checked).
 
-`lib/oop.ps` is in pscat builds made after 0.8.0; the 0.8.0 release does not
-have it. On a build without it `(lib/oop.ps) run` stops with an
-`undefinedfilename` error: update pscat.
+`lib/oop.ps` is not in a release yet: it is in builds of `main` made after
+0.8.0, and the 0.8.0 release does not have it. On a build without it
+`(lib/oop.ps) run` stops with an `undefinedfilename` error; build pscat from
+`main` (or wait for the next release).
 
 Use objects when several kinds of thing answer one request in different ways
 (a scene of shapes that each draw themselves), when a thing keeps state
@@ -311,6 +312,10 @@ row /x? oop-sender fp-map ==
 showpage
 ```
 
+```output
+[100 160 220 280 340]
+```
+
 ## Traits and protocols
 
 A trait is a bundle of methods and the fields they need. A class takes
@@ -342,7 +347,7 @@ oop-traitend def
   [ Draggable ] oop-uses
   [ Hittable ] oop-implements                      % checked at classend
   /hit (px py -- obj|null) (The handle if the point is inside it.) oop-doc
-  /hit { y sub dup mul exch x sub dup mul add r dup mul le { self } { pop null } ifelse } def
+  /hit { y sub dup mul exch x sub dup mul add r dup mul le { self } { null } ifelse } def
   /draw { newpath x y r 0 360 arc held? { fill } { stroke } ifelse } def
 classend def
 
@@ -350,6 +355,7 @@ classend def
 /draw h send
 /grab h send
 110 100 /hit h send /draw exch send              % a hit returns the handle
+300 300 /hit h send null eq { (miss is null) say } if
 /held? h send { (held) } { (free) } ifelse say
 h Hittable oop-conforms? { (conforms) } { (does not) } ifelse say
 { /Bad Object << >> classbegin [ Hittable ] oop-implements classend def } try
@@ -358,6 +364,7 @@ showpage
 
 
 ```output
+miss is null
 held
 conforms
 oop: Bad claims protocol Hittable but has no /hit
@@ -515,8 +522,9 @@ leave Disc.draw
 
 The advice runs as a method does, with the receiver's dictionaries open:
 names in it read fields first, and a `def` in advice is a field `def`, so an
-undeclared name is an error. Set a variable of the advice's own with `store`
-or open a local dictionary. A decorator that edits the method it is given in
+undeclared name is an error, and so is a `store` into a name defined nowhere
+(it lands in the instance). Keep a variable of the advice's own in a global
+you defined beforehand and `store` into it, or in a dictionary you hold. A decorator that edits the method it is given in
 place would change the old class too; the ones in `aspect.ps` build a new
 procedure and never do.
 
@@ -636,11 +644,13 @@ oop: restore in a method of R undid a save made before the send
 **The field check counts keys.** On leaving a send the library compares the
 instance's key count with the class's. A method that removes a declared field
 and defines a stray name in the same call leaves the count unchanged and is
-not caught, and a method that removes `/oop--isa` from its own instance
-breaks the next send. Both need `currentdict ... undef` written on purpose.
-The check that is made is a repair: a field removed without a replacement is
-put back with its default and is an error (`oop: a method removed /x from an
-instance of A`).
+not caught. A method that overwrites `/oop--isa`, the instance's link to its
+class, with another class changes what the object is and is not caught either
+(the next send says `Object does not understand /go`). Both need
+`currentdict ... put` or `undef` written on purpose. The check that is made is
+a repair: a field removed without a replacement is put back with its default
+and is an error (`oop: a method removed /x from an instance of A`), and a
+removed `/oop--isa` is put back and named the same way.
 
 ```postscript
 (lib/oop.ps) run
@@ -765,6 +775,30 @@ dictionaries are local objects, and global VM refuses to hold them:
 `invalidaccess`); it works on pscat. Sends, `/describe` and `/superclasses`
 under global allocation work on both. Define classes in local VM, which is
 the default.
+
+**Smaller caveats**, each checked against the library:
+
+- Block sends are not compiled: `super` in a block is refused
+  (`oop: super works only as /name super send inside a method body`), and
+  checked mode skips block sends as it skips compiled self sends.
+- A field and a method may not share a name anywhere in a class chain
+  (`oop: /v is both a field and a method of G`, and `oop: /go is a method of
+  a superclass, choose another name for the field`).
+- A non-procedure in a trait body (`/k 5 def`) is copied into the class like
+  a constant in a class body, and answers as a message.
+- Two traits that give one field different defaults conflict, unless the
+  class declares the field itself. Defaults are compared one level deep, and
+  `1` and `1.0` count as different.
+- A failed `oop-uses`, `oop-implements` or `oop-doc` leaves the class body
+  open, like any error between `classbegin` and `classend`; `classend`,
+  `oop-traitend` and `oop-protocol` refuse with nothing left open.
+- `oop-advise` decorates one selector per call; chain calls for more (each
+  returns a class the next can take). A decorator that fails leaves the
+  operand stack as any PostScript error does, and one that leaves a
+  dictionary open is refused with that dictionary still open.
+- `fp-map`, `fp-each` and `fp-fold` check their callbacks' stack effect, so
+  an `oop-sender` for a message that leaves the wrong number of results is
+  `fp-callback-stack-effect`.
 
 ## Cost
 
