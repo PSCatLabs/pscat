@@ -645,7 +645,7 @@ editing the code that uses them.
 | 2 | **Widgets that update from data** for a picture frame or magic mirror. An agent writes the classes once; afterwards new data arrives as a dictionary and no model is called. | State between refreshes; one `/refresh` and `/paint` protocol; themes passed down a tree. This is the NeWS idea in miniature: send the program once, then send data. | **Pick; shipped.** `examples/oop_frame_widgets.ps` (sketch: [`frame_widgets.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/frame_widgets.ps), retired) |
 | 3 | **Document components**: letterhead, invoice lines, totals, a chart block. | Subclass and override one part (a discount line, a branded letterhead) and inherit the layout. Works with `fp-map` and `fp-fold` for totals. Natural partner to `lib/pagekit.ps`. | **Pick; shipped.** `examples/oop_invoice.ps` (sketch: [`invoice.ps`](https://github.com/PSCatLabs/pscat/blob/dea2c67fc9694e7591a2e7d230a4519839775fe7/examples/oop/invoice.ps), retired) |
 | 4 | **Font functors (#1773) as classes.** | A functor's parameters, geometry stages and paint are fields and methods; a new functor subclasses one. Depends on #1773 landing. | Phase 3, shipped: `examples/oop_fontkit.ps` |
-| 5 | **psanim actors with behaviour.** | An actor holds its state and answers `/step` and `/draw`; a cast is a list. The per-frame loop is `fp-each`. | Phase 3 candidate |
+| 5 | **psanim actors with behaviour.** | An actor holds its state and answers `/step` and `/draw`; a cast is a list. The per-frame loop is `fp-each`. | Sketched (#1811): `examples/oop_psanim/cast.ps`, which runs on pscat and as a psanim clip; see [`news-on-pscat.md`](news-on-pscat.md) |
 | 6 | **A HyperLook-style card stack.** Cards, backgrounds, buttons with scripts; clone a prototype from a "warehouse". | Delegation from button to card to stack through `/doesNotUnderstand`; `clone`. Needs events to be more than a picture. | Catalogue; wait for events |
 | 7 | **Chart components.** Axes, series, legends as objects over `lib/dataviz.ps`. | A new series type is a subclass. | Catalogue |
 | 8 | **Themable page furniture.** Headers, footers, callouts that take a theme object. | The theme is passed once and asked for colours and faces. | Catalogue; covered by 2 and 3 |
@@ -709,6 +709,9 @@ objects, and the functional library.
    `examples/oop/` is deleted.
 
 ### Later epics, with what phase 1 found for each
+
+[`news-on-pscat.md`](news-on-pscat.md) (#1811) takes these up: what pscat
+and psanim have for each today, an architecture, and a roadmap.
 
 - **Processes.** NeWS copied send frames into a forked process (SRC, V).
   The library's send state is one dictionary; a process needs its own.
