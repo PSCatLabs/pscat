@@ -50,32 +50,38 @@ What landed:
    is open at that point, so the dictionary stack is clean either way. The
    checks after the decorator (name, class, selector, "has no method", result)
    come before anything is built.
-4. **Tracing is one switch in the send, chosen once.** `/send` runs
+4. **Advice runs as a method does**, with the receiver's dictionaries open:
+   names in advice read fields first, and `def` in advice is a field `def`
+   (an undeclared name is an error), so a variable of the advice's own is set
+   with `store`, as the checks do.
+5. **Tracing is one switch in the send, chosen once.** `/send` runs
    `oop--state /entry`, which `oop--mode` sets from the two switches: the plain
    send, the checked send, or the traced send around either. A send pays one
    lookup in every mode (it used to pay a test and an `ifelse`: the cost fell by
    4 steps). The traced send builds the quotation `[ sel obj <send> exec ]` and a
    label `Class.selector` in local VM (a block's label is `Class.{block}`), runs
    `aop-trace` on them, and restores the caller's allocation mode before the
-   method runs. A receiver that is not an object gets the plain send, so its
-   error is unchanged and nothing is printed.
-5. **`aspect.ps` is an optional link.** `lib/oop.ps` has no `@requires`
+   method runs. A receiver that is not an object, or a selector that is neither
+   a name nor a block, gets the plain send, so its error is unchanged and nothing
+   is printed; an executable name is made literal inside the wrapper, so it is a
+   selector as in a plain send.
+6. **`aspect.ps` is an optional link.** `lib/oop.ps` has no `@requires`
    (it loads alone, and four tests load nothing else). `true oop-trace` looks up
    `aop-trace` when it is turned on, keeps the procedure in the state, and
    refuses by name if it is missing. A send never looks it up, so a receiver's
    field named `aop-trace` cannot capture it.
-6. **`/with` checks each key against the class's declared fields**, not against
+7. **`/with` checks each key against the class's declared fields**, not against
    the copy: the copy holds `/oop--isa`, so a test on the copy would let
    `<< /oop--isa Other >> /with` forge the class link. It runs no `/init` (a copy
    is not a construction) and is a shallow copy, as `/new`'s defaults are:
    composite values are shared with the original.
-7. **`/clone` and `/with` are built in local VM**, like a send's frame: the copy
+8. **`/clone` and `/with` are built in local VM**, like a send's frame: the copy
    holds the (local) class, which a global dictionary cannot hold on
    Ghostscript. The same for the quotations `oop-sender` and `oop-bound` build,
    which hold the library's own `send`.
-8. **`oop-sender` takes `exch` from systemdict at load** (`oop--ops` gained a
+9. **`oop-sender` takes `exch` from systemdict at load** (`oop--ops` gained a
    third entry), as `send`'s own frame does with `stopped` and `exec`.
-9. **Names.** `clone` and `with` are now Object messages, so a field of that name
+10. **Names.** `clone` and `with` are now Object messages, so a field of that name
    in any class is refused (`oop: /with is a method of a superclass, choose
    another name for the field`) and a method of that name overrides them. The
    repo's classes (`examples/oop`, the prototype, the gallery) use neither.
@@ -97,6 +103,13 @@ The ceilings in `tests/oop.rs` (350 outside, 400 to another object) hold. A
 traced send also builds a label, a quotation and `aop-trace`'s wrapper, so it
 costs several hundred steps more; the switch is for looking at a program, off by
 default.
+
+### Deep sends
+
+Ghostscript 10.07.1, mutual recursion between two objects (the corpus's `ping`):
+plain sends finish 900 and overflow at 1000, as in 2b; with tracing on, 820
+finish and 840 overflow (each traced send nests the wrapper's frames too).
+pscat's own limit is far above (3000 finished in 2a).
 
 ### Deviations and known gaps
 

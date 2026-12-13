@@ -446,6 +446,9 @@ true oop-checked
   (a sender works in checked mode and runs fp-each over messages that leave nothing) check
 false oop-checked
 
+/getx cvx a send 1 eq { 5 a send } failure (oop: send needs a selector name or a procedure) eq and tidy and
+  (a selector that is an executable name is still a name, and a number is refused) check
+
 % oop-advise: a decorated subclass, with aspect.ps's advice.
 /adv << /Calls 0 >> def
 /ltotal [ Line /oop--table get /total get ] def

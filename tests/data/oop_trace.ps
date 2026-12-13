@@ -37,6 +37,9 @@ true oop-trace
 { /boom a send } stopped { $error /errorname get = clear } if
 { /frob a send } stopped { $error /errorname get = clear } if
 { /getx 5 send } stopped { $error /errorname get = clear } if
+{ 5 a send } stopped { $error /errorname get = clear } if
+(an executable name is still a selector) =
+/getx cvx a send =
 (inside a method, and with fp-map) =
 /ask b send =
 [ a t ] /getx oop-sender fp-map aload pop add =

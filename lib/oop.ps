@@ -87,7 +87,7 @@
 %   /redraw /draw sun oop-bound def                 % a callback that keeps its receiver
 %   /TracedDisc Disc /draw { (Disc.draw) aop-trace } oop-advise def
 %   true oop-trace                                  % every send prints enter and leave
-%   /copy /clone sun send def                       % same class, same field values
+%   /twin /clone sun send def                       % same class, same field values
 %   << /r 20 >> /with sun send                      % a copy with fields changed
 %
 %   - oop-sender makes the callback ( obj -- ... ) for a selector; oop-bound
@@ -114,8 +114,8 @@
 %     invalidrestore). Take a save and its restore on the same side of a send.
 %   - Each send nests a few execution-stack frames. Ghostscript 10.07 raises
 %     execstackoverflow at 1000 nested sends between objects (mutual
-%     recursion A -> B -> A ...; 950 finish), at 850 in checked mode; pscat
-%     finishes 3000.
+%     recursion A -> B -> A ...; 950 finish), at 850 in checked mode and at
+%     840 with tracing on (820 finish); pscat finishes 3000.
 %   - No encapsulation: an instance is a dictionary, and anything holding it
 %     can read and write its fields.
 %   - Cost, in interpreter steps per call in a `repeat` loop (an empty loop
@@ -1192,22 +1192,27 @@
 % ( ... /selector obj -- ... ) a send under `true oop-trace`: the same send
 % run inside aspect.ps's aop-trace, so it prints `enter Class.selector` and,
 % when the method returns, `leave Class.selector` (a block is Class.{block}).
-% A receiver that is not an object gets the plain send, so its error is the
-% same and nothing is printed. The label and the quotation hold local
+% A receiver that is not an object, or a selector that is neither a name
+% nor a block, gets the plain send, so its error is the same and nothing is
+% printed. The label and the quotation hold local
 % objects, so they are built in local VM and the method runs under the
 % caller's allocation mode.
 % @internal
 /oop--traced {
   dup //oop--recv exec {                          % sel obj obj class
-    exch pop //oop--cname exec                    % sel obj cname
-    currentglobal false setglobal 4 1 roll        % mode sel obj cname
-    (.) //oop--cat exec
-    2 index type /nametype eq { 2 index //oop--str exec } { ({block}) } ifelse
-    //oop--cat exec                                % mode sel obj label
-    3 1 roll                                      % mode label sel obj
-    [ 3 1 roll //oop--state /inner get //oop--ops 1 get ] cvx
-    exch //oop--state /tracer get exec            % mode wrapper
-    exch setglobal exec
+    exch pop                                      % sel obj class
+    2 index dup type /nametype eq exch //oop--isproc exec or {
+      //oop--cname exec                            % sel obj cname
+      currentglobal false setglobal 4 1 roll      % mode sel obj cname
+      (.) //oop--cat exec
+      2 index type /nametype eq { 2 index //oop--str exec } { ({block}) } ifelse
+      //oop--cat exec                              % mode sel obj label
+      3 1 roll                                    % mode label sel obj
+      exch dup type /nametype eq { cvlit } if exch  % an executable name stays data
+      [ 3 1 roll //oop--state /inner get //oop--ops 1 get ] cvx
+      exch //oop--state /tracer get exec          % mode wrapper
+      exch setglobal exec
+    } { pop //oop--state /inner get exec } ifelse
   } {
     pop //oop--state /inner get exec
   } ifelse
@@ -1265,7 +1270,7 @@
   dup type /booleantype ne { pop (oop: oop-trace takes true or false) //oop--fail exec } if
   dup {
     /aop-trace where { /aop-trace get } {
-      (oop: oop-trace needs lib/aspect.ps, which needs lib/functional.ps, loaded first) //oop--fail exec
+      pop (oop: oop-trace needs lib/aspect.ps, which needs lib/functional.ps, loaded first) //oop--fail exec
     } ifelse
     //oop--state exch /tracer exch put
   } if
@@ -1472,7 +1477,10 @@ classend def
 % to the selector from other methods, including compiled self sends, reach the
 % wrapper, because the bare name is looked up in the new table. The decorator
 % runs with no library dictionary open. One that fails leaves the operand
-% stack as it left it, as any PostScript error does.
+% stack as it left it, as any PostScript error does. The wrapper it returns
+% runs as a method does, with the receiver's dictionaries open: names in
+% advice read fields first, and `def` in advice is a field `def` (use `store`
+% for a variable of your own).
 % @kind: Procedure
 % @summary: Make a decorated subclass: ( /Name class /selector decorator -- /Name class ); the decorator takes the method and leaves a wrapper, as aspect.ps's do.
 % @example: /Q Object << >> classbegin /hi { 1 } def classend def /Q2 Q /hi { } oop-advise def

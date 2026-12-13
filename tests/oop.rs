@@ -15,7 +15,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "117 of 117 checks passed\n";
+const ALL_PASSED: &str = "118 of 118 checks passed\n";
 const TRACE: &str = include_str!("data/oop_trace.ps");
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
@@ -120,6 +120,11 @@ undefined
 enter A.frob
 undefined
 undefined
+undefined
+an executable name is still a selector
+enter A.getx
+leave A.getx
+1
 inside a method, and with fp-map
 enter B.ask
 enter A.getx
@@ -330,10 +335,11 @@ fn fewest_steps(body: &str, calls: u64) -> u64 {
 
 #[test]
 fn send_costs_stay_within_their_recorded_bounds() {
-    // Measured for #1780 and again for #1781 (notes/1781-oop-traits-protocols.md),
+    // Measured for #1780, #1781 and #1782 (notes/1782-oop-functional-aspect.md),
     // per call in a repeat loop: a bare call 2, a compiled self send 2, a self
-    // send under a local dictionary about 210, a send from outside about 300,
-    // a send to another object from a method about 350. A compiled self send must fit the bare
+    // send under a local dictionary about 205, a send from outside about 295,
+    // a send to another object from a method about 345. The ceilings below
+    // leave room. A compiled self send must fit the bare
     // calls' own budget (slack for the one send that starts the loop); the
     // negative control shows that budget tells a send from a bare call.
     let bare = fewest_steps("N /bare a send", CALLS);
