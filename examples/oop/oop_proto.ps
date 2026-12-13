@@ -1,0 +1,273 @@
+%!PS-Adobe-3.0
+%%Title: Object-oriented PostScript, phase 1 prototype (#1774)
+%%EndComments
+% A design prototype, not the library: lib/oop.ps is phase 2 of #1774 and its
+% names and contracts may differ. The design and the reasons are in
+% docs/design/oop-postscript.md. Written from that design; no NeWS code was
+% copied. Level 2 PostScript only; runs unchanged under Ghostscript.
+%
+%   /Circle Shape << /r 10 >> classbegin      % name, superclass, fields with defaults
+%     /area { r dup mul 3.14159 mul } def     % fields are bare names inside a method
+%     /draw { /draw super send  ... } def     % super: the next definition up the chain
+%   classend def
+%   /c << /r 25 >> /new Circle send def       % make an instance (runs /init if defined)
+%   /area c send                              % send a message; { ... } c send runs a block
+%
+% What differs from NeWS 1.1, in one screen:
+%   - A class keeps one flattened table of every method it understands, so a
+%     send opens two dictionaries (table, instance) whatever the depth of the
+%     class chain, where NeWS opened one per class.
+%   - A send to another object swaps the sender's dictionaries out and back,
+%     as NeWS's C primitive did, so one object's fields never shadow names in
+%     another object's methods, and restores the dictionary stack on any
+%     exit, errors included. A send to self is a plain call with neither.
+%   - Fields are declared. A method that defines an undeclared name in its
+%     instance is an error naming the field and the class, not a new field.
+%   - A class is closed at classend: no per-instance or later method edits.
+%   - Method bodies are bound at classend, and a field or method may not take
+%     an operator's name (NeWS 1.1 hit the same clash and renamed methods).
+% Known limits, recorded in the design doc (sections 7.8 and 11): the test
+% for an operator's name asks the running interpreter, so pscat and
+% Ghostscript refuse slightly different names; restore inside a method of a
+% save taken before the send is not supported.
+
+/oop--state << /self null /base 0 /cdepth 0 /cops 0 >> def
+/oop--classkeys << /ClassName true /Super true /Fields true /Table true /Own true >> def
+/oop--classmsgs << /new true /class true /understands? true /isa? true /describe true >> def
+/oop--reserved << /isa true /Table true /Fields true /Super true /ClassName true /Own true
+  /self true /send true /super true >> def
+
+% ( string -- ) raise `undefined` with the message as the offending command.
+/oop--fail { cvn cvx exec } bind def
+
+% ( class -- string )
+/oop--cname { /ClassName get dup length string cvs } bind def
+
+% ( a b -- ab )
+/oop--cat {
+  2 copy length exch length add string
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} bind def
+
+% ( obj -- class ) a class is its own class for dispatch.
+/oop--classof { dup /Table known not { /isa get } if } bind def
+
+% ( -- obj ) the receiver of the method that is running.
+% restore can roll this record back to a send that has since ended (a save
+% taken inside a method, restored after it). A live record's receiver is
+% still open on the dictionary stack just above the recorded base; a stale
+% one's is not. The array is only built when the method has opened
+% dictionaries of its own.
+/oop--live {
+  //oop--state /self get null ne {
+    countdictstack //oop--state /base get 2 add
+    2 copy lt { pop pop false } {
+      eq { currentdict } {
+        countdictstack array dictstack //oop--state /base get 1 add get
+      } ifelse
+      //oop--state /self get eq
+    } ifelse
+    not { //oop--state /self null put } if
+  } if
+} bind def
+/self { //oop--live exec //oop--state /self get } bind def
+
+% ( proc parent -- proc' ) copy a method body, replacing `super send` with a
+% lookup that starts at the parent of the class the method is written in.
+% The class is fixed here, at classend, because a flattened table no longer
+% knows where a method came from when it runs.
+/oop--compile {
+  3 dict begin /oop.parent exch def /oop.src exch def /oop.i 0 def
+  mark {
+    oop.i /oop.src load length ge { exit } if
+    /oop.src load oop.i get /oop.i oop.i 1 add def
+    dup xcheck 1 index type dup /arraytype eq exch /packedarraytype eq or and {
+      oop.parent oop--compile
+    } {
+      dup /super eq 1 index xcheck and oop.i /oop.src load length lt and {
+        /oop.src load oop.i get /send eq {
+          pop oop.parent null eq { (oop: super used in a class with no superclass) //oop--fail exec } if
+          oop.parent /oop--supersend cvx /oop.i oop.i 1 add def
+        } if
+      } if
+    } ifelse
+  } loop
+  ] cvx end
+} bind def
+
+% ( ... /selector parent -- ... ) run the parent's method in the receiver's
+% context, which is already open.
+/oop--supersend {
+  /Table get exch 2 copy known not {
+    dup length string cvs (oop: no superclass method /) exch //oop--cat exec //oop--fail exec
+  } if
+  get exec
+} bind def
+
+% ( name -- ) refuse a field or method named like an operator. Method bodies
+% are bound, so inside one such a bare name would run the operator, and a
+% field or method of that name would be silently unreachable.
+/oop--plain {
+  //oop--reserved 1 index known {
+    dup length string cvs (oop: /) exch //oop--cat exec
+    ( is reserved, choose another for a field or method) //oop--cat exec //oop--fail exec
+  } if
+  systemdict 1 index known {
+    dup length string cvs (oop: /) exch //oop--cat exec
+    ( is an operator name, choose another for a field or method) //oop--cat exec //oop--fail exec
+  } if pop
+} bind def
+
+% ( /Name parent|null fields -- ) fields: a dictionary of defaults, or an
+% array of names (defaults null). Opens the class body: every def up to
+% classend is a method (a procedure) or a shared constant.
+/classbegin {
+  dup type /arraytype eq { << exch { null } forall >> } if
+  3 dict dup /oop.fields 4 -1 roll put dup /oop.parent 4 -1 roll put
+  dup /oop.name 4 -1 roll put
+  20 dict begin
+  /oop.args exch def
+} bind def
+
+% ( -- /Name class )
+/oop--classend {
+  currentdict end
+  6 dict begin
+  /oop.body exch def
+  oop.body /oop.args get { def } forall
+  oop.body /oop.args undef
+  /oop.table oop.parent null eq { 20 dict } { oop.parent /Table get dup length 20 add dict copy } ifelse def
+  /oop.all oop.parent null eq { 8 dict } { oop.parent /Fields get dup length 8 add dict copy } ifelse def
+  oop.fields { 1 index //oop--plain exec oop.all 3 1 roll put } forall
+  oop.body {
+    1 index //oop--plain exec
+    dup xcheck 1 index type dup /arraytype eq exch /packedarraytype eq or and
+      { oop.parent //oop--compile exec bind } if
+    oop.table 3 1 roll put
+  } forall
+  oop.name
+  << /ClassName oop.name /Super oop.parent /Fields oop.all /Table oop.table /Own oop.body >>
+  end
+} bind def
+% A refused class leaves no dictionary open and no operand behind.
+/classend {
+  //oop--state /cdepth countdictstack 1 sub dup 3 lt { pop 3 } if put
+  //oop--state /cops count 2 sub put
+  //oop--classend stopped {
+    countdictstack //oop--state /cdepth get sub { end } repeat
+    count //oop--state /cops get sub { pop } repeat stop
+  } if
+} bind def
+
+% ( obj -- names ) take every key that does not belong out of an instance
+% or a class; give their names.
+/oop--strip {
+  2 dict begin /oop.o exch def
+  /oop.ok oop.o /Table known { //oop--classkeys } { oop.o /isa get /Fields get } ifelse def
+  [ oop.o { pop dup /isa eq { pop } { oop.ok 1 index known { pop } if } ifelse } forall ]
+  dup { oop.o exch undef } forall
+  end
+} bind def
+
+% ( flag saved prevself prevbase -- ) leave a send: close whatever the method
+% left open, check the receiver grew no undeclared name, put the sender's
+% dictionaries back, and pass a stop on. The check compares key counts, so
+% a method that removes one field and adds one stray name gets past it.
+/oop--leave {
+  countdictstack //oop--state /base get sub { end } repeat
+  //oop--state /self get
+  dup length 1 index /Table known { 5 } { 1 index /isa get /Fields get length 1 add } ifelse
+  eq { pop null } { dup //oop--strip exec 2 array astore } ifelse   % [ receiver names ]
+  5 1 roll
+  //oop--state /base 3 -1 roll put
+  //oop--state /self 3 -1 roll put
+  dup length 1 sub -1 0 { 1 index exch get begin } for pop
+  { pop stop } if
+  dup null ne {
+    aload pop exch dup /Table known { (class ) } { /isa get () } ifelse
+    exch //oop--cname exec //oop--cat exec exch       % where names
+    dup length 0 eq {
+      pop (oop: a method removed a declared field from an instance of ) exch //oop--cat exec //oop--fail exec
+    } {
+      0 get dup length string cvs (oop: undeclared field /) exch //oop--cat exec
+      ( defined in a method of ) //oop--cat exec exch //oop--cat exec //oop--fail exec
+    } ifelse
+  } if pop
+} bind def
+
+% ( ... /selector|{block} obj -- ... )
+/send {
+  dup type /dicttype eq {
+    dup /Table known { true } {
+      dup /isa known { dup /isa get dup type /dicttype eq { /Table known } { pop false } ifelse } { false } ifelse
+    } ifelse
+  } { false } ifelse
+    not { (oop: send needs an object) //oop--fail exec } if
+  dup /Table known {                              % a class answers a fixed few messages
+    1 index type /nametype eq { //oop--classmsgs 2 index known } { false } ifelse not {
+      //oop--cname exec (oop: only /new and the introspection messages go to a class, here ) exch
+      //oop--cat exec //oop--fail exec
+    } if
+  } if
+  1 index type /nametype eq {
+    dup //oop--classof exec /Table get 2 index 2 copy known {
+      get 3 -1 roll pop exch                      % method obj
+    } {
+      pop /doesNotUnderstand 2 copy known {
+        get exch                                  % /selector handler obj
+      } {
+        pop pop //oop--classof exec //oop--cname exec ( does not understand /) //oop--cat exec
+        exch dup length string cvs //oop--cat exec (oop: ) exch //oop--cat exec //oop--fail exec
+      } ifelse
+    } ifelse
+  } if
+  //oop--live exec
+  dup //oop--state /self get eq { pop exec } {    % a send to self needs no new context
+    //oop--state /self get null eq { [ ] } {      % the sender's dictionaries, innermost first
+      [ countdictstack //oop--state /base get sub { currentdict end } repeat ]
+    } ifelse
+    //oop--state /self get //oop--state /base get % method obj saved prevself prevbase
+    //oop--state /base countdictstack put
+    3 index dup //oop--classof exec /Table get begin begin
+    //oop--state /self 5 index put
+    [ 5 index /stopped load 5 index 5 index 5 index //oop--leave /exec load ] cvx
+    6 1 roll pop pop pop pop pop exec
+  } ifelse
+} bind def
+
+% Object: the root. /new is a class message; /init is the constructor hook.
+/Object null << >> classbegin
+  % ( overrides /new Class send -- instance ) overrides: a dictionary of field values.
+  /new {
+    self /Table known not { (oop: /new is sent to a class) //oop--fail exec } if
+    self /Fields get dup length 1 add dict copy
+    exch { 2 index 2 index known not {
+        pop dup length string cvs (oop: /new given an undeclared field /) exch //oop--cat exec //oop--fail exec
+      } if 2 index 3 1 roll put } forall
+    dup /isa self put
+    dup /init exch send
+  } def
+  /init { } def
+  /class { self //oop--classof exec } def
+  /understands? { self //oop--classof exec /Table get exch known } def   % ( /selector -- bool )
+  % ( class -- bool ) is the receiver's class this class or below it?
+  /isa? {
+    self //oop--classof exec {
+      dup null eq { pop pop false exit } if
+      2 copy eq { pop pop true exit } if
+      /Super get
+    } loop
+  } def
+  /describe {                                    % print the class, its chain, fields and messages
+    self //oop--classof exec dup //oop--cname exec print
+    dup { /Super get dup null eq { pop exit } if dup ( < ) print //oop--cname exec print } loop
+    (\n  fields:) print dup /Fields get { pop ( ) print dup length string cvs print } forall
+    (\n  messages:) print /Table get { pop ( ) print dup length string cvs print } forall (\n) print
+  } def
+classend def
+
+% ( /selector obj -- proc ) a procedure that sends the message later, for
+% callbacks kept after the method that made them has returned.
+/oop-bound { [ 3 1 roll /send cvx ] cvx } bind def

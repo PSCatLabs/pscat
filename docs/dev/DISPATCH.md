@@ -34,7 +34,9 @@ what the agents hand back.
   `gallery/show.sh`), index files, and committed renders. Two PRs that both regenerate them conflict
   every time; run them one after the other.
 - **The model comes from the issue's `model:` label** (`model: haiku`, `model: sonnet`,
-  `model: opus`). No label: the dispatcher picks one and adds the label.
+  `model: opus`, `model: fable`). No label: the dispatcher picks one and adds the label.
+  `model: fable` (#1774) marks research and design work that needs judgement across a design
+  space: an epic's first phase, which writes the design and proposes the child issues.
 
 ## What every agent prompt says
 

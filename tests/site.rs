@@ -49,6 +49,7 @@ fn build_site_assembles_everything() {
         "agents.html",
         "when-to-use.html",
         "hybrid.html",
+        "oop-postscript.html",
         "guides.html",
         "contribute.html",
         "learn.html",

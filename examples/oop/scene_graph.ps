@@ -1,0 +1,102 @@
+%!PS-Adobe-3.0
+%%Title: Object-oriented PostScript sketch: a scene graph that draws and hit-tests itself
+%%BoundingBox: 0 0 900 470
+%%EndComments
+% Use case sketch for #1774 (docs/design/oop-postscript.md). Run from the
+% repository root:  pscat --page 900x470 --png scene.png examples/oop/scene_graph.ps
+% gs: gs -dNOSAFER -g900x470 -sDEVICE=png16m -o scene.png examples/oop/scene_graph.ps
+%
+% Every shape answers two messages, /draw and /hit. A subclass writes one
+% method, /outline, and gets both: the path it fills is the path it is
+% hit-tested against. A Group is a shape whose parts are shapes. The left
+% half is the scene, drawn by sending /draw to the root. The right half asks
+% the root "who is at this point?" on a grid and paints each answer in the
+% colour of the object that claimed it.
+(examples/oop/oop_proto.ps) run
+
+/Shape Object << /x 0 /y 0 /ink [0.3 0.3 0.3] /tag (shape) >> classbegin
+  /outline { } def                      % subclass responsibility: leave a path at the origin
+  /draw {
+    gsave x y translate newpath outline
+    ink aload pop setrgbcolor fill grestore
+  } def
+  % ( px py -- shape|null ) in the coordinates the shape was placed in
+  /hit {
+    gsave newpath outline
+    y sub exch x sub exch infill
+    grestore { self } { null } ifelse
+  } def
+classend def
+
+/Disc Shape << /r 10 >> classbegin
+  /outline { 0 0 r 0 360 arc closepath } def
+classend def
+
+/Slab Shape << /w 40 /h 20 >> classbegin
+  /outline { 0 0 moveto w 0 rlineto 0 h rlineto w neg 0 rlineto closepath } def
+classend def
+
+% A Slab with rounded corners: one field and one method more than its parent.
+/Pill Slab << /bend 10 >> classbegin
+  /outline {
+    bend 0 moveto
+    w 0 w h bend arct  w h 0 h bend arct
+    0 h 0 0 bend arct  0 0 w 0 bend arct closepath
+  } def
+classend def
+
+/Star Shape << /r 30 /points 5 >> classbegin
+  /outline {
+    0 1 points 2 mul 1 sub {
+      dup dup 180 points div mul 90 add exch 2 mod 0 eq { r } { r 0.42 mul } ifelse
+      1 index cos 1 index mul 3 1 roll exch sin mul
+      3 -1 roll 0 eq { moveto } { lineto } ifelse
+    } for closepath
+  } def
+classend def
+
+/Group Shape << /kids [ ] >> classbegin
+  /draw { gsave x y translate kids { /draw exch send } forall grestore } def
+  /hit {                                % topmost part first
+    2 dict begin /py exch y sub def /px exch x sub def
+    null kids length 1 sub -1 0 {
+      kids exch get px py /hit 4 -1 roll send
+      dup null ne { exch pop exit } if pop
+    } for
+    end
+  } def
+classend def
+
+/sun   << /x 150 /y 300 /r 58 /ink [0.96 0.72 0.18] /tag (sun) >> /new Disc send def
+/hill  << /x 40  /y 60  /w 380 /h 110 /bend 55 /ink [0.36 0.62 0.38] /tag (hill) >> /new Pill send def
+/house << /x 210 /y 130 /kids [
+    << /w 120 /h 90 /ink [0.78 0.36 0.28] /tag (wall) >> /new Slab send
+    << /x 44 /w 32 /h 52 /bend 8 /ink [0.24 0.26 0.42] /tag (door) >> /new Pill send
+    << /x 60 /y 118 /r 44 /points 3 /ink [0.45 0.2 0.2] /tag (roof) >> /new Star send
+  ] /tag (house) >> /new Group send def
+/star  << /x 340 /y 330 /r 40 /ink [0.55 0.4 0.75] /tag (star) >> /new Star send def
+/scene << /kids [ sun hill house star ] /tag (scene) >> /new Group send def
+
+% the page
+0.97 0.96 0.93 setrgbcolor 0 0 900 470 rectfill
+/Helvetica-Bold findfont 15 scalefont setfont 0.15 setgray
+40 432 moveto (/draw scene send) show
+490 432 moveto (px py /hit scene send, on a grid) show
+/Helvetica findfont 11 scalefont setfont 0.35 setgray
+40 26 moveto (Four classes share one /draw and one /hit; each writes only /outline.) show
+490 26 moveto (Each dot takes the colour of the object that answered. Grey: nobody did.) show
+
+/draw scene send
+
+gsave 450 0 translate
+  0 6 440 {
+    /px exch def
+    48 6 414 {
+      /py exch def
+      px py /hit scene send
+      dup null eq { pop 0.82 0.81 0.78 } { { ink aload pop } exch send } ifelse
+      setrgbcolor newpath px py 2.1 0 360 arc fill
+    } for
+  } for
+grestore
+showpage
