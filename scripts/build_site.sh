@@ -47,6 +47,10 @@ mkdir -p "$OUT/assets/brand"
 cp "$ROOT"/art/logo/renders/pscat-logo-d-512.png "$ROOT"/art/logo/renders/pscat-logo-d-48.png \
    "$ROOT"/art/brand/renders/social-preview.png "$ROOT"/art/brand/renders/certificate.png \
    "$OUT/assets/brand/"
+# the explainer films and their poster frames (#1817): rendered by psanim, which
+# this build does not have, so they are committed (site/video/README.md)
+mkdir -p "$OUT/assets/video"
+cp "$ROOT"/site/video/*.mp4 "$ROOT"/site/video/*.png "$OUT/assets/video/"
 
 # 2. the browser build
 "$ROOT/scripts/build_wasm.sh"

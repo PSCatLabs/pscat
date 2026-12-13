@@ -60,6 +60,11 @@ fn build_site_assembles_everything() {
         "source-viewer.js",
         "pscat.js",
         "pscat.wasm",
+        // the explainer films on news-on-pscat.html (#1817)
+        "assets/video/news-explainer.mp4",
+        "assets/video/news-explainer.png",
+        "assets/video/news-product.mp4",
+        "assets/video/news-product.png",
     ] {
         assert!(out.join(page).exists(), "missing {page}");
     }

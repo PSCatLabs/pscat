@@ -1373,6 +1373,8 @@
         "examples/**",
         "site/learn/*.ps",
         "site/learn/*.out",
+        "site/video/*.mp4",
+        "site/video/*.png",
         "fonts/catalog/specimen-*.png"
       ],
       "license": "CC0-1.0",
