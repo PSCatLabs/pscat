@@ -164,6 +164,10 @@
   "kernel": {
    "title": "kernel",
    "guide": "docs/guides/kernels.md"
+  },
+  "oop": {
+   "title": "oop",
+   "guide": "docs/design/oop-postscript.md"
   }
  },
  "pieces": [
@@ -1243,6 +1247,29 @@
    "alt": "Mochi in Oils, a fluffy orange Pomeranian resting its chin on a denim sleeve, rendered as flat, knife-laid patches of paint with crisp dark eyes and a pink nose",
    "blurb": "A photograph turned into a painting by a Kuwahara filter written in PostScript.",
    "technique": "The 3000x4000 photo is decoded with `/DCTDecode` into an array of row strings. For every pixel of the 1200x1600 result the Kuwahara filter looks at four overlapping 7x7 windows around the point, finds the one whose brightness varies least and paints its mean colour, so edges stay sharp while fur and denim flatten into brush-like patches. A faint canvas weave and a warm grade finish it. About a billion table reads, compiled by `kernelimage` and read straight from the decoded strings. About three seconds; the interpreter takes four and a half minutes for the same bytes."
+  },
+  {
+   "id": "still_water",
+   "title": "Still Water",
+   "category": "transforms",
+   "tags": [
+    "landscape",
+    "objects"
+   ],
+   "libraries": [
+    "oop"
+   ],
+   "featured": false,
+   "playground": false,
+   "issue": 1784,
+   "added": "2026-12-13",
+   "source": "gallery/still_water.ps",
+   "render": "gallery/renders/still_water.png",
+   "page": "960x720",
+   "speed": 400,
+   "alt": "Still Water, a lake at dusk: a lit cabin among dark pines on the left shore, a white sailboat leaning in the wind, a low pale sun on purple hills and a windmill on an island at right, all mirrored in rippled water made of short horizontal brush dabs, with cattails in the foreground and stars above",
+   "blurb": "A lake at dusk whose reflection is twenty thousand questions: each brush dab asks the scene what it would mirror.",
+   "technique": "The scene above the waterline is a tree of objects: shapes, groups and layers, each placed with its own translation, rotation and scale. Every shape class writes one method, its outline, and inherits two from it: draw fills the outline, and hit tests a point against the same outline under the same placement, so the windmill's sails, turned inside a turned rotor on a scaled tower, answer exactly where they were painted. A group's outline is all its parts' outlines, so the far forest draws and answers as one silhouette. Nothing below the waterline is drawn from the scene. Each dab of the water asks the root which object lies at its mirrored, ripple-shifted point and paints that object's colour, darkened by the lake."
   }
  ],
  "groups": [

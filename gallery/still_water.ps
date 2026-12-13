@@ -74,8 +74,9 @@ classend def
   } def
 classend def
 
-% the sky: its colour is a ramp in height, and /draw paints that same /tint
-% inside the outline, so the sky and its reflection cannot disagree
+% the sky: its colour is a ramp in height. /tint reads the ramp from the
+% stops below, and /draw fills the outline with a smooth shading built from
+% the same stops, so the sky and its reflection cannot disagree
 /sky-stops [ [0 1.0 0.82 0.60] [0.10 0.99 0.64 0.45] [0.40 0.60 0.42 0.58] [1 0.12 0.14 0.31] ] def
 /sky-ramp {                              % t -- r g b
   0 max 1 min
@@ -89,11 +90,27 @@ classend def
   pop pop pop
 } def
 
+/ramp-piece {                           % lower upper -- function
+  2 dict begin /u exch def /l exch def
+  << /FunctionType 2 /Domain [ 0 1 ] /N 1
+     /C0 l 1 3 getinterval /C1 u 1 3 getinterval >>
+  end
+} def
+/sky-function << /FunctionType 3 /Domain [ 0 1 ]
+  /Functions [
+    0 1 sky-stops length 2 sub {
+      dup sky-stops exch get exch 1 add sky-stops exch get ramp-piece
+    } for ]
+  /Bounds [ 1 1 sky-stops length 2 sub { sky-stops exch get 0 get } for ]
+  /Encode [ 1 1 sky-stops length 1 sub { pop 0 1 } for ]
+>> def
+
 /Sky Slab << >> classbegin
   /tint { exch pop y sub h div sky-ramp } def
   /draw {
     gsave place newpath outline clip
-    0 0.5 h { dup 0 exch y add tint setrgbcolor 0 exch w 0.75 rectfill } for
+    << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ 0 0 0 h ]
+       /Extend [ true true ] /Function sky-function >> shfill
     grestore
   } def
 classend def
