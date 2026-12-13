@@ -69,7 +69,7 @@ dictionary) could be added in the guide's slice (#1783) if it recurs.
 
 ### Rounding
 
-`round` is half up, so a tie on a negative number goes toward zero's other side. The discount is
+`round` is half up, so a negative tie rounds toward zero (-2.5 gives -2). The discount is
 rounded as a positive number and negated (tested); a charge with a negative quantity or price (a credit
 line) is not given the same treatment, and tax is rounded once on a net that is positive here. The rates
 are reals, exact at a tie only when binary-exact (8.25 is); a real invoicing library would carry rates in
