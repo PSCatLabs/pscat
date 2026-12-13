@@ -71,15 +71,18 @@ fn two_data_dictionaries_give_two_pages_from_the_same_code() {
     // The classes hold nothing of the first day: painting the morning again,
     // after the evening, gives the first page pixel for pixel.
     assert_eq!(paint(&mut it, "morning"), morning);
-    // A page is a screen, not a blank one: the screen is mostly lit (day) or
-    // dark (night) and carries marks.
-    let ink = |page: &[u8], dark: bool| {
+    // A page is a screen, not a blank one: it carries text, which is dark on
+    // the day theme and light on the night theme.
+    let marks = |page: &[u8], dark: bool| {
         page.chunks(4)
-            .filter(|p| (p[0] as u32 + p[1] as u32 + p[2] as u32 > 450) != dark)
+            .filter(|p| {
+                let sum = p[0] as u32 + p[1] as u32 + p[2] as u32;
+                if dark { sum > 600 } else { sum < 200 }
+            })
             .count()
     };
-    assert!(ink(&morning, false) > W * H / 20, "morning has no marks");
-    assert!(ink(&evening, true) > W * H / 20, "evening has no marks");
+    assert!(marks(&morning, false) > 4000, "morning has no text");
+    assert!(marks(&evening, true) > 4000, "evening has no text");
 }
 
 #[test]
@@ -99,6 +102,29 @@ fn a_dictionary_the_test_writes_repaints_with_no_new_code() {
     let page = paint(&mut it, "noon");
     assert_ne!(page, morning);
     assert_ne!(page, evening);
+    assert_eq!(
+        say(&mut it, "{ theme } frame send /dark? exch send ="),
+        "false"
+    );
+    say(&mut it, "/agenda frame /parts get 3 get def");
+    assert_eq!(
+        lines(say(&mut it, "/summary agenda send { = } forall")),
+        [
+            "Later today",
+            "Nothing more today.",
+            "Tomorrow",
+            "09:00 Haircut"
+        ]
+        .map(str::to_string)
+    );
+    // Short or odd data does not stop the page: two outlook entries and a sky
+    // the example has no icon for.
+    say(
+        &mut it,
+        "/odd noon dup length dict copy def odd /sky /fog put
+         odd /outlook [ [14 12 /clear] [15 11 /mist] ] put",
+    );
+    assert_ne!(paint(&mut it, "odd"), page);
 }
 
 #[test]
@@ -270,6 +296,7 @@ fn the_example_runs_to_showpage_cleanly() {
     it.capture_stdout();
     it.run_str("(examples/oop_frame_widgets.ps) run")
         .unwrap_or_else(|e| panic!("example: {}", it.error_report(&e)));
+    assert_eq!(it.gfx().pages().len(), 2, "one page for each data file");
     assert_eq!(it.dict_stack_len(), 3);
     assert!(it.operand_stack().is_empty());
     assert!(

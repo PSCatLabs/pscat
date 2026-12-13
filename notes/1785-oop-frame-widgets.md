@@ -52,6 +52,13 @@ has.
 | Not in the gallery. | `gallery/manifest.json` is owned by another change this wave. The example is a candidate for a `specimens` entry in the "Objects" group (it reads other files at run time, so `playground` stays false). |
 | Ghostscript draws it with Helvetica and no sun glow. | Jost is a pscat catalog face (the example falls back to Helvetica when `setalpha` is missing, i.e. on Ghostscript) and the soft glow uses `setalpha`. Ghostscript 10.07.1 renders both pages cleanly; "Back door" and "Unlocked" nearly touch in Helvetica. No Ghostscript test: the object system's parity is tested in `tests/oop.rs`. |
 
+### Known limits (from the agent review, all nitpicks)
+
+- Text is Latin-1: a data file written in UTF-8 with accented letters shows mojibake; write `\303`-style octal or Latin-1 bytes. Long strings are clipped at the card edge, not shortened.
+- The outlook's icons take day or night from the frame's current theme, not from each outlook hour against sunrise and sunset.
+- Tomorrow's rows past the card are dropped without a count (today's get "N more today"); the Home card has room for three status rows and clips the rest; the "N more" note reserves 28 points where a `NoteRow` is 44, which is safe at the card's 480 points because rows are 42 + 60 k.
+- An outlook shorter than four entries draws what it has, and a sky with no icon draws as a cloud (both added after the review and tested).
+
 ### Not done
 
 - A second picture (the scene is one landscape lit by the sun's position and the theme).

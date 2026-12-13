@@ -268,7 +268,7 @@ classend def
   /heading { feed /place get } def
   /tempstring { feed /temp get degs } def                    % "6°": the font's own degree sign
   /icon {                                                    % ( /kind size -- icon ) in the theme's light
-    exch kinds exch get exch
+    exch kinds exch 2 copy known { get } { pop pop Cloud } ifelse exch   % an unknown sky draws as a cloud
     << /sz 3 -1 roll /night /dark? theme send /theme theme >> exch
     /new exch send
   } def
@@ -281,7 +281,7 @@ classend def
       (High ) feed /high get degs join (    Low ) join feed /low get degs join 28 h 260 sub at
       /edge tint 1 setlinewidth newpath 28 136 moveto w 28 sub 136 lineto stroke
       /cw w 56 sub 4 div def
-      0 1 3 { /ci exch def
+      0 1 feed /outlook get length 4 min 1 sub { /ci exch def
         /oi feed /outlook get ci get def
         /cx 28 ci cw mul add cw 2 div add def
         /faint tint /FrameSans 14 face oi 0 get 0 hhmm cx 104 atc
