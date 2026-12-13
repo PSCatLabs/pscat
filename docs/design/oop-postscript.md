@@ -307,7 +307,7 @@ Ghostscript 10.07.1.
 | `executeonly` procedures | **Not enforced for reading.** `get`, `aload` and `forall` on an `executeonly` array return its elements (same HANDOFF section: reading is never refused for arrays). Ghostscript refuses. So a procedure cannot hide the object it closes over. |
 | `stopped` and the dictionary stack | `stopped` does not restore the dictionary stack, in pscat or in Ghostscript (it is not supposed to). A `send` that pushes dictionaries must unwind them itself. |
 | `lib/aspect.ps` advice | Advice wraps a captured procedure and never edits a binding (`aop-wrap-def` is the one opt-in). A method is a procedure in a class table, so advice applies to it. Where the wrapper goes is a design choice: section 7.7. |
-| `lib/functional.ps` | Its combinators never run a callback under a library dictionary (`docs/functional-postscript/DESIGN-DECISIONS.md`). `send` does the opposite on purpose. The two meet cleanly because a `send` inside an `fp-map` callback opens and closes its own context: `examples/oop/invoice.ps` totals an invoice with `fp-map` and `fp-fold` over line objects. |
+| `lib/functional.ps` | Its combinators never run a callback under a library dictionary (`docs/functional-postscript/DESIGN-DECISIONS.md`). `send` does the opposite on purpose. The two meet cleanly because a `send` inside an `fp-map` callback opens and closes its own context: `examples/oop_invoice.ps` totals an invoice with `fp-map` and `fp-fold` over line objects. |
 
 One fact follows from this table and should not be softened: **the design
 gives no encapsulation.** An instance is a dictionary; anything holding it

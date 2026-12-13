@@ -198,7 +198,7 @@ classend def
   on pscat and on Ghostscript. A send from outside a method costs about 270
   interpreter steps, where a plain procedure call costs 2; a send to
   <code>self</code> inside a method is compiled into a plain call and costs the
-  same as one. That is nothing for a document or a dashboard, and too much for
+  same as one, unless the method has a local dictionary open. That is nothing for a document or a dashboard, and too much for
   a per-pixel loop.</p>
 
   <h2>Four things objects are good for</h2>

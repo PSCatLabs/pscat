@@ -52,3 +52,13 @@ Decisions and what to know:
 pinned to `dea2c67f`), `docs/dev/review-log/pending/1774-oop-postscript-sketches.md`
 and `site/oop-postscript.html`. Older `notes/` are history and still name the
 deleted paths.
+
+### Things CI checks that the local gate does not
+
+- `scripts/check_licences.py all` (CI job `licences`, and the light gate) fails a
+  tracked binary asset with no `licenses/assets.json` entry. The new
+  `gallery/specimens/*.png` go in the same CC0 block as `gallery/renders/**`.
+- The committed specimen renders are frozen: nothing re-renders them, so a later
+  change to `lib/oop.ps`, `lib/pagekit.ps` or the three programs needs a re-render
+  (`pscat --page WxH --dpi 144 --png out.png file.ps`; the frame writes
+  `out-001.png` and `out-002.png`).
