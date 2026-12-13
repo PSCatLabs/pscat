@@ -125,7 +125,7 @@ pscat's own limit is far above (3000 finished in 2a).
 | A decorator that fails leaves the operand stack as it left it (a `[` mark included, as the decorator runs inside one) | User code in a library call; the dictionary stack is clean. Errors after the decorator (a refused class, say) leave nothing behind. |
 | Advice on a class made under `true setglobal` | Defining a class under global allocation already fails on Ghostscript (2a, 2b), so it is not tested here. |
 | A decorator that changes the method it is given in place changes the old class too | It receives the table's own procedure, not a copy. aspect.ps's advice builds new procedures and never edits its target. |
-| A decorator that leaves a dictionary open is refused; one that leaves the allocation mode changed is not checked | The dictionary depth is compared around the decorator; the mode is the decorator's own business, as for any code. |
+| A decorator that leaves a dictionary open is refused, and that dictionary stays open; one that closes more than it opens gets the same message; one that changes the allocation mode is not checked | The dictionary depth is compared around the decorator and the error is raised; cleaning up after a decorator's own `begin` is the decorator's business, as for any code. Round 2 review, minor. |
 | The argument checks of `oop-sender`, `oop-bound` and `oop-advise` consume or leave their operands unevenly | Review nitpick; the 2a and 2b guards that open a body clean up, these open nothing. |
 | `/clone` is shallow | Composite field values are shared, as `/new`'s defaults are. `/with` with a fresh array is the way to give a copy its own. |
 | No `oop-trace` label for the receiver, only the class | `Class.selector` is what `aop-trace` prints for a procedure of your own; an instance has no name. |
@@ -133,6 +133,14 @@ pscat's own limit is far above (3000 finished in 2a).
 | The `fp-callback` stack-effect check applies to a sender | `fp-map` wants exactly one result and `fp-each` none, so a message that leaves another count raises `fp-callback-stack-effect`; that is `functional.ps` working as designed. |
 
 ### Review
+
+Round 2 (a second blank-context agent, limited to the fix) found no blocking
+defect: all four corpus runs (pscat, pscat packed, gs, gs packed) print 121 of
+121, and sends under `begin`/`end` inside `if`, `ifelse`, `repeat`, `forall` and
+`for`, stacked advice and `super` give the same answer advised or not. Its
+minor notes are in the table above, and one existing 2a caveat: a `begin` in one
+branch of an `if` with its `end` outside it is not counted (the depth count does
+not cross procedure boundaries), advised or not.
 
 Round 1 (a blank-context agent, same family; the diff has no cross-family
 path): one blocking defect, the recompile above, fixed with a corpus check
