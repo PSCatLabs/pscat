@@ -1,0 +1,157 @@
+%!PS-Adobe-3.0
+%%Title: NeWS on pscat, the engineering cut: an explainer film on lib/oop.ps, played by psanim
+%%BoundingBox: 0 0 1330 400
+%%EndComments
+% Issue #1817. The film of docs/design/news-on-pscat.md and
+% site/news-on-pscat.html, for developers: NeWS in 1986, the pieces today and
+% how they stack, what objects add, what exists and what is planned (epic
+% #1813), and why it matters for agents. 115 seconds, no sound: the captions
+% are the narration. The scenes, the props and the drawing code are in
+% news_scenes.ps, which the product cut (news_product.ps) shares.
+%
+% In psanim (github.com/PSCatLabs/psanim, 0.2.0), from the repository root.
+% lib/oop.ps is newer than the pscat psanim 0.2.0 builds on, so the read root
+% says where to find it:
+%
+%   psanim sheet  --read-root . examples/oop_psanim/news_explainer.ps -o sheet.png
+%   psanim render --read-root . examples/oop_psanim/news_explainer.ps -o news-explainer.mp4 --crf 24
+%
+% It is a stateful movie, as cast.ps is: psanim calls `step` thirty times a
+% second and keeps what it changes. The surface in the display and the spark
+% are objects that live from tick to tick.
+%
+% On pscat the file paints a strip of eight stills:
+%
+%   pscat --page 1330x400 --png strip.png examples/oop_psanim/news_explainer.ps
+%
+%   /NewsFrameAt 1700 def (examples/oop_psanim/news_explainer.ps) run
+%       paints one 1280 by 720 frame, the film after 1700 ticks: psanim's
+%       frame 1700.
+
+(examples/oop_psanim/news_scenes.ps) run
+
+/NewsCut <<
+  /label (NeWS on pscat: the engineering cut)
+  /scenes [
+    << /t0 0 /dur 5
+       /kicker (how objects, psanim and a display you send programs to fit together)
+       /title (NeWS for the age of agents)
+       /under (An explainer in five parts, drawn by the objects it describes)
+    >> /new NewsTitle send
+
+    % 1. NeWS in 1986: the program is sent once and then looks after itself
+    << /t0 5 /dur 15 /tag (1  NeWS, 1986)
+       /who (a client program) /whosub (somewhere on the network)
+       /screen (the display: a NeWS server) /wiresays (sent once)
+       /parcels [ [ 1.6 (a PostScript program) /teal 0 ] ]
+       /shows 3.6 /dims 7
+       /surface NxSurfaceMake
+       /cues [ [ 285 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] [ 390 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] ]
+       /says [ [ 0 [ (1986, Sun's NeWS: a client sends the display)
+                     (a PostScript program, once.) ] ]
+               [ 7 [ (From then on the program draws its own windows)
+                     (and answers its own input.) ] ] ]
+    >> /new NewsLink send
+    << /t0 20 /dur 7 /tag (1  NeWS, 1986)
+       /heading (what NeWS added to PostScript)
+       /cards [ [ (canvases) [ (surfaces in a tree,) (of any shape) ] /plain (newcanvas) ]
+                [ (events) [ (input arrives as) (small dictionaries) ] /plain (awaitevent) ]
+                [ (interests) [ (a program says which) (events it wants) ] /plain (expressinterest) ]
+                [ (light processes) [ (many small programs) (in one display) ] /plain (fork) ] ]
+       /says [ [ 0 [ (Canvases in a tree. Events as dictionaries.)
+                     (Interests. Lightweight processes.) ] ] ]
+    >> /new NewsCards send
+
+    % 2. the pieces today, and what a tool call does
+    << /t0 27 /dur 18 /tag (2  the pieces today)
+       /heading (from the agent down to the canvas)
+       /links [ [ (an agent) (a model) /have ] [ (MCP) (tool calls) /have ]
+                [ (a host) (psanim, CLI, browser) /have ] [ (pscat) (the interpreter) /have ]
+                [ (lib/oop.ps) (objects) /have ] [ (canvases) (and events) /sketch ] ]
+       /flows [ [ 9.6 (a program) /teal 0 3 ] [ 12.2 (a picture) /pink 3 0 ] ]
+       /lost 14.6 /lostA 3 /lostB 5 /lostsays (the interpreter ends: nothing is kept)
+       /says [ [ 0 [ (Today the pieces stack like this,)
+                     (from an agent down to canvases and events.) ] ]
+               [ 9 [ (Each tool call sends one program, gets one picture back,)
+                     (and the interpreter is forgotten.) ] ] ]
+    >> /new NewsChain send
+
+    % 3. what objects add: send, an actor, a press through the canvas tree
+    << /t0 45 /dur 9 /tag (3  what objects add)
+       /says [ [ 0 [ (send: one message to one object. The class's method)
+                     (runs with the object's fields as plain names.) ] ] ]
+    >> /new NewsSend send
+    << /t0 54 /dur 10 /tag (3  what objects add)
+       /says [ [ 0 [ (An actor answers /step and /draw.)
+                     (Its fields live on from tick to tick.) ] ] ]
+    >> /new NewsActor send
+    << /t0 64 /dur 11 /tag (3  what objects add)
+       /screen (a surface: canvases in a tree) /tree true
+       /surface NxSurfaceMake
+       /cues [ [ 105 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] [ 255 << /Name /Down /X 86 /Y 128 >> (<< /Name /Down /X 86 /Y 128 >>) ] ]
+       /says [ [ 0 [ (A press becomes an event dictionary, offered down)
+                     (the canvas tree. The button takes it.) ] ] ]
+    >> /new NewsLink send
+
+    % 4. what exists, what is sketched, what is planned
+    << /t0 75 /dur 19 /tag (4  built, sketched, planned)
+       /layers [ [ (the imaging engine) (pscat: the interpreter) /have ]
+                 [ (time and surfaces) (psanim 0.2.0) /have ]
+                 [ (objects) (lib/oop.ps, in pscat 0.9.0) /have ]
+                 [ (canvases, events, processes) (as classes: desk.ps) /sketch ]
+                 [ (a toolkit) (windows, buttons, layout) /plan ]
+                 [ (the agent protocol) (open, send, look, describe) /plan ] ]
+       /plansat 9 /plansays (the roadmap, in four phases: epic #1813)
+       /plans [ [ 5 (1  a library, in PostScript) (canvases, events, timelines, a small widget set) ]
+                [ 4 (2  the host side) (events with contents; calls that keep state) ]
+                [ 3 (3  the agent protocol) (sessions for a live surface, over MCP) ]
+                [ 2 (4  processes and isolation) (research first: a procedure that can wait) ] ]
+       /says [ [ 0 [ (Solid exists today: pscat, psanim 0.2.0,)
+                     (and objects that animate in it unchanged.) ] ]
+               [ 9 [ (Long dashes: sketched. Short dashes: planned. A canvas and event)
+                     (library, host calls that keep state, MCP sessions, processes.) ] ] ]
+    >> /new NewsLayers send
+
+    % 5. why it matters for agents
+    << /t0 94 /dur 15 /tag (5  why it matters for agents)
+       /who (an agent) /whosub (a model)
+       /screen (a live surface) /planned true /wiresays (a session: planned)
+       /parcels [ [ 1.0 (a program, once) /teal 0 ]
+                  [ 5.6 (/Build 0.45) /amber 1 ]
+                  [ 7.2 (/Build 0.72) /amber 1 ]
+                  [ 10.4 (its text, what can be pressed) /pink 2 ] ]
+       /shows 3 /feed 4.6 /feedsays [ (a clock or a sensor) (no model in the loop) ] /back 9.8
+       /surface NxSurfaceMake
+       /cues [ [ 228 << /Name /Build /Value 0.45 >> (<< /Name /Build /Value 0.45 >>) ] [ 276 << /Name /Build /Value 0.72 >> (<< /Name /Build /Value 0.72 >>) ] ]
+       /says [ [ 0 [ (The goal: a model sends a program once. Then a clock)
+                     (or a sensor sends forty-byte messages.) ] ]
+               [ 9.2 [ (And the surface describes itself back:)
+                       (its text, and what can be pressed.) ] ] ]
+    >> /new NewsLink send
+
+    << /t0 109 /dur 6
+       /kicker (the page, the design note and the roadmap)
+       /title (NeWS for the age of agents)
+       /under (Objects run in psanim today. The rest is a plan: epic #1813.)
+       /url (pscatlabs.github.io/pscat/news-on-pscat.html)
+    >> /new NewsTitle send
+  ]
+>> /new NewsFilm send def
+
+/animation where {
+  % psanim: a movie declaration, a tick and a frame. psanim keeps the objects
+  % between ticks and rolls back whatever `scene` itself changes.
+  pop
+  << /Size [NxW NxH] /Duration 115 /FPS NxRate /StepRate NxRate
+     /Background [0.078 0.086 0.110] >> animation
+  /step { /tick NewsCut send } def
+  /scene { /paint NewsCut send } def
+} {
+  /NewsFrameAt where {
+    % pscat, one frame: the film after NewsFrameAt ticks.
+    pop NewsFrameAt { /tick NewsCut send } repeat /paint NewsCut send showpage
+  } {
+    % pscat, a strip: one still from each part.
+    NewsCut [ 90 330 1180 1500 1780 2090 2500 3100 ] NxStrip
+  } ifelse
+} ifelse

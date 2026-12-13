@@ -1,0 +1,791 @@
+%!PS-Adobe-3.0
+%%Title: NeWS on pscat, the film: the scenes, props and drawing code both cuts share (lib/oop.ps)
+%%EndComments
+% Issue #1817. Two explainer films are cut from this one file:
+%
+%   examples/oop_psanim/news_explainer.ps   the engineering cut (about 114 s)
+%   examples/oop_psanim/news_product.ps     the product cut (about 58 s)
+%
+% Each of those runs this file, lists its scenes and hands them to a film.
+% This file draws nothing by itself.
+%
+% A film here is what examples/oop_psanim/cast.ps is, at length: a psanim
+% stateful movie on lib/oop.ps. The film is an object that holds a list of
+% scenes and a count of ticks. A scene is an object that answers
+%
+%   dt /step scene send     move your live objects on by dt seconds
+%      /draw scene send     paint your stage at your own time, NxT
+%
+% Most of a scene is drawn from the time alone, with eased values. The parts
+% the films are about are not: the surface in the "display" is a real tree of
+% canvas objects that takes real event dictionaries (a port of desk.ps), and
+% the spark is a real actor with a trail. They are stepped every tick, so
+% what the captions say about objects keeping state is what the film does.
+%
+% As in cast.ps, frame k is the film after k ticks of 1/30 s, in both hosts,
+% so `/NewsFrameAt k` on pscat paints the frame psanim renders as frame k.
+%
+% Names. psanim has about 380 words of its own (`psanim api`), and
+% lib/oop.ps does not know them, so every top-level name here starts Nx or
+% News, and no field or method takes a psanim word (the list was checked by
+% script: notes/1817-news-explainer-videos.md).
+
+(lib/functional.ps) run
+(lib/oop.ps) run
+
+/NxW 1280 def  /NxH 720 def
+/NxRate 30 def                        % ticks and frames a second, in both hosts
+/NxDt 1 NxRate div def
+/NxT 0 def                            % the scene's own time, in seconds: the film stores it before a draw
+/NxFadeNow 1 def                      % the opacity of the group being drawn (NxEnter .. NxLeave)
+/NxLoc 40 dict def                    % the helpers' working names: a method may not `def` its own
+
+% --- palette and type: the site's tokens (site/style.css, the dark theme) -------
+
+/NxPal <<
+  /stage [0.078 0.086 0.110]  /card [0.110 0.122 0.153]  /rule [0.173 0.188 0.251]
+  /text   [0.882 0.894 0.918]  /dim   [0.604 0.631 0.698]
+  /teal  [0.498 0.831 0.757]  /pink  [0.910 0.631 0.733]  /amber [0.851 0.725 0.416]
+  /press [0.900 0.470 0.290]  /night [0.090 0.102 0.170]
+>> def
+/NxC { NxPal exch get aload pop setrgbcolor } def                    % ( /name -- )
+/NxSetA { /setalpha where { pop setalpha } { pop } ifelse } def      % ( a -- ) Ghostscript has no setalpha
+/NxOp { NxFadeNow mul NxSetA } def                                   % ( a -- ) inside a group that is fading
+/NxFace { /Helvetica findfont exch scalefont setfont } def           % ( size -- )
+/NxBold { /Helvetica-Bold findfont exch scalefont setfont } def
+/NxMono { /Courier-Bold findfont exch scalefont setfont } def
+/NxShowC { moveto dup stringwidth pop -2 div 0 rmoveto show } def    % ( string x y -- ) centred on x
+/NxShowR { moveto dup stringwidth pop neg 0 rmoveto show } def       % ( string x y -- ) ending at x
+/NxNum { round cvi 12 string cvs } def                               % ( n -- string )
+
+% --- time: eased values of the scene's own clock -----------------------------------
+
+/NxEase {                             % ( u -- e ) 0..1, slow at both ends
+  dup 0 lt { pop 0 } if  dup 1 gt { pop 1 } if
+  dup 0.5 lt { dup dup mul mul 4 mul } { -2 mul 2 add dup dup mul mul 2 div 1 exch sub } ifelse
+} def
+/NxU { exch NxT exch sub exch div NxEase } def                       % ( t0 d -- e ) 0 before t0, 1 after t0+d
+/NxLerp { 3 1 roll 1 index sub 3 -1 roll mul add } def               % ( a b u -- v )
+/NxSeen { NxT gt exch NxT le and } def                               % ( t0 t1 -- bool ) t0 <= NxT < t1
+/NxEnter {                            % ( t0 -- ) open a group that fades in and settles from below
+  gsave 0.5 NxU dup /NxFadeNow exch store dup NxSetA
+  1 exch sub -16 mul 0 exch translate
+} def
+/NxLeave { grestore /NxFadeNow 1 store } def
+/NxAlong {                            % ( x0 y0 x1 y1 t0 d -- x y ) the point on its way
+  NxU NxLoc begin /lu exch def /ly1 exch def /lx1 exch def /ly0 exch def /lx0 exch def
+  lx0 lx1 lu NxLerp  ly0 ly1 lu NxLerp end
+} def
+
+% --- shapes ---------------------------------------------------------------------------
+
+/NxRound {                            % ( x y w h r -- ) a rounded box, as the current path
+  NxLoc begin /rr exch def /rh exch def /rw exch def /ry exch def /rx exch def
+  newpath rx rr add ry moveto
+  rx rw add ry  rx rw add ry rh add  rr arct
+  rx rw add ry rh add  rx ry rh add  rr arct
+  rx ry rh add  rx ry  rr arct
+  rx ry  rx rw add ry  rr arct closepath end
+} def
+/NxBox { 4 2 roll moveto 1 index 0 rlineto 0 exch rlineto neg 0 rlineto closepath } def   % ( x y w h -- )
+
+% A card says by its edge how real the thing is, the same way in every scene:
+%   /have    a solid teal edge: it exists today
+%   /sketch  a long-dashed amber edge: sketched (examples/oop_psanim/desk.ps)
+%   /plan    a short-dashed pink edge, no fill: planned, not built
+%   /plain   a quiet edge: no claim either way
+/NxCard {                             % ( x y w h kind -- )
+  NxLoc begin /kk exch def /kh exch def /kw exch def /ky exch def /kx exch def
+  kk /plan ne {
+    gsave /card NxC kk /sketch eq { 0.55 } { 1 } ifelse NxOp kx ky kw kh 10 NxRound fill grestore
+  } if
+  gsave
+    kk /have eq   { /teal NxC 2 setlinewidth } if
+    kk /sketch eq { /amber NxC 2 setlinewidth [16 7] 0 setdash } if
+    kk /plan eq   { /pink NxC 1.8 setlinewidth [5 6] 0 setdash } if
+    kk /plain eq  { /rule NxC 1.5 setlinewidth } if
+    kx ky kw kh 10 NxRound stroke
+  grestore end
+} def
+/NxNode {                             % ( title sub x y w h kind -- ) a card with one or two lines in it
+  NxLoc begin /nk exch def /nh exch def /nw exch def /ny exch def /nx exch def
+  /nsub exch def /ntitle exch def
+  nx ny nw nh nk NxCard
+  nk /plan eq { /dim } { /text } ifelse NxC 22 NxBold
+  ntitle nx nw 2 div add ny nh 2 div add nsub length 0 eq { -8 } { 6 } ifelse add NxShowC
+  nsub length 0 gt { /dim NxC 16 NxFace nsub nx nw 2 div add ny nh 2 div add 19 sub NxShowC } if
+  end
+} def
+/NxArrow {                            % ( x0 y0 x1 y1 -- ) in the current colour, width and dash
+  NxLoc begin /ay1 exch def /ax1 exch def /ay0 exch def /ax0 exch def
+  newpath ax0 ay0 moveto ax1 ay1 lineto stroke
+  gsave ax1 ay1 translate ay1 ay0 sub ax1 ax0 sub atan rotate [ ] 0 setdash
+    newpath 2 0 moveto -11 6 lineto -11 -6 lineto closepath fill
+  grestore end
+} def
+/NxPill {                             % ( string x y /colour -- ) a parcel on the wire, centred on x y
+  NxLoc begin /qk exch def /qy exch def /qx exch def /qs exch def
+  15 NxMono /qw qs stringwidth pop 26 add def
+  qk NxC qx qw 2 div sub qy 14 sub qw 28 14 NxRound fill
+  /stage NxC qs qx qy 5 sub NxShowC end
+} def
+/NxPointer {                          % ( x y -- ) the mouse pointer, its tip on x y
+  gsave translate 1.5 1.5 scale
+  newpath 0 0 moveto 0 -17 lineto 4.5 -13 lineto 8 -20 lineto 11 -18.5 lineto 7.5 -12 lineto 13 -12 lineto closepath
+  gsave 1 setgray fill grestore 0 setgray 0.9 setlinewidth stroke
+  grestore
+} def
+/NxRing {                             % ( x y age -- ) a press, age seconds ago
+  dup 0 ge 1 index 0.6 lt and {
+    gsave /press NxC 3 setlinewidth dup 0.6 div 1 exch sub NxOp
+    60 mul 8 add 0 360 newpath arc stroke grestore
+  } { pop pop pop } ifelse
+} def
+
+% --- small helpers for the canvas tree (as in desk.ps) ---------------------------------
+
+/NxJoin {                             % ( a b -- ab ) two arrays into one
+  2 copy length exch length add array
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} def
+/NxAt {                               % ( ev lx ly -- ev' ) a copy of the event at a local point
+  3 -1 roll dup length dict copy
+  dup /Y 4 -1 roll put  dup /X 4 -1 roll put
+} def
+
+% =========================================================================================
+% The surface: a tree of canvases that paints itself and takes events. Real objects.
+% =========================================================================================
+
+/NewsCanvas Object << /x 0 /y 0 /w 100 /h 60 /kids null /wants null /owner null >> classbegin
+  /paint (--) (paint this canvas, clipped to its shape, then its kids, bottom first) oop-doc
+  /deliver (event -- bool) (offer a pointer event to the canvas under its point; true if one took it) oop-doc
+  /announce (event --) (give an event without a place to every canvas that wants its name) oop-doc
+  /handle (event --) (act on an event this canvas wanted) oop-doc
+  /init { /kids [ ] def  wants null eq { /wants [ ] def } if } def
+  /outline { 0 0 w h NxBox } def
+  /content { } def
+  /adopt {                                     % ( canvas -- ) a new kid, on top
+    dup self exch { /owner exch def } exch send
+    1 array astore kids exch NxJoin /kids exch def
+  } def
+  /paint {
+    gsave x y translate newpath outline clip newpath
+    content
+    kids /paint oop-sender fp-each
+    grestore
+  } def
+  /wants? { false exch wants { 1 index eq { exch pop true exch } if } forall pop } def   % ( name -- bool )
+  /hits? { gsave newpath outline infill grestore } def                                  % ( lx ly -- bool )
+  /handle { pop } def
+  /deliver {
+    dup /X get x sub  1 index /Y get y sub     % ev lx ly: the point in this canvas
+    2 copy hits? not { pop pop pop false } {
+      NxAt false                               % ev' taken?
+      kids length 1 sub -1 0 {                 % ask the kids, top one first
+        exch { pop true } { 1 index exch kids exch get /deliver exch send } ifelse
+      } for
+      { pop true } {
+        dup /Name get wants? { handle true } { pop false } ifelse
+      } ifelse
+    } ifelse
+  } def
+  /announce {
+    dup /Name get wants? { dup handle } if
+    kids { 1 index exch /announce exch send } forall pop
+  } def
+classend def
+
+/NewsWindow NewsCanvas << /title () /tint [0.24 0.3 0.45] >> classbegin
+  /content {
+    0.99 0.98 0.96 setrgbcolor 0 0 w h NxBox fill
+    tint aload pop setrgbcolor 0 h 26 sub w 26 NxBox fill
+    1 setgray 13 NxBold 10 h 18 sub moveto title show
+    0.2 0.22 0.3 setrgbcolor 1.5 setlinewidth 0.75 0.75 w 1.5 sub h 1.5 sub NxBox stroke
+  } def
+classend def
+
+/NewsButton NewsCanvas << /label (Pause) /other (Resume) /on false /action { } >> classbegin
+  /init { /init super send  /wants [ /Down ] def } def
+  /outline { newpath 7 0 moveto w 0 w h 7 arct w h 0 h 7 arct 0 h 0 0 7 arct 0 0 w 0 7 arct closepath } def
+  /content {
+    on { 0.84 0.42 0.26 } { 0.2 0.5 0.46 } ifelse setrgbcolor outline fill
+    1 setgray 14 NxBold on { other } { label } ifelse w 2 div h 2 div 5 sub NxShowC
+  } def
+  /handle { pop /on on not def  action } def   % the field holds a procedure, so its name runs it
+classend def
+
+/NewsBall NewsCanvas << /bx 40 /by 60 /vx 130 /vy 95 /running true >> classbegin
+  /content {
+    0.93 0.94 0.97 setrgbcolor 0 0 w h NxBox fill
+    0.8 0.82 0.88 setrgbcolor 0.5 setlinewidth
+    20 20 w { 0 moveto 0 h rlineto stroke } for
+    running { 0.2 0.35 0.75 } { 0.55 0.57 0.62 } ifelse setrgbcolor
+    newpath bx by 12 0 360 arc fill
+  } def
+  /step {                                      % ( dt -- )
+    running {
+      dup vx mul bx add /bx exch def  vy mul by add /by exch def
+      bx 12 lt { /bx 12 def /vx vx abs def } if
+      bx w 12 sub gt { /bx w 12 sub def /vx vx abs neg def } if
+      by 12 lt { /by 12 def /vy vy abs def } if
+      by h 12 sub gt { /by h 12 sub def /vy vy abs neg def } if
+    } { pop } ifelse
+  } def
+  /toggle { /running running not def } def
+classend def
+
+/NewsGauge NewsCanvas << /shown 0.18 /goal 0.18 >> classbegin
+  /init { /init super send  /wants [ /Build ] def } def
+  /content {
+    0.88 0.89 0.92 setrgbcolor 0 0 w 20 NxBox fill
+    0.2 0.5 0.46 setrgbcolor 0 0 w shown mul 20 NxBox fill
+    0.2 0.22 0.3 setrgbcolor 24 NxBold 0 32 moveto shown 100 mul NxNum show (%) show
+    12 NxFace 0.4 0.42 0.5 setrgbcolor 74 34 moveto (of the build) show
+  } def
+  /handle { /Value get /goal exch def } def
+  /step { 4 mul goal shown sub mul shown add /shown exch def } def     % ( dt -- ) ease toward the goal
+classend def
+
+/NewsDial NewsCanvas << /turn 0 >> classbegin
+  /init { /init super send  /wants [ /Down ] def } def
+  /outline { newpath w 2 div h 2 div w 2 div 0 360 arc closepath } def
+  /content {
+    0.99 0.98 0.96 setrgbcolor outline fill
+    0.2 0.22 0.3 setrgbcolor 3 setlinewidth newpath w 2 div h 2 div w 2 div 1.5 sub 0 360 arc stroke
+    gsave w 2 div h 2 div translate
+      0 30 330 { gsave rotate 0 w 2 div 10 sub moveto 0 6 rlineto 1 setlinewidth stroke grestore } for
+      turn neg rotate 0.84 0.42 0.26 setrgbcolor 3 setlinewidth 0 0 moveto 0 w 2 div 16 sub lineto stroke
+    grestore
+  } def
+  /step { 72 mul turn add /turn exch def } def                         % ( dt -- ) one turn in 5 s
+  /handle { pop /turn 0 def } def
+classend def
+
+% The root canvas, 560 by 350: the event queue and the round of stepped objects.
+/NewsSurface NewsCanvas << /procs null /queue null /taken 0 /px -99 /py -99 /age 99 >> classbegin
+  /init { /init super send  /procs [ ] def  /queue [ ] def  /wants [ /Down ] def } def
+  /spawn { 1 array astore procs exch NxJoin /procs exch def } def      % ( object -- ) it will get /step
+  /post { 1 array astore queue exch NxJoin /queue exch def } def       % ( event -- )
+  /content {
+    0.83 0.8 0.74 setrgbcolor 0 0 w h NxBox fill
+    0.79 0.76 0.7 setrgbcolor 36 36 w { 0 moveto 0 h rlineto 0.6 setlinewidth stroke } for
+  } def
+  /tick {                                      % ( dt -- ) one turn: the queue, then everyone moves on
+    /age 1 index age add def
+    queue /queue [ ] def                       % take the queue; a handler may post more
+    {
+      /taken taken 1 add def
+      dup /X known {
+        dup /X get /px exch def  dup /Y get /py exch def  /age 0 def
+        deliver pop
+      } { announce } ifelse
+    } forall
+    procs { 1 index exch /step exch send } forall pop
+  } def
+classend def
+
+% Two windows and a dial, as in desk.ps. Call it outside any method (a cut
+% does, once for each scene that shows a surface): it keeps its working
+% names in a dictionary of its own while it sends.
+/NxSurfaceMake {                      % ( -- surface )
+  12 dict begin
+  /sroot << /w 560 /h 350 >> /new NewsSurface send def
+  /sball << /x 12 /y 54 /w 246 /h 138 >> /new NewsBall send def
+  /sbtn  << /x 12 /y 12 /w 100 /h 32 /action /toggle sball oop-bound >> /new NewsButton send def
+  /swinA << /x 24 /y 100 /w 270 /h 230 /title (Ball) >> /new NewsWindow send def
+  /sgau  << /x 16 /y 22 /w 196 /h 62 >> /new NewsGauge send def
+  /swinB << /x 310 /y 194 /w 228 /h 136 /title (Build) /tint [0.42 0.26 0.36] >> /new NewsWindow send def
+  /sdial << /x 370 /y 36 /w 116 /h 116 >> /new NewsDial send def
+  sball /adopt swinA send  sbtn /adopt swinA send  sgau /adopt swinB send
+  swinA /adopt sroot send  swinB /adopt sroot send  sdial /adopt sroot send
+  sball /spawn sroot send  sgau /spawn sroot send  sdial /spawn sroot send
+  sroot end
+} def
+/NxPauseAt [ 86 128 ] def             % a point on the Pause button, in the surface's own units
+
+% =========================================================================================
+% The spark: an actor (cast.ps). A velocity under gravity, and a trail of where it has been.
+% =========================================================================================
+
+/NxTrail 14 def
+/NewsSpark Object << /x 60 /y 200 /vx 170 /vy 430 /base 40 /bw 600 /trail null /steps 0 >> classbegin
+  /init { /trail NxTrail 2 mul array def } def    % a fresh array: a default would be shared
+  /remember {
+    trail steps NxTrail mod 2 mul 2 copy x put 1 add y put
+    /steps steps 1 add def
+  } def
+  /step {                                         % ( dt -- )
+    remember
+    dup vx mul x add /x exch def
+    dup vy mul y add /y exch def
+    -620 mul vy add /vy exch def
+    y base lt { /y base dup add y sub def  /vy vy neg 0.86 mul def
+                vy 380 lt { /vy 470 def } if } if
+    x 16 lt { /x 16 def /vx vx abs def } if
+    x bw 16 sub gt { /x bw 16 sub def /vx vx abs neg def } if
+  } def
+  /draw {
+    1 1 steps NxTrail 2 copy gt { exch } if pop { % 1 is the newest place, then back in time
+      dup steps exch sub NxTrail mod 2 mul trail exch 2 getinterval aload pop
+      3 -1 roll NxTrail div 1 exch sub
+      1 1 index 0.5 mul 0.4 add 0.25 setrgbcolor
+      5 mul 1.5 add 0 360 newpath arc fill
+    } for
+    1 0.97 0.8 setrgbcolor newpath x y 9 0 360 arc fill
+  } def
+classend def
+
+% =========================================================================================
+% Scenes
+% =========================================================================================
+
+% A scene runs from t0 for dur seconds. `says` is its captions, the film's
+% narration: [ [ seconds-into-the-scene [ (line) (line) ] ] ... ], each shown
+% until the next one starts or the scene ends. `tag` is the chapter mark.
+/NewsScene Object << /t0 0 /dur 5 /tag () /says [ ] >> classbegin
+  /draw (--) (paint your stage at your own time, NxT) oop-doc
+  /step (dt --) (move your live objects on by dt seconds) oop-doc
+  /draw { } def
+  /step { pop } def
+classend def
+
+% Inside a method the helpers' dictionary NxLoc is opened for loop variables
+% (g...): a method may not `def` a name that is not a field. No message is
+% sent to another object while it is open.
+
+% --- a title card, and the end card ---------------------------------------------------
+
+/NewsTitle NewsScene << /kicker () /title () /title2 () /under () /url () >> classbegin
+  /emblem {                                        % ( y -- ) a program on its way to a small surface
+    NxLoc begin /gy exch def
+    /dim NxC 2 setlinewidth 500 gy 712 gy NxArrow
+    gsave 728 gy 40 sub translate                  % the surface: a window, a button, a gauge
+      0.83 0.8 0.74 setrgbcolor 0 0 124 80 6 NxRound fill
+      0.99 0.98 0.96 setrgbcolor 10 10 62 60 NxBox fill
+      0.24 0.3 0.45 setrgbcolor 10 60 62 10 NxBox fill
+      0.2 0.5 0.46 setrgbcolor 16 16 26 10 4 NxRound fill
+      0.2 0.35 0.75 setrgbcolor newpath 50 40 5 0 360 arc fill
+      0.99 0.98 0.96 setrgbcolor newpath 98 40 17 0 360 arc fill
+      0.84 0.42 0.26 setrgbcolor 2 setlinewidth newpath 98 40 moveto
+      NxT 72 mul neg 90 add dup cos 12 mul exch sin 12 mul rlineto stroke
+    grestore
+    (a program) 452 gy 640 gy 2.0 1.6 NxAlong /teal NxPill
+    end
+  } def
+  /draw {
+    url length 0 eq { 1.5 NxEnter 196 emblem NxLeave } if
+    0.2 NxEnter /teal NxC 19 NxMono kicker 640 528 NxShowC NxLeave
+    0.5 NxEnter /text NxC 62 NxBold
+      title2 length 0 eq { title 640 404 NxShowC }
+                         { title 640 440 NxShowC  title2 640 370 NxShowC } ifelse
+    NxLeave
+    gsave /teal NxC 0.9 0.9 NxU 280 mul dup 640 exch sub exch 2 mul
+          title2 length 0 eq { 366 } { 332 } ifelse exch 3 NxBox fill grestore
+    1.2 NxEnter /dim NxC 26 NxFace under 640 title2 length 0 eq { 314 } { 280 } ifelse NxShowC NxLeave
+    url length 0 gt {
+      1.8 NxEnter
+        /card NxC 640 url length 6.6 mul 26 add sub 196 url length 6.6 mul 26 add 2 mul 52 26 NxRound fill
+        /teal NxC 1.5 setlinewidth
+        640 url length 6.6 mul 26 add sub 196 url length 6.6 mul 26 add 2 mul 52 26 NxRound stroke
+        22 NxMono url 640 215 NxShowC
+      NxLeave
+    } if
+  } def
+classend def
+
+% --- cards in a row: the parts of something -------------------------------------------
+
+% cards: [ [ (title) [ (line) (line) ] /kind (chip) ] ... ]; one enters every half
+% second. The chip is a word of code set over the title.
+/NewsCards NewsScene << /heading () /cards [ ] /cardw 270 /cardh 240 >> classbegin
+  /draw {
+    0.2 NxEnter /dim NxC 26 NxFace heading 640 560 NxShowC NxLeave
+    NxLoc begin
+    /gx0 NxW cards length cardw mul cards length 1 sub 24 mul add sub 2 div def
+    0 1 cards length 1 sub {
+      /gi exch def
+      cards gi get aload pop /gs exch def /gk exch def /glines exch def /gtitle exch def
+      /gx gi cardw 24 add mul gx0 add def
+      gi 0.5 mul 0.7 add NxEnter
+        gx 250 cardw cardh gk NxCard
+        gk /plan eq { /pink } { gk /have eq { /teal } { /amber } ifelse } ifelse NxC
+        19 NxMono gs gx cardw 2 div add 250 cardh add 50 sub NxShowC
+        gk /plan eq { /dim } { /text } ifelse NxC 26 NxBold
+        gtitle gx cardw 2 div add 250 cardh add 104 sub NxShowC
+        /dim NxC 19 NxFace
+        0 1 glines length 1 sub {
+          /gj exch def
+          glines gj get gx cardw 2 div add 250 cardh add 152 sub gj 28 mul sub NxShowC
+        } for
+      NxLeave
+    } for
+    end
+  } def
+classend def
+
+% --- the pieces in a row, and what travels along them ---------------------------------
+
+% links: [ [ (title) (sub) /kind ] ... ], left to right. flows: [ [ t0 (label)
+% /colour from to ] ... ]: a parcel that leaves link `from` at t0 and reaches
+% link `to` two seconds later, above the row going right, below it going left.
+% At `lost` seconds a brace under links lostA..lostB says what is forgotten.
+/NewsChain NewsScene << /heading () /links [ ] /flows [ ] /lost 999 /lostA 3 /lostB 5 /lostsays () >> classbegin
+  /linkx { 202 mul 47 add } def                    % ( i -- x ) the left edge of link i
+  /draw {
+    0.2 NxEnter /dim NxC 26 NxFace heading 640 584 NxShowC NxLeave
+    NxLoc begin
+    0 1 links length 1 sub {
+      /gi exch def
+      links gi get aload pop /gk exch def /gsub exch def /gtitle exch def
+      gi 0.55 mul 0.6 add NxEnter
+        gtitle gsub gi linkx 340 176 124 gk NxNode
+        gi 0 gt { /dim NxC 2 setlinewidth gi linkx 23 sub 400 gi linkx 4 sub 400 NxArrow } if
+      NxLeave
+    } for
+    flows {
+      aload pop /fto exch def /ffrom exch def /fcol exch def /flab exch def /ft exch def
+      ft dup 2.3 add NxSeen {
+        flab  ffrom linkx 88 add fto linkx 88 add ft 2 NxU NxLerp
+        fto ffrom gt { 506 } { 298 } ifelse fcol NxPill
+      } if
+    } forall
+    end
+    lost NxT le {
+      lost NxEnter
+        /amber NxC 2 setlinewidth
+        newpath lostA linkx 262 moveto lostA linkx 248 lineto
+        lostB linkx 176 add 248 lineto lostB linkx 176 add 262 lineto stroke
+        22 NxFace lostsays lostA linkx lostB linkx 176 add add 2 div 208 NxShowC
+      NxLeave
+    } if
+  } def
+classend def
+
+% --- send: a message, a method table, an instance -------------------------------------
+
+/NewsSend NewsScene << >> classbegin
+  /row {                                           % ( string x y lit -- ) one line of a table
+    { /teal NxC } { /text NxC } ifelse 19 NxMono moveto show
+  } def
+  /draw {
+    0.2 NxEnter /text NxC 38 NxMono (/draw  sun  send) 640 596 NxShowC NxLeave
+    0.7 NxEnter                                    % the instance, left
+      150 200 360 280 /have NxCard
+      /dim NxC 16 NxFace (sun: an instance) 172 448 moveto show
+      (/x  640) 172 404 false row  (/y  300) 172 374 false row  (/r  44) 172 344 false row
+      /dim NxC 15 NxFace (its own fields) 172 224 moveto show
+    NxLeave
+    1.1 NxEnter                                    % its class, right
+      770 200 360 280 /have NxCard
+      /dim NxC 16 NxFace (Sun: its class) 792 448 moveto show
+      (/draw  { ... }) 792 404 2.7 NxT le row
+      (/step  { ... }) 792 374 false row  (/area  { ... }) 792 344 false row
+      /dim NxC 15 NxFace (one flat table: its own methods) 792 244 moveto show
+      (and its parents', worked out once) 792 224 moveto show
+    NxLeave
+    % the selector goes to the class's table
+    1.6 2.9 NxSeen { (/draw) 500 608 850 410 1.6 1.2 NxAlong /teal NxPill } if
+    3.4 NxEnter                                    % the method runs in the instance
+      /teal NxC 2 setlinewidth 766 410 516 410 NxArrow
+      /text NxC 18 NxFace (the method runs with the fields) 640 162 NxShowC
+      (as plain names:  x  y  r) 640 136 NxShowC
+    NxLeave
+    4.6 NxT le {                                   % and the sun is drawn
+      gsave 4.6 0.9 NxU dup NxSetA 1 0.82 0.36 setrgbcolor
+      newpath 640 300 3 -1 roll 44 mul 0 360 arc fill grestore
+    } if
+  } def
+classend def
+
+% --- an actor: fields that live from tick to tick ----------------------------------
+
+/NewsActor NewsScene << /spark null /seen 0 >> classbegin
+  /init { /spark << >> /new NewsSpark send def } def
+  /step { /step spark send  /seen seen 1 add def } def
+  /field {                                         % ( (name) value y -- ) one live line of the card
+    NxLoc begin /gy exch def /gv exch def /gs exch def
+    /dim NxC 19 NxMono gs 800 gy moveto show
+    /text NxC gv NxNum 1150 gy NxShowR end
+  } def
+  /draw {
+    0.2 NxEnter
+      /night NxC 80 150 620 470 10 NxRound fill
+      /rule NxC 1.5 setlinewidth 80 150 620 470 10 NxRound stroke
+      0.16 0.19 0.3 setrgbcolor 90 187 600 2 NxBox fill
+      gsave 80 150 620 470 10 NxRound clip newpath 90 150 translate /draw spark send grestore
+    NxLeave
+    0.6 NxEnter
+      770 190 410 400 /have NxCard
+      /dim NxC 16 NxFace (spark: an actor) 800 550 moveto show
+      (/x) { x } spark send 506 field
+      (/y) { y } spark send 474 field
+      (/vx) { vx } spark send 442 field
+      (/vy) { vy } spark send 410 field
+      (/steps) { steps } spark send 378 field
+      /dim NxC 19 NxMono (/trail) 800 346 moveto show
+      /text NxC 16 NxFace (its last 14 places) 1150 346 NxShowR
+      /rule NxC 800 314 350 1.5 NxBox fill
+      /teal NxC 19 NxMono (dt /step spark send) 800 274 moveto show
+      (   /draw spark send) 800 246 moveto show
+      /dim NxC 15 NxFace (every tick, thirty times a second) 800 214 moveto show
+    NxLeave
+  } def
+classend def
+
+% --- the layers, bottom up, and the roadmap ---------------------------------------------
+
+% layers: [ [ (title) (sub) /kind ] ... ] bottom first. plans: [ [ row (title)
+% (line) ] ... ] appear on the right from `plansat` on, each level with a row.
+/NewsLayers NewsScene << /layers [ ] /plans [ ] /plansat 999 /plansays () >> classbegin
+  /rowy { 68 mul 132 add } def                     % ( i -- y )
+  /stamp {                                         % ( /kind -- string )
+    dup /have eq { pop (exists) } { /sketch eq { (sketched) } { (planned) } ifelse } ifelse
+  } def
+  /draw {
+    NxLoc begin
+    0 1 layers length 1 sub {
+      /gi exch def /gy gi rowy def
+      layers gi get aload pop /gk exch def /gsub exch def /gtitle exch def
+      gi 0.45 mul 0.4 add NxEnter
+        70 gy 650 58 gk NxCard
+        gk /plan eq { /dim } { /text } ifelse NxC 21 NxBold gtitle 92 gy 21 add moveto show
+        /dim NxC 16 NxFace gsub 396 gy 22 add moveto show
+        gk /have eq { /teal } { gk /sketch eq { /amber } { /pink } ifelse } ifelse NxC
+        16 NxMono gk stamp 704 gy 22 add NxShowR
+      NxLeave
+    } for
+    end
+    0.4 NxEnter                                    % the key
+      770 598 56 22 /have NxCard    /dim NxC 16 NxFace (exists today) 836 604 moveto show
+      944 598 56 22 /sketch NxCard  /dim NxC (sketched) 1010 604 moveto show
+      1094 598 56 22 /plan NxCard   /dim NxC (planned) 1160 604 moveto show
+    NxLeave
+    plansat NxT le {
+      plansat NxEnter /pink NxC 17 NxMono plansays 770 552 moveto show NxLeave
+      NxLoc begin
+      0 1 plans length 1 sub {
+        /gi exch def
+        plans gi get aload pop /gsub exch def /gtitle exch def rowy /gy exch def
+        gi 0.6 mul plansat add 0.5 add NxEnter
+          770 gy 440 58 /plan NxCard
+          /text NxC 18 NxBold gtitle 790 gy 33 add moveto show
+          /dim NxC 15 NxFace gsub 790 gy 12 add moveto show
+        NxLeave
+      } for
+      end
+    } if
+  } def
+classend def
+
+% --- a sender, a wire and a display with a live surface in it -----------------------
+
+% The scene both films lean on. On the left someone who sends (`who`); on the
+% right a display that holds a surface (made by NxSurfaceMake and handed in);
+% between them a wire.
+%
+%   parcels  [ [ t0 (label) /colour lane ] ... ]  two seconds on the way each.
+%            lane 0: sender to display. 1: the feed to the display. 2: display
+%            back to the sender.
+%   cues     [ [ tick event (as text) ] ... ]  posted to the surface at that
+%            tick of the scene, and shown as text over the display as it
+%            lands. A /Down cue also brings the pointer to its point first.
+%   shows    when the surface appears in the display.
+%   dims     when the sender steps back.
+%   feed     when a second, model-free sender (a clock) appears; feedsays names it.
+%   back     when the line from the display back to the sender appears.
+%   planned  the wire is not built yet: it is drawn dashed and says so.
+%   tree     draw the canvas tree in place of the sender, and light the path
+%            the first press takes through it.
+/NewsLink NewsScene << /who () /whosub () /screen () /wiresays () /parcels [ ] /cues [ ]
+    /shows 0 /dims 999 /feed 999 /feedsays [ () () ] /back 999 /planned false /tree false
+    /surface null /seen 0 >> classbegin
+  /step {                                          % ( dt -- )
+    cues { aload pop pop exch seen eq { /post surface send } { pop } ifelse } forall
+    /tick surface send
+    /seen seen 1 add def
+  } def
+  /sx { 1.25 mul 500 add } def                     % surface units to the stage
+  /sy { 1.25 mul 142 add } def
+  /downs {                                         % ( -- [ [ seconds x y ] ... ] ) the presses, on the stage
+    [ cues { aload pop pop dup /X known {
+        [ 3 -1 roll NxDt mul 3 -1 roll dup /X get sx exch /Y get sy ]
+      } { pop pop } ifelse } forall ]
+  } def
+  /pointer {                                       % ( -- x y ) glides to each press in the second before it
+    NxLoc begin /gpx 1040 def /gpy 230 def
+    downs {
+      aload pop /gty exch def /gtx exch def 1.1 sub 1 NxU /gu exch def
+      /gpx gpx gtx gu NxLerp def  /gpy gpy gty gu NxLerp def
+    } forall
+    gpx gpy end
+  } def
+  /lane {                                          % ( n -- x0 y0 x1 y1 )
+    dup 0 eq { pop 290 385 480 385 } {
+      1 eq { 290 205 480 285 } { 480 440 290 440 } ifelse
+    } ifelse
+  } def
+  /treenode {                                      % ( (label) x y w lit -- )
+    NxLoc begin /tl exch def /tw exch def /ty exch def /tx exch def /ts exch def
+    tx ty tw 44 tl { /have } { /plain } ifelse NxCard
+    tl { /text } { /dim } ifelse NxC 17 NxBold ts tx tw 2 div add ty 16 add NxShowC end
+  } def
+  /twig { /rule NxC 1.5 setlinewidth newpath moveto lineto stroke } def   % ( x0 y0 x1 y1 -- )
+  /drawtree {                                      % the canvases as a tree, and the path of the first press
+    NxLoc begin
+    /ght downs dup length 0 gt { 0 get 0 get } { pop 999 } ifelse def
+    0.5 NxEnter
+      /dim NxC 22 NxFace (the canvas tree) 240 618 NxShowC
+      240 514 95 472 twig  240 514 260 472 twig  240 514 395 472 twig
+      95 428 57 386 twig  95 428 152 386 twig  260 428 260 386 twig
+      (surface) 165 514 150 ght 0.3 add NxT le treenode
+      (window Ball) 20 428 150 ght 0.9 add NxT le treenode
+      (window Build) 180 428 160 false treenode
+      (dial) 350 428 90 false treenode
+      (ball) 20 342 75 false treenode
+      (button) 100 342 105 ght 1.5 add NxT le treenode
+      (gauge) 218 342 84 false treenode
+    NxLeave
+    ght 1.5 add NxT le {
+      ght 1.5 add NxEnter
+        /teal NxC 19 NxFace (the top canvas under the point) 240 292 NxShowC
+        (that wants /Down handles the event) 240 266 NxShowC
+      NxLeave
+    } if
+    ght dup 2.5 add NxSeen {                       % the event on its way down the tree
+      /gu1 ght 0.3 add 0.6 NxU def  /gu2 ght 0.9 add 0.6 NxU def
+      (/Down) 240 95 gu1 NxLerp gu2 57 mul add  580 494 gu1 NxLerp gu2 -86 mul add  /amber NxPill
+    } if
+    end
+  } def
+  /draw {
+    0.3 NxEnter                                    % the display
+      480 124 740 528 /plain NxCard
+      /dim NxC 18 NxFace screen 502 610 moveto show
+      0.055 0.063 0.075 setrgbcolor 500 142 700 437.5 NxBox fill
+    NxLeave
+    shows NxT le {                                 % and the surface in it
+      gsave shows 0.7 NxU NxSetA 0 sx 0 sy translate 1.25 1.25 scale /paint surface send grestore
+    } if
+    tree { drawtree } {
+      gsave                                        % the sender and the wire
+        0.2 0.5 NxU  1 dims 0.6 NxU 0.65 mul sub mul  dup /NxFadeNow exch store NxSetA
+        who whosub 40 300 250 170 /have NxNode
+        planned { /pink NxC [5 6] 0 setdash } { /dim NxC } ifelse 2 setlinewidth
+        290 385 476 385 NxArrow [ ] 0 setdash
+        planned { /pink } { /dim } ifelse NxC 17 NxFace wiresays 384 350 NxShowC
+      grestore /NxFadeNow 1 store
+      feed NxT le {
+        feed NxEnter
+          feedsays aload pop 40 150 250 110 /have NxNode
+          /dim NxC 2 setlinewidth 290 205 476 284 NxArrow
+        NxLeave
+      } if
+      back NxT le {
+        back NxEnter /pink NxC 2 setlinewidth 480 440 295 440 NxArrow NxLeave
+      } if
+    } ifelse
+    NxLoc begin
+    parcels {
+      aload pop /fl exch def /fcol exch def /flab exch def /ft exch def
+      ft dup 2 add NxSeen { flab fl lane ft 2 NxAlong fcol NxPill } if
+    } forall
+    end
+    downs length 0 gt {                            % the pointer, its presses, and the event one becomes
+      downs 0 get 0 get 1.6 sub NxT le {
+        downs { aload pop 3 -1 roll NxT exch sub NxRing } forall
+        pointer NxPointer
+      } if
+    } if
+    NxLoc begin                                    % each event, as text, while it lands
+    cues {
+      aload pop /gs exch def /X known /gk exch def NxDt mul /ft exch def
+      ft dup 2.6 add NxSeen {
+        ft NxEnter
+          gs 1030 626 /amber NxPill
+          /amber NxC 17 NxFace
+          gk { (the press, as an event: a dictionary) } { (a message: a dictionary too) } ifelse
+          1030 592 NxShowC
+        NxLeave
+      } if
+    } forall
+    end
+  } def
+classend def
+
+% =========================================================================================
+% The film
+% =========================================================================================
+
+/NewsFilm Object << /scenes [ ] /ticks 0 /label () /total 0 >> classbegin
+  /tick (--) (one tick of 1/30 s: step the scene that is playing) oop-doc
+  /paint (--) (paint the frame the film is at) oop-doc
+  /init { /total 0 scenes { { t0 dur add } exch send 2 copy lt { exch } if pop } forall def } def
+  /secs { ticks NxDt mul } def
+  /current {                                       % ( -- scene|null ) the scene playing now
+    null scenes {
+      dup { t0 dur } exch send
+      secs 3 -1 roll sub dup 0 ge exch 3 -1 roll lt and { exch pop } { pop } ifelse
+    } forall
+  } def
+  /tick {
+    current dup null eq { pop } { NxDt exch /step exch send } ifelse
+    /ticks ticks 1 add def
+  } def
+  /band {                                          % ( says dur -- ) paint the caption that is due, if any
+    NxLoc begin /gdur exch def /gsays exch def /gfound false def
+    0 1 gsays length 1 sub {
+      /gi exch def
+      gsays gi get 0 get NxT le {
+        /gstart gsays gi get 0 get def  /glines gsays gi get 1 get def
+        /gend gi 1 add gsays length lt { gsays gi 1 add get 0 get } { gdur } ifelse def
+        /gfound true def
+      } if
+    } for
+    gfound {
+      gsave
+      NxT gstart sub 0.35 div NxEase  gend NxT sub 0.3 div NxEase  2 copy gt { exch } if pop NxSetA
+      /text NxC 29 NxFace
+      glines length 1 eq { glines 0 get 640 42 NxShowC }
+                         { glines 0 get 640 62 NxShowC  glines 1 get 640 25 NxShowC } ifelse
+      grestore
+    } if
+    end
+  } def
+  /paint {
+    /stage NxC 0 0 NxW NxH rectfill
+    /NxFadeNow 1 store
+    current dup null eq { pop } {
+      dup { t0 } exch send secs exch sub /NxT exch store
+      dup /draw exch send
+      dup { dur } exch send                        % scene dur. The curtain, over the stage only:
+      gsave /stage NxC
+        NxT 0.4 div NxEase  1 index NxT sub 0.35 div NxEase  2 copy gt { exch } if pop
+        1 exch sub NxSetA 0 106 NxW NxH 106 sub rectfill
+      grestore
+      /card NxC 0 0 NxW 104 rectfill  /rule NxC 0 104 NxW 1.5 rectfill
+      1 index { says } exch send exch band
+      /teal NxC 18 NxMono { tag } exch send 40 682 moveto show
+    } ifelse
+    /dim NxC 17 NxFace label 1240 682 NxShowR
+    /teal NxC 0 0 NxW secs mul total div 4 rectfill
+  } def
+classend def
+
+% --- on pscat, with no frame asked for: a strip of stills ---------------------------
+
+/NxStrip {                            % ( film [ ticks ... ] -- ) eight cells at a quarter size, in order
+  /NxStripAt exch def /NxStripFilm exch def
+  1 setgray 0 0 1330 400 rectfill
+  0 1 7 {
+    dup NxStripAt exch get { ticks } NxStripFilm send sub { /tick NxStripFilm send } repeat
+    gsave
+      dup 4 mod 330 mul 10 add  1 index 4 idiv 1 exch sub 195 mul 8 add  translate
+      newpath 0 0 320 180 rectclip 0.25 0.25 scale /paint NxStripFilm send
+    grestore
+    pop
+  } for
+  showpage
+} def
