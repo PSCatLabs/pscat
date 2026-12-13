@@ -202,6 +202,7 @@ interpreter  nulldevice.rs
 interpreter  numarray.rs
 postscript   oop.rs
 postscript   oop_fontkit.rs
+postscript   oop_frame_widgets.rs
 postscript   oop_invoice.rs
 postscript   oop_scene_graph.rs
 interpreter  operand_restore.rs

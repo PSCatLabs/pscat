@@ -1,0 +1,516 @@
+%!PS-Adobe-3.0
+%%Title: A smart picture frame: widget classes that repaint from a data dictionary (lib/oop.ps)
+%%BoundingBox: 0 0 1280 800
+%%EndComments
+% A picture frame for a wall, or a magic-mirror screen, built from classes
+% (issue #1785, part of the object-oriented PostScript epic #1774). Run it
+% from the repository root:
+%
+%   pscat --page 1280x800 --png frame.png examples/oop_frame_widgets.ps
+%   gs -dNOSAFER -g1280x800 -sDEVICE=png16m -o frame.png examples/oop_frame_widgets.ps
+%
+% The idea, which NeWS had in 1986: send the program once, then send data. An
+% agent writes the widget classes below one time and ships them to the frame.
+% From then on the frame needs no model call: it is handed a dictionary
+% (examples/oop_frame_data/morning.ps, examples/oop_frame_data/evening.ps; each
+% file is a data dictionary and nothing else), /refresh gives it to every
+% widget and /paint draws the screen. The two renders differ in the data
+% alone. The file paints one page for each data file it is given:
+%
+%   /OopFrameFeeds [ (my_data.ps) ] def (examples/oop_frame_widgets.ps) run
+%
+% paints a third day with no change to this file. A test sets
+% /OopFrameLoadOnly before running it to get the classes and the frame
+% without a page.
+%
+% The pieces, each a class:
+%
+%   Component   a theme and the text helpers every part shares.
+%   Theme       the colours, asked for by role (/ink /card /accent ...). The
+%               frame holds a day theme and a night theme and picks one from
+%               the data (sunrise and sunset against the time).
+%   Icon        Clear, Partly, Cloud and Rain draw a sky; House draws the home
+%               widget's house. A new sky is a new subclass.
+%   Widget      a card with a heading. Subclasses write /body and may keep
+%               what they need from the feed in /refresh.
+%   Clock Weather Agenda Home Scene
+%               the five widgets. Agenda keeps rows (HeadRow, ItemRow and
+%               NoteRow, each knows its own height and how to draw itself) and
+%               fills the card from today, then from tomorrow when today is
+%               nearly over.
+%   Frame       a widget made of widgets: it picks the theme and hands it and
+%               the feed to its parts.
+%
+% Text is Jost on pscat and Helvetica on Ghostscript (Jost is a pscat catalog
+% face), re-encoded with ISOLatin1Encoding so (\260) is the font's own degree
+% sign. Every place, person and event in the data is made up.
+%
+% Library procedures keep their working names with `def`, and in a method
+% `def` writes into the object, which is refused for an undeclared name. So a
+% method that needs a local name wraps its body in `scratch` (below): a body
+% run under a dictionary of its own. Inside one, locals are named so that they
+% never match a field.
+
+(lib/functional.ps) run
+(lib/oop.ps) run
+
+% --- small helpers (no `def` outside a dictionary of their own) ---------------
+/scratch { 24 dict begin exec end } def  % ( proc -- ) run proc under a dictionary of its own
+/join {                                  % ( a b -- ab )
+  2 copy length exch length add string
+  dup 0 4 index putinterval dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} def
+/apush {                                 % ( array elem -- array' ) a copy with elem added
+  exch dup length 1 add array dup 0 3 index putinterval
+  dup 2 index length 4 index put 3 1 roll pop pop
+} def
+/two { 2 string cvs dup length 1 eq { (0) exch join } if } def   % ( n -- (07) )
+/hhmm { exch two (:) join exch two join } def                    % ( h m -- (07:05) )
+/tomin { exch 60 mul add } def                                   % ( h m -- minutes )
+/degs { 8 string cvs (\260) join } def                           % ( n -- (11\260) )
+/upcase {                                                        % ( string -- STRING )
+  3 dict begin /us exch dup length string copy def
+  0 1 us length 1 sub {
+    /ui exch def us ui us ui get dup 97 ge 1 index 122 le and { 32 sub } if put
+  } for us end
+} def
+/mix {                                   % ( [a] [b] t -- [c] ) a colour t of the way to b
+  4 dict begin /mt exch def /mb exch def /ma exch def
+  [ 0 1 2 { /mi exch def ma mi get mb mi get ma mi get sub mt mul add } for ] end
+} def
+/rrect {                                 % ( x y w h r -- ) a rounded rectangle path
+  6 dict begin /rr exch def /rh exch def /rw exch def /ry exch def /rx exch def
+  newpath rx rr add ry moveto
+  rx rw add ry rx rw add ry rh add rr arct
+  rx rw add ry rh add rx ry rh add rr arct
+  rx ry rh add rx ry rr arct
+  rx ry rx rw add ry rr arct closepath end
+} def
+/vgrad {                                 % ( x y w h bottom top steps -- ) a vertical gradient
+  10 dict begin /gn exch def /gc1 exch def /gc0 exch def
+  /gh exch def /gw exch def /gy exch def /gx exch def
+  0 1 gn 1 sub {
+    /gi exch def gc0 gc1 gi gn 1 sub div mix aload pop setrgbcolor
+    gx gy gh gi mul gn div add gw gh gn div 1 add rectfill
+  } for end
+} def
+/glow {                                  % ( x y r [colour] -- ) a soft halo (pscat has setalpha)
+  6 dict begin /gl4 exch def /gl3 exch def /gl2 exch def /gl1 exch def
+  /setalpha where {
+    pop gsave gl4 aload pop setrgbcolor
+    0 1 31 { /gk exch def 0.022 setalpha newpath gl1 gl2 gl3 4 gk 31 div 2.9 mul sub mul 0 360 arc fill } for
+    1 setalpha grestore
+  } if end
+} def
+/hillY {                                 % ( x base amp phase -- y ) the height of a ridge at x
+  4 dict begin /hp exch def /ha exch def /hb exch def /hx exch def
+  hb ha hx 0.8 mul hp add sin 0.6 mul hx 2.1 mul hp 2 mul add sin 0.4 mul add mul add end
+} def
+
+% Latin-1 copies of the fonts, so (\260) is a real degree sign.
+/latin { exch findfont dup length dict copy dup /Encoding ISOLatin1Encoding put definefont pop } def
+/setalpha where { pop /Jost } { /Helvetica } ifelse /FrameSans latin
+
+% --- the base of everything with a theme ---------------------------------------
+/Component Object << /theme null >> classbegin
+  /tint { /colour theme send aload pop setrgbcolor } def     % ( /role -- )
+  /face { exch findfont exch scalefont setfont } def         % ( /Font size -- )
+  /at { moveto show } def                                    % ( s x y -- )
+  /atr { moveto dup stringwidth pop neg 0 rmoveto show } def % ( s x y -- ) right-aligned at x
+  /atc { moveto dup stringwidth pop 2 div neg 0 rmoveto show } def
+  /caps { moveto upcase 1.6 0 3 -1 roll ashow } def          % ( s x y -- ) tracked capitals
+  /retheme { /theme exch def } def                           % ( theme -- )
+classend def
+
+% --- colours by role -------------------------------------------------------------
+/Theme Object << /roles << >> /dark false >> classbegin
+  /colour { roles exch get } def                             % ( /role -- [r g b] )
+  /dark? { dark } def
+classend def
+
+/nightTheme << /dark true /roles <<
+  /paper [0.030 0.035 0.055]  /card [0.082 0.098 0.140]  /edge [0.150 0.170 0.230]
+  /ink [0.94 0.945 0.96]  /dim [0.64 0.68 0.76]  /faint [0.47 0.51 0.61]
+  /accent [0.97 0.79 0.44]  /ok [0.46 0.81 0.62]  /warn [0.96 0.56 0.41]
+  /sun [0.99 0.83 0.42]  /moon [0.90 0.92 0.97]  /cloud [0.60 0.66 0.80]  /rain [0.47 0.72 0.96]
+  /wall [0.50 0.56 0.70]  /roof [0.84 0.50 0.34]
+>> >> /new Theme send def
+
+/dayTheme << /dark false /roles <<
+  /paper [0.865 0.850 0.815]  /card [0.985 0.975 0.950]  /edge [0.870 0.845 0.795]
+  /ink [0.12 0.13 0.17]  /dim [0.39 0.41 0.47]  /faint [0.56 0.56 0.58]
+  /accent [0.80 0.37 0.12]  /ok [0.19 0.54 0.35]  /warn [0.78 0.28 0.17]
+  /sun [0.96 0.67 0.10]  /moon [0.50 0.52 0.64]  /cloud [0.62 0.69 0.80]  /rain [0.24 0.50 0.82]
+  /wall [0.62 0.66 0.74]  /roof [0.70 0.30 0.18]
+>> >> /new Theme send def
+
+% --- icons: drawn at the origin, sz points across ---------------------------------
+/Icon Component << /sz 60 /night false >> classbegin
+  /puff { newpath 0 360 arc closepath fill } def             % ( x y r -- ) a filled disc
+  /sunny {
+    /sun tint 0 0 0.2 puff
+    0 45 315 { gsave rotate 0.045 setlinewidth 1 setlinecap
+      newpath 0.3 0 moveto 0.4 0 lineto stroke grestore } for
+  } def
+  /moony {                                                   % a crescent: a disc less a disc
+    /moon tint gsave
+    newpath 0.27 0 moveto 0 0 0.27 0 360 arc closepath clip
+    newpath -1 -1 moveto 1 -1 lineto 1 1 lineto -1 1 lineto closepath
+    0.38 0.1 moveto 0.14 0.1 0.24 0 360 arc closepath eoclip
+    newpath -1 -1 2 2 rectfill grestore
+  } def
+  /cloudy {                                                  % a cloud, edged in the card colour
+    /card tint 0.06 setlinewidth 1 setlinejoin cloudpath stroke
+    /cloud tint cloudpath fill
+  } def
+  /cloudpath {
+    newpath
+    -0.04 -0.02 moveto -0.19 -0.02 0.15 0 360 arc closepath
+    -0.19 -0.17 moveto 0.17 -0.17 lineto 0.17 -0.02 lineto -0.19 -0.02 lineto closepath
+    0.19 0.06 moveto -0.02 0.06 0.21 0 360 arc closepath
+    0.33 -0.02 moveto 0.17 -0.02 0.16 0 360 arc closepath
+  } def
+  /draw { } def
+classend def
+
+/Clear Icon << >> classbegin
+  /draw { gsave sz dup scale night { moony } { sunny } ifelse grestore } def
+classend def
+
+/Partly Icon << >> classbegin
+  /draw {
+    gsave sz dup scale
+    gsave -0.12 0.12 translate 0.8 dup scale night { moony } { sunny } ifelse grestore
+    0.05 -0.05 translate cloudy grestore
+  } def
+classend def
+
+/Cloud Icon << >> classbegin
+  /draw { gsave sz dup scale 0 0.02 translate cloudy grestore } def
+classend def
+
+/Rain Icon << >> classbegin
+  /draw {
+    gsave sz dup scale
+    gsave 0 0.1 translate cloudy grestore
+    /rain tint 0.045 setlinewidth 1 setlinecap
+    -0.13 0.13 0.13 { newpath dup -0.1 moveto -0.05 add -0.24 lineto stroke } for
+    grestore
+  } def
+classend def
+
+% A house. The roof is a triangle whose base is the wall's top edge and that
+% overhangs it: both are drawn from the same two numbers, so it cannot float.
+/House Icon << /lit true /ground true >> classbegin
+  /wallTop { 0.34 } def
+  /roofBase { 0.34 } def
+  /draw {
+    gsave sz dup scale
+    ground { /edge tint 0.02 setlinewidth 1 setlinecap newpath -0.46 0 moveto 0.46 0 lineto stroke } if
+    /roof tint 0.16 0.4 0.07 0.22 rectfill                   % the chimney, behind the roof
+    /wall tint -0.30 0 0.60 wallTop rectfill
+    /roof tint 0.03 setlinewidth 1 setlinejoin
+    newpath -0.38 roofBase moveto 0 0.66 lineto 0.38 roofBase lineto closepath fill
+    newpath -0.38 roofBase moveto 0 0.66 lineto 0.38 roofBase lineto closepath stroke
+    /paper tint -0.05 0 0.12 0.21 rectfill                   % the door
+    lit { /sun tint } { /faint tint } ifelse
+    -0.23 0.12 0.11 0.12 rectfill  0.14 0.12 0.11 0.12 rectfill
+    grestore
+  } def
+classend def
+
+% --- a card with a heading --------------------------------------------------------
+/Widget Component << /x 0 /y 0 /w 100 /h 100 /title () /feed null >> classbegin
+  /refresh { /feed exch def } def                            % ( feed -- )
+  /heading { title } def
+  /plate { 0 0 w h 18 rrect } def
+  /body { } def
+  /paint {
+    gsave x y translate
+    plate /card tint fill
+    gsave plate clip newpath
+      /faint tint /FrameSans 13 face heading 28 h 38 sub caps
+      body
+    grestore
+    plate /edge tint 1 setlinewidth stroke
+    grestore
+  } def
+classend def
+
+% --- the time, and where the day is -------------------------------------------------
+/Clock Widget << >> classbegin
+  /heading {
+    feed /hour get dup 12 lt { pop (Good morning) } { 18 lt { (Good afternoon) } { (Good evening) } ifelse } ifelse
+    (, ) join feed /owner get join
+  } def
+  /nowmin { feed /hour get feed /minute get tomin } def
+  /body {
+    {
+      /ink tint /FrameSans 112 face feed /hour get feed /minute get hhmm 24 h 150 sub at
+      /dim tint /FrameSans 26 face feed /date get 28 h 194 sub at
+      /xs { 1440 div w 56 sub mul 28 add } def               % ( minutes -- x ) on the day bar
+      /sr feed /sunrise get aload pop tomin def
+      /ss feed /sunset get aload pop tomin def
+      /edge tint 6 setlinewidth 1 setlinecap newpath 28 50 moveto w 28 sub 50 lineto stroke
+      /accent tint newpath sr xs 50 moveto ss xs 50 lineto stroke
+      /ink tint newpath nowmin xs 50 9 0 360 arc fill
+      /card tint newpath nowmin xs 50 4 0 360 arc fill
+      /faint tint /FrameSans 13 face
+      (Sunrise ) feed /sunrise get aload pop hhmm join sr xs 18 atc
+      (Sunset ) feed /sunset get aload pop hhmm join ss xs 18 atc
+    } scratch
+  } def
+classend def
+
+% --- the sky outside, now and in three more hours -------------------------------------
+/Weather Widget << /kinds << /clear Clear /partly Partly /cloudy Cloud /rain Rain >> >> classbegin
+  /heading { feed /place get } def
+  /tempstring { feed /temp get degs } def                    % "6°": the font's own degree sign
+  /icon {                                                    % ( /kind size -- icon ) in the theme's light
+    exch kinds exch 2 copy known { get } { pop pop Cloud } ifelse exch   % an unknown sky draws as a cloud
+    << /sz 3 -1 roll /night /dark? theme send /theme theme >> exch
+    /new exch send
+  } def
+  /body {
+    {
+      gsave 78 h 112 sub translate feed /sky get 100 icon /draw exch send grestore
+      /ink tint /FrameSans 104 face tempstring 150 h 158 sub at
+      /ink tint /FrameSans 25 face feed /summary get 28 h 206 sub at
+      /dim tint /FrameSans 17 face feed /wind get 28 h 232 sub at
+      (High ) feed /high get degs join (    Low ) join feed /low get degs join 28 h 260 sub at
+      /edge tint 1 setlinewidth newpath 28 136 moveto w 28 sub 136 lineto stroke
+      /cw w 56 sub 4 div def
+      0 1 feed /outlook get length 4 min 1 sub { /ci exch def
+        /oi feed /outlook get ci get def
+        /cx 28 ci cw mul add cw 2 div add def
+        /faint tint /FrameSans 14 face oi 0 get 0 hhmm cx 104 atc
+        gsave cx 68 translate oi 2 get 42 icon /draw exch send grestore
+        /ink tint /FrameSans 21 face oi 1 get degs cx 22 atc
+      } for
+    } scratch
+  } def
+classend def
+
+% --- the agenda: rows that know their height and draw themselves -------------------------
+/Row Component << /span 296 >> classbegin
+  /height { 56 } def
+  /text { () } def                                           % what the row says
+  /draw { } def                                              % at its top left corner
+classend def
+
+/HeadRow Row << /label () >> classbegin
+  /height { 42 } def
+  /text { label } def
+  /draw { /faint tint /FrameSans 12 face label 28 -28 caps } def
+classend def
+
+/ItemRow Row << /hour 0 /minute 0 /what () /venue () >> classbegin
+  /height { 60 } def
+  /text { hour minute hhmm ( ) join what join } def
+  /draw {
+    /accent tint /FrameSans 22 face hour minute hhmm 28 -30 at
+    /ink tint /FrameSans 22 face what 100 -30 at
+    venue length 0 gt { /dim tint /FrameSans 14 face venue 100 -49 at } if
+    /edge tint 1 setlinewidth newpath 28 -58 moveto span 28 add -58 lineto stroke
+  } def
+classend def
+
+/NoteRow Row << /words () >> classbegin
+  /height { 44 } def
+  /text { words } def
+  /draw { /dim tint /FrameSans 19 face words 28 -30 at } def
+classend def
+
+% What is still ahead today, then tomorrow while the card has room. A day that
+% is nearly over no longer leaves the card empty.
+/Agenda Widget << /rows [ ] >> classbegin
+  /refresh {
+    /refresh super send
+    {
+      /nowm feed /hour get feed /minute get tomin def
+      /sp w 56 sub def
+      /avail h 76 sub def                                    % points the rows may use
+      /used 0 def  /out [ ] def
+      /take { used add /used exch def out exch apush /out exch def } def   % ( row height -- )
+      /fits { used add avail le } def                        % ( height -- bool )
+      /item {                                                % ( [h m what venue] -- ItemRow )
+        /ia exch def
+        << /hour ia 0 get /minute ia 1 get /what ia 2 get /venue ia 3 get /span sp >> /new ItemRow send
+      } def
+      /ahead [ feed /agenda get { dup 0 get 1 index 1 get tomin nowm ge { } { pop } ifelse } forall ] def
+      /headrow { << /label 3 -1 roll /span sp >> /new HeadRow send 42 take } def
+      /note { << /words 3 -1 roll /span sp >> /new NoteRow send 44 take } def
+      (Later today) headrow
+      ahead length 0 eq { (Nothing more today.) note } {
+        /room avail 42 sub ahead length 60 mul lt { 28 } { 0 } ifelse def   % keep room for "and N more"
+        /shown 0 def
+        ahead { 60 room add fits { item 60 take /shown shown 1 add def } { pop } ifelse } forall
+        shown ahead length lt { ahead length shown sub 12 string cvs ( more today) join note } if
+      } ifelse
+      /later feed /tomorrow get def
+      later length 0 gt { 102 fits } { false } ifelse {
+        (Tomorrow) headrow
+        later { 60 fits { item 60 take } { pop } ifelse } forall
+      } if
+      out
+    } scratch /rows exch def
+  } def
+  /summary { rows /text oop-sender fp-map } def               % ( -- [ string ... ] ) for tests
+  /usedheight { 0 rows { /height exch send add } forall } def        % ( -- points ) the rows' total height
+  /body {
+    {
+      /ay h 62 sub def
+      rows {
+        /ao exch def
+        theme /retheme ao send
+        gsave 0 ay translate /draw ao send grestore
+        /ay ay /height ao send sub def
+      } forall
+    } scratch
+  } def
+classend def
+
+% --- the home: a house and what it reports ---------------------------------------------------
+/Home Widget << >> classbegin
+  /body {
+    {
+      gsave 74 56 translate << /sz 110 /lit true /theme theme >> /new House send /draw exch send grestore
+      /ri 0 def
+      feed /status get {
+        /rs exch def
+        rs 2 get /ok eq { /ok } { /warn } ifelse tint
+        newpath 158 h 82 sub ri 38 mul sub 5 add 5 0 360 arc fill
+        /dim tint /FrameSans 17 face rs 0 get 172 h 82 sub ri 38 mul sub at
+        /ink tint /FrameSans 17 face rs 1 get w 28 sub h 82 sub ri 38 mul sub atr
+        /ri ri 1 add def
+      } forall
+    } scratch
+  } def
+classend def
+
+% --- the picture: a landscape lit by the time of day -------------------------------------------
+/Scene Widget << /strip 64 >> classbegin
+  /heading { () } def
+  /nowm { feed /hour get feed /minute get tomin } def
+  /light {                                                   % ( -- t ) how far through the daylight, 0 to 1
+    feed /sunrise get aload pop tomin feed /sunset get aload pop tomin
+    1 index sub nowm 3 -1 roll sub exch div 0 max 1 min
+  } def
+  /elev { light 180 mul sin } def                            % ( -- e ) the sun's height, 0 at the horizon
+  /horizon { h strip sub 0.3 mul strip add } def
+  /ridge {                                                   % ( base amp phase [colour] -- ) a ridge to the bottom
+    { /rc exch def /rp exch def /ra exch def /rb exch def
+      rc aload pop setrgbcolor
+      newpath 0 strip moveto
+      0 4 w { dup rb ra rp hillY lineto } for
+      w strip lineto closepath fill
+    } scratch
+  } def
+  /pines {                                                   % ( [colour] -- ) a few trees on the near hill
+    { /pc exch def /pv 31 def
+      pc aload pop setrgbcolor
+      0 1 13 { pop
+        /pv pv 75 mul 65537 mod def /px pv w mod def
+        /pv pv 75 mul 65537 mod def /ps 22 pv 19 mod add def
+        px horizon 62 sub 50 15 hillY ps 0.2 mul sub /py exch def
+        newpath px 5 sub py moveto px 5 add py lineto px py ps add lineto closepath fill
+        newpath px 8 sub py ps 0.35 mul add moveto px 8 add py ps 0.35 mul add lineto px py ps add lineto closepath fill
+      } for
+    } scratch
+  } def
+  /body {
+    {
+      /hz horizon def
+      /dk /dark? theme send def
+      /el elev def
+      dk { [0.080 0.110 0.230] [0.012 0.022 0.075] [0.020 0.034 0.052] }
+         { [1.00 0.74 0.46] [0.78 0.88 0.96] el sqrt mix [0.38 0.50 0.78] [0.24 0.55 0.90] el mix [0.11 0.21 0.16] } ifelse
+      /gnd exch def /zen exch def /hor exch def
+      0 hz w h hz sub hor zen 56 vgrad
+      hor aload pop setrgbcolor 0 strip w hz strip sub rectfill
+      dk {
+        /sv 17 def
+        0 1 79 { pop
+          /sv sv 75 mul 65537 mod def /sx sv w mod def
+          /sv sv 75 mul 65537 mod def /sy hz 50 add sv h hz sub 70 sub cvi mod add def
+          0.65 0.7 0.85 setrgbcolor newpath sx sy 0.5 sv 3 mod 0.35 mul add 0 360 arc fill
+        } for
+        w 0.7 mul hz h hz sub 0.6 mul add 26 [0.93 0.94 0.88] glow
+        0.93 0.94 0.88 setrgbcolor newpath w 0.7 mul hz h hz sub 0.6 mul add 26 0 360 arc fill
+        0.82 0.84 0.82 setrgbcolor
+        newpath w 0.7 mul 8 sub hz h hz sub 0.6 mul add 6 add 6 0 360 arc fill
+        newpath w 0.7 mul 9 add hz h hz sub 0.6 mul add 9 sub 4.5 0 360 arc fill
+      } {
+        /sx 60 light w 120 sub mul add def
+        /sy hz 26 el h hz sub 0.5 mul mul add add def
+        sx sy 34 [1 0.86 0.55] glow
+        1 0.95 0.78 setrgbcolor newpath sx sy 30 0 360 arc fill
+      } ifelse
+      hz 16 add 54 0 hor gnd 0.35 mix ridge
+      hz 8 sub 40 120 hor gnd 0.6 mix ridge
+      % the cottage on the middle ridge: sits on the hill line at its x
+      gsave 292 dup hz 8 sub 40 120 hillY 4 sub translate
+        << /sz 70 /lit dk /ground false /theme theme >> /new House send /draw exch send
+      grestore
+      hz 62 sub 50 15 gnd ridge
+      gnd [0 0 0] 0.3 mix pines
+      % the caption strip
+      0.04 0.045 0.065 setrgbcolor 0 0 w strip rectfill
+      0.55 0.59 0.68 setrgbcolor /FrameSans 11 face (Photo of the day) 22 42 caps
+      0.94 0.945 0.96 setrgbcolor /FrameSans 19 face feed /caption get 22 16 at
+    } scratch
+  } def
+  /paint {
+    gsave x y translate
+    gsave plate clip newpath body grestore
+    plate /edge tint 1 setlinewidth stroke
+    grestore
+  } def
+classend def
+
+% --- the frame: a widget made of widgets ----------------------------------------------------------
+/Frame Widget << /parts [ ] /day null /night null /bezel 22 >> classbegin
+  /shining? {                                                % ( -- bool ) is the sun up?
+    {
+      feed /sunrise get aload pop tomin /fr exch def
+      feed /sunset get aload pop tomin /fs exch def
+      feed /hour get feed /minute get tomin /fn exch def
+      fn fr ge fn fs lt and
+    } scratch
+  } def
+  /refresh {
+    /refresh super send
+    shining? { day } { night } ifelse /retheme self send
+    parts { theme exch /retheme exch send } forall
+    parts { feed exch /refresh exch send } forall
+  } def
+  /paint {
+    gsave
+    0.065 0.06 0.055 setrgbcolor 0 0 w h rectfill            % the bezel
+    0.20 0.19 0.17 setrgbcolor 1.2 setlinewidth newpath 2.5 2.5 w 5 sub h 5 sub rectstroke
+    0 setgray bezel 3 sub dup w 2 index 2 mul sub h 3 index 2 mul sub 8 rrect fill
+    bezel dup w 2 index 2 mul sub h 3 index 2 mul sub 5 rrect /paper tint fill
+    parts { /paint exch send } forall
+    grestore
+  } def
+classend def
+
+/frame << /w 1280 /h 800 /day dayTheme /night nightTheme /parts [
+    << /x 46  /y 478 /w 352 /h 276 /title (Time) >> /new Clock send
+    << /x 46  /y 46  /w 352 /h 414 /title (Weather) >> /new Weather send
+    << /x 416 /y 46  /w 448 /h 708 >> /new Scene send
+    << /x 882 /y 274 /w 352 /h 480 /title (Agenda) >> /new Agenda send
+    << /x 882 /y 46  /w 352 /h 210 /title (Home) >> /new Home send
+  ] >> /new Frame send def
+
+% One page per data file: a feed is run (the file leaves its dictionary on the
+% stack), handed to the frame, and the frame paints.
+/showframe { run /refresh frame send /paint frame send showpage } def   % ( (feed file) -- )
+
+/OopFrameLoadOnly where { pop } {
+  /OopFrameFeeds where { pop } {
+    /OopFrameFeeds [ (examples/oop_frame_data/morning.ps) (examples/oop_frame_data/evening.ps) ] def
+  } ifelse
+  OopFrameFeeds { showframe } forall
+} ifelse
