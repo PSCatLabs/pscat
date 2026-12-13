@@ -722,7 +722,14 @@ objects, and the functional library.
 
 ## 11. Open questions
 
-For phase 2 to settle; none blocks it.
+For phase 2 to settle; none blocks it. Phase 2a (#1780) settled 1, 2 and
+4 to 8, with the reasons in [`notes/1780-oop-core.md`](../../notes/1780-oop-core.md):
+generated error names stay; operator names are refused for fields and
+methods against a fixed list; block sends are not compiled; the record of
+the current receiver stays in the library's state, and each send's frame
+carries what its exit needs, so a `restore` of an earlier save in a method
+is refused by name; the library's keys are `oop--` names; packed bodies
+compile to ordinary arrays. Question 3 is #1781's.
 
 1. Error form: generated names as in the prototype, or fixed guard names
    plus a printed detail line as in `lib/functional.ps`?

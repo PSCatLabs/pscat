@@ -603,6 +603,11 @@
   } def
 classend def
 } exec
+% The catalog entry for the class just built; the def changes nothing.
+% @kind: Dial
+% @summary: The root class. Every class descends from it; it answers /new, /init and the introspection messages.
+% @example: /Point Object << /x 0 /y 0 >> classbegin classend def
+/Object Object def
 
 % @kind: Procedure
 % @summary: True for a class or an instance made by lib/oop.ps.
