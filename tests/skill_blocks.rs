@@ -250,10 +250,10 @@ fn failures_of(tag: &str, blocks: &[Block]) -> Vec<String> {
                 "asks for a face from a font pack (use a built-in: Helvetica, Times, Courier)",
             );
         }
-        if let Some(expect) = &b.expect {
-            if r.stdout.trim_end() != expect.trim_end() {
-                why.push("standard output differs from the block's output fence");
-            }
+        if let Some(expect) = &b.expect
+            && r.stdout.trim_end() != expect.trim_end()
+        {
+            why.push("standard output differs from the block's output fence");
         }
         if !why.is_empty() {
             failures.push(format!(
