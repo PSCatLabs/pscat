@@ -21,8 +21,9 @@ What landed:
   lacked. It is a class message too.
 - **Checked mode**, `true oop-checked` (design section 10, phase 2.2).
 - Five `%%SelfTest` blocks (two new); `tests/data/oop_checks.ps` goes from 65
-  to 87 checks, still byte-identical on Ghostscript 10.07.1, plain and under
-  `true setpacking`.
+  to 88 checks, still byte-identical on Ghostscript 10.07.1, plain and under
+  `true setpacking`. A test in `tests/oop.rs` checks that `/describe` prints
+  the text the corpus compares.
 
 ### Decisions
 
@@ -83,7 +84,11 @@ What landed:
    an array one level deep, `{...}` for a procedure, `class C` / `instance of
    C` for objects, and `-type-` for anything else. `cvs` of the reals tried
    (0.5, 3.14159, 2.5e-3) matched on both interpreters. `oop--describe`
-   returns the text, so the check corpus compares it with `eq`.
+   returns the text, so the check corpus compares it with `eq`. It and
+   `/superclasses` build in local VM, so both work under `true setglobal`
+   on Ghostscript too (found in review: a dictionary or object default left
+   its value behind in the first `oop--show`, and global allocation made
+   Ghostscript refuse the local class).
 10. **Checked mode** is a switch in `send`: the 2a send is now `oop--send`,
     and `/send` picks it or `oop--checked`. A checked send whose message
     declares a fixed effect records the operand-stack depth with the inputs
@@ -114,7 +119,8 @@ on it.) The ceilings in `tests/oop.rs` (350, 400) still hold.
 
 Deep sends are unchanged: Ghostscript 10.07.1 finishes 950 mutually recursive
 sends between two objects and raises `execstackoverflow` at 1000, for main's
-library and this one; pscat finishes 3000.
+library and this one; pscat finishes 3000. With checked mode on, each send
+nests one more procedure: Ghostscript finishes 800 and overflows at 850.
 
 ### Deviations and known gaps
 

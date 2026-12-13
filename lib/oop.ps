@@ -3,7 +3,8 @@
 %%EndComments
 % Classes and message sending in the style of NeWS (Densmore 1986), in pure
 % Level 2 PostScript; runs unchanged on Ghostscript. Design and reasons:
-% docs/design/oop-postscript.md. Decisions taken here: notes/1780-oop-core.md.
+% docs/design/oop-postscript.md. Decisions taken here: notes/1780-oop-core.md
+% and notes/1781-oop-traits-protocols.md.
 %
 %   /Shape Object << /x 0 /y 0 >> classbegin   % name, superclass, fields with defaults
 %     /area { 0 } def                          % a procedure in the body is a method
@@ -85,7 +86,8 @@
 %     invalidrestore). Take a save and its restore on the same side of a send.
 %   - Each send nests a few execution-stack frames. Ghostscript 10.07 raises
 %     execstackoverflow at 1000 nested sends between objects (mutual
-%     recursion A -> B -> A ...; 900 finish); pscat finishes 3000.
+%     recursion A -> B -> A ...; 950 finish), at 850 in checked mode; pscat
+%     finishes 3000.
 %   - No encapsulation: an instance is a dictionary, and anything holding it
 %     can read and write its fields.
 %   - Cost, in interpreter steps per call in a `repeat` loop (an empty loop
@@ -339,11 +341,11 @@
   dup null eq { pop (null) } {
   dup //oop--isproc exec { pop ({...}) } {
   dup type dup /arraytype eq exch /packedarraytype eq or { pop ([...]) } {
-  dup //oop--recv exec {
-    2 copy eq { pop pop (class ) } { exch pop (instance of ) } ifelse
+  dup //oop--recv exec {                          % any obj class
+    2 copy eq { pop pop (class ) } { 3 1 roll pop pop (instance of ) } ifelse
     exch //oop--cname exec //oop--cat exec
   } {
-  type //oop--str exec (-) exch //oop--cat exec (-) //oop--cat exec
+  pop type //oop--str exec (-) exch //oop--cat exec (-) //oop--cat exec
   } ifelse } ifelse } ifelse } ifelse } ifelse } ifelse } ifelse
 } bind def
 % @internal
@@ -617,8 +619,8 @@
 %   (oop: /m in C is declared \(-- y\) but protocol P says \(x -- y\)) cvn (a doc that disagrees with a protocol) mustguard
 % { /T << /m 1 >> oop-traitbegin oop-traitend def /C Object << >> classbegin [ T ] oop-uses /m { } def classend }
 %   (oop: /m is both a field and a method of C) cvn (a method over a trait's field) mustguard
-% { /P << /hit (x y -- obj) >> oop-protocol def /hit /T << >> oop-traitbegin /hit { } def oop-traitend def
-%   /C Object << >> classbegin [ T ] oop-uses [ P ] oop-implements classend pop pop pop } (a trait method meets a protocol) mustpass
+% { /P << /hit (x y -- obj) >> oop-protocol def /T << >> oop-traitbegin /hit { } def oop-traitend def
+%   /C Object << >> classbegin [ T ] oop-uses [ P ] oop-implements classend pop pop } (a trait method meets a protocol) mustpass
 %%EndSelfTest
 % @kind: Procedure
 % @summary: In a class body, take in traits: ( [ traits ] -- ); their methods and fields are flattened into the class at classend.
@@ -1152,6 +1154,8 @@
 % their declared stack effects and summaries, each list sorted by name.
 % @internal
 /oop--describe {
+  % Built in local VM: the class and the literal text are local objects.
+  currentglobal exch false setglobal
   4 dict begin /oop.c exch def
   [
     oop.c //oop--cname exec
@@ -1181,6 +1185,7 @@
     } forall
   ] //oop--join exec
   end
+  exch setglobal
 } bind def
 
 % Object, the root class. /new is a class message; /init is the hook it runs
@@ -1212,7 +1217,9 @@
   % NeWS 2.0's name. With single inheritance the array holds one class, or
   % none for Object.
   /superclasses {
+    currentglobal false setglobal                 % the array holds a local class
     self //oop--classof exec /oop--super get dup null eq { pop [ ] } { [ exch ] } ifelse
+    exch setglobal
   } def
   /superclasses (-- array) (The direct superclass of the receiver's class, in an array; empty for Object.) oop-doc
   /understands? { self //oop--classof exec /oop--table get exch known } def

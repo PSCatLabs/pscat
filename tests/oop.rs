@@ -14,7 +14,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "87 of 87 checks passed\n";
+const ALL_PASSED: &str = "88 of 88 checks passed\n";
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
 /// after the three libraries, with an optional first line.
@@ -82,6 +82,33 @@ fn ghostscript_prints_the_same_checks() {
     assert_eq!(
         String::from_utf8_lossy(&gs_output("true setpacking", "oop-gs-packed")),
         String::from_utf8_lossy(&native)
+    );
+}
+
+#[test]
+fn describe_prints_the_class_its_fields_and_its_messages() {
+    // The check corpus compares oop--describe's text; this checks that
+    // /describe prints that text, for a class and for an instance.
+    let mut it = Interp::with_page(100, 100).expect("test page");
+    it.capture_stdout();
+    it.run_str(OOP).expect("oop library");
+    it.run_str(
+        "/Disc Object << /r 10 >> classbegin
+           /area (-- n) (The area.) oop-doc /area { r r mul } def
+         classend def
+         /describe Disc send /describe << >> /new Disc send send Disc oop--describe print",
+    )
+    .unwrap_or_else(|e| panic!("describe: {}", it.error_report(&e)));
+    let text = String::from_utf8_lossy(it.captured_stdout()).into_owned();
+    let third = text.len() / 3;
+    assert_eq!(text.len() % 3, 0, "{text}");
+    assert_eq!(&text[..third], &text[third..2 * third], "{text}");
+    assert_eq!(&text[..third], &text[2 * third..], "{text}");
+    assert!(
+        text.starts_with(
+            "Disc < Object\n  fields:\n    /r 10\n  messages:\n    /area  (-- n)  The area.\n"
+        ),
+        "{text}"
     );
 }
 
