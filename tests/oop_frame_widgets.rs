@@ -140,7 +140,7 @@ fn the_agenda_keeps_what_is_ahead_and_fills_the_card() {
     );
     let used: f64 = say(&mut it, "/usedheight agenda send =").parse().unwrap();
     assert!(
-        used >= 0.9 * 404.0 && used <= 404.0,
+        (0.9 * 404.0..=404.0).contains(&used),
         "the evening card is {used} of 404 points full"
     );
     // After the last item: a note, then tomorrow.
