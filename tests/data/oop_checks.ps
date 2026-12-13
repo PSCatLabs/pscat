@@ -208,6 +208,14 @@ false A /oop--table get /shadow get { /send eq or } forall
 % From the review of this work (PR #1795).
 true setglobal /getx a send false setglobal 1 eq tidy and
   (a send under global allocation works and leaves nothing open) check
+{ true setglobal /typo a send } failure false setglobal
+  (oop: undeclared field /y defined in a method of A) eq a /y known not and tidy and
+  (the field check under global allocation still repairs and names the field) check
+/q3 << /peer a >> /new A send def
+{ true setglobal { /typo peer send } stopped false setglobal
+  $error /command get 80 string cvs (oop: undeclared field /y defined in a method of A) eq and
+  peer /y known not and countdictstack 5 eq and } q3 send tidy and
+  (the same inside a method, caught there) check
 /L Object << /x 1 >> classbegin
   /big { 2 dict begin /max 10 def /min 2 def max min sub end } def
 classend def

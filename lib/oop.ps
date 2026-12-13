@@ -98,7 +98,8 @@
 % pscat and of Ghostscript 10.07 (Ghostscript's names starting with a dot
 % left out). Compiled method bodies bind only the first group, the
 % operators both have (true), so a class runs the same on both; the second
-% group (false) is the operators only one of them has. tests/oop.rs checks
+% group (false) is the operators only one of them has, and pdfmark, which
+% Ghostscript defines as a procedure. tests/oop.rs checks
 % that the list covers every operator pscat has.
 % @internal
 /oop--operators << [
@@ -124,7 +125,7 @@
   /internaldict /inueofill /inufill /inustroke /invertmatrix /itransform /known /kshow /le
   /length /lineto /ln /load /log /loop /lt /makefont /makepattern /matrix /maxlength /mod
   /moveto /mul /ne /neg /newpath /noaccess /not /nulldevice /or /packedarray /pathbbox
-  /pathforall /pdfmark /pop /print /printobject /put /putinterval /quit /rand /rcheck /rcurveto
+  /pathforall /pop /print /printobject /put /putinterval /quit /rand /rcheck /rcurveto
   /read /readhexstring /readline /readonly /readstring /realtime /rectclip /rectfill
   /rectstroke /renamefile /repeat /resetfile /resourceforall /resourcestatus /restore
   /reversepath /rlineto /rmoveto /roll /rootfont /rotate /round /rrand /run /save /scale
@@ -142,6 +143,7 @@
   /ustrokepath /vmreclaim /vmstatus /wcheck /where /widthshow /write /writehexstring
   /writeobject /writestring /xcheck /xor /xshow /xyshow /yshow
 ] { true } forall [
+  /pdfmark
   /.appendovals /.kernelcaps /.kernelmath /.kernelmode /.kernelshare /.kernelstats /.max /.min
   /.permnoise2 /.sameclip /= /== /==only /=print /arccos /arcsin /begingroup /composefont
   /copyscanlines /currentalpha /currentblendmode /currentdevice /currentdistillerparams
@@ -497,6 +499,9 @@
 % back.
 % @internal
 /oop--leave {
+  % The repair path makes dictionaries that hold local objects, so the way
+  % out runs in local VM; the caller's mode is put back on every exit.
+  currentglobal 9 1 roll false setglobal
   countdictstack 2 index sub dup 0 gt { { end } repeat } { pop } ifelse
   vmstatus pop pop gt
   //oop--state /base get 2 index ne or
@@ -520,7 +525,8 @@
       ( undid a save made before the send) //oop--cat exec
     } ifelse
   } if
-  7 1 roll pop pop pop pop pop                    % message flag
+  7 1 roll pop pop pop pop pop                    % mode message flag
+  3 -1 roll setglobal
   { pop stop } if
   dup null eq { pop } { //oop--fail exec } ifelse
 } bind def

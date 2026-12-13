@@ -9,7 +9,7 @@ What landed:
   `/instanceof?` and a plain `/describe`), `oop-object?`, `oop-class?` and
   `oop-bound`. Tag-catalogued, three `%%SelfTest` blocks, listed in
   `selftest/libraries.txt`. No `@requires`.
-- `tests/oop.rs` with `tests/data/oop_checks.ps`: 63 checks. Every check of
+- `tests/oop.rs` with `tests/data/oop_checks.ps`: 65 checks. Every check of
   `examples/oop/proto_check.ps`, the repros from #1776's review (R2, R3,
   R4, restin2, forged receivers, killisa) and the rules below. The corpus
   runs on pscat, under `true setpacking`, and on Ghostscript 10.07.1, which
@@ -26,8 +26,8 @@ What landed:
 2. **Operator names** are refused for fields and methods alike, against a
    fixed list in the library: the systemdict operators of pscat and of
    Ghostscript 10.07 (gs's dot names left out), 388 names. Compiled method
-   bodies bind (by the library's own walk, not `bind`) only the 316 of them
-   that both interpreters have, so a field can never be captured by an
+   bodies bind (by the library's own walk, not `bind`) only the 315 of them
+   that are operators on both interpreters (`pdfmark` is a procedure in gs), so a field can never be captured by an
    operator, pscat and gs refuse the same classes, and they run them the
    same: a local named `max` in a method reads as the local on both (binding
    pscat-only operators made it `max` the operator on pscat only; found in
@@ -143,9 +143,12 @@ an array after the restore); noted here for anyone writing similar code.
 
 - A send at top level under `true setglobal` failed on Ghostscript
   (`invalidaccess`: the frame array cannot hold local objects in global VM)
-  after it had changed the record, leaving the receiver open. The frame and
-  the record check's dictionary-stack copy are now built in local VM; the
-  method still runs under the caller's mode. Checked.
+  after it had changed the record, leaving the receiver open. The frame, the
+  record check's dictionary-stack copy and the whole way out of a send
+  (whose repair path makes dictionaries) now run in local VM; the method
+  still runs under the caller's mode, and the way out puts it back on every
+  exit. Checked at top level and inside a method, with a field typo under
+  global mode (round 2 of the review).
 - A refused selector (`5 a send`) left the class as an extra operand. Fixed
   and checked.
 - A message longer than about 1000 characters (a very long selector) became
