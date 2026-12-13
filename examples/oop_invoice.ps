@@ -42,9 +42,9 @@
 %
 % Library procedures keep their working names with `def`, and in a method
 % `def` writes into the object, which is refused for an undeclared name. So a
-% method that calls one wraps its body in `scratch` (below): a method body
-% run under a dictionary of its own, where `def` is harmless. Inside a
-% `scratch` body, change a field with `store`, never `def`.
+% method that calls one wraps its body in lib/oop.ps's `oop-scratch`: the body
+% runs under a dictionary of its own, where `def` is harmless. Inside an
+% `oop-scratch` body, change a field with `store`, never `def`.
 %
 % A test sets /OopInvoiceLoadOnly before running this file to get the classes
 % and the invoice objects without the page.
@@ -76,7 +76,6 @@
 /fmtqty {                                % ( n -- string ) 14.5 -> (14.5), 120 -> (120)
   dup dup cvi eq { cvi 12 string cvs } { 24 string cvs } ifelse
 } def
-/scratch { 24 dict begin exec end } def  % ( proc -- ) run proc under a dictionary of its own
 
 % --- the shared theme -------------------------------------------------------
 /Component Object << /palette /vellum >> classbegin
@@ -104,7 +103,7 @@ classend def
         dup contact exch get exch 12 mul 724 exch sub 558 exch atr
       } for
       rules
-    } scratch
+    } oop-scratch
   } def
 classend def
 
@@ -133,7 +132,7 @@ classend def
       0 1 address length 1 sub {
         dup address exch get exch 13 mul y 31 sub exch sub colDesc exch at
       } for
-    } scratch
+    } oop-scratch
   } def
 classend def
 
@@ -158,7 +157,7 @@ classend def
       ratetext colRate y 17 sub atr
       amount usd colAmt y 17 sub atr
       3 shade 0.4 setlinewidth newpath colDesc y height sub moveto colAmt y height sub lineto stroke
-    } scratch
+    } oop-scratch
   } def
 classend def
 
@@ -179,7 +178,7 @@ classend def
       } if
       0 shade /Helvetica 10 face label colTot y 13 sub at
       amount usd colAmt y 13 sub atr
-    } scratch
+    } oop-scratch
   } def
 classend def
 
@@ -198,7 +197,7 @@ classend def
       0 shade 0.8 setlinewidth colTot 8 sub y 32 sub 194 30 2.5 //pgframe exec
       0 shade /Times-Bold 14 face label colTot y 21 sub at
       amount usd colAmt 10 sub y 21 sub atr
-    } scratch
+    } oop-scratch
   } def
 classend def
 
@@ -262,7 +261,7 @@ classend def
       (Thank you for your custom. Questions about this invoice: billing@ternquill.example, (555) 010-0142.)
       54 58 at
       (Page 1 of 1) 558 58 atr
-    } scratch
+    } oop-scratch
     grestore
   } def
 classend def

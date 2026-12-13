@@ -560,6 +560,56 @@ false oop-checked
 { true oop-trace } failure (oop: oop-trace needs lib/aspect.ps, which needs lib/functional.ps, loaded first) eq
 /aop-trace aop-trace-saved 0 get def tidy and (oop-trace refuses an aop-trace that is not a procedure) check
 
+% --- oop-scratch (#1803): a library procedure's working names, kept out of the object.
+% libwork stands in for an artkit or pagekit procedure: it keeps its working
+% names with def, one of them named like a field.
+/libwork { /lw.n exch def /x 99 def lw.n 2 mul } def
+/Sc Object << /x 3 /peer null >> classbegin
+  /bare { 5 libwork } def
+  /wrapped { 5 { libwork } oop-scratch x add } def
+  /fielddef { { /x 7 def } oop-scratch x } def
+  /fieldstore { { /x 7 store } oop-scratch x } def
+  /setx { /x exch def } def
+  /viasetter { { 11 /setx self send } oop-scratch x } def
+  /strayafter { { 5 libwork pop } oop-scratch /oops 1 def } def
+  /strayin { { /oops 1 def oops } oop-scratch } def
+  /fails { { 2 dict begin nosuchthing } oop-scratch } def
+  /nested { { { 1 libwork } oop-scratch self countdictstack } oop-scratch countdictstack sub } def
+  /getx { x } def
+  /askpeer { { 5 libwork pop /getx peer send } oop-scratch } def
+  /leaves { { { exit } oop-scratch } loop currentdict self ne } def
+classend def
+/sa << >> /new Sc send def
+/sb << /peer sa /x 4 >> /new Sc send def
+{ /bare sa send } failure (oop: undeclared field /lw.n defined in a method of Sc) eq
+  sa /x get 99 eq and sa length 3 eq and tidy and
+  (a method that calls a procedure keeping working names fails, and its def of a field sticks) check
+sa /x 3 put
+/wrapped sa send 13 eq sa /x get 3 eq and sa length 3 eq and tidy and
+  (under oop-scratch the procedure's names stay out of the object and the field is untouched) check
+/fielddef sa send 3 eq sa /x get 3 eq and /fieldstore sa send 7 eq and sa /x get 7 eq and tidy and
+  (inside oop-scratch a field def is lost and a field store sets the field) check
+sa /x 3 put
+/viasetter sa send 3 eq sa /x get 3 eq and tidy and
+  (a setter called inside oop-scratch writes into the scratch dictionary) check
+{ /strayafter sa send } failure (oop: undeclared field /oops defined in a method of Sc) eq
+  /strayin sa send 1 eq and sa length 3 eq and tidy and
+  (a stray def outside oop-scratch is still caught, and one inside it is dropped) check
+{ /fails sa send } failure (nosuchthing) eq sa length 3 eq and tidy and
+  (an error inside oop-scratch leaves nothing open once the send returns) check
+/nested sa send 1 eq exch sa eq and exch 2 eq and tidy and
+  (oop-scratch nests, and self is the receiver inside it) check
+/askpeer sb send 3 eq sb /x get 4 eq and tidy and
+  (a send to another object from inside oop-scratch comes back to it) check
+/leaves sa send tidy and
+  (exit out of oop-scratch leaves its dictionary open until the method returns) check
+5 { libwork } oop-scratch 10 eq /lw.n where { pop false } { true } ifelse and countdictstack 3 eq and
+  (oop-scratch works outside any method) check
+true setglobal /wrapped sa send { /o sa def o } oop-scratch false setglobal
+  sa eq exch 13 eq and tidy and (oop-scratch makes its dictionary in local VM under global allocation) check
+{ 5 oop-scratch } failure (oop: oop-scratch takes a procedure) eq tidy and
+  (oop-scratch takes a procedure) check
+
 count 0 eq (no operands left behind) check
 
 passed 4 string cvs print ( of ) print total 4 string cvs print ( checks passed) =

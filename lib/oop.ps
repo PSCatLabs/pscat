@@ -3,8 +3,9 @@
 %%EndComments
 % Classes and message sending in the style of NeWS (Densmore 1986), in pure
 % Level 2 PostScript; runs unchanged on Ghostscript. Design and reasons:
-% docs/design/oop-postscript.md. Decisions taken here: notes/1780-oop-core.md
-% and notes/1781-oop-traits-protocols.md.
+% docs/design/oop-postscript.md. Decisions taken here: notes/1780-oop-core.md,
+% notes/1781-oop-traits-protocols.md, notes/1782-oop-functional-aspect.md and
+% notes/1803-oop-scratch.md.
 %
 %   /Shape Object << /x 0 /y 0 >> classbegin   % name, superclass, fields with defaults
 %     /area { 0 } def                          % a procedure in the body is a method
@@ -36,6 +37,9 @@
 %     out again. A removed field is put back with its default, and is an
 %     error too. The check compares key counts, so a method that removes one
 %     field and adds one stray name in the same call is not caught.
+%     A library procedure that keeps working names with `def` (most of lib/
+%     does) is called from a method inside `{ ... } oop-scratch`, which gives
+%     it a dictionary of its own (#1803); a field is set there with `store`.
 %   - A class is closed at classend. Method bodies are compiled then:
 %     `/m super send` starts the lookup above the class the method is
 %     written in; `/m self send` becomes the bare name `m` where m is a
@@ -122,8 +126,9 @@
 %     body costs 1): a plain procedure call 2; a self send rewritten to a
 %     bare name 2; a self send left a send (under a local dictionary) about
 %     205; a send from outside any method about 295; a send from one
-%     object's method to another about 345. Checked mode and tracing add to
-%     that only while they are on.
+%     object's method to another about 345; `{ } oop-scratch` about 30, and
+%     a self send inside its body is still a bare call (2). Checked mode and
+%     tracing add to that only while they are on.
 
 % The library's record of the current send: the receiver and the dictionary
 % stack depth below its two dictionaries. `restore` can roll it back, so
@@ -1404,6 +1409,28 @@ classend def
 % @example: /Point Object << /x 0 /y 0 >> classbegin classend def
 /Object Object def
 
+% A method's top dictionary is its receiver, and `def` there of an undeclared
+% name is an error. Most of lib/ (artkit, pagekit, fontkit ...) keeps working
+% names with `def` inside its procedures, so a method runs a call to one
+% inside oop-scratch: the procedure runs with a fresh dictionary on top, its
+% `def`s land there, and the dictionary is closed and dropped when it returns.
+% The receiver's fields and methods are still readable below it. A field
+% `def` inside it lands in the scratch dictionary too and is lost (use
+% `store`), and so is a setter called from inside it. An error inside it
+% leaves the dictionary open until the send that runs the method returns (a
+% send closes whatever its method left open); `exit` out of it leaves it
+% open the same way. Made in local VM, so a library may `def` local values
+% in it under `true setglobal`.
+% @kind: Procedure
+% @summary: Run a procedure under a dictionary of its own, so the names it defines (a library call's working names) do not land in the object: ( ... proc -- ... ).
+% @example: /P Object << /x 3 >> classbegin /m { { /tmp x def tmp } oop-scratch } def classend def /m << >> /new P send send
+/oop-scratch {
+  dup //oop--isproc exec not { pop (oop: oop-scratch takes a procedure) //oop--fail exec } if
+  currentglobal false setglobal 16 dict exch setglobal begin
+  exec
+  end
+} bind def
+
 % @kind: Procedure
 % @summary: True for a class or an instance made by lib/oop.ps.
 % @example: << >> oop-object?
@@ -1472,6 +1499,8 @@ classend def
 % { 5 oop-trace } (oop: oop-trace takes true or false) cvn (a number for the mode) mustguard
 % { << >> /new Object send << >> /new Object send /clone exch send pop } (a clone) mustpass
 % { << /q 1 >> /with << >> /new Object send send } (oop: /with given an undeclared field /q) cvn (an undeclared field) mustguard
+% { 5 oop-scratch } (oop: oop-scratch takes a procedure) cvn (a number for oop-scratch) mustguard
+% { 3 { /t exch def t } oop-scratch pop } (a body that defines a name) mustpass
 %%EndSelfTest
 % Advice, the decorated subclass of design change 9. A decorator is
 % ( method -- wrapper ), as for aop-wrap-def: it gets the class's current
