@@ -200,7 +200,10 @@ fn host_save_and_restore_run_after_the_time_cap_and_under_a_raised_flag() {
     stop.store(false, Ordering::Relaxed);
     interp.run_str("/n 1 def").unwrap();
     let setup = interp.host_save().unwrap();
-    interp.set_limits(time_cap(5)).unwrap();
+    // 15 ms: under `nap`'s 20 ms sleep, so the cap still expires inside the
+    // loop, but far enough above the setup's cost that a loaded runner does
+    // not stop the run before the second gsave (the 5 ms cap flaked on macOS).
+    interp.set_limits(time_cap(15)).unwrap();
     // The clock has run out; the run is stopped with a graphics state and
     // a clip of its own in force.
     let err = interp
