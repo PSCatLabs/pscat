@@ -51,9 +51,9 @@
 %     send raises `oop: restore in a method of A undid a save made before
 %     the send` when it returns (Ghostscript refuses the restore itself, with
 %     invalidrestore). Take a save and its restore on the same side of a send.
-%   - Each send nests a few execution-stack frames. Ghostscript raises
-%     execstackoverflow at about 1000 nested sends between objects (mutual
-%     recursion A -> B -> A ...); pscat went past 3000.
+%   - Each send nests a few execution-stack frames. Ghostscript 10.07 raises
+%     execstackoverflow at 1000 nested sends between objects (mutual
+%     recursion A -> B -> A ...; 900 finish); pscat finishes 3000.
 %   - No encapsulation: an instance is a dictionary, and anything holding it
 %     can read and write its fields.
 %   - Cost, in interpreter steps per call in a `repeat` loop (an empty loop
@@ -494,15 +494,23 @@
   //oop--state /base get 2 index ne or
   //oop--state /self get 7 index ne or
   exch pop                                        % flag obj class saved prevself prevbase restored
-  5 index 5 index
-  2 copy eq { 6 } { dup /oop--fields get length 1 add } ifelse
-  2 index length eq { pop pop null } { //oop--repair exec } ifelse
+  % After such a restore the receiver and its class may be gone (made after
+  % the save), so their keys are not checked.
+  dup { null } {
+    5 index 5 index
+    2 copy eq { 6 } { dup /oop--fields get length 1 add } ifelse
+    2 index length eq { pop pop null } { //oop--repair exec } ifelse
+  } ifelse
   //oop--state /base 4 index put
   //oop--state /self 5 index put
   4 index dup length 1 sub -1 0 { 1 index exch get begin } for pop
   exch {
-    pop 3 index //oop--cname exec (oop: restore in a method of ) exch //oop--cat exec
-    ( undid a save made before the send) //oop--cat exec
+    pop 3 index //oop--cname exec dup (?) eq {    % the class too was made after the save
+      pop (oop: restore in a method undid a save made before the send)
+    } {
+      (oop: restore in a method of ) exch //oop--cat exec
+      ( undid a save made before the send) //oop--cat exec
+    } ifelse
   } if
   7 1 roll pop pop pop pop pop                    % message flag
   { pop stop } if

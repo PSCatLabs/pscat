@@ -239,6 +239,13 @@ mark /savein a send { restore /getx a send } b { send } marked refused tidy and
 /q1 << >> /new A send def /q2 << /peer q1 >> /new A send def
 mark /nest q2 { send } marked refused tidy and
   (restore in a nested send of a save made by its sender is refused) check
+/sv save def
+/N Object << /x 1 >> classbegin /endpage { restore } def classend def
+/nn << >> /new N send def
+mark sv /endpage nn { send } marked
+  dup (oop: restore in a method undid a save made before the send) eq
+  $error /errorname get /invalidrestore eq or exch pop tidy and
+  (the same for a class made after the save, which restore takes away) check
 count 0 eq (no operands left behind) check
 
 passed 4 string cvs print ( of ) print total 4 string cvs print ( checks passed) =

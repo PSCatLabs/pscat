@@ -9,7 +9,7 @@ What landed:
   `/instanceof?` and a plain `/describe`), `oop-object?`, `oop-class?` and
   `oop-bound`. Tag-catalogued, three `%%SelfTest` blocks, listed in
   `selftest/libraries.txt`. No `@requires`.
-- `tests/oop.rs` with `tests/data/oop_checks.ps`: 59 checks. Every check of
+- `tests/oop.rs` with `tests/data/oop_checks.ps`: 60 checks. Every check of
   `examples/oop/proto_check.ps`, the repros from #1776's review (R2, R3,
   R4, restin2, forged receivers, killisa) and the rules below. The corpus
   runs on pscat, under `true setpacking`, and on Ghostscript 10.07.1, which
@@ -47,6 +47,9 @@ What landed:
    `oop: restore in a method of A undid a save made before the send`.
    Ghostscript refuses the `restore` itself with `invalidrestore` (the
    send's frame arrays are on the stacks); the check corpus accepts either.
+   When the class itself was made after the save, the restore takes it
+   away, so the exit skips the key check and says `oop: restore in a
+   method undid a save made before the send`.
    The VM has been restored by the time pscat reports it. A search of the
    dictionary stack (NeWS 1.1's way) was not needed: the frame makes the
    exit safe, and the record test is cheap when no local dictionary is open.
@@ -95,21 +98,32 @@ calls in a `repeat` finish; the difference over 2000), pscat 0.7.1 at
 | `send` from outside any method | 267 |
 | `send` to another object from inside a method | 317 |
 
-Phase 1's figures for the same rows were 4, 158, 240 and 289 (it counted a
-plain call as 4 where this build counts 2; the difference was not looked
-into). The send is dearer than the
-prototype's by about 30 steps: the receiver check that refuses forged
-classes, the save-level read, and a frame that carries everything the exit
-needs. `tests/oop.rs` holds ceilings of 350 and 400 and checks that a
+The prototype (`examples/oop/oop_proto.ps`), measured the same way on the
+same binary: 156 for `/m self send`, 238 from outside, 287 to another
+object. (Phase 1's own table said 4 for a plain call and 240 from outside,
+on an older build.) So a full send costs about 30 steps more than the
+prototype's: the receiver check that refuses forged classes, the save-level
+read, and a frame that carries everything the exit needs. A self send went
+from 156 to 2. `tests/oop.rs` holds ceilings of 350 and 400 and checks that a
 compiled self send costs what a bare call does.
 
 ### Deep sends
 
-Each send to another object nests a few execution-stack frames. Ghostscript
-raised `execstackoverflow` between 800 and 1200 mutually recursive sends in
-phase 1; pscat went past 3000. The check corpus runs 300 and keeps the
+Each send to another object nests a few execution-stack frames. With the
+library, Ghostscript 10.07.1 finishes 900 mutually recursive sends between
+two objects and raises `execstackoverflow` at 1000; pscat finishes 3000. The check corpus runs 300 and keeps the
 dictionary stack at two above the base throughout. The limit is stated in
 the library's header.
+
+### Catalogue
+
+`Object` is catalogued as a Dial (a name bound to a value), the nearest of
+the catalogue's kinds for a class; it is built inside `{ ... } exec` because
+build.rs reads only `/name value def` at the top level, and a tagged
+`/Object Object def` follows for the catalogue.
+
+No other library defines or uses `self`, `send`, `super`, `Object`,
+`classbegin` or `classend` (checked by grep over `lib/` and `lib/styles/`).
 
 ### A pscat VM detail found on the way
 

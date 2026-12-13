@@ -13,7 +13,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "59 of 59 checks passed\n";
+const ALL_PASSED: &str = "60 of 60 checks passed\n";
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
 /// after the three libraries, with an optional first line.
@@ -146,19 +146,18 @@ fn finishes(body: &str, calls: u64, budget: u64) -> bool {
     out.status.success() && out.stdout.ends_with(b"DONE\n")
 }
 
-/// The fewest steps the program needs with no calls: the library load, the
-/// class and one send. Found by bisecting the step limit.
-fn baseline() -> u64 {
-    let body = "N /viaself a send";
+/// The fewest steps `body` needs with `calls` calls, found by bisecting the
+/// step limit.
+fn fewest_steps(body: &str, calls: u64) -> u64 {
     let mut hi = 1024;
-    while !finishes(body, 0, hi) {
+    while !finishes(body, calls, hi) {
         hi *= 2;
-        assert!(hi < 1 << 32, "the preamble never finishes");
+        assert!(hi < 1 << 32, "{body} never finishes");
     }
     let mut lo = hi / 2;
     while lo + 1 < hi {
         let mid = (lo + hi) / 2;
-        if finishes(body, 0, mid) {
+        if finishes(body, calls, mid) {
             hi = mid;
         } else {
             lo = mid;
@@ -172,17 +171,17 @@ fn send_costs_stay_within_their_recorded_bounds() {
     // Measured for #1780 (notes/1780-oop-core.md), per call in a repeat loop:
     // a bare call 2, a compiled self send 2, a self send under a local
     // dictionary about 190, a send from outside about 270, a send to another
-    // object from a method about 320. The ceilings leave room; the negative
-    // control shows the cheap budget really is tight.
-    let base = baseline();
-    let cheap = base + CALLS * 3;
-    assert!(finishes("N /bare a send", CALLS, cheap), "bare calls");
+    // object from a method about 320. A compiled self send must fit the bare
+    // calls' own budget (slack for the one send that starts the loop); the
+    // negative control shows that budget tells a send from a bare call.
+    let bare = fewest_steps("N /bare a send", CALLS);
+    let base = fewest_steps("N /viaself a send", 0);
     assert!(
-        finishes("N /viaself a send", CALLS, cheap),
+        finishes("N /viaself a send", CALLS, bare + 10),
         "a self send was not compiled to a bare call"
     );
     assert!(
-        !finishes("N /local a send", CALLS, cheap),
+        !finishes("N /local a send", CALLS, bare + 10),
         "the budget does not tell a send from a bare call"
     );
     assert!(
