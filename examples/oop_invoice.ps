@@ -28,13 +28,15 @@
 %   Sum         one row of the totals block. Discount is a Sum whose amount is
 %               a share of a base it is handed; GrandTotal is the boxed row.
 %   Invoice     holds the lines and answers /subtotal /discount /tax /total
-%               /due and /paint. It does all arithmetic in whole cents.
+%               /balance and /paint
+%               (and /net, /paid, /summary). It does all arithmetic in whole cents.
 %
 % Swapping the letterhead is one field:  << /letterhead plain >> /with invoice send
 % (tests/oop_invoice.rs checks that the page below the header does not move).
 %
-% Over pagekit: the /vellum palette colours every part (a Component field, so a
-% different palette is one change), pgzfitmax shrinks a long name or
+% Over pagekit: the /vellum palette colours every part (the default of a
+% Component field, so a different palette is one edit there; an object made
+% with another /palette changes only its own marks), pgzfitmax shrinks a long name or
 % description to its column, pgframe boxes the balance due, and artkit's
 % tfblock flows the payment terms (lib/pagekit.ps is read, not changed).
 %
@@ -224,6 +226,7 @@ classend def
       [ (Terms) terms ] [ (Reference) reference ] ]
   } def
   /paint {
+    gsave
     { 1 setgray 0 0 612 792 rectfill
       /draw letterhead send
       0 shade /Times-Roman 34 face (Invoice) 54 636 at
@@ -260,6 +263,7 @@ classend def
       54 58 at
       (Page 1 of 1) 558 58 atr
     } scratch
+    grestore
   } def
 classend def
 

@@ -232,7 +232,12 @@ fn row(page: &[u8], y: usize) -> &[u8] {
 fn a_letterhead_swaps_in_without_other_changes() {
     let mut it = loaded();
     let branded = paint(&mut it, "invoice");
-    assert!(branded.chunks(4).any(|p| p[0] < 100), "the page is blank");
+    // Ink in the header and in the body, so the identical-body check below
+    // cannot pass on two blank bodies.
+    let ink =
+        |from: usize, to: usize| (from..to).any(|y| row(&branded, y).chunks(4).any(|p| p[0] < 100));
+    assert!(ink(0, BODY_FROM_ROW), "the header is blank");
+    assert!(ink(BODY_FROM_ROW, PAGE_H), "the body is blank");
 
     // A third letterhead, written here and not in the example: it overrides
     // one method. The invoice is not edited to accept it.
@@ -276,7 +281,7 @@ fn a_letterhead_swaps_in_without_other_changes() {
 }
 
 #[test]
-fn a_changed_price_changes_the_page_and_the_total() {
+fn an_added_line_changes_the_page_and_the_total() {
     // The negative control for the checks above: the totals and the pixels
     // follow the data, so they are not constants the test agrees with.
     let mut it = loaded();
@@ -293,7 +298,7 @@ fn a_changed_price_changes_the_page_and_the_total() {
 }
 
 #[test]
-fn the_example_renders_a_page() {
+fn the_example_runs_to_showpage_cleanly() {
     let mut it = Interp::with_page(PAGE_W as u32, PAGE_H as u32).expect("test page");
     it.capture_stdout();
     it.run_str("(examples/oop_invoice.ps) run")
