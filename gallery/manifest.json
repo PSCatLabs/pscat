@@ -1323,9 +1323,9 @@
   },
   {
    "id": "objects",
-   "title": "Objects (design study)",
+   "title": "Objects",
    "guide": "docs/guides/objects.md",
-   "blurb": "Sketches for an object system in the style of NeWS: classes, message sending and inheritance in plain PostScript. They run on a prototype in examples/oop/; the library itself is still to come."
+   "blurb": "Programs built from classes and messages with lib/oop.ps, an object system in the style of NeWS that ships in 0.9.0: a picture frame that repaints from data, an invoice put together from swappable parts, and font effects written as classes. Still Water, one of the gallery pieces, is its scene-graph showcase."
   },
   {
    "id": "hybrid",
@@ -1704,31 +1704,40 @@
    "page": "612x792"
   },
   {
-   "id": "oop_scene_graph",
+   "id": "oop_frame_morning",
    "group": "objects",
-   "title": "A scene that hit-tests itself",
-   "alt": "A sun, a star and a house on a hill, and beside it the same scene as a grid of dots coloured by the shape under each dot",
-   "blurb": "Shape objects that draw themselves and answer which of them is at a point, from one outline method each.",
-   "source": "examples/oop/scene_graph.ps",
-   "page": "900x470"
+   "title": "Picture frame, morning",
+   "alt": "A wall display in a light theme: a clock reading 08:20 with a sunrise-to-sunset bar, clear weather at 6 degrees with a four-hour forecast, a painted sunrise over hills with a small house, a five-item agenda and a home panel with lights, front door and heating",
+   "blurb": "Widget objects repainted from a data dictionary: the morning feed gives a light theme, a rising sun and a full day's agenda.",
+   "source": "examples/oop_frame_widgets.ps",
+   "render": "gallery/specimens/oop_frame_morning.png"
   },
   {
-   "id": "oop_frame_widgets",
+   "id": "oop_frame_evening",
    "group": "objects",
-   "title": "Picture-frame widgets",
-   "alt": "Two dashboards with a clock, the weather and an agenda: a light one for the morning and a dark one for the evening",
-   "blurb": "The same widget objects fed a morning and an evening data dictionary; no code changes between the two.",
-   "source": "examples/oop/frame_widgets.ps",
-   "page": "900x520"
+   "title": "Picture frame, evening",
+   "alt": "The same wall display in a dark theme: a clock reading 19:45, steady rain at 9 degrees, a moonlit hill with a small house, an agenda of one item tonight and four tomorrow, and a home panel with an unlocked back door",
+   "blurb": "The same widget classes fed the evening data: a dark theme, a moon, rain, and an agenda that has moved on to tomorrow. No code changes between the two.",
+   "source": "examples/oop_frame_widgets.ps",
+   "render": "gallery/specimens/oop_frame_evening.png"
   },
   {
    "id": "oop_invoice",
    "group": "objects",
    "title": "Invoice components",
-   "alt": "Two invoices, one plain and one with a branded letterhead and a discount line",
-   "blurb": "One invoice class, two letterhead classes and three kinds of line that each know their own amount.",
-   "source": "examples/oop/invoice.ps",
-   "page": "900x440"
+   "alt": "A letterpress studio's invoice on US Letter paper: a brown letterhead with a monogram logo, a billed-to block, five lines with quantities, rates and amounts, a totals block with a ten percent discount, sales tax and a deposit, and a boxed balance due",
+   "blurb": "An invoice made of classes: a branded letterhead that overrides one part of a plain one, lines that each know their own amount, and totals worked out in whole cents.",
+   "source": "examples/oop_invoice.ps",
+   "render": "gallery/specimens/oop_invoice.png"
+  },
+  {
+   "id": "oop_fontkit",
+   "group": "objects",
+   "title": "Font functors as classes",
+   "alt": "Two columns of the words Ag Hello in eight styles, from an outlined red face to a gold balloon face, with the same pixels in the left column, drawn by font functors, and the right column, drawn by effect classes",
+   "blurb": "The effects of lib/fontkit.ps rewritten as classes: each style is an object that answers apply, and the two columns draw the same pixels.",
+   "source": "examples/oop_fontkit.ps",
+   "render": "gallery/specimens/oop_fontkit.png"
   },
   {
    "id": "compare_sky_talk",

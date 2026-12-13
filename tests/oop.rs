@@ -2,8 +2,9 @@
 //! protocols, self-description, and the callbacks, advice and tracing that
 //! work with lib/functional.ps and lib/aspect.ps. The check corpus in
 //! tests/data/oop_checks.ps runs everything the phase 1 prototype's
-//! examples/oop/proto_check.ps checked, against the library, plus the repros
-//! from that work's review; Ghostscript must print the same lines.
+//! proto_check.ps (retired; it is in git history at dea2c67f) checked,
+//! against the library, plus the repros from that work's review; Ghostscript
+//! must print the same lines.
 //! The library's guard errors are in its %%SelfTest blocks.
 mod common;
 
