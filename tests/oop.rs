@@ -303,8 +303,9 @@ fn a_method_calls_artkit_and_pagekit_through_oop_scratch() {
         "/Label Object << /text (Total due) /x 100 /y 40 >> classbegin
            /bare { /Helvetica findfont 40 scalefont setfont text 80 pgzfitmax text x y showctr } def
            /draw {
-             { /Helvetica findfont 40 scalefont setfont text 80 pgzfitmax text x y showctr
-               currentfont /FontMatrix get 0 get } oop-scratch
+             { /Helvetica findfont 40 scalefont setfont currentfont /FontMatrix get 0 get
+               text 80 pgzfitmax text x y showctr
+               currentfont /FontMatrix get 0 get gt } oop-scratch
            } def
          classend def
          /l << >> /new Label send def
@@ -319,8 +320,7 @@ fn a_method_calls_artkit_and_pagekit_through_oop_scratch() {
         stack[0],
         "(oop: undeclared field /pgzw defined in a method of Label)"
     );
-    let size: f64 = stack[1].parse().expect("font scale");
-    assert!(size < 40.0, "pgzfitmax did not shrink the font: {size}");
+    assert_eq!(stack[1], "true", "pgzfitmax did not shrink the font");
     // The instance holds its three fields and its class link, nothing of
     // pgzfitmax's or showctr's working names, and no dictionary is left open.
     assert_eq!(&stack[2..], ["4", "3"]);

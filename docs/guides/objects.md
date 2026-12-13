@@ -854,7 +854,9 @@ showpage
 
 An error inside `oop-scratch` leaves its dictionary open until the send that
 runs the method returns (a send closes whatever its method left open), and
-so does an `exit` out of it to a loop in the method; outside any method the
+so does an `exit` out of it to a loop in the method. The rest of that method
+then runs with the scratch dictionary on top, so a field `def` after it is
+lost and a stray `def` after it is not caught. Outside any method the
 dictionary stays open, as after any failed `N dict begin`.
 
 **`exit` in a method cannot leave a loop in the caller.** It is `invalidexit`,

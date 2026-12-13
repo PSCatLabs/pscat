@@ -52,7 +52,9 @@ stays in the scratch dictionary and the receiver's `x` is untouched.
   (the invoice's second rule).
 - An error inside the body, or an `exit` out of it to a loop in the method,
   leaves the dictionary open until the send that runs the method returns
-  (the send closes whatever its method left open). No `stopped`: it would
+  (the send closes whatever its method left open); the rest of the method
+  runs with it on top, so a field `def` there is lost and a stray `def` is
+  not caught. No `stopped`: it would
   cost more and turn such an `exit` into `invalidexit`. Outside any method
   the dictionary stays open, as after any failed `N dict begin`.
 
@@ -107,6 +109,11 @@ does.
   `pgzfitmax` is refused bare and works through `oop-scratch` (pscat only,
   the libraries are pscat's); the cost assertions above. A `%%SelfTest`
   guard in `lib/oop.ps`.
+- Mutations, by hand: with `false setglobal` taken out of `oop-scratch` the
+  corpus fails on Ghostscript (`invalidaccess` in `def`; pscat accepts a
+  local value in a global dictionary, so only the Ghostscript run guards
+  this); with the `pgzfitmax` call taken out of the artkit and pagekit test
+  its shrink assertion fails.
 - `examples/oop_invoice.ps` drops its `scratch` helper and calls
   `oop-scratch` in its six methods: the page renders byte-identical to
   `origin/main`'s (same PNG md5), and `tests/oop_invoice.rs` passes unchanged.

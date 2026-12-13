@@ -1419,8 +1419,9 @@ classend def
 % `store`), and so is a setter called from inside it. An error inside it
 % leaves the dictionary open until the send that runs the method returns (a
 % send closes whatever its method left open); `exit` out of it leaves it
-% open the same way. Made in local VM, so a library may `def` local values
-% in it under `true setglobal`.
+% open the same way, and the rest of the method then runs with it on top (a
+% field `def` there is lost, a stray one not caught). Made in local VM, so a
+% library may `def` local values in it under `true setglobal`.
 % @kind: Procedure
 % @summary: Run a procedure under a dictionary of its own, so the names it defines (a library call's working names) do not land in the object: ( ... proc -- ... ).
 % @example: /P Object << /x 3 >> classbegin /m { { /tmp x def tmp } oop-scratch } def classend def /m << >> /new P send send
