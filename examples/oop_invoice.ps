@@ -1,0 +1,300 @@
+%!PS-Adobe-3.0
+%%Title: Invoice built from document components (lib/oop.ps over lib/pagekit.ps)
+%%BoundingBox: 0 0 612 792
+%%EndComments
+% A US Letter invoice for a small letterpress studio, built from classes
+% (issue #1786, part of the object-oriented PostScript epic #1774). Run from
+% the repository root:
+%
+%   pscat --page 612x792 --png oop_invoice.png examples/oop_invoice.ps
+%   gs -dNOSAFER -g612x792 -sDEVICE=png16m -o oop_invoice.png examples/oop_invoice.ps
+%
+% artkit's paragraph flow and pagekit's helpers are loaded from lib/ (hence
+% -dNOSAFER for gs, and a run from the repository root). Ghostscript 10.07
+% draws the same page. Every business, person and address in it is made up
+% (the phone numbers are in the reserved 555-01xx range, the mail domains are
+% .example).
+%
+% The pieces, each a class:
+%
+%   Component   the theme every part shares: a pagekit palette (/vellum), the
+%               column positions, and the small drawing helpers.
+%   Letterhead  the sender's name and address. PressHead is a Letterhead with
+%               a logo block and a double rule; it overrides /logo, /rules
+%               and /nameX and nothing else.
+%   Party       the billed-to block.
+%   Line        one billable line: /amount, /qtytext, /ratetext, /row. Hours
+%               shows a unit; the Invoice never asks what kind of line it holds.
+%   Sum         one row of the totals block. Discount is a Sum whose amount is
+%               a share of a base it is handed; GrandTotal is the boxed row.
+%   Invoice     holds the lines and answers /subtotal /discount /tax /total
+%               /balance and /paint
+%               (and /net, /paid, /summary). It does all arithmetic in whole cents.
+%
+% Swapping the letterhead is one field:  << /letterhead plain >> /with invoice send
+% (tests/oop_invoice.rs checks that the page below the header does not move).
+%
+% Over pagekit: the /vellum palette colours every part (the default of a
+% Component field, so a different palette is one edit there; an object made
+% with another /palette changes only its own marks), pgzfitmax shrinks a long name or
+% description to its column, pgframe boxes the balance due, and artkit's
+% tfblock flows the payment terms (lib/pagekit.ps is read, not changed).
+%
+% Library procedures keep their working names with `def`, and in a method
+% `def` writes into the object, which is refused for an undeclared name. So a
+% method that calls one wraps its body in `scratch` (below): a method body
+% run under a dictionary of its own, where `def` is harmless. Inside a
+% `scratch` body, change a field with `store`, never `def`.
+%
+% A test sets /OopInvoiceLoadOnly before running this file to get the classes
+% and the invoice objects without the page.
+
+(lib/artkit.ps) run
+(lib/pagekit.ps) run
+(lib/functional.ps) run
+(lib/aspect.ps) run
+(lib/oop.ps) run
+
+% --- small helpers ----------------------------------------------------------
+/join {                                  % ( a b -- ab )
+  2 copy length exch length add string
+  dup 0 4 index putinterval dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} def
+/pad3 { { dup length 3 ge { exit } if (0) exch join } loop } def
+/comma {                                 % ( n -- string ) 1234567 -> (1,234,567)
+  dup 1000 lt { 12 string cvs } {
+    dup 1000 idiv comma (,) join exch 1000 mod 12 string cvs pad3 join
+  } ifelse
+} def
+/usd {                                   % ( cents -- string ) 123456 -> ($1,234.56)
+  dup 0 lt { (-) } { () } ifelse exch abs
+  dup 100 idiv comma exch 100 mod
+  dup 10 lt { (.0) } { (.) } ifelse exch 12 string cvs join
+  join ($) exch join join
+} def
+/fmtqty {                                % ( n -- string ) 14.5 -> (14.5), 120 -> (120)
+  dup dup cvi eq { cvi 12 string cvs } { 24 string cvs } ifelse
+} def
+/scratch { 24 dict begin exec end } def  % ( proc -- ) run proc under a dictionary of its own
+
+% --- the shared theme -------------------------------------------------------
+/Component Object << /palette /vellum >> classbegin
+  /colDesc 54 def  /colTot 372 def  /colQty 372 def  /colRate 462 def  /colAmt 558 def
+  /shade { palette //pal exec exch get aload pop setrgbcolor } def   % ( index -- )
+  /face { exch findfont exch scalefont setfont } def                 % ( /Font size -- )
+  /at { moveto show } def                                            % ( string x y -- )
+  /atr { moveto dup stringwidth pop neg 0 rmoveto show } def         % ( string x y -- ) right-aligned at x
+classend def
+
+% --- the sender's letterhead ------------------------------------------------
+/Letterhead Component << /who () /tagline () /contact [ ] >> classbegin
+  /nameX { 54 } def
+  /logo { } def                          % a subclass draws a mark here
+  /rules {
+    3 shade 0.75 setlinewidth newpath 54 688 moveto 558 688 lineto stroke
+  } def
+  /draw {                                % ( -- ) the top of the page, down to y 688
+    { logo
+      1 shade /Times-Bold 24 face who 300 //pgzfitmax exec
+      who nameX 718 at
+      2 shade /Helvetica 9 face tagline nameX 703 at
+      1 shade /Helvetica 9 face
+      0 1 contact length 1 sub {
+        dup contact exch get exch 12 mul 724 exch sub 558 exch atr
+      } for
+      rules
+    } scratch
+  } def
+classend def
+
+/PressHead Letterhead << >> classbegin
+  /nameX { 104 } def
+  /logo {                                % a printing block with its initials
+    1 shade 54 694 40 40 rectfill
+    4 shade 0.8 setlinewidth newpath 57.5 697.5 33 33 rectstroke
+    4 shade /Times-Bold 17 face
+    (TQ) dup stringwidth pop 2 div 74 exch sub 708 moveto show
+  } def
+  /rules {                               % a heavy rule over the hairline
+    1 shade 2.5 setlinewidth newpath 54 689.5 moveto 558 689.5 lineto stroke
+    3 shade 0.6 setlinewidth newpath 54 685.5 moveto 558 685.5 lineto stroke
+  } def
+classend def
+
+% --- who the invoice is for ---------------------------------------------------
+/Party Component << /label (BILLED TO) /name () /address [ ] >> classbegin
+  /draw {                                % ( y -- ) the top of the block, at colDesc
+    { /y exch def
+      2 shade /Helvetica-Bold 7.5 face label colDesc y at
+      0 shade /Helvetica-Bold 12 face name 250 //pgzfitmax exec
+      name colDesc y 16 sub at
+      0 shade /Helvetica 10 face
+      0 1 address length 1 sub {
+        dup address exch get exch 13 mul y 31 sub exch sub colDesc exch at
+      } for
+    } scratch
+  } def
+classend def
+
+% --- billable lines -------------------------------------------------------------
+% Amounts are whole cents. qty may be fractional (14.5 hours); a line's amount
+% is rounded to the cent once, here, so the printed lines add up to the subtotal.
+/Line Component << /what () /note () /qty 1 /price 0 >> classbegin
+  /amount { qty price mul round cvi } def
+  /qtytext { qty fmtqty } def
+  /ratetext { price usd } def
+  /height { note length 0 gt { 40 } { 28 } ifelse } def
+  /setink { 0 shade } def
+  /row {                                 % ( y -- ) y is the top of the row
+    { /y exch def
+      setink /Helvetica 10.5 face
+      what 296 //pgzfitmax exec what colDesc y 17 sub at
+      note length 0 gt {
+        2 shade /Helvetica-Oblique 8.5 face note colDesc y 31 sub at
+      } if
+      setink /Helvetica 10 face
+      qtytext colQty y 17 sub atr
+      ratetext colRate y 17 sub atr
+      amount usd colAmt y 17 sub atr
+      3 shade 0.4 setlinewidth newpath colDesc y height sub moveto colAmt y height sub lineto stroke
+    } scratch
+  } def
+classend def
+
+/Hours Line << >> classbegin
+  /qtytext { /qtytext super send ( h) join } def
+  /ratetext { /ratetext super send ( / h) join } def
+classend def
+
+% --- the totals block ---------------------------------------------------------
+/Sum Component << /what () /value 0 /rule false >> classbegin
+  /label { what } def
+  /amount { value } def
+  /height { 18 } def
+  /row {                                 % ( y -- )
+    { /y exch def
+      rule {
+        3 shade 0.6 setlinewidth newpath colTot y 1 sub moveto colAmt y 1 sub lineto stroke
+      } if
+      0 shade /Helvetica 10 face label colTot y 13 sub at
+      amount usd colAmt y 13 sub atr
+    } scratch
+  } def
+classend def
+
+% A share off a base it is handed, as a percentage. /amount is negative; the
+% share is rounded to the cent as a positive number and then negated.
+/Discount Sum << /percent 0 /base 0 >> classbegin
+  /label { what ( ) join percent fmtqty join (%) join } def
+  /amount { base percent mul 100 div round cvi neg } def
+classend def
+
+/GrandTotal Sum << >> classbegin
+  /height { 36 } def
+  /row {                                 % ( y -- ) a tinted, framed row
+    { /y exch def
+      4 shade colTot 8 sub y 32 sub 194 30 rectfill
+      0 shade 0.8 setlinewidth colTot 8 sub y 32 sub 194 30 2.5 //pgframe exec
+      0 shade /Times-Bold 14 face label colTot y 21 sub at
+      amount usd colAmt 10 sub y 21 sub atr
+    } scratch
+  } def
+classend def
+
+% --- the invoice ----------------------------------------------------------------
+/Invoice Component << /letterhead null /customer null /number () /issued () /due () /terms ()
+  /reference () /taxrate 0 /items [ ] /discounts [ ] /payments [ ] /paymentterms () >> classbegin
+  /total { net tax add } def
+  /subtotal { items /amount oop-sender fp-map 0 { add } fp-fold } def
+  /discounted { discounts { << /base subtotal >> exch /with exch send } fp-map } def
+  /discount { discounted /amount oop-sender fp-map 0 { add } fp-fold } def
+  /net { subtotal discount add } def
+  /tax { net taxrate mul 100 div round cvi } def
+  /paid { payments /amount oop-sender fp-map 0 { add } fp-fold } def
+  /balance { total paid add } def
+  /summary {                             % ( -- [ Sum ... ] ) the rows of the totals block
+    [ << /what (Subtotal) /value subtotal >> /new Sum send
+      discounted aload pop
+      << /what (Sales tax, ) taxrate fmtqty join (%) join /value tax >> /new Sum send
+      << /what (Total) /value total /rule true >> /new Sum send
+      payments aload pop
+      << /what (Balance due) /value balance >> /new GrandTotal send ]
+  } def
+  /meta {                                % ( -- [ [label value] ... ] )
+    [ [ (Invoice no.) number ] [ (Issued) issued ] [ (Payment due) due ]
+      [ (Terms) terms ] [ (Reference) reference ] ]
+  } def
+  /paint {
+    gsave
+    { 1 setgray 0 0 612 792 rectfill
+      /draw letterhead send
+      0 shade /Times-Roman 34 face (Invoice) 54 636 at
+      0 1 meta length 1 sub {
+        /i exch def meta i get aload pop /v exch def /l exch def
+        2 shade /Helvetica-Bold 7.5 face l 384 656 i 16 mul sub at
+        0 shade /Helvetica 10 face v 558 656 i 16 mul sub atr
+      } for
+      598 /draw customer send
+      % the lines
+      4 shade 54 502 504 20 rectfill
+      1 shade /Helvetica-Bold 7.5 face
+      (DESCRIPTION) colDesc 508 at (QTY) colQty 508 atr
+      (RATE) colRate 508 atr (AMOUNT) colAmt 508 atr
+      /y 502 def
+      items {
+        /o exch def y /row o send
+        /y y /height o send sub def
+      } forall
+      % the totals, beside the payment terms
+      /y y 12 sub def
+      /top y def
+      summary {
+        /o exch def y /row o send
+        /y y /height o send sub def
+      } forall
+      2 shade /Helvetica-Bold 7.5 face (PAYMENT) colDesc top 13 sub at
+      0 shade /Helvetica 9 face
+      colDesc top 260 sub 270 244 12 /left paymentterms //tfblock exec pop
+      % the foot of the page
+      3 shade 0.4 setlinewidth newpath 54 72 moveto 558 72 lineto stroke
+      2 shade /Helvetica 8 face
+      (Thank you for your custom. Questions about this invoice: billing@ternquill.example, (555) 010-0142.)
+      54 58 at
+      (Page 1 of 1) 558 58 atr
+    } scratch
+    grestore
+  } def
+classend def
+
+% --- the data: a studio, a customer, one job ------------------------------------
+/plain << /who (Tern & Quill Press) /tagline (Letterpress printing and design)
+  /contact [ (14 Inkwell Row, Saltmarsh Falls) (\(555\) 010-0142) (billing@ternquill.example) ]
+>> /new Letterhead send def
+
+/branded << /who (Tern & Quill Press) /tagline (Letterpress printing and design)
+  /contact [ (14 Inkwell Row, Saltmarsh Falls) (\(555\) 010-0142) (billing@ternquill.example) ]
+>> /new PressHead send def
+
+/invoice << /letterhead branded /number (TQ-2026-0431) /issued (12 December 2026)
+  /due (11 January 2027) /terms (Net 30) /reference (Spring poster series)
+  /taxrate 8.25
+  /customer << /name (Wrenfield & Pike Booksellers)
+    /address [ (Attn: Priya Raman, Events) (88 Marsh Row) (Brindlemoor, ZZ 00000) ] >> /new Party send
+  /items [
+    << /what (Design and layout) /note (Poster and bookmark, three rounds of proofs)
+       /qty 14.5 /price 8500 >> /new Hours send
+    << /what (Letterpress printing: event poster) /note (18 x 24 in, two colours, 350 gsm cotton stock)
+       /qty 120 /price 385 >> /new Line send
+    << /what (Die-cut bookmarks) /note (Boxes of 250, uncoated board)
+       /qty 4 /price 6200 >> /new Line send
+    << /what (Polymer plates) /note (One set of three, made in the studio)
+       /qty 3 /price 3850 >> /new Line send
+    << /what (Delivery) /qty 1 /price 2400 >> /new Line send
+  ]
+  /discounts [ << /what (Returning-client discount) /percent 10 >> /new Discount send ]
+  /payments [ << /what (Deposit received, 3 November) /value -50000 >> /new Sum send ]
+  /paymentterms (Please pay by bank transfer within 30 days of the invoice date and quote the invoice number. Sort code 00-00-00, account 00000000, in the name of Tern & Quill Press. Balances unpaid after the due date carry a charge of 1.5% a month. Proofs and plates stay with the studio for two years, and a reprint of this job is quoted without the design hours.)
+>> /new Invoice send def
+
+/OopInvoiceLoadOnly where { pop } { /paint invoice send showpage } ifelse
