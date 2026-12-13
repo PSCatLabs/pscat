@@ -30,8 +30,8 @@ An assistant that wants a map of the docs can read the site's
 [`llms.txt`](https://pscatlabs.github.io/pscat/llms.txt)
 (source: [`site/llms.txt`](../../site/llms.txt)), which links the guides, the skills and the install steps.
 
-In Claude Code the easiest route is the **plugin**, which installs the four
-skills (pscat, psart, psviz and functional-postscript) and registers `pscat-mcp` in one step. No separate install is needed
+In Claude Code the easiest route is the **plugin**, which installs the five
+skills (pscat, psart, psviz, functional-postscript and object-postscript) and registers `pscat-mcp` in one step. No separate install is needed
 on macOS, Linux or Windows: the plugin's launcher (`plugin/scripts/pscat-mcp`;
 `pscat-mcp.sh` on macOS and Linux, `pscat-mcp.cmd` and `pscat-mcp.ps1` on
 Windows) uses a pscat you already have (PATH, `~/.cargo/bin`, Homebrew), and

@@ -69,6 +69,9 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
   preview too.
 - [Functional PostScript](functional.md): map, filter and fold over lists of
   records, composed procedures, and wrappers that count or trace calls.
+- [Objects in PostScript](objects.md): classes, messages, traits and
+  protocols (`lib/oop.ps`), for shapes and widgets that draw themselves and
+  describe themselves to an agent.
 
 ## Charts
 

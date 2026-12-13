@@ -31,6 +31,7 @@ Open the guide that matches the job.
 - [Printmaking and etching](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/printmaking.md): engraving, hatching, stipple, halftone, woodcut and linocut
 - [Dry media](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/dry-media.md): chalk, crayon, charcoal, single-stroke glyphs, and LaTeX math on a chalkboard (`pscat chalk`)
 - [Functional PostScript](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/functional.md): map, filter and fold over lists of records, composed procedures, and wrappers that count or trace calls
+- [Objects in PostScript](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/objects.md): classes, messages, traits and protocols (`lib/oop.ps`) for shapes and widgets that draw themselves, with `oop-sender` and `oop-advise` for the functional and aspect libraries
 - [Compiled per-pixel kernels](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/kernels.md): `kernelimage` and `kernelarray` compile a per-pixel PostScript procedure to native code on every core, byte for byte what the interpreter gives, for ray tracers, fractals, noise landscapes and image filters
 - [Fast PostScript in pscat](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/performance.md): measuring a render, what operations and the art libraries cost, `bind`, when `kernelimage` and `--bands` pay off, and animation
 - [pscat with an image model](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/guides/pscat-with-image-models.md): the image model paints the background once, pscat sets the exact layer on top
@@ -47,6 +48,7 @@ Open the guide that matches the job.
 - [psart skill](https://raw.githubusercontent.com/PSCatLabs/pscat/main/plugin/skills/psart/SKILL.md): the render-look-refine loop for generative art, painting, dry media and style packs
 - [psviz skill](https://raw.githubusercontent.com/PSCatLabs/pscat/main/plugin/skills/psviz/SKILL.md): paper-ready function plots and bar, line, area, scatter and pie charts
 - [functional-postscript skill](https://raw.githubusercontent.com/PSCatLabs/pscat/main/plugin/skills/functional-postscript/SKILL.md): data-in, marks-out PostScript, and wrappers that count or trace procedure calls
+- [object-postscript skill](https://raw.githubusercontent.com/PSCatLabs/pscat/main/plugin/skills/object-postscript/SKILL.md): classes and messages with `lib/oop.ps`, traits, protocols, and sending to lists of objects
 - [Art capabilities catalog](https://raw.githubusercontent.com/PSCatLabs/pscat/main/docs/dev/CAPABILITIES.md): the machine-readable inventory of fonts, palettes, templates and procedures behind `pscat --capabilities` and the `describe_art_capabilities` tool
 
 ## JavaScript and Rust
