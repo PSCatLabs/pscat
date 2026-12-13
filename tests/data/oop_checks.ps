@@ -270,6 +270,21 @@ G /oop--table get /heldtwice get length 3 eq
   (oop: field /label comes from trait Tag and trait Tag2 with different defaults; declare /label in Bad) eq
   tidy and (two traits that give one field different defaults conflict) check
 /TT Object << /label (mine) >> classbegin [ Tag Tag2 ] oop-uses classend def
+/L1 << /items [ ] /pt [0 1] /opts << /k 1 >> >> oop-traitbegin /f1 { } def oop-traitend def
+/L2 << /items [ ] /pt [0 1] /opts << /k 1 >> >> oop-traitbegin /f2 { } def oop-traitend def
+/LL Object << >> classbegin [ L1 L2 ] oop-uses classend def
+LL /oop--fields get /pt get 1 get 1 eq
+  (two traits that give a field equal empty, array or dictionary defaults agree) check
+{ /Bad Object << /m 1 /a 2 /z 3 >> classbegin /z { } def /m { } def /a { } def classend def } failure
+  (oop: /a is both a field and a method of Bad) eq tidy and
+  (with several name clashes, the first by name is named) check
+/P1 << /pm (x -- y) /pv (a ... -- b) >> oop-protocol def
+/P2 << /pm (-- y) >> oop-protocol def
+{ /Bad Object << >> classbegin [ P1 P2 ] oop-implements /pm { } def /pv { } def classend def } failure
+  (oop: protocol P1 says /pm is \(x -- y\) but protocol P2 says \(-- y\)) eq tidy and
+  (two protocols that disagree are named) check
+/PV Object << >> classbegin [ P1 ] oop-implements /pm { } def /pv (a b -- c) () oop-doc /pv { } def classend def
+PV /oop--docs get /pv get 0 get (a b -- c) eq (a fixed declaration agrees with a variadic protocol effect) check
 /title << >> /new TT send send (mine) eq (the class's own field settles a field conflict) check
 { /Bad << >> oop-traitbegin /m { /m super send } def oop-traitend def } failure
   (oop: super in a method of trait Bad; a trait cannot use super) eq tidy and

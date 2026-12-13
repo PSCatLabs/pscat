@@ -699,6 +699,31 @@
   } { pop pop false } ifelse
 } bind def
 
+% ( a b -- bool ) two field defaults alike: equal simple values, or arrays
+% or dictionaries of one type and length whose entries are eq, one level
+% deep. Plain eq on composites is identity, and Ghostscript and pscat
+% disagree even there (`[ ] [ ] eq`).
+% @internal
+/oop--same {
+  1 index type 1 index type ne { pop pop false } {
+    dup type dup /arraytype eq exch /packedarraytype eq or {
+      2 copy length exch length ne { pop pop false } {
+        true 0 1 3 index length 1 sub { 3 index 1 index get 3 index 3 -1 roll get eq and } for
+        3 1 roll pop pop
+      } ifelse
+    } {
+      dup type /dicttype eq {
+        2 copy length exch length ne { pop pop false } {
+          true 2 index {
+            3 index 2 index known { 3 index 3 -1 roll get eq } { pop pop false } ifelse and
+          } forall
+          3 1 roll pop pop
+        } ifelse
+      } { eq } ifelse
+    } ifelse
+  } ifelse
+} bind def
+
 % ( -- /Name class ) the work of classend, with the class body open.
 % @internal
 /oop--classend {
@@ -724,7 +749,8 @@
   /oop.all oop.parent null eq { 8 dict } {
     oop.parent /oop--fields get dup length oop.fields length add dict copy
   } ifelse def
-  oop.fields {
+  oop.fields //oop--sorted exec {
+    oop.fields 1 index get
     1 index //oop--plain exec
     oop.ptable 2 index known {
       pop //oop--str exec (oop: /) exch //oop--cat exec
@@ -742,7 +768,7 @@
       /oop.k exch def /oop.v oop.tr /oop--fields get oop.k get def
       oop.fields oop.k known not {
         oop.tfrom oop.k known {
-          oop.all oop.k get oop.v ne {
+          oop.all oop.k get oop.v //oop--same exec not {
             (oop: field /) oop.k //oop--str exec //oop--cat exec ( comes from trait ) //oop--cat exec
             oop.tfrom oop.k get //oop--cname exec //oop--cat exec ( and trait ) //oop--cat exec
             oop.tr //oop--cname exec //oop--cat exec ( with different defaults; declare /) //oop--cat exec
@@ -791,7 +817,8 @@
       } if
     } forall
   } forall
-  oop.body {
+  oop.body //oop--sorted exec {
+    oop.body 1 index get
     1 index //oop--plain exec
     oop.all 2 index known {
       pop //oop--str exec (oop: /) exch //oop--cat exec ( is both a field and a method of ) //oop--cat exec
@@ -829,6 +856,7 @@
     } if
     pop
   } forall
+  /oop.dsrc 4 dict def                            % selector -> the protocol that declared it
   oop.impl {
     /oop.pr exch def
     oop.pr /oop--effects get //oop--sorted exec {
@@ -842,11 +870,19 @@
       oop.docs oop.k known { oop.docs oop.k get } {
         oop.alldocs oop.k known { oop.alldocs oop.k get } { null } ifelse
       } ifelse
-      dup null eq { pop oop.alldocs oop.k oop.pd put } {
-        dup 2 get oop.pd 2 get ne 1 index 3 get oop.pd 3 get ne or {
+      dup null eq { pop oop.alldocs oop.k oop.pd put oop.dsrc oop.k oop.pr put } {
+        % A variadic effect on either side agrees with anything.
+        dup 2 get oop.pd 2 get ne 1 index 3 get oop.pd 3 get ne or
+        1 index 2 get 0 ge and oop.pd 2 get 0 ge and {
           0 get (\)) //oop--cat exec
-          (oop: /) oop.k //oop--str exec //oop--cat exec ( in ) //oop--cat exec
-          oop.name //oop--str exec //oop--cat exec ( is declared \() //oop--cat exec exch //oop--cat exec
+          oop.docs oop.k known not oop.dsrc oop.k known and {
+            (oop: protocol ) oop.dsrc oop.k get //oop--cname exec //oop--cat exec ( says /) //oop--cat exec
+            oop.k //oop--str exec //oop--cat exec ( is \() //oop--cat exec
+          } {
+            (oop: /) oop.k //oop--str exec //oop--cat exec ( in ) //oop--cat exec
+            oop.name //oop--str exec //oop--cat exec ( is declared \() //oop--cat exec
+          } ifelse
+          exch //oop--cat exec
           ( but protocol ) //oop--cat exec oop.pr //oop--cname exec //oop--cat exec ( says \() //oop--cat exec
           oop.pd 0 get //oop--cat exec (\)) //oop--cat exec //oop--fail exec
         } if

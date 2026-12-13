@@ -21,7 +21,7 @@ What landed:
   lacked. It is a class message too.
 - **Checked mode**, `true oop-checked` (design section 10, phase 2.2).
 - Five `%%SelfTest` blocks (two new); `tests/data/oop_checks.ps` goes from 65
-  to 88 checks, still byte-identical on Ghostscript 10.07.1, plain and under
+  to 92 checks, still byte-identical on Ghostscript 10.07.1, plain and under
   `true setpacking`. A test in `tests/oop.rs` checks that `/describe` prints
   the text the corpus compares.
 
@@ -43,8 +43,12 @@ What landed:
 3. **Trait fields** are "the fields its methods need". A field the class or a
    superclass already declares is shared and keeps that declaration's
    default, so a trait can say it needs `/x` without fighting `Shape`'s `/x`.
-   Two traits that give one field different defaults (compared with `ne`) are
-   a conflict unless the class declares the field. A trait's method may not
+   Two traits that give one field different defaults are a conflict unless
+   the class declares the field. Defaults are compared by `oop--same`: `eq`
+   for simple values, and for arrays and dictionaries the same type, length
+   and `eq` entries one level deep (plain `eq` is identity for composites,
+   and `[ ] [ ] eq` is true on Ghostscript and false on pscat; found in
+   review). A trait's method may not
    share a name with any field of the class, the same rule as for the
    class's own methods.
 4. **A trait is compiled twice.** At `oop-traitend`, to refuse `super` with
@@ -65,7 +69,9 @@ What landed:
    the effect variadic, and checked mode skips it. Declarations are inherited,
    come with a trait's methods, and fill in from a protocol where nothing
    else declares the selector. A class's own declaration (or an inherited
-   one) must agree with a claimed protocol's in- and out-counts. An
+   one, or an earlier protocol's) must agree with a claimed protocol's in-
+   and out-counts; a variadic effect on either side agrees with anything.
+   When two protocols disagree the error names both. An
    overriding method with no `oop-doc` keeps the inherited declaration: an
    override keeps the contract.
 7. **`/superclasses`** returns the direct superclass in an array (empty for
@@ -74,7 +80,7 @@ What landed:
    `classbegin`. The design keeps single inheritance, so the array has one
    class. The exact NeWS return shape was not re-checked in the scan.
 8. **Determinism.** Every report built from a walk is sorted by name first
-   (`oop--sorted`), because `forall` over a dictionary runs in a different
+   (`oop--sorted`; since review, the class's own fields and methods too), because `forall` over a dictionary runs in a different
    order on pscat and Ghostscript: which conflict, which missing message,
    and the lists in `/describe`. With several missing protocol messages the
    first by name is named. The order of `oop-uses` decides which trait
@@ -132,6 +138,7 @@ nests one more procedure: Ghostscript finishes 800 and overflows at 850.
 | A trait's constants count as methods | A non-procedure in a trait body is copied into the table like one in a class body. |
 | A failed `oop-doc`, `oop-uses` or `oop-implements` leaves the class body open | Like any other error in a class body: the body is open until `classend`, which is not reached. `classend`, `oop-traitend` and `oop-protocol` refuse with nothing left open. |
 | Checked mode does not check a block send or a self send compiled to a bare name | A block declares no effect; a bare call is not a send. |
+| Defining a class, trait or protocol under `true setglobal` fails on Ghostscript (`invalidaccess`) and works on pscat | Already so for a plain class on main (2a); sends, `/describe` and `/superclasses` under global allocation work on both. |
 | A real field default prints with `cvs` | Same text on both interpreters for the values tried; not proven for every real. |
 
 ### Left for later phases
