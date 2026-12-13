@@ -3882,6 +3882,17 @@ impl<'a> Compiler<'a> {
                 self.push(SVal::NewDict(id));
             }
             "begin" => {
+                // The interpreter would raise `dictstackoverflow` here (#1789):
+                // the host's dictionaries, the one each pixel's fallback run
+                // pushes (`KS /P get 8 dict begin exec`), this kernel's open
+                // scopes (the first is not a dictionary) and this `begin`. A
+                // compiled kernel has no such error, so leave the program to
+                // the interpreter, which has it (an error under `/strict`).
+                if self.it.dict_stack_len() + self.st.scopes.len() + 1
+                    > crate::interp::MAX_DICT_STACK
+                {
+                    return nc("the dictionary stack could overflow");
+                }
                 let kind = match self.pop()? {
                     SVal::NewDict(id) => {
                         if self.begun_dicts.contains(&id) {

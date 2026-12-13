@@ -78,9 +78,10 @@ fn pop_dict_operand(it: &mut Interp) -> Result<Rc<RefCell<Dict>>, PsError> {
 }
 
 fn begin(it: &mut Interp) -> Result<(), PsError> {
+    // A refused `begin` puts its operand back: the operand ledger does it
+    // for an operator that fails after `pop` (#1047).
     let d = pop_dict_operand(it)?;
-    it.push_dict(d);
-    Ok(())
+    it.push_dict_checked(d)
 }
 
 fn end(it: &mut Interp) -> Result<(), PsError> {

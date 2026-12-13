@@ -186,6 +186,7 @@ fn an_errordict_handler_re_raises_under_its_own_name() {
         "nocurrentpoint",
         "invalidexit",
         "dictstackunderflow",
+        "dictstackoverflow",
         "invalidfont",
         "invalidfileaccess",
         "undefinedfilename",

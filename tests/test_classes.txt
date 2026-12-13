@@ -87,6 +87,7 @@ interpreter  dct_ycck.rs
 interpreter  devicen.rs
 interpreter  devicen_memory.rs
 interpreter  dict_literal_duplicates.rs
+interpreter  dictstackoverflow.rs
 interpreter  dict_order.rs
 interpreter  dispatch_semantics.rs
 interpreter  dos_eps.rs

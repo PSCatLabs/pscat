@@ -128,7 +128,11 @@ const USER: &[Spec] = &[
     spec("JobTimeout", K::ZeroUInt32, I(0)),
     // Limits pscat enforces its own way (`--max-memory`, the 10000-frame
     // execution stack); their values read back, and only those values set.
-    spec("MaxDictStack", K::FixedInt, I(500)),
+    spec(
+        "MaxDictStack",
+        K::FixedInt,
+        I(crate::interp::MAX_DICT_STACK as i64),
+    ),
     spec(
         "MaxExecStack",
         K::FixedInt,

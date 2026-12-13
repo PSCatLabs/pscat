@@ -685,15 +685,17 @@ fn the_walk_is_charged_to_max_steps() {
         );
     }
     // systemdict, so that every name the loop runs is found in the top
-    // dictionary rather than under 100,000 others.
-    let nest = "100000 { systemdict begin } repeat ";
+    // dictionary rather than under 496 others. The dictionary stack stops at
+    // 500 (`dictstackoverflow`, #1789), so the walk is made long by calling
+    // the operator more often, not by nesting deeper.
+    let nest = "497 { systemdict begin } repeat ";
     run_with_steps(
-        &format!("{nest}50 {{ countdictstack array pop }} repeat"),
+        &format!("{nest}2000 {{ countdictstack array pop }} repeat"),
         cap,
     )
     .unwrap_or_else(|e| panic!("dict baseline: {e:?}"));
     let got = run_with_steps(
-        &format!("{nest}50 {{ countdictstack array dictstack pop }} repeat"),
+        &format!("{nest}2000 {{ countdictstack array dictstack pop }} repeat"),
         cap,
     );
     assert!(
@@ -715,8 +717,8 @@ fn a_stop_leaves_the_array_unwritten() {
             "execstack",
         ),
         (
-            "/A 100100 array def",
-            "100000 { systemdict begin } repeat A OP pop",
+            "/A 600 array def",
+            "497 { systemdict begin } repeat A OP pop",
             "dictstack",
         ),
     ] {
