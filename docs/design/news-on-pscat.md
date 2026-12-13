@@ -311,7 +311,7 @@ two are proposals.
                        Process: an object that is stepped; timers; timelines
  ─────────────────────────────────────────────────────────────────────────────
  3  OBJECTS            lib/oop.ps: classbegin classend send self super,
-    (merged, for 0.9.0)   traits, protocols, /describe
+    (merged, 0.9.0)    traits, protocols, /describe
  ─────────────────────────────────────────────────────────────────────────────
  2  TIME AND SURFACES  psanim: the clock, ticks that keep state, checkpoints,
     (psanim 0.2.0)     layers, sleep when nothing changes, signals and events,
