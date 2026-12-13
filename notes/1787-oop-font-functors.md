@@ -25,9 +25,9 @@ and wrapper function; class):
 | effect | functor | class |
 |---|---|---|
 | outline | 24 | 18 |
-| shadow | 31 | 26 |
-| extrude | 19 | 16 |
-| distress | 26 | 23 |
+| shadow | 31 | 25 |
+| extrude | 19 | 15 |
+| distress | 26 | 22 |
 | warp | 21 | 19 |
 | handwritten | 25 | 23 |
 
@@ -49,11 +49,14 @@ version has an `ifelse` on `/FFShaded` inside `ff-material`.
 
 **The functor form reads better for the machinery, and for a one-off.** The
 shared base (protocols, the `Seeded` trait, `FontEffect`, the three kinds,
-`GeomOnly`, `Sequence`) is 82 code lines; the functor version's equivalent
+`GeomOnly`, `Sequence`) is 86 code lines; the functor version's equivalent
 plumbing (`ff--core`, `ff--wraps`, `ff--wrapall`, `ff--append`, `ff--setup`, the
 three helpers above, `ff-geom-only`, `ff-pipe`) is 59. The class form is
 longer for the composition rule, and it is more to learn: three kinds, a
-protocol per kind, `oop-bound`, why `/apply` clones. A new effect in the guide's
+protocol per kind, `oop-bound`, why `/apply` clones. The wrapper kind is where the class form pays back: all three wrapper
+effects end with `ff-glyphpath gsave inner grestore` in the functor version, and
+the class version writes that tail once, in `WrapperEffect`'s glue, so a wrapper's
+method is only its own marks (see "A wrapper's inner paint" below). A new effect in the guide's
 functor is 6 code lines of one procedure (and its settings are literals in it);
 as a class (`TwoTone`, with the three settings as fields) it is 7, and it
 needs the reader to know which kind to subclass and which hook to fill. And a
@@ -70,7 +73,8 @@ the classes only organise how it is built.
 
 ### What the classes are
 
-- `Effect`, `GlyphShaper`, `GlyphPainter`, `GlyphWrapper`: protocols. A concrete
+- `Effect`, `GlyphShaper` (`/shapeglyph`), `GlyphPainter` (`/paintglyph`),
+  `GlyphWrapper` (`/underlay`): protocols. A concrete
   class claims the hook protocol of its kind with `oop-implements`, so a missing
   `/paintglyph` is refused at `classend`, naming the message, instead of a
   `/paintglyph` abstract stub that fails when the first glyph is drawn.
@@ -82,8 +86,9 @@ the classes only organise how it is built.
   helpers `/coreof /wrapsof /wrapall /appended /alpha?`. Field `Vary`.
 - `GeometryEffect`, `PaintEffect`, `WrapperEffect` (and `GeomOnly`, `Sequence`).
 - `Sequence` is an effect that applies a list of effects, so pipelines nest.
-  `Balloon` is a `Sequence` of `Material` and `Inflate`, built in `/init` from
-  its own fields: `ff-balloon` is "ff-material then ff-inflate" and the class says
+  `Balloon` is a `Sequence` of `Material` and `Inflate`, built from its own fields
+  (in `/init`, to refuse a bad setting when the effect is made, and again in
+  `/apply`, so `/with` and later changes are seen): `ff-balloon` is "ff-material then ff-inflate" and the class says
   so.
 - Concrete: `Outline`, `DropShadow`, `Extrude`, `Distress`, `Warp`,
   `Handwritten` (bodies written as methods), `Material`, `Inflate` (delegated),
@@ -93,8 +98,10 @@ How a font reaches a method: `/paintglyph self oop-bound` is a quotation the
 font's BuildChar runs, which is a send, so a paint method sees `ff.code`,
 `ff.path` and the rest of the glyph's context dictionary below its own two
 dictionaries (checked first, in a probe, before the design was fixed). A wrapper
-is stored in `/FFWraps` as the pair `[ effect { /wrapglyph 3 -1 roll send } ]`,
-which is the library's `[params proc]` pair with the effect in the params slot.
+is stored in `/FFWraps` as the pair
+`[ effect { /underlay 3 -1 roll send ff-glyphpath gsave exec grestore } ]`, which is the
+library's `[params proc]` pair with the effect in the params slot: the effect's
+`/underlay` method makes its marks, then the glue runs the wrapped paint.
 
 ### DEVIATIONS
 
@@ -106,7 +113,7 @@ which is the library's `[params proc]` pair with the effect in the params slot.
 | A settings dictionary with extra keys is accepted | `/new` refuses an undeclared key | A feature of `lib/oop.ps`: a typo is caught. |
 | `ff-twotone` (guide) drops an earlier wrapper | `TwoTone` as a `PaintEffect` keeps it | The kind's rule is the library's own for paint functors; the guide's hand-written functor passes a new paint to `ff-derive` and says it replaces the wrappers. Compared on a plain base only. |
 | Effects change after use | A font is made from a snapshot (`/apply` sends `/derive` to a `/clone`) | A bound object stays live; without the clone, `{ /Width 60 def } e send` would change fonts already made. Tested. |
-| Specimen columns identical | Equal to within the rasteriser's edge noise, 2% of inked pixels | Drawing one functor font at x = 250 and x = 580 on the same page differs in about 140 pixels (anti-aliasing depends on the place on the page), so the columns of the specimen cannot match exactly. The exact comparison is the table of cases, which draws both forms at one place. |
+| The example's two specimen columns identical | The specimen is drawn twice, with `/oopfk-form /functors` and `/classes` (both columns made by one form), and the two whole 900 x 640 pages are byte-equal | Drawing one functor font at x = 250 and at x = 580 on the same page differs in about 140 anti-aliased edge pixels (the rasteriser's result depends on the place on the page), so the example's own two columns cannot be compared exactly; the switch makes both forms draw at the same places. |
 | Ghostscript | not run | fontkit's `setalpha` effects are pscat only (`notes/1773-font-functors.md`); the library under test is already pscat-specific there. |
 
 ### Where `lib/oop.ps` cost something (for the epic)
@@ -120,26 +127,40 @@ extra care. Recorded for the guide (#1783).
    locals the normal way to work (`def` of an undeclared name is an error, so a
    method that needs a variable opens a local dictionary), which meets it more
    often. `/core load` is the cure, as in `lib/fontkit.ps`.
-2. **A local dictionary turns a self send into a full send** (about 200 steps
+2. **A wrapper's inner paint ran inside the wrapper's method, so it saw the
+   wrapper's fields and method names as bare names.** Found by a probe the plan
+   review asked for: a user paint `{ Color aload pop setrgbcolor Offset Depth neg
+   translate fill }` over a global `Color` and `Offset`, wrapped by `DropShadow`
+   (whose fields are `Color` and `Offset`) raised `typecheck`; under `ff-shadow` it
+   draws. The first version of the wrappers took `inner` as an argument and ran it
+   in the method, as the functors' paint procedures do from a procedure that has no
+   dictionaries open. The fix is the glue above: the wrapper's method returns before
+   the wrapped paint runs. It is the one place where "fields are bare names" is not
+   free: any code a method runs that is not its own, by `exec` of a procedure it was
+   handed, sees the fields and method names of the receiver (a block sent to an
+   object is the documented case; this is the same thing). A paint made by another
+   effect object is unaffected (it is a send, which swaps the dictionaries).
+   `a_wrapped_paint_does_not_see_the_wrappers_names` pins it for the three wrappers.
+3. **A local dictionary turns a self send into a full send** (about 200 steps
    against 2 for a bare call; `notes/1780-oop-core.md`). Most methods here open
    one (`4 dict begin ... end`) and call `/m self send` once or twice, which is
    cheap. The hot loops (`Distress` calls `uni` about 440 times per glyph at its default amount,
    `Handwritten` seven) use the bare method name, which works because the class's
    table is open during a method; `/uni self send` there would cost about
    90,000 steps per glyph. A reader who has not met this rule would not guess it.
-3. **`oop-doc` needs the method to exist.** An abstract hook such as `/derive`
+4. **`oop-doc` needs the method to exist.** An abstract hook such as `/derive`
    cannot be documented in the root, so the protocol (`GlyphPainter` and its
    kin) is where an abstract message's effect is declared, and each kind
    documents its own `/derive`.
-4. **Field and method names may not be operator names**, so a method cannot be
+5. **Field and method names may not be operator names**, so a method cannot be
    called `fill` or `stroke` or `scale`; the effects' hooks are `/paintglyph`,
-   `/wrapglyph`, `/shapeglyph`. The settings keep the functors' capitalised names
+   `/underlay`, `/shapeglyph`. The settings keep the functors' capitalised names
    (`Width`, `Offset`), which are not operators, so the dictionary a functor
    takes is the dictionary `/new` takes.
-5. **`/new` refuses undeclared keys**, so `Vary` (any functor accepts
+6. **`/new` refuses undeclared keys**, so `Vary` (any functor accepts
    `<< /Vary true >>`) had to be a field on the root.
-6. **A bound object stays live** (see the table above): `/apply` clones.
-7. **`oop-bound` works inside `BuildChar`**, including a wrapper sending to the
+7. **A bound object stays live** (see the table above): `/apply` clones.
+8. **`oop-bound` works inside `BuildChar`**, including a wrapper sending to the
    effect it wraps while another effect's method is open (the wrapper's paint
    runs the inner paint, which is another send): nested sends from within glyph
    painting keep the dictionary stack right; the checked-mode run of every case
@@ -147,7 +168,7 @@ extra care. Recorded for the guide (#1783).
 
 ### Speed
 
-CPU seconds, best of 3, release-profile build, one line of 20 glyphs at 120 pt
+CPU seconds, best of 3, the `ci` profile build (optimised), one line of 20 glyphs at 120 pt
 (`Hello World Balloons`), including loading the libraries (the class definitions
 and `lib/oop.ps` add 0.02 s to a load that already reads fontkit):
 
@@ -180,7 +201,8 @@ declared stack effect is held); a control (one setting apart gives other
 pixels); the snapshot rule; widths equal to the base's; the guards (undeclared
 setting, the functors' guard names, a Type 3 base); the class tree and
 `oop-conforms?` for every concrete class; the guide's `ff-twotone` against
-`TwoTone`; and the specimen's two columns. A mutation (a wrapper list dropped
+`TwoTone`; a balloon copy made with `/with` drawing the change; a wrapper's inner paint not seeing the wrapper's names (above); and
+the example's specimen drawn by either form, the two whole pages byte-equal. A mutation (a wrapper list dropped
 in `WrapperEffect`) fails the comparison.
 
 ### Left for later

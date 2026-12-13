@@ -278,6 +278,84 @@ fn a_new_effect_written_as_a_class_matches_the_guides_functor() {
     assert!(a == b);
 }
 
+/// A wrapper paints around a paint it did not make. That inner paint may be a
+/// plain procedure from `ff-derive` (or a library functor's), and it must see
+/// the caller's names, not the wrapper's settings or method names: a global
+/// called `Color` or `Offset` means the same under a class wrapper as under
+/// `ff-shadow`.
+#[test]
+fn a_wrapped_paint_does_not_see_the_wrappers_names() {
+    let user_paint = "/Color [0.9 0.1 0.1] def /Offset 3 def /Depth 7 def /Amount 1 def \
+        << >> [ ] { Color aload pop setrgbcolor Offset Depth neg translate fill } ff-derive";
+    for (functor, class) in [
+        (
+            "<< /Offset [50 -50] >> ff-shadow",
+            "<< /Offset [50 -50] >> DropShadow fx fapply",
+        ),
+        (
+            "<< /Depth 60 >> ff-extrude",
+            "<< /Depth 60 >> Extrude fx fapply",
+        ),
+        (
+            "<< /Amount 0.3 >> ff-distress",
+            "<< /Amount 0.3 >> Distress fx fapply",
+        ),
+    ] {
+        let a = render(
+            &format!("{BASE} {user_paint} {functor}"),
+            "Ag",
+            40,
+            90,
+            50,
+            false,
+        );
+        let b = render(
+            &format!("{BASE} {user_paint} {class}"),
+            "Ag",
+            40,
+            90,
+            50,
+            false,
+        );
+        assert!(ink(&a) > 50);
+        assert!(a == b, "{class}: the wrapped paint saw the wrapper's names");
+    }
+}
+
+/// A Balloon builds its two members from its fields, so a copy with a changed
+/// setting (`/with`) must draw the changed balloon, not the original's.
+#[test]
+fn a_balloon_copy_with_a_changed_setting_draws_the_change() {
+    let copy = render(
+        &format!(
+            "<< /Metal /Silver >> Balloon fx /b exch def \
+             {BASE} << /Metal /Gold >> /with b send fapply"
+        ),
+        "Ag",
+        40,
+        90,
+        50,
+        false,
+    );
+    let gold = render(
+        &format!("{BASE} << /Metal /Gold >> ff-balloon"),
+        "Ag",
+        40,
+        90,
+        50,
+        false,
+    );
+    let silver = render(
+        &format!("{BASE} << /Metal /Silver >> ff-balloon"),
+        "Ag",
+        40,
+        90,
+        50,
+        false,
+    );
+    assert!(copy == gold && copy != silver);
+}
+
 #[test]
 fn checked_mode_accepts_every_declared_stack_effect() {
     // The classes declare their messages' stack effects with oop-doc; in
@@ -427,42 +505,23 @@ fn the_class_tree_and_its_protocols_say_what_each_kind_is() {
     assert_eq!(it.captured_stdout(), want.as_bytes());
 }
 
-/// The committed example draws its specimen: the functor column and the class
-/// column, one effect per row, must be the same picture shifted by 330 points.
-/// The comparison is not exact here, unlike the cases above: the rasteriser
-/// anti-aliases a few edge pixels of the same glyphs differently at two places
-/// on a page (drawing one functor font at x = 250 and at x = 580 differs in
-/// about 140 pixels), so the columns may differ by that noise and no more. The
-/// exact comparison is the table of cases, which draws both forms at one place.
+/// The committed example draws its specimen, each effect as a functor and as a
+/// class. Drawn once with both columns made by functors and once with both made
+/// by classes, the two whole pages must be byte for byte the same: every row,
+/// every effect, at the same places. (Drawn at two places on one page, the same
+/// font differs by a few anti-aliased edge pixels, so the example's own two
+/// columns are not compared with each other.)
 #[test]
-fn the_specimen_draws_matching_columns() {
-    let (w, h) = (900usize, 640usize);
-    let mut it = Interp::with_page(w as u32, h as u32).expect("test page");
-    it.capture_stdout();
-    run(&mut it, EXAMPLE);
-    let px = it.gfx().pixmap.data().to_vec();
-    let (left, shift, cols) = (250usize, 330usize, 300usize);
-    // the header lines name the two forms; the rows start below them
-    let top = 70usize;
-    let (mut inked, mut differing, mut worst) = (0usize, 0usize, 0u32);
-    for y in top..h {
-        for x in left..left + cols {
-            let at = |x: usize| &px[(y * w + x) * 4..(y * w + x) * 4 + 4];
-            let (a, b) = (at(x), at(x + shift));
-            if a[0] < 200 || a[1] < 200 || a[2] < 200 {
-                inked += 1;
-            }
-            if a != b {
-                differing += 1;
-                let d: u32 = (0..3).map(|i| a[i].abs_diff(b[i]) as u32).sum();
-                worst = worst.max(d);
-            }
-        }
-    }
-    assert!(inked > 5000, "the specimen drew too little ({inked})");
-    assert!(
-        differing * 100 < inked * 2,
-        "{differing} of {inked} inked pixels differ between the columns"
-    );
-    assert!(worst < 200, "a pixel differs by {worst}: not edge noise");
+fn the_specimen_page_is_the_same_drawn_by_either_form() {
+    let (w, h) = (900u32, 640u32);
+    let page = |form: &str| {
+        let mut it = Interp::with_page(w, h).expect("test page");
+        it.capture_stdout();
+        run(&mut it, &format!("/oopfk-form /{form} def"));
+        run(&mut it, EXAMPLE);
+        it.gfx().pixmap.data().to_vec()
+    };
+    let (functors, classes) = (page("functors"), page("classes"));
+    assert!(ink(&functors) > 20000, "the specimen drew too little");
+    assert!(functors == classes, "the two forms draw different pages");
 }

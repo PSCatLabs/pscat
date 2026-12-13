@@ -25,10 +25,12 @@
 %   WrapperEffect    adds a wrapper around the core paint, keeps both
 %
 % Each concrete effect fills in one hook, named in a protocol that says what the
-% hook takes: /shapeglyph, /paintglyph or /wrapglyph. Each is the body the
+% hook takes: /shapeglyph, /paintglyph or /underlay. Each is the body the
 % functor version hands to ff-derive as a procedure, written as a method, so the
 % settings are bare names in it. The font's BuildChar reaches the method through
-% oop-bound; a wrapper's method takes the paint it wraps.
+% oop-bound. A wrapper's method makes only the marks that go under the paint it
+% wraps; WrapperEffect runs the wrapped paint itself, outside the method, so that
+% paint does not see the wrapper's settings and method names as bare names.
 %
 % What is re-expressed here and what is not (the notes carry the full table):
 %   written as methods: Outline, DropShadow, Extrude, Distress, Warp, Handwritten,
@@ -52,7 +54,7 @@
 /Effect << /apply (font -- font) >> oop-protocol def
 /GlyphShaper << /shapeglyph (--) >> oop-protocol def        % geometry: runs on the glyph's path
 /GlyphPainter << /paintglyph (--) >> oop-protocol def       % paint: makes the marks
-/GlyphWrapper << /wrapglyph (inner --) >> oop-protocol def  % wrapper: paints around inner
+/GlyphWrapper << /underlay (--) >> oop-protocol def         % wrapper: the marks under the wrapped paint
 
 % ------------------------------------------------------------- traits
 
@@ -135,11 +137,16 @@ classend def
   /derive (font -- font) (Make this effect's paint the core; the geometry and the wrappers stay.) oop-doc
 classend def
 
+% A wrapper is stored in /FFWraps as the library's [params proc] pair, with the
+% effect itself in the params slot. The proc takes ( effect inner -- ): the effect
+% makes its marks, then the wrapped paint runs on the glyph's outline in a gsave.
+% Every wrapper ends this way, so the tail is written once, here, and not in each
+% /underlay.
 /WrapperEffect FontEffect << >> classbegin
   /derive {
     6 dict begin /src exch def
     /newwraps src /wrapsof self send
-      [ self { /wrapglyph 3 -1 roll send } ] /appended self send def
+      [ self { /underlay 3 -1 roll send ff-glyphpath gsave exec grestore } ] /appended self send def
     /core src /coreof self send def
     src /params self send
     dup /FFCore /core load put
@@ -273,8 +280,8 @@ classend def
 /DropShadow WrapperEffect << /Offset [40 -40] /Color [0.35 0.35 0.35] /Blur 0 >> classbegin
   [ GlyphWrapper ] oop-implements
   /pad { Offset aload pop abs exch abs 2 copy lt { exch } if pop Blur add } def
-  /wrapglyph {
-    2 dict begin /inner exch def
+  /underlay {
+    1 dict begin
     gsave
       Offset aload pop translate
       Color aload pop setrgbcolor
@@ -292,7 +299,6 @@ classend def
       } if
       ff-glyphpath fill
     grestore
-    ff-glyphpath gsave inner grestore
     end
   } def
 classend def
@@ -300,8 +306,8 @@ classend def
 /Extrude WrapperEffect << /Depth 80 /Angle -45 /Side [0.25 0.20 0.16] >> classbegin
   [ GlyphWrapper ] oop-implements
   /pad { Depth } def
-  /wrapglyph {
-    6 dict begin /inner exch def
+  /underlay {
+    5 dict begin
     /ca Angle cos def /sa Angle sin def
     /n Depth 3 div ceiling cvi def n 1 lt { /n 1 def } if
     n -1 1 { /k exch def /f k n div def
@@ -309,7 +315,6 @@ classend def
         Side aload pop 3 { 1 f 0.45 mul sub mul 3 1 roll } repeat setrgbcolor
         ff-glyphpath fill
       grestore } for
-    ff-glyphpath gsave inner grestore
     end
   } def
 classend def
@@ -318,8 +323,8 @@ classend def
 /Distress WrapperEffect << /Amount 0.15 >> classbegin
   [ Seeded ] oop-uses
   [ GlyphWrapper ] oop-implements
-  /wrapglyph {
-    8 dict begin /inner exch def
+  /underlay {
+    8 dict begin
     reseed
     newpath -500 -600 moveto 2000 0 rlineto 0 2000 rlineto -2000 0 rlineto closepath
     Amount 900 mul cvi {              % speckles: mostly pinholes, a few blotches
@@ -334,7 +339,6 @@ classend def
       ang 90 add cos w mul ang 90 add sin w mul rlineto
       ang cos len neg mul ang sin len neg mul rlineto closepath } repeat
     eoclip newpath
-    ff-glyphpath gsave inner grestore
     end
   } def
 classend def
@@ -359,13 +363,15 @@ classend def
 % a class it is a Sequence of those two effects, built from its own fields.
 /Balloon Sequence << /Metal /Silver /Reflectivity 0.8 /Inflation 0.7 /Light [-0.55 0.83]
   /Seams true /Shadow true /ShadowColor [0.80 0.78 0.76] >> classbegin
-  /init {
+  /parts {                                       % ( -- ) the two members, from the current settings
     /Effects [
       << /Metal Metal /Reflectivity Reflectivity >> /new Material send
       << /Inflation Inflation /Light Light /Seams Seams /Shadow Shadow /ShadowColor ShadowColor >>
         /new Inflate send
     ] def
   } def
+  /init { parts } def                            % builds them once: a bad setting is refused at /new
+  /apply { parts /apply super send } def         % and again, so /with and later changes are seen
 classend def
 
 % -------------------------------------------------------------------- use
@@ -374,7 +380,11 @@ classend def
 /fapply { /apply exch send } def                 % ( font effect -- font' )
 /chain { << /Effects 3 -1 roll >> Sequence fx } def   % ( [ effect ... ] -- effect )
 
-% The specimen. A test sets /oopfk-nodraw to use the classes without drawing it.
+% The specimen draws each effect twice, a functor on the left and a class on the
+% right. A test sets /oopfk-nodraw to use the classes without drawing it, and
+% /oopfk-form to /functors or /classes to draw both columns with one form, so
+% that two whole pages can be compared with each form drawing at the same places.
+/oopfk-form where { pop } { /oopfk-form /both def } ifelse
 /oopfk-specimen {
   0.95 0.94 0.91 setrgbcolor 0 0 900 640 rectfill
   /T /Times-Roman findfont def
@@ -417,6 +427,8 @@ classend def
   /y 560 def
   rows {
     aload pop /classfont exch def /fnfont exch def /track exch def /ink exch def /label exch def
+    oopfk-form /classes eq { /fnfont classfont def } if
+    oopfk-form /functors eq { /classfont fnfont def } if
     0.35 0.33 0.30 setrgbcolor /Helvetica findfont 11 scalefont setfont
     30 y 20 sub moveto label show
     fnfont exec /Specimen exch definefont pop
