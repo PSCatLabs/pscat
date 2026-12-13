@@ -139,6 +139,10 @@ nests one more procedure: Ghostscript finishes 800 and overflows at 850.
 | A failed `oop-doc`, `oop-uses` or `oop-implements` leaves the class body open | Like any other error in a class body: the body is open until `classend`, which is not reached. `classend`, `oop-traitend` and `oop-protocol` refuse with nothing left open. |
 | Checked mode does not check a block send or a self send compiled to a bare name | A block declares no effect; a bare call is not a send. |
 | Defining a class, trait or protocol under `true setglobal` fails on Ghostscript (`invalidaccess`) and works on pscat | Already so for a plain class on main (2a); sends, `/describe` and `/superclasses` under global allocation work on both. |
+| Trait defaults are compared one level deep | A nested empty composite (`<< /dash [ ] >>` from two traits) still compares inner values with `eq`, which pscat and Ghostscript answer differently for `[ ]`. Review round 2 nitpick; declare the field in the class to settle it. |
+| Simple defaults of different types (`1` and `1.0`) count as different | `oop--same` checks the type first. Review round 2 nitpick; declare the field in the class. |
+| A variadic protocol effect listed first is kept | A later fixed effect is then not compared with another fixed one, and checked mode skips the selector. Review round 2 nitpick. |
+| A clash with a declaration that came from a trait or an inherited protocol names the class | It says `/m in C is declared`; the source is not recorded for those. |
 | A real field default prints with `cvs` | Same text on both interpreters for the values tried; not proven for every real. |
 
 ### Left for later phases
