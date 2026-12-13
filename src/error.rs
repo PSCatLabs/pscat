@@ -46,6 +46,11 @@ pub enum PsError {
     /// `end` would have popped a permanent dictionary (`dictstackunderflow`).
     #[error("dictstackunderflow")]
     DictStackUnderflow,
+    /// `begin` would have made the dictionary stack deeper than `MaxDictStack`
+    /// allows, 500 (`dictstackoverflow`, #1789). The dictionary stays on the
+    /// operand stack.
+    #[error("dictstackoverflow")]
+    DictStackOverflow,
     /// A font dictionary was malformed or a font operation was invalid (`invalidfont`).
     #[error("invalidfont")]
     InvalidFont,
@@ -184,6 +189,7 @@ impl PsError {
             PsError::NoCurrentPoint => "nocurrentpoint",
             PsError::InvalidExit => "invalidexit",
             PsError::DictStackUnderflow => "dictstackunderflow",
+            PsError::DictStackOverflow => "dictstackoverflow",
             PsError::InvalidFont => "invalidfont",
             PsError::InvalidAccess => "invalidaccess",
             PsError::InvalidFileAccess => "invalidfileaccess",
@@ -227,6 +233,7 @@ impl PsError {
             "nocurrentpoint" => PsError::NoCurrentPoint,
             "invalidexit" => PsError::InvalidExit,
             "dictstackunderflow" => PsError::DictStackUnderflow,
+            "dictstackoverflow" => PsError::DictStackOverflow,
             "invalidfont" => PsError::InvalidFont,
             "invalidaccess" => PsError::InvalidAccess,
             "invalidfileaccess" => PsError::InvalidFileAccess,
@@ -266,6 +273,7 @@ mod tests {
             PsError::NoCurrentPoint => PsError::NoCurrentPoint,
             PsError::InvalidExit => PsError::InvalidExit,
             PsError::DictStackUnderflow => PsError::DictStackUnderflow,
+            PsError::DictStackOverflow => PsError::DictStackOverflow,
             PsError::InvalidFont => PsError::InvalidFont,
             PsError::InvalidAccess => PsError::InvalidAccess,
             PsError::InvalidFileAccess => PsError::InvalidFileAccess,
@@ -302,6 +310,7 @@ mod tests {
             PsError::NoCurrentPoint,
             PsError::InvalidExit,
             PsError::DictStackUnderflow,
+            PsError::DictStackOverflow,
             PsError::InvalidFont,
             PsError::InvalidAccess,
             PsError::InvalidFileAccess,
@@ -366,6 +375,7 @@ mod tests {
             PsError::NoCurrentPoint,
             PsError::InvalidExit,
             PsError::DictStackUnderflow,
+            PsError::DictStackOverflow,
             PsError::InvalidFont,
             PsError::InvalidAccess,
             PsError::InvalidFileAccess,

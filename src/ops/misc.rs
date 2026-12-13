@@ -70,6 +70,7 @@ pub(crate) fn install_errordict(dict: &mut Dict) {
         h_nocurrentpoint => "nocurrentpoint",
         h_invalidexit => "invalidexit",
         h_dictstackunderflow => "dictstackunderflow",
+        h_dictstackoverflow => "dictstackoverflow",
         h_invalidfont => "invalidfont",
         h_invalidaccess => "invalidaccess",
         h_invalidfileaccess => "invalidfileaccess",

@@ -37,6 +37,10 @@ use crate::ops;
 /// error rather than unbounded memory growth.
 pub(crate) const EXEC_STACK_LIMIT: usize = 10_000;
 
+/// The deepest the dictionary stack may be, permanent dictionaries included:
+/// the `MaxDictStack` user parameter reads back this value (#1789).
+pub(crate) const MAX_DICT_STACK: usize = 500;
+
 /// Nesting cap for `{ { { ... } } }` at scan time; the scanner recurses per
 /// nesting level, so this bounds Rust stack use on malicious input.
 const PROC_NESTING_LIMIT: usize = 500;
@@ -4618,6 +4622,8 @@ impl Interp {
     /// `eexec`: run a decrypting view of `file` as program source, with
     /// systemdict pushed for its duration (Type 1 fonts assume it).
     pub(crate) fn begin_eexec(&mut self, file: crate::file::FileHandle) -> Result<(), PsError> {
+        // Refused before the filter and lexer are built (#1789).
+        self.push_dict_checked(self.dstack[0].clone())?;
         let eexec_file = crate::file::PsFile::filtered_limited(
             file,
             crate::file::Decoder::eexec(),
@@ -4625,7 +4631,6 @@ impl Interp {
         );
         let mut lexer = Lexer::from_file(eexec_file);
         lexer.pop_systemdict = true;
-        self.push_dict(self.dstack[0].clone());
         self.push_frame(Frame::Scanner(lexer))
     }
 
@@ -4791,6 +4796,19 @@ impl Interp {
 
     pub(crate) fn push_dict(&mut self, dict: Rc<RefCell<Dict>>) {
         self.dstack.push(dict);
+    }
+
+    /// `begin`: [`push_dict`](Self::push_dict) unless the dictionary stack
+    /// already holds `MaxDictStack` dictionaries, where the PLRM and
+    /// Ghostscript raise `dictstackoverflow` (#1789). Nothing is allocated
+    /// beyond the one stack slot and the work is constant, so there is no
+    /// charge to make; the check is the bound.
+    pub(crate) fn push_dict_checked(&mut self, dict: Rc<RefCell<Dict>>) -> Result<(), PsError> {
+        if self.dstack.len() >= MAX_DICT_STACK {
+            return Err(PsError::DictStackOverflow);
+        }
+        self.dstack.push(dict);
+        Ok(())
     }
 
     /// `end`: systemdict and userdict are permanent, per the PLRM.

@@ -330,6 +330,7 @@ output is cut off at 64 KiB.
 |---|---|---|
 | Elements in one `string` or `array` | 16,777,216 (above that: `limitcheck`) | `src/ops/data.rs` |
 | Execution stack depth | 10,000 (`execstackoverflow`) | `src/interp.rs` |
+| Dictionary stack depth (`begin`, `eexec`) | 500, permanent dictionaries included (`dictstackoverflow`, #1789) | `src/interp.rs` |
 | Procedure `{ }` nesting while scanning | 500 (`limitcheck`) | `src/interp.rs` |
 | Name-resolution cycles | detected, `limitcheck` | `src/interp.rs` |
 | Canvas size | at most 8000 x 8000 device pixels (about 256 MB), `--page` 1..8000 points, `--dpi` 9..1200; a `setpagedevice` page too (#909), and `--max-pixels N` caps it lower | `src/main.rs`, `src/interp.rs`, `src/ops/pagedevice.rs` |
