@@ -2720,7 +2720,7 @@ exempt from the time limit).
   `tests/mcp.rs` `review_sheet_is_byte_identical_to_pscat_sheet` still pins the
   two together (see `notes/708-mcp-review-sheet.md`, `notes/744-shared-contact-sheet.md`).
 - **Published skills are `plugin/skills/<name>/SKILL.md`** (pscat, psart,
-  psviz, functional-postscript; #568; top-level `skills` is a symlink there since #569 part b), written for an installed pscat: no `cargo`, `target/`, `scripts/`
+  psviz, functional-postscript, object-postscript; #568; top-level `skills` is a symlink there since #569 part b), written for an installed pscat: no `cargo`, `target/`, `scripts/`
   or checkout-relative paths, repo files linked by GitHub URL. `.claude/skills/`
   holds the repo-development skills plus symlinks to the first three, so a
   checkout's Claude Code sessions still load them. psart keeps a short
