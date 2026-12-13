@@ -1,4 +1,5 @@
-//! lib/oop.ps (#1780): classes, send, self and super. The check corpus in
+//! lib/oop.ps (#1780, #1781): classes, send, self and super, traits,
+//! protocols and self-description. The check corpus in
 //! tests/data/oop_checks.ps runs everything the phase 1 prototype's
 //! examples/oop/proto_check.ps checked, against the library, plus the repros
 //! from that work's review; Ghostscript must print the same lines.
@@ -13,7 +14,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "65 of 65 checks passed\n";
+const ALL_PASSED: &str = "92 of 92 checks passed\n";
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
 /// after the three libraries, with an optional first line.
@@ -81,6 +82,33 @@ fn ghostscript_prints_the_same_checks() {
     assert_eq!(
         String::from_utf8_lossy(&gs_output("true setpacking", "oop-gs-packed")),
         String::from_utf8_lossy(&native)
+    );
+}
+
+#[test]
+fn describe_prints_the_class_its_fields_and_its_messages() {
+    // The check corpus compares oop--describe's text; this checks that
+    // /describe prints that text, for a class and for an instance.
+    let mut it = Interp::with_page(100, 100).expect("test page");
+    it.capture_stdout();
+    it.run_str(OOP).expect("oop library");
+    it.run_str(
+        "/Disc Object << /r 10 >> classbegin
+           /area (-- n) (The area.) oop-doc /area { r r mul } def
+         classend def
+         /describe Disc send /describe << >> /new Disc send send Disc oop--describe print",
+    )
+    .unwrap_or_else(|e| panic!("describe: {}", it.error_report(&e)));
+    let text = String::from_utf8_lossy(it.captured_stdout()).into_owned();
+    let third = text.len() / 3;
+    assert_eq!(text.len() % 3, 0, "{text}");
+    assert_eq!(&text[..third], &text[third..2 * third], "{text}");
+    assert_eq!(&text[..third], &text[2 * third..], "{text}");
+    assert!(
+        text.starts_with(
+            "Disc < Object\n  fields:\n    /r 10\n  messages:\n    /area  (-- n)  The area.\n"
+        ),
+        "{text}"
     );
 }
 
@@ -168,10 +196,10 @@ fn fewest_steps(body: &str, calls: u64) -> u64 {
 
 #[test]
 fn send_costs_stay_within_their_recorded_bounds() {
-    // Measured for #1780 (notes/1780-oop-core.md), per call in a repeat loop:
-    // a bare call 2, a compiled self send 2, a self send under a local
-    // dictionary about 190, a send from outside about 270, a send to another
-    // object from a method about 320. A compiled self send must fit the bare
+    // Measured for #1780 and again for #1781 (notes/1781-oop-traits-protocols.md),
+    // per call in a repeat loop: a bare call 2, a compiled self send 2, a self
+    // send under a local dictionary about 210, a send from outside about 300,
+    // a send to another object from a method about 350. A compiled self send must fit the bare
     // calls' own budget (slack for the one send that starts the loop); the
     // negative control shows that budget tells a send from a bare call.
     let bare = fewest_steps("N /bare a send", CALLS);

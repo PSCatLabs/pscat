@@ -3,7 +3,8 @@
 %%EndComments
 % Classes and message sending in the style of NeWS (Densmore 1986), in pure
 % Level 2 PostScript; runs unchanged on Ghostscript. Design and reasons:
-% docs/design/oop-postscript.md. Decisions taken here: notes/1780-oop-core.md.
+% docs/design/oop-postscript.md. Decisions taken here: notes/1780-oop-core.md
+% and notes/1781-oop-traits-protocols.md.
 %
 %   /Shape Object << /x 0 /y 0 >> classbegin   % name, superclass, fields with defaults
 %     /area { 0 } def                          % a procedure in the body is a method
@@ -46,6 +47,38 @@
 %     selector. Errors are `undefined` with the message as the offending
 %     command: `oop: Disc does not understand /frob`.
 %
+% Traits, protocols and self-description (#1781):
+%
+%   /Grab << /held false >> oop-traitbegin      % name, fields the methods need
+%     /grab { /held true def } def
+%   oop-traitend def
+%   /Hittable << /hit (px py -- obj|null) >> oop-protocol def
+%   /Handle Disc << >> classbegin
+%     [ Grab ] oop-uses                         % flattened in at classend
+%     [ Hittable ] oop-implements               % checked at classend
+%     /hit (px py -- obj|null) (The object at the point, or null.) oop-doc
+%     /hit { ... } def
+%   classend def
+%   /describe d send                           % class, chain, fields, messages
+%
+%   - A trait's methods are copied into each class that uses it: the class's
+%     own method wins over a trait's, and a trait's over an inherited one.
+%     Two traits with one method, or one field with different defaults, are
+%     an error at classend unless the class defines it. A field the class or
+%     a superclass declares is shared with the trait and keeps that default.
+%     A trait cannot use super.
+%   - A class that claims a protocol and lacks one of its messages is refused
+%     at classend, naming the message (the first by name). oop-conforms? asks
+%     the same of any value; for a class, of its instances.
+%   - oop-doc declares a message's stack effect and a one-line summary. They
+%     are inherited, come with traits and protocols, and /describe prints
+%     them. A class's own declaration must agree with a protocol it claims.
+%   - `true oop-checked` holds every send to its message's declared effect
+%     (one without `...`): a send that changes the operand stack by any other
+%     amount is an error naming the message. A self send compiled to a bare
+%     name is not checked. Off by default; a checked send costs about 200
+%     steps more.
+%
 % Limits:
 %   - `restore` in a method of a save made before the send is refused: the
 %     send raises `oop: restore in a method of A undid a save made before
@@ -53,21 +86,22 @@
 %     invalidrestore). Take a save and its restore on the same side of a send.
 %   - Each send nests a few execution-stack frames. Ghostscript 10.07 raises
 %     execstackoverflow at 1000 nested sends between objects (mutual
-%     recursion A -> B -> A ...; 900 finish); pscat finishes 3000.
+%     recursion A -> B -> A ...; 950 finish), at 850 in checked mode; pscat
+%     finishes 3000.
 %   - No encapsulation: an instance is a dictionary, and anything holding it
 %     can read and write its fields.
 %   - Cost, in interpreter steps per call in a `repeat` loop (an empty loop
 %     body costs 1): a plain procedure call 2; a self send rewritten to a
 %     bare name 2; a self send left a send (under a local dictionary) about
-%     190; a send from outside any method about 270; a send from one
-%     object's method to another about 320.
+%     210; a send from outside any method about 300; a send from one
+%     object's method to another about 350.
 
 % The library's record of the current send: the receiver and the dictionary
 % stack depth below its two dictionaries. `restore` can roll it back, so
 % oop--live checks it against the dictionary stack before trusting it, and
 % each send keeps its own copy in its frame for the way out.
 % @internal
-/oop--state << /self null /base 0 /cdepth 0 /cops 0 >> def
+/oop--state << /self null /base 0 /cdepth 0 /cops 0 /checked false >> def
 
 % The operators a send frame runs, taken from systemdict at load so a user
 % redefinition cannot change them. Order: stopped exec.
@@ -80,12 +114,13 @@
 % The library's keys in a class dictionary; an instance has one, /oop--isa.
 % @internal
 /oop--classkeys << /oop--class true /oop--name true /oop--super true
-  /oop--fields true /oop--table true /oop--own true >> def
+  /oop--fields true /oop--table true /oop--own true /oop--docs true
+  /oop--traits true /oop--protocols true >> def
 
 % The messages a class answers.
 % @internal
-/oop--classmsgs << /new true /class true /classname true /understands? true
-  /instanceof? true /describe true >> def
+/oop--classmsgs << /new true /class true /classname true /superclasses true
+  /understands? true /instanceof? true /describe true >> def
 
 % Names a field or method may not take besides the operators: the library's
 % vocabulary, and the three systemdict constants a field would shadow.
@@ -215,6 +250,112 @@
 % @internal
 /oop--classof { dup /oop--class known not { /oop--isa get } if } bind def
 
+% ( any -- bool ) a trait or a protocol: a dictionary that names itself under
+% /oop--trait or /oop--protocol.
+% @internal
+/oop--istrait {
+  dup type /dicttype eq {
+    dup /oop--trait known { dup /oop--trait get eq } { pop false } ifelse
+  } { pop false } ifelse
+} bind def
+% @internal
+/oop--isprotocol {
+  dup type /dicttype eq {
+    dup /oop--protocol known { dup /oop--protocol get eq } { pop false } ifelse
+  } { pop false } ifelse
+} bind def
+
+% ( dict -- [ keys ] ) the keys, sorted by their text, so that anything the
+% library reports from a walk is the same on every interpreter.
+% @internal
+/oop--sorted {
+  [ exch { pop } forall ]
+  1 1 2 index length 1 sub {                      % arr i
+    2 copy get exch                               % arr key j
+    {
+      dup 0 eq { exit } if
+      2 index 1 index 1 sub get                   % arr key j prev
+      dup //oop--str exec 3 index //oop--str exec gt {
+        3 index 2 index 3 -1 roll put 1 sub
+      } { pop exit } ifelse
+    } loop
+    2 index exch 3 -1 roll put
+  } for
+} bind def
+
+% ( [ strings ] -- string )
+% @internal
+/oop--join {
+  0 1 index { length add } forall string
+  0 3 -1 roll { 3 copy putinterval length add } forall pop
+} bind def
+
+% ( string -- [ words ] ) split on white space.
+% @internal
+/oop--words {
+  3 dict begin /oop.s exch def /oop.b -1 def
+  [
+    0 1 oop.s length {
+      dup oop.s length lt { oop.s 1 index get 32 le } { true } ifelse {
+        oop.b 0 ge { oop.s oop.b 3 -1 roll oop.b sub getinterval /oop.b -1 def } { pop } ifelse
+      } { oop.b 0 lt { /oop.b exch def } { pop } ifelse } ifelse
+    } for
+  ]
+  end
+} bind def
+
+% ( string -- in out ) read a stack effect such as (x y -- z): the number of
+% words on each side of the one `--`. A side with a word containing `...`
+% takes or leaves a varying number, and both counts are then -1.
+% @internal
+/oop--effect {
+  dup type /stringtype ne {
+    pop (oop: a stack effect is a string such as \(x y -- z\)) //oop--fail exec
+  } if
+  dup //oop--words exec
+  0 0 0 false 5 -1 roll {                         % str in out side var word
+    dup (--) eq { pop exch 1 add exch } {
+      (...) search { pop pop pop pop true } { pop } ifelse
+      1 index 0 eq { 4 -1 roll 1 add 4 1 roll } { 3 -1 roll 1 add 3 1 roll } ifelse
+    } ifelse
+  } forall
+  exch 1 ne {
+    pop pop pop (oop: the stack effect \() exch //oop--cat exec
+    (\) needs exactly one --, as in \(x y -- z\)) //oop--cat exec //oop--fail exec
+  } if
+  { pop pop -1 -1 } if
+  3 -1 roll pop
+} bind def
+
+% ( any -- string ) a field default or a constant as text for /describe:
+% simple values in full, an array one level deep, anything else by kind.
+% @internal
+/oop--show1 {
+  dup type /stringtype eq { (\() exch //oop--cat exec (\)) //oop--cat exec } {
+  dup type /nametype eq {
+    dup xcheck { //oop--str exec } { //oop--str exec (/) exch //oop--cat exec } ifelse
+  } {
+  dup type dup /integertype eq exch dup /realtype eq exch /booleantype eq or or {
+    40 string cvs
+  } {
+  dup null eq { pop (null) } {
+  dup //oop--isproc exec { pop ({...}) } {
+  dup type dup /arraytype eq exch /packedarraytype eq or { pop ([...]) } {
+  dup //oop--recv exec {                          % any obj class
+    2 copy eq { pop pop (class ) } { 3 1 roll pop pop (instance of ) } ifelse
+    exch //oop--cname exec //oop--cat exec
+  } {
+  pop type //oop--str exec (-) exch //oop--cat exec (-) //oop--cat exec
+  } ifelse } ifelse } ifelse } ifelse } ifelse } ifelse } ifelse
+} bind def
+% @internal
+/oop--show {
+  dup type dup /arraytype eq exch /packedarraytype eq or 1 index xcheck not and {
+    [ ([) 3 -1 roll { //oop--show1 exec ( ) } forall
+      counttomark 1 gt { pop } if (]) ] //oop--join exec
+  } { //oop--show1 exec } ifelse
+} bind def
+
 % ( -- ) clear the record of the current receiver if `restore` left it
 % stale (a save made inside a method and restored after it returned). A live
 % record's receiver is still open on the dictionary stack just above the
@@ -284,7 +425,8 @@
 % @internal
 /oop--recurse [ null ] def
 
-% ( proc parent table depth -- proc' ) compile a method body: a copy with
+% ( proc parent table depth -- proc' ) compile a method body (parent is the
+% trait's name for a trait's method, which may not use super): a copy with
 % `/m super send` turned into a lookup above the class the method is written
 % in, `/m self send` turned into the bare name `m` where m is in the table
 % and no `begin` is open (counted, as NeWS 2.0 did; a dictionary opened by a
@@ -309,6 +451,10 @@
             /oop.src load oop.i get dup xcheck exch /send eq and {
               pop
               oop.p null eq { (oop: super used in a class with no superclass) //oop--fail exec } if
+              oop.p type /nametype eq {                % a trait method: oop.p is the trait's name
+                (oop: super in a method of trait ) oop.p //oop--str exec //oop--cat exec
+                (; a trait cannot use super) //oop--cat exec //oop--fail exec
+              } if
               dup type /nametype eq { dup xcheck not } { false } ifelse {
                 oop.p /oop--table get 1 index known not {
                   //oop--str exec (oop: /) exch //oop--cat exec ( super send in ) //oop--cat exec
@@ -351,7 +497,26 @@
 %   (oop: the fields given to classbegin must be a dictionary or an array of names) cvn (a number for the fields) mustguard
 % { /Bad Object { /x } classbegin }
 %   (oop: the fields given to classbegin must be a dictionary or an array of names) cvn (a procedure for the fields) mustguard
+% { (T) << >> oop-traitbegin }
+%   (oop: oop-traitbegin takes a trait name and the fields) cvn (a string for a trait name) mustguard
+% { /T 5 oop-traitbegin }
+%   (oop: the fields given to oop-traitbegin must be a dictionary or an array of names) cvn (a number for trait fields) mustguard
 %%EndSelfTest
+
+% ( fields word -- dict ) the fields as a dictionary of defaults: a
+% dictionary as given, or an array of names, each null.
+% @internal
+/oop--fieldsdict {
+  1 index type /dicttype eq { pop } {
+    1 index dup type dup /arraytype eq exch /packedarraytype eq or exch xcheck not and {
+      pop << exch { null } forall >>
+    } {
+      (oop: the fields given to ) exch //oop--cat exec
+      ( must be a dictionary or an array of names) //oop--cat exec //oop--fail exec
+    } ifelse
+  } ifelse
+} bind def
+
 % @kind: Procedure
 % @summary: Open a class body: ( /Name superclass fields -- ); fields is a dictionary of defaults or an array of names.
 % @example: /Point Object << /x 0 /y 0 >> classbegin /sum { x y add } def classend def
@@ -362,32 +527,230 @@
   1 index dup null eq { pop } {
     //oop--isclass exec not { (oop: the superclass given to classbegin is not a class) //oop--fail exec } if
   } ifelse
-  dup type /dicttype ne {
-    dup type dup /arraytype eq exch /packedarraytype eq or 1 index xcheck not and not {
-      (oop: the fields given to classbegin must be a dictionary or an array of names) //oop--fail exec
-    } if
-    << exch { null } forall >>
-  } if
-  3 dict dup /oop.fields 4 -1 roll put dup /oop.parent 4 -1 roll put
-  dup /oop.name 4 -1 roll put
+  (classbegin) //oop--fieldsdict exec
+  8 dict dup /oop.fields 4 -1 roll put dup /oop.parent 4 -1 roll put
+  dup /oop.name 4 -1 roll put dup /oop.kind /class put dup /oop.docs 4 dict put
+  dup /oop.uses [ ] put dup /oop.impl [ ] put
   20 dict begin
   /oop--args exch def
+} bind def
+
+% A trait is a named set of methods, and the fields they need, that a class
+% takes in with oop-uses. Its body is like a class body without super.
+% @kind: Procedure
+% @summary: Open a trait body: ( /Name fields -- ); close it with oop-traitend, then def.
+% @example: /Named << /label () >> oop-traitbegin /title { label } def oop-traitend def
+/oop-traitbegin {
+  1 index type /nametype ne {
+    (oop: oop-traitbegin takes a trait name and the fields) //oop--fail exec
+  } if
+  (oop-traitbegin) //oop--fieldsdict exec
+  8 dict dup /oop.fields 4 -1 roll put dup /oop.name 4 -1 roll put
+  dup /oop.parent null put dup /oop.kind /trait put dup /oop.docs 4 dict put
+  20 dict begin
+  /oop--args exch def
+} bind def
+
+% ( word -- args ) the arguments of the open class or trait body, or an error
+% naming the word that needs one.
+% @internal
+/oop--body {
+  currentdict /oop--args known { pop currentdict /oop--args get } {
+    (oop: ) exch //oop--cat exec ( works only in a class or trait body) //oop--cat exec //oop--fail exec
+  } ifelse
+} bind def
+
+% ( args key items test word -- ) add an array of traits or protocols to the
+% open class body's list under key.
+% @internal
+/oop--addlist {
+  4 index /oop.kind get /class ne {
+    (oop: ) exch //oop--cat exec ( works only in a class body) //oop--cat exec //oop--fail exec
+  } if
+  2 index dup type dup /arraytype eq exch /packedarraytype eq or exch xcheck not and {
+    true 3 index { 3 index exec and } forall
+  } { false } ifelse not {
+    (oop: ) exch //oop--cat exec ( takes an array of ) //oop--cat exec
+    3 index /oop.uses eq { (traits) } { (protocols) } ifelse //oop--cat exec //oop--fail exec
+  } if
+  pop pop                                         % args key items
+  2 index 2 index get                             % args key items old
+  2 copy length exch length add array
+  dup 0 3 index putinterval dup 2 index length 4 index putinterval
+  3 1 roll pop pop put
+} bind def
+
+%%SelfTest: oop-traits-and-protocols
+% { [ ] oop-uses } (oop: oop-uses works only in a class or trait body) cvn (oop-uses outside a body) mustguard
+% { /sel (--) () oop-doc } (oop: oop-doc works only in a class or trait body) cvn (oop-doc outside a body) mustguard
+% { /T << >> oop-traitbegin [ ] oop-uses }
+%   (oop: oop-uses works only in a class body) cvn (oop-uses in a trait) mustguard
+% { /C Object << >> classbegin [ 5 ] oop-uses }
+%   (oop: oop-uses takes an array of traits) cvn (a number as a trait) mustguard
+% { /C Object << >> classbegin [ Object ] oop-implements }
+%   (oop: oop-implements takes an array of protocols) cvn (a class as a protocol) mustguard
+% { /C Object << >> classbegin /m (x y) () oop-doc }
+%   (oop: the stack effect \(x y\) needs exactly one --, as in \(x y -- z\)) cvn (an effect with no --) mustguard
+% { /P << /m 5 >> oop-protocol }
+%   (oop: a stack effect is a string such as \(x y -- z\)) cvn (a number as an effect) mustguard
+% { /P << /scale (--) >> oop-protocol }
+%   (oop: /scale is an operator name, choose another for a field or method) cvn (an operator in a protocol) mustguard
+% { /T << >> oop-traitbegin /m { /m super send } def oop-traitend }
+%   (oop: super in a method of trait T; a trait cannot use super) cvn (super in a trait) mustguard
+% { /T << /m 1 >> oop-traitbegin /m { } def oop-traitend }
+%   (oop: /m is both a field and a method of trait T) cvn (a trait method over its field) mustguard
+% { /T << >> oop-traitbegin oop-traitend pop pop classend }
+%   (oop: classend with no classbegin open) cvn (classend after a trait) mustguard
+% { /T << >> oop-traitbegin classend }
+%   (oop: classend closes a class body; a trait body is closed by oop-traitend) cvn (classend on a trait) mustguard
+% { /C Object << >> classbegin oop-traitend }
+%   (oop: oop-traitend closes a trait body; a class body is closed by classend) cvn (oop-traitend on a class) mustguard
+% { /T << >> oop-traitbegin /m { } def oop-traitend def /U << >> oop-traitbegin /m { } def oop-traitend def
+%   /C Object << >> classbegin [ T U ] oop-uses classend }
+%   (oop: /m comes from both trait T and trait U; define /m in C to choose) cvn (a trait conflict) mustguard
+% { /T << >> oop-traitbegin oop-traitend def /C Object << >> classbegin [ T T ] oop-uses classend }
+%   (oop: trait T is listed twice in oop-uses) cvn (a trait listed twice) mustguard
+% { /P << /hit (x y -- obj) >> oop-protocol def /C Object << >> classbegin [ P ] oop-implements classend }
+%   (oop: C claims protocol P but has no /hit) cvn (a protocol method missing) mustguard
+% { /C Object << >> classbegin /nope (--) () oop-doc classend }
+%   (oop: oop-doc for /nope, but C has no method /nope) cvn (a doc for no method) mustguard
+% { /P << /m (x -- y) >> oop-protocol def
+%   /C Object << >> classbegin [ P ] oop-implements /m (-- y) () oop-doc /m { } def classend }
+%   (oop: /m in C is declared \(-- y\) but protocol P says \(x -- y\)) cvn (a doc that disagrees with a protocol) mustguard
+% { /T << /m 1 >> oop-traitbegin oop-traitend def /C Object << >> classbegin [ T ] oop-uses /m { } def classend }
+%   (oop: /m is both a field and a method of C) cvn (a method over a trait's field) mustguard
+% { /P << /hit (x y -- obj) >> oop-protocol def /T << >> oop-traitbegin /hit { } def oop-traitend def
+%   /C Object << >> classbegin [ T ] oop-uses [ P ] oop-implements classend pop pop } (a trait method meets a protocol) mustpass
+%%EndSelfTest
+% @kind: Procedure
+% @summary: In a class body, take in traits: ( [ traits ] -- ); their methods and fields are flattened into the class at classend.
+% @example: /Named << /label () >> oop-traitbegin /title { label } def oop-traitend def /Card Object << >> classbegin [ Named ] oop-uses classend def
+/oop-uses {
+  (oop-uses) //oop--body exec /oop.uses 3 -1 roll //oop--istrait (oop-uses) //oop--addlist exec
+} bind def
+
+% @kind: Procedure
+% @summary: In a class body, claim protocols: ( [ protocols ] -- ); classend refuses the class if one of their messages is missing.
+% @example: /Drawable << /draw (--) >> oop-protocol def /Dot Object << >> classbegin [ Drawable ] oop-implements /draw { } def classend def
+/oop-implements {
+  (oop-implements) //oop--body exec /oop.impl 3 -1 roll //oop--isprotocol (oop-implements) //oop--addlist exec
+} bind def
+
+% @kind: Procedure
+% @summary: In a class or trait body, declare a message's stack effect and a one-line summary: ( /selector (effect) (summary) -- ).
+% @example: /Disc Object << /r 10 >> classbegin /area (-- n) (The area in square points.) oop-doc /area { r r mul 3.14159 mul } def classend def
+/oop-doc {
+  (oop-doc) //oop--body exec
+  3 index type /nametype ne 3 index type /stringtype ne or 2 index type /stringtype ne or {
+    pop pop pop pop (oop: oop-doc takes a selector, a stack effect and a one-line summary) //oop--fail exec
+  } if
+  /oop.docs get 4 1 roll                          % docs sel eff sum
+  1 index //oop--effect exec                      % docs sel eff sum in out
+  [ 5 1 roll ] put
+} bind def
+
+% ( /Name effects -- /Name protocol )
+% @internal
+/oop--protocol {
+  1 index type /nametype ne 1 index type /dicttype ne or {
+    (oop: oop-protocol takes a protocol name and a dictionary of selectors and stack effects) //oop--fail exec
+  } if
+  dup length dict 1 index //oop--sorted exec {    % name effects table sel
+    2 index 1 index get                           % ... sel eff
+    1 index //oop--plain exec
+    dup //oop--effect exec                        % ... sel eff in out
+    [ 4 1 roll () 3 1 roll ]                      % ... sel [eff () in out]
+    2 index 3 1 roll put
+  } forall
+  exch pop
+  4 dict dup /oop--effects 4 -1 roll put dup /oop--name 3 index put
+  dup /oop--protocol 1 index put
+} bind def
+
+% ( proc ddepth nops -- ) run proc; if it fails, close the dictionaries it
+% left open above ddepth (3 at least), drop what it left on the operand
+% stack below the nops operands it was given, and pass the error on.
+% @internal
+/oop--guard {
+  //oop--state /cops count 5 sub 4 -1 roll sub put
+  //oop--state /cdepth 3 -1 roll dup 3 lt { pop 3 } if put
+  stopped {
+    countdictstack //oop--state /cdepth get sub dup 0 gt { { end } repeat } { pop } ifelse
+    count //oop--state /cops get sub dup 0 gt { { pop } repeat } { pop } ifelse
+    stop
+  } if
+} bind def
+
+% A protocol is a named set of messages with their stack effects. A class
+% claims it with oop-implements; any object can be tested with oop-conforms?.
+% @kind: Procedure
+% @summary: Make a protocol: ( /Name << /selector (effect) ... >> -- /Name protocol ), for def.
+% @example: /Drawable << /draw (--) >> oop-protocol def
+/oop-protocol { //oop--protocol countdictstack 2 //oop--guard exec } bind def
+
+% @kind: Procedure
+% @summary: True when the value answers every message of the protocol, a class when its instances do: ( any protocol -- bool ).
+% @example: /Drawable << /draw (--) >> oop-protocol def Object Drawable oop-conforms?
+/oop-conforms? {
+  dup //oop--isprotocol exec not { (oop: oop-conforms? takes a value and a protocol) //oop--fail exec } if
+  exch //oop--recv exec {
+    exch pop /oop--table get true 3 -1 roll /oop--effects get { pop 2 index exch known and } forall
+    exch pop
+  } { pop pop false } ifelse
+} bind def
+
+% ( a b -- bool ) two field defaults alike: equal simple values, or arrays
+% or dictionaries of one type and length whose entries are eq, one level
+% deep. Plain eq on composites is identity, and Ghostscript and pscat
+% disagree even there (`[ ] [ ] eq`).
+% @internal
+/oop--same {
+  1 index type 1 index type ne { pop pop false } {
+    dup type dup /arraytype eq exch /packedarraytype eq or {
+      2 copy length exch length ne { pop pop false } {
+        true 0 1 3 index length 1 sub { 3 index 1 index get 3 index 3 -1 roll get eq and } for
+        3 1 roll pop pop
+      } ifelse
+    } {
+      dup type /dicttype eq {
+        2 copy length exch length ne { pop pop false } {
+          true 2 index {
+            3 index 2 index known { 3 index 3 -1 roll get eq } { pop pop false } ifelse and
+          } forall
+          3 1 roll pop pop
+        } ifelse
+      } { eq } ifelse
+    } ifelse
+  } ifelse
 } bind def
 
 % ( -- /Name class ) the work of classend, with the class body open.
 % @internal
 /oop--classend {
   currentdict /oop--args known not { (oop: classend with no classbegin open) //oop--fail exec } if
+  currentdict /oop--args get /oop.kind get /class ne {
+    (oop: classend closes a class body; a trait body is closed by oop-traitend) //oop--fail exec
+  } if
   currentdict end
-  12 dict begin
+  32 dict begin
   /oop.body exch def
   oop.body /oop--args get { def } forall
   oop.body /oop--args undef
+  % Each trait once; the order given is the order conflicts are looked for.
+  /oop.seen 4 dict def
+  oop.uses {
+    oop.seen 1 index known {
+      (oop: trait ) exch //oop--cname exec //oop--cat exec ( is listed twice in oop-uses) //oop--cat exec
+      //oop--fail exec
+    } if
+    oop.seen exch true put
+  } forall
   /oop.ptable oop.parent null eq { 0 dict } { oop.parent /oop--table get } ifelse def
   /oop.all oop.parent null eq { 8 dict } {
     oop.parent /oop--fields get dup length oop.fields length add dict copy
   } ifelse def
-  oop.fields {
+  oop.fields //oop--sorted exec {
+    oop.fields 1 index get
     1 index //oop--plain exec
     oop.ptable 2 index known {
       pop //oop--str exec (oop: /) exch //oop--cat exec
@@ -395,8 +758,67 @@
     } if
     oop.all 3 1 roll put
   } forall
-  /oop.table oop.ptable dup length oop.body length add 4 add dict copy def
-  oop.body {
+  % Fields from traits. One the class or a superclass declares is shared and
+  % keeps that default; two traits that give one field different defaults
+  % conflict unless the class declares it.
+  /oop.tfrom 8 dict def
+  oop.uses {
+    /oop.tr exch def
+    oop.tr /oop--fields get //oop--sorted exec {
+      /oop.k exch def /oop.v oop.tr /oop--fields get oop.k get def
+      oop.fields oop.k known not {
+        oop.tfrom oop.k known {
+          oop.all oop.k get oop.v //oop--same exec not {
+            (oop: field /) oop.k //oop--str exec //oop--cat exec ( comes from trait ) //oop--cat exec
+            oop.tfrom oop.k get //oop--cname exec //oop--cat exec ( and trait ) //oop--cat exec
+            oop.tr //oop--cname exec //oop--cat exec ( with different defaults; declare /) //oop--cat exec
+            oop.k //oop--str exec //oop--cat exec ( in ) //oop--cat exec oop.name //oop--str exec //oop--cat exec
+            //oop--fail exec
+          } if
+        } {
+          oop.all oop.k known not {
+            oop.ptable oop.k known {
+              (oop: /) oop.k //oop--str exec //oop--cat exec ( from trait ) //oop--cat exec
+              oop.tr //oop--cname exec //oop--cat exec ( is a method of a superclass of ) //oop--cat exec
+              oop.name //oop--str exec //oop--cat exec //oop--fail exec
+            } if
+            oop.all oop.k oop.v put
+            oop.tfrom oop.k oop.tr put
+          } if
+        } ifelse
+      } if
+    } forall
+  } forall
+  /oop.table oop.ptable dup length oop.body length add
+    0 oop.uses { /oop--methods get length add } forall add 4 add dict copy def
+  % Methods from traits: the class's own definition wins over a trait's, and
+  % a trait's over an inherited one. Two traits with one method conflict
+  % unless the class defines it.
+  /oop.tmeth 8 dict def
+  oop.uses {
+    /oop.tr exch def
+    oop.tr /oop--methods get //oop--sorted exec {
+      /oop.k exch def
+      oop.body oop.k known not {
+        oop.tmeth oop.k known {
+          (oop: /) oop.k //oop--str exec //oop--cat exec ( comes from both trait ) //oop--cat exec
+          oop.tmeth oop.k get //oop--cname exec //oop--cat exec ( and trait ) //oop--cat exec
+          oop.tr //oop--cname exec //oop--cat exec (; define /) //oop--cat exec
+          oop.k //oop--str exec //oop--cat exec ( in ) //oop--cat exec oop.name //oop--str exec //oop--cat exec
+          ( to choose) //oop--cat exec //oop--fail exec
+        } if
+        oop.all oop.k known {
+          (oop: /) oop.k //oop--str exec //oop--cat exec ( from trait ) //oop--cat exec
+          oop.tr //oop--cname exec //oop--cat exec ( is a field of ) //oop--cat exec
+          oop.name //oop--str exec //oop--cat exec //oop--fail exec
+        } if
+        oop.tmeth oop.k oop.tr put
+        oop.table oop.k oop.tr /oop--methods get oop.k get put
+      } if
+    } forall
+  } forall
+  oop.body //oop--sorted exec {
+    oop.body 1 index get
     1 index //oop--plain exec
     oop.all 2 index known {
       pop //oop--str exec (oop: /) exch //oop--cat exec ( is both a field and a method of ) //oop--cat exec
@@ -404,19 +826,91 @@
     } if
     oop.table 3 1 roll put
   } forall
-  % Compile once every name the class understands is in its table.
+  % Compile once every name the class understands is in its table. A trait's
+  % method is compiled again for each class, against that class's table.
   oop.body {
     dup //oop--isproc exec {
       oop.parent oop.table 0 //oop--compile exec oop.table 3 1 roll put
     } { pop pop } ifelse
   } forall
-  /oop.class 8 dict def
+  oop.tmeth {
+    /oop.tr exch def /oop.k exch def
+    oop.table oop.k get dup //oop--isproc exec {
+      oop.tr /oop--name get oop.table 0 //oop--compile exec oop.table oop.k 3 -1 roll put
+    } { pop } ifelse
+  } forall
+  % Declared stack effects and summaries: inherited, then from the traits,
+  % then from the protocols where nothing else declares one, then the class's own.
+  /oop.alldocs oop.parent null eq { 8 dict } {
+    oop.parent /oop--docs get dup length oop.docs length add 8 add dict copy
+  } ifelse def
+  oop.tmeth {
+    /oop.tr exch def /oop.k exch def
+    oop.tr /oop--docs get oop.k 2 copy known { get oop.alldocs oop.k 3 -1 roll put } { pop pop } ifelse
+  } forall
+  oop.docs //oop--sorted exec {
+    oop.table 1 index known not {
+      dup //oop--str exec (oop: oop-doc for /) exch //oop--cat exec (, but ) //oop--cat exec
+      oop.name //oop--str exec //oop--cat exec ( has no method /) //oop--cat exec
+      exch //oop--str exec //oop--cat exec //oop--fail exec
+    } if
+    pop
+  } forall
+  /oop.dsrc 4 dict def                            % selector -> the protocol that declared it
+  oop.impl {
+    /oop.pr exch def
+    oop.pr /oop--effects get //oop--sorted exec {
+      /oop.k exch def
+      oop.table oop.k known not {
+        oop.name //oop--str exec (oop: ) exch //oop--cat exec ( claims protocol ) //oop--cat exec
+        oop.pr //oop--cname exec //oop--cat exec ( but has no /) //oop--cat exec
+        oop.k //oop--str exec //oop--cat exec //oop--fail exec
+      } if
+      /oop.pd oop.pr /oop--effects get oop.k get def
+      oop.docs oop.k known { oop.docs oop.k get } {
+        oop.alldocs oop.k known { oop.alldocs oop.k get } { null } ifelse
+      } ifelse
+      dup null eq { pop oop.alldocs oop.k oop.pd put oop.dsrc oop.k oop.pr put } {
+        % A variadic effect on either side agrees with anything.
+        dup 2 get oop.pd 2 get ne 1 index 3 get oop.pd 3 get ne or
+        1 index 2 get 0 ge and oop.pd 2 get 0 ge and {
+          0 get (\)) //oop--cat exec
+          oop.docs oop.k known not oop.dsrc oop.k known and {
+            (oop: protocol ) oop.dsrc oop.k get //oop--cname exec //oop--cat exec ( says /) //oop--cat exec
+            oop.k //oop--str exec //oop--cat exec ( is \() //oop--cat exec
+          } {
+            (oop: /) oop.k //oop--str exec //oop--cat exec ( in ) //oop--cat exec
+            oop.name //oop--str exec //oop--cat exec ( is declared \() //oop--cat exec
+          } ifelse
+          exch //oop--cat exec
+          ( but protocol ) //oop--cat exec oop.pr //oop--cname exec //oop--cat exec ( says \() //oop--cat exec
+          oop.pd 0 get //oop--cat exec (\)) //oop--cat exec //oop--fail exec
+        } if
+        pop
+      } ifelse
+    } forall
+  } forall
+  oop.docs { oop.alldocs 3 1 roll put } forall
+  % The traits and protocols of the class and its superclasses, each once.
+  /oop.add { oop.sn 1 index known { pop } { oop.sn 1 index true put } ifelse } def
+  /oop.sn 4 dict def
+  /oop.traits [
+    oop.parent null ne { oop.parent /oop--traits get { oop.add } forall } if oop.uses { oop.add } forall
+  ] def
+  /oop.sn 4 dict def
+  /oop.protos [
+    oop.parent null ne { oop.parent /oop--protocols get { oop.add } forall } if oop.impl { oop.add } forall
+  ] def
+  /oop.class 12 dict def
   oop.class /oop--class oop.class put
   oop.class /oop--name oop.name put
   oop.class /oop--super oop.parent put
   oop.class /oop--fields oop.all put
   oop.class /oop--table oop.table put
   oop.class /oop--own oop.body put
+  oop.class /oop--docs oop.alldocs put
+  oop.class /oop--traits oop.traits put
+  oop.class /oop--protocols oop.protos put
   oop.name oop.class
   end
 } bind def
@@ -443,17 +937,59 @@
 %%EndSelfTest
 % A refused class leaves no dictionary open and no operand behind.
 % @kind: Procedure
-% @summary: Close a class body and leave /Name and the class for def; checks names and compiles the methods.
+% @summary: Close a class body and leave /Name and the class for def; checks names, flattens traits, checks protocols and compiles the methods.
 % @example: /Point Object << /x 0 /y 0 >> classbegin /sum { x y add } def classend def
 /classend {
-  //oop--state /cdepth countdictstack
-    currentdict /oop--args known { 1 sub } if dup 3 lt { pop 3 } if put
-  //oop--state /cops count 2 sub put
-  //oop--classend stopped {
-    countdictstack //oop--state /cdepth get sub dup 0 gt { { end } repeat } { pop } ifelse
-    count //oop--state /cops get sub dup 0 gt { { pop } repeat } { pop } ifelse
-    stop
+  //oop--classend countdictstack currentdict /oop--args known { 1 sub } if 0 //oop--guard exec
+} bind def
+
+% ( -- /Name trait ) the work of oop-traitend, with the trait body open.
+% @internal
+/oop--traitend {
+  currentdict /oop--args known not { (oop: oop-traitend with no oop-traitbegin open) //oop--fail exec } if
+  currentdict /oop--args get /oop.kind get /trait ne {
+    (oop: oop-traitend closes a trait body; a class body is closed by classend) //oop--fail exec
   } if
+  currentdict end
+  12 dict begin
+  /oop.body exch def
+  oop.body /oop--args get { def } forall
+  oop.body /oop--args undef
+  oop.fields //oop--sorted exec { //oop--plain exec } forall
+  oop.body //oop--sorted exec {
+    dup //oop--plain exec
+    oop.fields 1 index known {
+      //oop--str exec (oop: /) exch //oop--cat exec ( is both a field and a method of trait ) //oop--cat exec
+      oop.name //oop--str exec //oop--cat exec //oop--fail exec
+    } if
+    pop
+  } forall
+  oop.docs //oop--sorted exec {
+    oop.body 1 index known not {
+      dup //oop--str exec (oop: oop-doc for /) exch //oop--cat exec (, but trait ) //oop--cat exec
+      oop.name //oop--str exec //oop--cat exec ( has no method /) //oop--cat exec
+      exch //oop--str exec //oop--cat exec //oop--fail exec
+    } if
+    pop
+  } forall
+  % Refuse super now, naming the trait; each class that uses the trait
+  % compiles its methods again against its own table.
+  oop.body { dup //oop--isproc exec { oop.name oop.body 0 //oop--compile exec } if pop pop } forall
+  /oop.trait 6 dict def
+  oop.trait /oop--trait oop.trait put
+  oop.trait /oop--name oop.name put
+  oop.trait /oop--fields oop.fields put
+  oop.trait /oop--methods oop.body put
+  oop.trait /oop--docs oop.docs put
+  oop.name oop.trait
+  end
+} bind def
+
+% @kind: Procedure
+% @summary: Close a trait body and leave /Name and the trait for def; checks names and refuses super.
+% @example: /Named << /label () >> oop-traitbegin /title { label } def oop-traitend def
+/oop-traitend {
+  //oop--traitend countdictstack currentdict /oop--args known { 1 sub } if 0 //oop--guard exec
 } bind def
 
 % ( obj class -- message ) the error path of the field check: take out every
@@ -511,7 +1047,7 @@
   % the save), so their keys are not checked.
   dup { null } {
     5 index 5 index
-    2 copy eq { 6 } { dup /oop--fields get length 1 add } ifelse
+    2 copy eq { //oop--classkeys length } { dup /oop--fields get length 1 add } ifelse
     2 index length eq { pop pop null } { //oop--repair exec } ifelse
   } ifelse
   //oop--state /base 4 index put
@@ -541,10 +1077,10 @@
 % { << /q 1 >> /new Object send } (oop: /new given an undeclared field /q) cvn (an undeclared field) mustguard
 % /classname << >> /new Object send send /Object eq (introspection) mustbe
 %%EndSelfTest
-% @kind: Procedure
-% @summary: Send a message ( ... /selector obj -- ... ) or run a block as a method ( ... {proc} obj -- ... ).
-% @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send send
-/send {
+% ( ... /selector obj -- ... ) the send itself; /send below picks it or the
+% checked send.
+% @internal
+/oop--send {
   //oop--recv exec not { (oop: send needs an object) //oop--fail exec } if   % sel obj class
   2 copy eq {
     2 index type /nametype eq { //oop--classmsgs 3 index known } { false } ifelse not {
@@ -587,6 +1123,107 @@
   } ifelse
 } bind def
 
+% ( ... frame -- ... ) after a checked send: the operand stack must have
+% changed by what the message declares. frame: [ depth change /selector
+% classname effect ], depth the operand stack's with the inputs on it.
+% @internal
+/oop--after {
+  count 1 sub 1 index 0 get sub                   % frame change
+  dup 2 index 1 get eq { pop pop } {
+    20 string cvs exch
+    (oop: /) 1 index 2 get //oop--str exec //oop--cat exec ( of ) //oop--cat exec
+    1 index 3 get //oop--cat exec ( is declared \() //oop--cat exec 1 index 4 get //oop--cat exec
+    (\) but changed the stack by ) //oop--cat exec 3 -1 roll //oop--cat exec exch pop //oop--fail exec
+  } ifelse
+} bind def
+
+% ( ... /selector obj -- ... ) a send whose message declares a fixed stack
+% effect, checked when it returns. A send that fails is not checked: its
+% error travels on.
+% @internal
+/oop--checked {
+  1 index type /nametype eq {
+    dup //oop--recv exec {
+      exch pop /oop--docs get 2 index 2 copy known { get } { pop pop null } ifelse
+    } { pop null } ifelse                         % sel obj doc|null
+  } { null } ifelse
+  dup null ne { dup 2 get 0 ge } { false } ifelse {
+    % The frame holds local strings, so it is built in local VM.
+    currentglobal 4 1 roll false setglobal        % mode sel obj doc
+    count 4 sub                                   % ... doc depth
+    1 index 3 get 2 index 2 get sub               % ... doc depth change
+    [ 3 1 roll 5 index 5 index //oop--classof exec //oop--cname exec 5 index 0 get ]
+    exch pop                                      % mode sel obj frame
+    [ //oop--send //oop--ops 1 get 4 -1 roll //oop--after //oop--ops 1 get ] cvx
+    4 -1 roll setglobal exec
+  } { pop //oop--send exec } ifelse
+} bind def
+
+% @kind: Procedure
+% @summary: Send a message ( ... /selector obj -- ... ) or run a block as a method ( ... {proc} obj -- ... ).
+% @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send send
+/send {
+  //oop--state /checked get { //oop--checked } { //oop--send } ifelse exec
+} bind def
+
+%%SelfTest: oop-checked
+% { 5 oop-checked } (oop: oop-checked takes true or false) cvn (a number for the mode) mustguard
+% /P Object << >> classbegin /two (-- a b) () oop-doc /two { 1 } def classend def /p << >> /new P send def
+% true oop-checked { /two p send } stopped false oop-checked { $error /command get 200 string cvs } { () } ifelse
+%   exch pop (oop: /two of P is declared \(-- a b\) but changed the stack by 1) eq (a send that breaks its effect) mustbe
+%%EndSelfTest
+% Checked mode: every send whose message declares a stack effect without
+% `...` (oop-doc, or a protocol the class implements) checks, when it
+% returns, that the operand stack changed by what the effect says. A self
+% send compiled to a bare name is a plain call and is not checked. Costs a
+% frame per checked send; off by default.
+% @kind: Procedure
+% @summary: Turn checked mode on or off: ( bool -- ); on, a send that leaves the stack other than its declared effect says is an error.
+% @example: true oop-checked /classname Object send pop false oop-checked
+/oop-checked {
+  dup type /booleantype ne { pop (oop: oop-checked takes true or false) //oop--fail exec } if
+  //oop--state /checked 3 -1 roll put
+} bind def
+
+% ( class -- string ) what /describe prints: the class and its chain, its
+% traits and protocols, its fields with their defaults and its messages with
+% their declared stack effects and summaries, each list sorted by name.
+% @internal
+/oop--describe {
+  % Built in local VM: the class and the literal text are local objects.
+  currentglobal exch false setglobal
+  4 dict begin /oop.c exch def
+  [
+    oop.c //oop--cname exec
+    oop.c { /oop--super get dup null eq { pop exit } if ( < ) exch dup //oop--cname exec exch } loop
+    (\n)
+    oop.c /oop--traits get dup length 0 gt {
+      (  traits:) exch { ( ) exch //oop--cname exec } forall (\n)
+    } { pop } ifelse
+    oop.c /oop--protocols get dup length 0 gt {
+      (  protocols:) exch { ( ) exch //oop--cname exec } forall (\n)
+    } { pop } ifelse
+    (  fields:\n)
+    /oop.f oop.c /oop--fields get def
+    oop.f //oop--sorted exec {
+      (    /) exch dup //oop--str exec exch ( ) exch oop.f exch get //oop--show exec (\n)
+    } forall
+    (  messages:\n)
+    /oop.t oop.c /oop--table get def /oop.d oop.c /oop--docs get def
+    oop.t //oop--sorted exec {
+      (    /) exch dup //oop--str exec exch
+      oop.t 1 index get dup //oop--isproc exec { pop } { ( = ) exch //oop--show exec 3 -1 roll } ifelse
+      oop.d exch 2 copy known {
+        get dup 0 get (  \() exch (\)) 4 -1 roll
+        1 get dup length 0 gt { (  ) exch } { pop } ifelse
+      } { pop pop } ifelse
+      (\n)
+    } forall
+  ] //oop--join exec
+  end
+  exch setglobal
+} bind def
+
 % Object, the root class. /new is a class message; /init is the hook it runs
 % on the new instance. Built inside a procedure because build.rs's catalog
 % scanner reads only `/name value def` at the top level.
@@ -606,12 +1243,23 @@
     dup /oop--isa self put
     dup /init exch send
   } def
+  /new (values -- instance) (Make an instance from a dictionary of field values, then send it /init.) oop-doc
   /init { } def
+  /init (--) (Set up a new instance; /new sends it once the fields are filled.) oop-doc
   /class { self //oop--classof exec } def
+  /class (-- class) (The receiver's class.) oop-doc
   /classname { self //oop--classof exec /oop--name get } def
-  % ( /selector -- bool )
+  /classname (-- name) (The name of the receiver's class.) oop-doc
+  % NeWS 2.0's name. With single inheritance the array holds one class, or
+  % none for Object.
+  /superclasses {
+    currentglobal false setglobal                 % the array holds a local class
+    self //oop--classof exec /oop--super get dup null eq { pop [ ] } { [ exch ] } ifelse
+    exch setglobal
+  } def
+  /superclasses (-- array) (The direct superclass of the receiver's class, in an array; empty for Object.) oop-doc
   /understands? { self //oop--classof exec /oop--table get exch known } def
-  % ( class -- bool ) is the receiver's class this class or one below it?
+  /understands? (selector -- bool) (Whether the receiver answers the message.) oop-doc
   /instanceof? {
     self //oop--classof exec {
       dup null eq { pop pop false exit } if
@@ -619,13 +1267,9 @@
       /oop--super get
     } loop
   } def
-  % Print the class, its chain, its fields and its messages.
-  /describe {
-    self //oop--classof exec dup //oop--cname exec print
-    dup { /oop--super get dup null eq { pop exit } if dup ( < ) print //oop--cname exec print } loop
-    (\n  fields:) print dup /oop--fields get { pop ( ) print //oop--str exec print } forall
-    (\n  messages:) print /oop--table get { pop ( ) print //oop--str exec print } forall (\n) print
-  } def
+  /instanceof? (class -- bool) (Whether the receiver's class is this class or one below it.) oop-doc
+  /describe { self //oop--classof exec //oop--describe exec print } def
+  /describe (--) (Print the class, its chain, traits, protocols, fields and messages.) oop-doc
 classend def
 } exec
 % The catalog entry for the class just built; the def changes nothing.
