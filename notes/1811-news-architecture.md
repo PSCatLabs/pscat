@@ -35,11 +35,11 @@ psanim was cloned read-only into the session's scratch directory and its CLI bui
 | Command | Result |
 |---|---|
 | `psanim info --read-root . examples/oop_psanim/cast.ps` | `mode stateful (30 ticks/s, frames in order)`, 150 frames |
-| `psanim check --read-root . examples/oop_psanim/{cast,desk}.ps` | `ok: no problems found`; mean 0.3 ms a frame (cast), 1.6 to 4.0 ms over two runs (desk), at preview size |
+| `psanim check --read-root . examples/oop_psanim/cast.ps`, then the same for `desk.ps` (one file per command) | `ok: no problems found`; mean 0.3 ms a frame (cast), 1.6 to 4.0 ms over two runs (desk), at preview size |
 | `psanim render --read-root . --format png` (150 frames) against `pscat --page 640x360 -e '/CastFrameAt k def (examples/oop_psanim/cast.ps) run'` for k = 0..149 | all 150 pairs identical, pixel for pixel |
 | the same for `desk.ps` and `/DeskFrameAt k` at 720x450 | all 150 pairs identical |
 | `psanim frame --signals clicks.csv ... desk.ps --frame 140`, the CSV being `t,mousex,mousey,click!` / `4.2,97,195,1` | the ball is paused again: psanim's own click reached the Button object |
-| `--max-steps` by bisection, at 0 and at 150 ticks | cast 243 613 and 525 899; desk 309 225 and 585 408: about 1 900 steps a tick |
+| `--max-steps` by bisection, at 0 and at 150 ticks | cast 242 692 and 525 239; desk 308 035 and 584 757: about 1 880 and 1 840 steps a tick |
 | `gs -dNOSAFER` 10.07.1 on both strips | render without error (not compared) |
 
 CI has no psanim, so those rows are a record of a hand run. The psanim contact sheets are
@@ -74,7 +74,10 @@ in `docs/dev/review-log/pending/1811-news-on-pscat/`.
 
 - **A field named like a psanim word is not refused.** `lib/oop.ps` checks PostScript
   operators only, so a field `width` hides psanim's `width` inside methods (research run).
-  The sketches avoid `now`, `dt`, `frame`, `width`, `height`, `span`. Proposed: roadmap 0.2.
+  The sketches avoid `now`, `dt`, `frame`, `width`, `height`, `span`, but the review found three
+  psanim words they do reuse without calling them: `backdrop` (a procedure in `cast.ps`), `ground`
+  (the spark's field) and `note` (the desk's field). No frame differs; a clip that defined
+  `/backdrop` and then called psanim's would fail. Proposed: roadmap 0.2.
 - **A field that holds a procedure runs when it is named.** `Button`'s `/action` is read as
   `action`, not `action exec`. That is plain PostScript, and worth a line in the guide.
 - **`/floor` as a field is refused** (an operator name), as designed; the spark's is

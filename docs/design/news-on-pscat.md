@@ -86,7 +86,7 @@ two lines:
 | # | Gap | Where | What it costs today |
 |---|---|---|---|
 | 1 | psanim 0.2.0 is built on pscat 0.8.0, which does not carry `lib/oop.ps`. | psanim (its pscat version) | The clip needs `--read-root .` to find the file, or the library pasted into the clip. The browser host and the C library read built-in libraries only (`crates/psanim-ffi/src/lib.rs` sets empty read roots; checked), so there it must be pasted in. Goes away when psanim moves to pscat 0.9.0. |
-| 2 | `oop.ps` refuses a field or method named like a PostScript operator, but knows nothing of psanim's words. | `lib/oop.ps` | A field called `width` hides psanim's `width` inside that object's methods, silently (found by the research run). Avoid `now`, `dt`, `frame`, `width`, `height`, `span` as field names. |
+| 2 | `oop.ps` refuses a field or method named like a PostScript operator, but knows nothing of psanim's words. | `lib/oop.ps` | A field called `width` hides psanim's `width` inside that object's methods, silently (found by the research run). Avoid `now`, `dt`, `frame`, `width`, `height`, `span` as field names. The sketches themselves reuse three psanim words they never call: `cast.ps` defines its own `backdrop` and has a field `ground`, and `desk.ps` has a field `note` (review of this PR; `psanim api backdrop` shows the word). Harmless there, and proof that the collision is easy to walk into. |
 | 3 | Nothing reaches a running movie except numbers, short strings and "an event happened at time t". There is no way to hand it a dictionary. | psanim | A message such as "the build is at 72%" has to be squeezed into a number signal, and "here is today's agenda" cannot be sent at all. The desk sketch reads its messages from a list inside the file. |
 | 4 | A program hears about input only by asking every tick (`/click eventcount`). The host cannot call a procedure. | psanim | Works (the desk sketch does it), but every interactive program writes the same polling loop. |
 | 5 | The state exists only inside one running interpreter. `psanim frame`, and each call through `psanim mcp`, starts a new process and replays every tick from zero. pscat's own MCP server and the separate `pscat-mcp` server keep nothing between calls either. | psanim, the MCP servers | An agent cannot send a program now and a message later. This is the largest gap between what exists and NeWS. |
@@ -290,7 +290,7 @@ psanim's rule above.
 | **Classes.** | `lib/oop.ps`, with eleven changes from hindsight. | Uses them throughout. | Objects that can write themselves out; a way for a host to tell the library which names are taken. | Describe themselves (`/describe` already prints fields and messages with stack effects). |
 | **A toolkit** (Lite, TNT, HyperLook). | pscat: `lib/pagekit.ps` for pages, the frame-widget example. psanim: a catalog of movies and components. | Window, Button, Gauge, Dial: 20 lines each. | A small widget set on the canvas and event libraries. | Be small enough for a model to hold in its head, and themable from data. |
 | **A wire format** (compressed tokens, C stubs). | MCP and JSON. | n/a | Nothing. | Use MCP. |
-| **Memory management** (reference counts, garbage collection). | `save` and `restore`; limits. psanim bounds its checkpoints. | n/a | Open question for a session that runs for days (roadmap 4c). | Prefer restart from a saved state to a long-lived heap. |
+| **Memory management** (reference counts, garbage collection). | `save` and `restore`; limits. psanim bounds its checkpoints. | n/a | Open question for a session that runs for days (roadmap 4.3). | Prefer restart from a saved state to a long-lived heap. |
 
 ## 5. The architecture
 
@@ -311,7 +311,7 @@ two are proposals.
                        Process: an object that is stepped; timers; timelines
  ─────────────────────────────────────────────────────────────────────────────
  3  OBJECTS            lib/oop.ps: classbegin classend send self super,
-    (shipped, 0.9.0)   traits, protocols, /describe
+    (merged, for 0.9.0)   traits, protocols, /describe
  ─────────────────────────────────────────────────────────────────────────────
  2  TIME AND SURFACES  psanim: the clock, ticks that keep state, checkpoints,
     (psanim 0.2.0)     layers, sleep when nothing changes, signals and events,
@@ -476,7 +476,7 @@ pscat 0.8.0) built from a read-only clone:
 | All 150 frames of `cast.ps` from `psanim render --format png` against `/CastFrameAt k` on pscat, k from 0 to 149 (640 by 360) | every pair identical, pixel for pixel |
 | All 150 frames of `desk.ps` against `/DeskFrameAt k` (720 by 450) | every pair identical |
 | `psanim frame --signals clicks.csv ... --frame 140` on `desk.ps`, the file holding one click at 4.2 s on the button (`4.2,97,195,1`) | The ball is paused again and the button reads Resume: psanim's own pointer events reach the objects |
-| Steps to load and paint, then for 150 ticks more (`--max-steps`, by bisection) | cast: 243 613, then 525 899, so about 1 880 a tick. desk: 309 225, then 585 408, so about 1 840 a tick |
+| Steps to load and paint, then for 150 ticks more (`--max-steps`, by bisection) | cast: 242 692, then 525 239, so about 1 880 a tick. desk: 308 035, then 584 757, so about 1 840 a tick (the smallest budget that completes `pscat --max-steps N --page WxH --png f.png -e '/CastFrameAt 0 def (examples/oop_psanim/cast.ps) run'`, and the same with 150) |
 | Ghostscript 10.07.1, `-dNOSAFER` | Both film strips render without error (not compared pixel by pixel) |
 | psanim's `check` on the first draft of `desk.ps` | It refused the scene: "`scene` left 1 operand on the stack; `DeskPaint` returned with 1 more operand than it was called with". A stray `0`, which pscat had drawn without complaint. Fixed. |
 
