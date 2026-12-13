@@ -1,0 +1,270 @@
+% Checks for lib/oop.ps (#1780). tests/oop.rs runs this after lib/functional.ps,
+% lib/aspect.ps and lib/oop.ps, on pscat and on Ghostscript, and compares the
+% output. Prints one line per check and a count at the end; draws nothing.
+% It starts from examples/oop/proto_check.ps (the phase 1 prototype's checks)
+% and adds the repros from that work's review and the rules lib/oop.ps adds.
+
+/join {                                 % ( a b -- ab )
+  2 copy length exch length add string
+  dup 0 4 index putinterval dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} def
+/passed 0 def /total 0 def
+/check {                                % ( bool label -- )
+  /total total 1 add store
+  exch { /passed passed 1 add store (ok    ) } { (FAIL  ) } ifelse print =
+} def
+% ( proc -- string ) run it; give the offending command of the error it raised, or (none)
+% and drop whatever operands the failed code left behind.
+/failure {
+  count 1 sub /depth0 exch def
+  stopped { $error /command get dup type /stringtype ne { 80 string cvs } if } { (none) } ifelse
+  count depth0 sub 1 sub /extras exch def
+  extras 1 add 1 roll extras { pop } repeat
+} def
+% ( mark ... proc -- string ) the same for a check that restores a save made
+% before it: everything it needs is on the operand stack, which restore leaves alone.
+/marked {
+  stopped { $error /command get dup type /stringtype ne { 80 string cvs } if } { (none) } ifelse
+  counttomark 1 sub { exch pop } repeat exch pop
+} def
+/tidy { countdictstack 3 eq self null eq and } def   % nothing left open, no receiver
+
+/A Object << /x 1 /peer null >> classbegin
+  /who { (A) } def
+  /chain { (A) } def
+  /getx { x } def
+  /setx { /x exch def } def
+  /typo { /y 5 def } def
+  /boom { 20 dict begin nosuchthing end } def
+  /leave { exit } def
+  /later { { x } } def
+  /ask { 3 dict begin /x (local) def /getx peer send end } def
+  /savein { save } def
+  /endpage { restore } def
+  /nest { save /endpage peer send } def
+  /unset { currentdict /x undef } def
+  /killisa { currentdict /oop--isa undef } def
+  /probe { { { 1 } << /q 1 >> send } stopped pop pop pop x } def
+  /probe2 { 2 dict begin { { 1 } << /oop--isa 5 >> send } stopped pop pop pop end x } def
+  /probe3 {
+    3 dict begin /x (local) def
+    { { 1 } << /oop--isa << /oop--class 5 >> >> send } stopped pop pop pop
+    { /getx << /oop--class 1 >> send } stopped pop pop pop
+    x end
+  } def
+  /shadow { 3 dict begin /x (local) def /getx self send end } def
+  /twice { /getx self send 2 mul } def
+  /ping { dup 0 gt { 1 sub /ping peer send } { pop countdictstack } ifelse } def
+classend def
+/B A << >> classbegin
+classend def
+/C B << /z 9 >> classbegin
+  /chain { /chain super send (C) join } def
+  /who { /who super send ( under C) join } def
+classend def
+/a << >> /new A send def
+/c << /x 7 >> /new C send def
+
+% From the prototype's checks.
+/chain c send (AC) eq (super skips a class that omits the method) check
+/who c send (A under C) eq (a super method found two classes up) check
+/getx c send 7 eq /getx a send 1 eq and (each instance has its own fields) check
+{ /x 42 def } c send /getx c send 42 eq (a block runs as a method of the receiver) check
+
+{ /boom c send } failure (nosuchthing) eq tidy and
+  (an error in a method with a local dictionary open: stack and receiver restored) check
+{ 1 1 3 { pop /leave a send } for } stopped $error /errorname get /invalidexit eq and tidy and
+  (exit in a method cannot leave the caller's loop) check
+{ /typo a send } failure (oop: undeclared field /y defined in a method of A) eq
+  a /y known not and /getx a send 1 eq and
+  (an undeclared field is an error, is removed, and the object stays usable) check
+{ << /q 1 >> /new A send } failure (oop: /new given an undeclared field /q) eq
+  (new refuses a value for an undeclared field) check
+{ /frob c send } failure (oop: C does not understand /frob) eq
+  (an unknown message names the class and the selector) check
+{ /Bad Object << /scale 1 >> classbegin classend def } failure
+  (oop: /scale is an operator name, choose another for a field or method) eq
+  tidy and
+  (a field named like an operator is refused at classend, with nothing left open) check
+{ /Bad Object << /oop--isa 1 >> classbegin classend def } failure
+  (oop: /oop--isa is reserved, choose another for a field or method) eq tidy and
+  (a library key is refused as a field) check
+{ /Bad null << >> classbegin /m { /m super send } def classend def } failure
+  (oop: super used in a class with no superclass) eq tidy and
+  (super with no superclass is refused, with nothing left open) check
+{ 99 /setx A send } failure (oop: only /new and the introspection messages go to a class, here A) eq
+  A /x known not and tidy and
+  (a class does not take instance messages) check
+{ { /x 99 def } A send } failure (oop: only /new and the introspection messages go to a class, here A) eq
+  A /x known not and (a class does not take blocks) check
+{ << /oop--isa Object >> /new A send } failure (oop: /new given an undeclared field /oop--isa) eq
+  (new refuses to be told the class link) check
+{ /Bad Object << /scale 1 >> classbegin classend def } stopped pop count 0 eq tidy and
+  (a refused class leaves no operand behind) check
+/K A << >> classbegin /describe { /zz 1 def } def classend def
+{ /describe K send } failure (oop: undeclared field /zz defined in a method of class K) eq
+  K /zz known not and tidy and (an overridden class message cannot define into the class) check
+/probe2 a send 1 eq tidy and
+  (the same for a dictionary with a false class link) check
+{ /getx << /oop--isa 5 >> send } failure (oop: send needs an object) eq
+  (a false class link is refused by name) check
+/probe a send 1 eq tidy and
+  (a failed send to a non-object, caught in a method, leaves that method's fields in scope) check
+/u << >> /new A send def
+{ /unset u send } failure (oop: a method removed /x from an instance of A) eq tidy and
+  /getx u send 1 eq and
+  (removing a declared field is an error, and the field is put back) check
+
+/a2 << /x (mine) /peer a >> /new A send def
+/ask a2 send 1 eq tidy and (a nested send sees the receiver's fields, not the sender's locals) check
+
+/x (global) def
+/later c send exec (global) eq (a procedure made in a method and run later has lost its receiver) check
+/getx c oop-bound exec 42 eq (oop-bound keeps the receiver) check
+
+/Echo Object << >> classbegin
+  /doesNotUnderstand { 20 string cvs } def     % ( /selector -- string )
+classend def
+/anything << >> /new Echo send send (anything) eq (a class can catch unknown messages) check
+
+save 99 /setx a send restore /getx a send 1 eq (restore rolls a field back, like any dictionary) check
+/savein a send restore /getx a send 1 eq tidy and (a save inside a method, restored outside, leaves sends working) check
+
+/calls << /Calls 0 >> def
+/CountedA A << >> classbegin
+  /getx A /oop--table get /getx get calls aop-count def
+classend def
+/n << /x 3 >> /new CountedA send def
+/getx n send 3 eq /getx n send 3 eq and calls /Calls get 2 eq and /getx a send 1 eq and
+  (aspect advice on an inherited method makes a new class and leaves the old one alone) check
+
+/shadow a send (local) eq (a self send does not swap out the sender's locals) check
+
+% Forged classes and instances (the #1776 review's nitpicks).
+{ /getx << /oop--class 1 >> send } failure (oop: send needs an object) eq tidy and
+  (a dictionary that only looks like a class is refused by name) check
+{ /getx << /oop--isa << /oop--table 1 >> >> send } failure (oop: send needs an object) eq tidy and
+  (an instance of a forged class is refused by name) check
+/probe3 a send (local) eq tidy and
+  (forged receivers, by name and by block, caught in a method, leave its locals in scope) check
+{ /new << /oop--class 1 >> send } failure (oop: send needs an object) eq
+  (a forged class cannot make instances) check
+
+% The library's keys inside classes and instances.
+/k << >> /new A send def
+{ /killisa k send } failure (oop: a method removed /oop--isa from an instance of A) eq tidy and
+  /getx k send 1 eq and
+  (removing the class link is an error, and the link is put back) check
+/K2 A << >> classbegin /describe { currentdict /oop--own undef } def classend def
+{ /describe K2 send } failure (oop: a method removed /oop--own from class K2) eq tidy and
+  (a class that loses one of its own keys says so) check
+{ /Bad Object << /oop-x 1 >> classbegin classend def } failure
+  (oop: /oop-x is reserved, choose another for a field or method) eq tidy and
+  (names starting oop- belong to the library) check
+{ /Bad Object << /send 1 >> classbegin classend def } failure
+  (oop: /send is reserved, choose another for a field or method) eq tidy and
+  (the vocabulary is reserved) check
+{ /Bad Object << /true 1 >> classbegin classend def } failure
+  (oop: /true is reserved, choose another for a field or method) eq tidy and
+  (a field may not shadow true) check
+
+% Names: the fixed operator list, and fields against methods.
+{ /Bad Object << /arccos 1 >> classbegin classend def } failure
+  (oop: /arccos is an operator name, choose another for a field or method) eq tidy and
+  (an operator only Ghostscript has is refused everywhere) check
+{ /Bad Object << >> classbegin /setalpha { } def classend def } failure
+  (oop: /setalpha is an operator name, choose another for a field or method) eq tidy and
+  (an operator only pscat has is refused everywhere, as a method too) check
+{ /Bad A << /getx 1 >> classbegin classend def } failure
+  (oop: /getx is a method of a superclass, choose another name for the field) eq tidy and
+  (a field may not take an inherited method's name) check
+{ /Bad Object << /m 1 >> classbegin /m { } def classend def } failure
+  (oop: /m is both a field and a method of Bad) eq tidy and
+  (a method may not take a field's name) check
+{ /Bad A << >> classbegin /nope { /nope super send } def classend def } failure
+  (oop: /nope super send in Bad, but its superclass has no /nope) eq tidy and
+  (super to a method no superclass has is refused at classend) check
+{ { /getx super send } a send } failure
+  (oop: super works only as /name super send inside a method body) eq tidy and
+  (super in a block send is refused by name) check
+{ classend } failure (oop: classend with no classbegin open) eq tidy and count 1 eq and
+  (classend with no class open leaves everything as it was) check
+{ /Bad 5 << >> classbegin } failure (oop: the superclass given to classbegin is not a class) eq
+  tidy and (classbegin refuses a superclass that is not a class) check
+{ << >> /new a send } failure (oop: /new goes to a class, not an instance) eq tidy and
+  (new sent to an instance is refused by name) check
+{ 5 a send } failure (oop: send needs a selector name or a procedure) eq tidy and
+  (a selector must be a name or a procedure) check
+
+% Self sends are compiled to bare names, except under a local dictionary.
+A /oop--table get /twice get dup length 3 eq exch 0 get /getx eq and
+  /twice a send 2 eq and (a self send is compiled to a bare name) check
+false A /oop--table get /shadow get { /send eq or } forall
+  (a self send under a local dictionary is left a send) check
+/D A << >> classbegin /getx { 50 } def classend def
+/twice << >> /new D send send 100 eq (a compiled self send still reaches a subclass's method) check
+
+% From the review of this work (PR #1795).
+true setglobal /getx a send false setglobal 1 eq tidy and
+  (a send under global allocation works and leaves nothing open) check
+{ true setglobal /typo a send } failure false setglobal
+  (oop: undeclared field /y defined in a method of A) eq a /y known not and tidy and
+  (the field check under global allocation still repairs and names the field) check
+/q3 << /peer a >> /new A send def
+{ true setglobal { /typo peer send } stopped false setglobal
+  $error /command get 80 string cvs (oop: undeclared field /y defined in a method of A) eq and
+  peer /y known not and countdictstack 5 eq and } q3 send tidy and
+  (the same inside a method, caught there) check
+/L Object << /x 1 >> classbegin
+  /big { 2 dict begin /max 10 def /min 2 def max min sub end } def
+classend def
+/big << >> /new L send send 8 eq
+  (a local named like an operator only one interpreter has reads as the local) check
+{ 5 a send } stopped pop count 2 eq 3 1 roll pop pop
+  (a refused selector leaves only its own operands) check
+
+% Introspection.
+/classname c send /C eq /class c send C eq and
+  A /instanceof? c send and C /instanceof? a send not and
+  /getx /understands? c send and /frob /understands? c send not and
+  /classname C send /C eq and
+  (class, classname, instanceof? and understands?) check
+c oop-object? C oop-object? and << >> oop-object? not and
+  C oop-class? and c oop-class? not and 5 oop-class? not and
+  (oop-object? and oop-class?) check
+
+% Deep sends between two objects: depth 300 is well inside Ghostscript's limit.
+/p1 << >> /new A send def /p2 << /peer p1 >> /new A send def
+{ /peer p2 def } p1 send
+300 /ping p1 send 5 eq tidy and (300 nested sends between two objects keep the stack at two) check
+
+% restore of a save made before the send (the #1776 review's R2, R3, R4 and
+% restin2). pscat raises the library's error when the send returns;
+% Ghostscript refuses the restore itself.
+/refused {                              % ( string -- bool ) the library's error, or gs's own refusal
+  dup (oop: restore in a method of A undid a save made before the send) eq
+  exch (none) ne $error /errorname get /invalidrestore eq and or
+} def
+/b << /x 2 >> /new A send def
+mark save /endpage a { send } marked refused tidy and
+  (restore in a method of a save made before the send is refused) check
+/d1 2 dict def
+mark /savein a send d1 begin d1 begin restore { /getx a send } stopped { (failed) } if end end
+  counttomark 1 sub { exch pop } repeat exch pop
+  1 eq tidy and (a stale record with dictionaries open is not trusted) check
+mark /savein a send { restore /getx a send } b { send } marked refused tidy and
+  (restore in a block of a save made in an earlier send is refused) check
+/q1 << >> /new A send def /q2 << /peer q1 >> /new A send def
+mark /nest q2 { send } marked refused tidy and
+  (restore in a nested send of a save made by its sender is refused) check
+/sv save def
+/N Object << /x 1 >> classbegin /endpage { restore } def classend def
+/nn << >> /new N send def
+mark sv /endpage nn { send } marked
+  dup (oop: restore in a method undid a save made before the send) eq
+  $error /errorname get /invalidrestore eq or exch pop tidy and
+  (the same for a class made after the save, which restore takes away) check
+count 0 eq (no operands left behind) check
+
+passed 4 string cvs print ( of ) print total 4 string cvs print ( checks passed) =

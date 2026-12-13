@@ -1,0 +1,652 @@
+%!PS-Adobe-3.0
+%%Title: Object-oriented PostScript — classes, send, self, super
+%%EndComments
+% Classes and message sending in the style of NeWS (Densmore 1986), in pure
+% Level 2 PostScript; runs unchanged on Ghostscript. Design and reasons:
+% docs/design/oop-postscript.md. Decisions taken here: notes/1780-oop-core.md.
+%
+%   /Shape Object << /x 0 /y 0 >> classbegin   % name, superclass, fields with defaults
+%     /area { 0 } def                          % a procedure in the body is a method
+%   classend def
+%   /Disc Shape << /r 10 >> classbegin
+%     /area { r dup mul 3.14159 mul } def      % fields are bare names inside a method
+%     /grow { /r r 2 mul def } def             % `def` of a declared field sets it
+%     /twice { /area self send 2 mul } def     % rewritten to a bare call at classend
+%   classend def
+%   /d << /r 25 >> /new Disc send def         % make an instance; runs /init if defined
+%   /area d send                              % send a message
+%   { /r 30 def } d send                      % a block runs as a method of d
+%
+% Names: the NeWS five (classbegin classend send self super) and the root
+% class Object are bare; every other public name starts oop-, internals oop--.
+% Inside classes and instances the library keeps its own keys under oop--
+% names too, so a field or method may not start with oop-.
+%
+% The rules (docs/design/oop-postscript.md, section 6):
+%   - Each class keeps one flattened method table, so a send opens two
+%     dictionaries (table, instance) whatever the depth of the class chain.
+%   - A send to another object takes the sender's dictionaries off the
+%     dictionary stack and puts them back afterwards, and closes whatever the
+%     method left open on any exit: errors, stop and exit included. `exit`
+%     in a method cannot leave a loop in the sender (invalidexit). A send to
+%     self is a plain call, with none of this.
+%   - Fields are declared. A method that defines an undeclared name in its
+%     instance is an error naming the field and the class; the name is taken
+%     out again. A removed field is put back with its default, and is an
+%     error too. The check compares key counts, so a method that removes one
+%     field and adds one stray name in the same call is not caught.
+%   - A class is closed at classend. Method bodies are compiled then:
+%     `/m super send` starts the lookup above the class the method is
+%     written in; `/m self send` becomes the bare name `m` where m is a
+%     method and no `begin` is open at that point; and the operators that
+%     pscat and Ghostscript both have are bound (oop--operators). A field or method may not take a
+%     name on that list, so pscat and Ghostscript accept the same classes.
+%   - An unknown message is an error naming the class and the selector,
+%     unless the class defines /doesNotUnderstand, which receives the
+%     selector. Errors are `undefined` with the message as the offending
+%     command: `oop: Disc does not understand /frob`.
+%
+% Limits:
+%   - `restore` in a method of a save made before the send is refused: the
+%     send raises `oop: restore in a method of A undid a save made before
+%     the send` when it returns (Ghostscript refuses the restore itself, with
+%     invalidrestore). Take a save and its restore on the same side of a send.
+%   - Each send nests a few execution-stack frames. Ghostscript 10.07 raises
+%     execstackoverflow at 1000 nested sends between objects (mutual
+%     recursion A -> B -> A ...; 900 finish); pscat finishes 3000.
+%   - No encapsulation: an instance is a dictionary, and anything holding it
+%     can read and write its fields.
+%   - Cost, in interpreter steps per call in a `repeat` loop (an empty loop
+%     body costs 1): a plain procedure call 2; a self send rewritten to a
+%     bare name 2; a self send left a send (under a local dictionary) about
+%     190; a send from outside any method about 270; a send from one
+%     object's method to another about 320.
+
+% The library's record of the current send: the receiver and the dictionary
+% stack depth below its two dictionaries. `restore` can roll it back, so
+% oop--live checks it against the dictionary stack before trusting it, and
+% each send keeps its own copy in its frame for the way out.
+% @internal
+/oop--state << /self null /base 0 /cdepth 0 /cops 0 >> def
+
+% The operators a send frame runs, taken from systemdict at load so a user
+% redefinition cannot change them. Order: stopped exec.
+% @internal
+/oop--ops [ systemdict /stopped get systemdict /exec get ] def
+
+% @internal
+/oop--empty [ ] def
+
+% The library's keys in a class dictionary; an instance has one, /oop--isa.
+% @internal
+/oop--classkeys << /oop--class true /oop--name true /oop--super true
+  /oop--fields true /oop--table true /oop--own true >> def
+
+% The messages a class answers.
+% @internal
+/oop--classmsgs << /new true /class true /classname true /understands? true
+  /instanceof? true /describe true >> def
+
+% Names a field or method may not take besides the operators: the library's
+% vocabulary, and the three systemdict constants a field would shadow.
+% @internal
+/oop--reserved << /classbegin true /classend true /send true /self true
+  /super true /true true /false true /null true >> def
+
+% Operator names a field or method may not take. Fixed, so that every
+% interpreter refuses the same names: the operators in the systemdict of
+% pscat and of Ghostscript 10.07 (Ghostscript's names starting with a dot
+% left out). Compiled method bodies bind only the first group, the
+% operators both have (true), so a class runs the same on both; the second
+% group (false) is the operators only one of them has, and pdfmark, which
+% Ghostscript defines as a procedure. tests/oop.rs checks
+% that the list covers every operator pscat has.
+% @internal
+/oop--operators << [
+  /=only /abs /add /aload /anchorsearch /and /arc /arcn /arct /arcto /array /ashow /astore
+  /atan /awidthshow /begin /bind /bitshift /bytesavailable /cachestatus /ceiling /charpath
+  /clear /cleardictstack /cleartomark /clip /clippath /cliprestore /clipsave /closefile
+  /closepath /colorimage /concat /concatmatrix /copy /copypage /cos /count /countdictstack
+  /countexecstack /counttomark /cshow /currentblackgeneration /currentcacheparams
+  /currentcmykcolor /currentcolor /currentcolorrendering /currentcolorscreen /currentcolorspace
+  /currentcolortransfer /currentdash /currentdevparams /currentdict /currentfile /currentflat
+  /currentfont /currentglobal /currentgray /currentgstate /currenthalftone /currenthsbcolor
+  /currentlinecap /currentlinejoin /currentlinewidth /currentmatrix /currentmiterlimit
+  /currentobjectformat /currentoverprint /currentpacking /currentpagedevice /currentpoint
+  /currentrgbcolor /currentscreen /currentshared /currentsmoothness /currentstrokeadjust
+  /currentsystemparams /currenttransfer /currentundercolorremoval /currentuserparams /curveto
+  /cvi /cvlit /cvn /cvr /cvrs /cvs /cvx /def /defaultmatrix /definefont /defineresource
+  /defineuserobject /deletefile /dict /dictstack /div /dtransform /dup /eexec /end /eoclip
+  /eofill /eq /erasepage /exch /exec /execform /execstack /execuserobject /executeonly /exit
+  /exp /file /filenameforall /fileposition /fill /filter /findcolorrendering /findresource
+  /flattenpath /floor /flush /flushfile /for /forall /gcheck /ge /get /getinterval /glyphshow
+  /grestore /grestoreall /gsave /gstate /gt /identmatrix /idiv /idtransform /if /ifelse /image
+  /imagemask /index /ineofill /infill /initclip /initgraphics /initmatrix /instroke
+  /internaldict /inueofill /inufill /inustroke /invertmatrix /itransform /known /kshow /le
+  /length /lineto /ln /load /log /loop /lt /makefont /makepattern /matrix /maxlength /mod
+  /moveto /mul /ne /neg /newpath /noaccess /not /nulldevice /or /packedarray /pathbbox
+  /pathforall /pop /print /printobject /put /putinterval /quit /rand /rcheck /rcurveto
+  /read /readhexstring /readline /readonly /readstring /realtime /rectclip /rectfill
+  /rectstroke /renamefile /repeat /resetfile /resourceforall /resourcestatus /restore
+  /reversepath /rlineto /rmoveto /roll /rootfont /rotate /round /rrand /run /save /scale
+  /scalefont /scheck /search /selectfont /serialnumber /setbbox /setblackgeneration
+  /setcachedevice /setcachedevice2 /setcachelimit /setcacheparams /setcharwidth /setcmykcolor
+  /setcolor /setcolorrendering /setcolorscreen /setcolorspace /setcolortransfer /setdash
+  /setdevparams /setfileposition /setflat /setfont /setglobal /setgray /setgstate /sethalftone
+  /sethsbcolor /setlinecap /setlinejoin /setlinewidth /setmatrix /setmiterlimit
+  /setobjectformat /setoverprint /setpacking /setpagedevice /setpattern /setrgbcolor /setscreen
+  /setshared /setsmoothness /setstrokeadjust /setsystemparams /settransfer /setucacheparams
+  /setundercolorremoval /setuserparams /setvmthreshold /shfill /show /showpage /sin /sqrt
+  /srand /startjob /status /stop /stopped /store /string /stringwidth /stroke /strokepath /sub
+  /token /transform /translate /truncate /type /uappend /ucache /ucachestatus /ueofill /ufill
+  /undef /undefinefont /undefineresource /undefineuserobject /upath /usertime /ustroke
+  /ustrokepath /vmreclaim /vmstatus /wcheck /where /widthshow /write /writehexstring
+  /writeobject /writestring /xcheck /xor /xshow /xyshow /yshow
+] { true } forall [
+  /pdfmark
+  /.appendovals /.kernelcaps /.kernelmath /.kernelmode /.kernelshare /.kernelstats /.max /.min
+  /.permnoise2 /.sameclip /= /== /==only /=print /arccos /arcsin /begingroup /composefont
+  /copyscanlines /currentalpha /currentblendmode /currentdevice /currentdistillerparams
+  /currentfilename /currentoverprintmode /devforall /devstatus /echo /endgroup /eohitregion
+  /fbm2 /fbm3 /findencoding /findfont /findlibfile /flushpage /getenv /getsystemparam
+  /getuserparam /gnoise2 /gnoise2d /gnoise3 /handleerror /hitregion /kernelarray /kernelarrays
+  /kernelcompile /kernelimage /M /makeimagedevice /mark /max /min /noiseseed /pstack
+  /purgedevicecache /readreals /ridged2 /ridged3 /rsearch /runpdf /setalpha /setblendmode
+  /setdevice /setdistillerparams /setoverprintmode /stack /uncachedevice /vfbm2 /vfbm3 /vnoise2
+  /vnoise3 /writereals
+] { false } forall >> def
+
+% ( string -- ) raise `undefined` with the message as the offending command,
+% cut to 200 characters: Ghostscript refuses a longer name with limitcheck.
+% @internal
+/oop--fail { dup length 200 gt { 0 200 getinterval } if cvn cvx exec } bind def
+
+% ( a b -- ab )
+% @internal
+/oop--cat {
+  2 copy length exch length add string
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} bind def
+
+% ( any -- string ) a name or other value as text, for messages.
+% @internal
+/oop--str {
+  dup type /nametype eq { dup length string cvs } { pop (?) } ifelse
+} bind def
+
+% ( class -- string )
+% @internal
+/oop--cname {
+  dup type /dicttype eq { dup /oop--name known } { false } ifelse
+  { /oop--name get //oop--str exec } { pop (?) } ifelse
+} bind def
+
+% ( any -- bool ) an executable array, packed or not.
+% @internal
+/oop--isproc {
+  dup xcheck exch type dup /arraytype eq exch /packedarraytype eq or and
+} bind def
+
+% ( any -- bool ) a class: a dictionary that names itself under /oop--class.
+% A dictionary that only looks like one (forged, or with a wrong key) is not.
+% @internal
+/oop--isclass {
+  dup type /dicttype eq {
+    dup /oop--class known { dup /oop--class get eq } { pop false } ifelse
+  } { pop false } ifelse
+} bind def
+
+% ( any -- obj class true | any false ) is it an object, and of which class?
+% A class is its own class for dispatch.
+% @internal
+/oop--recv {
+  dup type /dicttype eq {
+    dup /oop--isa known {
+      dup /oop--isa get dup //oop--isclass exec { true } { pop false } ifelse
+    } {
+      dup //oop--isclass exec { dup true } { false } ifelse
+    } ifelse
+  } { false } ifelse
+} bind def
+
+% ( obj -- class )
+% @internal
+/oop--classof { dup /oop--class known not { /oop--isa get } if } bind def
+
+% ( -- ) clear the record of the current receiver if `restore` left it
+% stale (a save made inside a method and restored after it returned). A live
+% record's receiver is still open on the dictionary stack just above the
+% recorded base. The dictionary stack is only copied when the method has
+% opened dictionaries of its own.
+% @internal
+/oop--live {
+  //oop--state /self get null ne {
+    countdictstack //oop--state /base get 2 add
+    2 copy lt { pop pop false } {
+      eq { currentdict } {
+        currentglobal false setglobal
+        countdictstack array dictstack //oop--state /base get 1 add get
+        exch setglobal
+      } ifelse
+      //oop--state /self get eq
+    } ifelse
+    not { //oop--state /self null put } if
+  } if
+} bind def
+
+% @kind: Procedure
+% @summary: Push the receiver of the running method, or null outside any method.
+% @example: /P Object << /x 1 >> classbegin /me { self } def classend def << >> /new P send /me exch send
+/self { //oop--live exec //oop--state /self get } bind def
+
+% ( ... /selector parent -- ... ) run the parent's definition of the
+% selector in the receiver's context, which is already open.
+% @internal
+/oop--supersend {
+  /oop--table get exch 2 copy known not {
+    //oop--str exec (oop: no superclass method /) exch //oop--cat exec //oop--fail exec
+  } if
+  get exec
+} bind def
+
+% Outside a compiled method body `super` has no class to start from. Block
+% sends are not compiled, so it is refused in them too.
+% @kind: Procedure
+% @summary: Inside a method body, /m super send runs the superclass's /m on the receiver.
+% @example: /P Object << >> classbegin /hi { (P) } def classend def /Q P << >> classbegin /hi { /hi super send (Q) pop } def classend def /hi << >> /new Q send send
+/super {
+  (oop: super works only as /name super send inside a method body) //oop--fail exec
+} bind def
+
+% ( key -- ) refuse a field or method name the library cannot keep apart
+% from an operator, its own keys or its vocabulary.
+% @internal
+/oop--plain {
+  dup type /nametype ne {
+    pop (oop: a field or method name must be a name) //oop--fail exec
+  } if
+  //oop--reserved 1 index known
+  1 index //oop--str exec (oop-) anchorsearch { pop pop true } { pop false } ifelse or {
+    //oop--str exec (oop: /) exch //oop--cat exec
+    ( is reserved, choose another for a field or method) //oop--cat exec //oop--fail exec
+  } if
+  //oop--operators 1 index known {
+    //oop--str exec (oop: /) exch //oop--cat exec
+    ( is an operator name, choose another for a field or method) //oop--cat exec //oop--fail exec
+  } if
+  pop
+} bind def
+
+% Holds oop--compile, so that it can call itself: a `//` name is looked up
+% when the procedure is read, before it is defined.
+% @internal
+/oop--recurse [ null ] def
+
+% ( proc parent table depth -- proc' ) compile a method body: a copy with
+% `/m super send` turned into a lookup above the class the method is written
+% in, `/m self send` turned into the bare name `m` where m is in the table
+% and no `begin` is open (counted, as NeWS 2.0 did; a dictionary opened by a
+% procedure the method calls is not seen), and the fixed-list operators
+% bound. The result is an ordinary array, also for a packed body.
+% @internal
+/oop--compile {
+  7 dict begin
+  /oop.d exch def /oop.t exch def /oop.p exch def /oop.src exch def
+  /oop.i 0 def /oop.n /oop.src load length def
+  [ {
+    oop.i oop.n ge { exit } if
+    /oop.src load oop.i get /oop.i oop.i 1 add def
+    dup //oop--isproc exec {
+      oop.p oop.t oop.d //oop--recurse 0 get exec
+    } {
+      dup type /nametype eq {
+        dup xcheck {
+          dup /begin eq { /oop.d oop.d 1 add def } if
+          dup /end eq oop.d 0 gt and { /oop.d oop.d 1 sub def } if
+          dup /super eq oop.i oop.n lt and {
+            /oop.src load oop.i get dup xcheck exch /send eq and {
+              pop
+              oop.p null eq { (oop: super used in a class with no superclass) //oop--fail exec } if
+              dup type /nametype eq { dup xcheck not } { false } ifelse {
+                oop.p /oop--table get 1 index known not {
+                  //oop--str exec (oop: /) exch //oop--cat exec ( super send in ) //oop--cat exec
+                  oop.name //oop--str exec //oop--cat exec (, but its superclass has no /) //oop--cat exec
+                  /oop.src load oop.i 2 sub get //oop--str exec //oop--cat exec //oop--fail exec
+                } if
+              } if
+              oop.p //oop--supersend //oop--ops 1 get
+              /oop.i oop.i 1 add def
+            } if
+          } if
+          dup type /nametype eq { dup xcheck } { false } ifelse {
+            //oop--operators 1 index 2 copy known { get } { pop pop false } ifelse {
+              dup where { 1 index get dup type /operatortype eq { exch pop } { pop } ifelse } if
+            } if
+          } if
+        } {
+          oop.d 0 eq oop.i 1 add oop.n lt and {
+            /oop.src load oop.i get dup xcheck exch /self eq and
+            /oop.src load oop.i 1 add get dup xcheck exch /send eq and and
+            oop.t 2 index known and { cvx /oop.i oop.i 2 add def } if
+          } if
+        } ifelse
+      } if
+    } ifelse
+  } loop
+  ] cvx
+  end
+} bind def
+//oop--recurse 0 //oop--compile put
+
+%%SelfTest: oop-classbegin-arguments
+% { (Bad) Object << >> classbegin }
+%   (oop: classbegin takes a class name, a superclass or null, and the fields) cvn (a string for the name) mustguard
+% { /Bad 5 << >> classbegin }
+%   (oop: the superclass given to classbegin is not a class) cvn (a number for the superclass) mustguard
+% { /Bad << /oop--class 1 >> << >> classbegin }
+%   (oop: the superclass given to classbegin is not a class) cvn (a forged superclass) mustguard
+% { /Bad Object 5 classbegin }
+%   (oop: the fields given to classbegin must be a dictionary or an array of names) cvn (a number for the fields) mustguard
+% { /Bad Object { /x } classbegin }
+%   (oop: the fields given to classbegin must be a dictionary or an array of names) cvn (a procedure for the fields) mustguard
+%%EndSelfTest
+% @kind: Procedure
+% @summary: Open a class body: ( /Name superclass fields -- ); fields is a dictionary of defaults or an array of names.
+% @example: /Point Object << /x 0 /y 0 >> classbegin /sum { x y add } def classend def
+/classbegin {
+  2 index type /nametype ne {
+    (oop: classbegin takes a class name, a superclass or null, and the fields) //oop--fail exec
+  } if
+  1 index dup null eq { pop } {
+    //oop--isclass exec not { (oop: the superclass given to classbegin is not a class) //oop--fail exec } if
+  } ifelse
+  dup type /dicttype ne {
+    dup type dup /arraytype eq exch /packedarraytype eq or 1 index xcheck not and not {
+      (oop: the fields given to classbegin must be a dictionary or an array of names) //oop--fail exec
+    } if
+    << exch { null } forall >>
+  } if
+  3 dict dup /oop.fields 4 -1 roll put dup /oop.parent 4 -1 roll put
+  dup /oop.name 4 -1 roll put
+  20 dict begin
+  /oop--args exch def
+} bind def
+
+% ( -- /Name class ) the work of classend, with the class body open.
+% @internal
+/oop--classend {
+  currentdict /oop--args known not { (oop: classend with no classbegin open) //oop--fail exec } if
+  currentdict end
+  12 dict begin
+  /oop.body exch def
+  oop.body /oop--args get { def } forall
+  oop.body /oop--args undef
+  /oop.ptable oop.parent null eq { 0 dict } { oop.parent /oop--table get } ifelse def
+  /oop.all oop.parent null eq { 8 dict } {
+    oop.parent /oop--fields get dup length oop.fields length add dict copy
+  } ifelse def
+  oop.fields {
+    1 index //oop--plain exec
+    oop.ptable 2 index known {
+      pop //oop--str exec (oop: /) exch //oop--cat exec
+      ( is a method of a superclass, choose another name for the field) //oop--cat exec //oop--fail exec
+    } if
+    oop.all 3 1 roll put
+  } forall
+  /oop.table oop.ptable dup length oop.body length add 4 add dict copy def
+  oop.body {
+    1 index //oop--plain exec
+    oop.all 2 index known {
+      pop //oop--str exec (oop: /) exch //oop--cat exec ( is both a field and a method of ) //oop--cat exec
+      oop.name //oop--str exec //oop--cat exec //oop--fail exec
+    } if
+    oop.table 3 1 roll put
+  } forall
+  % Compile once every name the class understands is in its table.
+  oop.body {
+    dup //oop--isproc exec {
+      oop.parent oop.table 0 //oop--compile exec oop.table 3 1 roll put
+    } { pop pop } ifelse
+  } forall
+  /oop.class 8 dict def
+  oop.class /oop--class oop.class put
+  oop.class /oop--name oop.name put
+  oop.class /oop--super oop.parent put
+  oop.class /oop--fields oop.all put
+  oop.class /oop--table oop.table put
+  oop.class /oop--own oop.body put
+  oop.name oop.class
+  end
+} bind def
+
+%%SelfTest: oop-classend-refusals
+% { /Bad Object << /scale 1 >> classbegin classend }
+%   (oop: /scale is an operator name, choose another for a field or method) cvn (an operator's name) mustguard
+% { /Bad Object [ /arcsin ] classbegin classend }
+%   (oop: /arcsin is an operator name, choose another for a field or method) cvn (a Ghostscript operator's name) mustguard
+% { /Bad Object << >> classbegin /oop--x { } def classend }
+%   (oop: /oop--x is reserved, choose another for a field or method) cvn (a library name) mustguard
+% { /Bad Object << /self 1 >> classbegin classend }
+%   (oop: /self is reserved, choose another for a field or method) cvn (the vocabulary) mustguard
+% { /Bad Object << /new 1 >> classbegin classend }
+%   (oop: /new is a method of a superclass, choose another name for the field) cvn (a field over a method) mustguard
+% { /Bad Object << /m 1 >> classbegin /m { } def classend }
+%   (oop: /m is both a field and a method of Bad) cvn (a method over a field) mustguard
+% { /Bad null << >> classbegin /m { /m super send } def classend }
+%   (oop: super used in a class with no superclass) cvn (super with no superclass) mustguard
+% { /Bad Object << >> classbegin /m { /m super send } def classend }
+%   (oop: /m super send in Bad, but its superclass has no /m) cvn (super to a missing method) mustguard
+% { classend } (oop: classend with no classbegin open) cvn (no class open) mustguard
+% { /Ok Object << /x 1 >> classbegin /getx { x } def classend pop pop } (a plain class) mustpass
+%%EndSelfTest
+% A refused class leaves no dictionary open and no operand behind.
+% @kind: Procedure
+% @summary: Close a class body and leave /Name and the class for def; checks names and compiles the methods.
+% @example: /Point Object << /x 0 /y 0 >> classbegin /sum { x y add } def classend def
+/classend {
+  //oop--state /cdepth countdictstack
+    currentdict /oop--args known { 1 sub } if dup 3 lt { pop 3 } if put
+  //oop--state /cops count 2 sub put
+  //oop--classend stopped {
+    countdictstack //oop--state /cdepth get sub dup 0 gt { { end } repeat } { pop } ifelse
+    count //oop--state /cops get sub dup 0 gt { { pop } repeat } { pop } ifelse
+    stop
+  } if
+} bind def
+
+% ( obj class -- message ) the error path of the field check: take out every
+% key that does not belong, put back what was removed, and say what happened.
+% @internal
+/oop--repair {
+  6 dict begin /oop.c exch def /oop.o exch def
+  oop.o oop.c eq {
+    /oop.ok //oop--classkeys def
+    /oop.where (class ) oop.c //oop--cname exec //oop--cat exec def
+  } {
+    /oop.ok oop.c /oop--fields get def
+    /oop.where oop.c //oop--cname exec def
+  } ifelse
+  /oop.strays [ oop.o { pop dup /oop--isa eq oop.o oop.c ne and oop.ok 2 index known or { pop } if } forall ] def
+  oop.strays { oop.o exch undef } forall
+  /oop.missing [
+    oop.o oop.c eq {
+      oop.o /oop--class known not { oop.o /oop--class oop.o put /oop--class } if
+      //oop--classkeys { pop dup oop.o exch known { pop } if } forall
+    } {
+      oop.o /oop--isa known not { oop.o /oop--isa oop.c put /oop--isa } if
+      oop.ok { 1 index oop.o exch known { pop pop } { 1 index exch oop.o 3 1 roll put } ifelse } forall
+    } ifelse
+  ] def
+  oop.strays length 0 gt {
+    oop.strays 0 get //oop--str exec (oop: undeclared field /) exch //oop--cat exec
+    ( defined in a method of ) //oop--cat exec oop.where //oop--cat exec
+  } {
+    oop.missing length 0 gt {
+      oop.missing 0 get //oop--str exec (oop: a method removed /) exch //oop--cat exec
+      ( from ) //oop--cat exec oop.o oop.c eq { () } { (an instance of ) } ifelse //oop--cat exec
+      oop.where //oop--cat exec
+    } { (oop: a method changed the keys of ) oop.where //oop--cat exec } ifelse
+  } ifelse
+  end
+} bind def
+
+% ( flag obj class saved prevself prevbase entrybase level -- ) leave a send:
+% close whatever the method left open, check the receiver's keys, put the
+% sender's dictionaries and the record back, and pass a stop on. Everything
+% it needs comes from the frame, since `restore` may have rolled the record
+% back.
+% @internal
+/oop--leave {
+  % The repair path makes dictionaries that hold local objects, so the way
+  % out runs in local VM; the caller's mode is put back on every exit.
+  currentglobal 9 1 roll false setglobal
+  countdictstack 2 index sub dup 0 gt { { end } repeat } { pop } ifelse
+  vmstatus pop pop gt
+  //oop--state /base get 2 index ne or
+  //oop--state /self get 7 index ne or
+  exch pop                                        % flag obj class saved prevself prevbase restored
+  % After such a restore the receiver and its class may be gone (made after
+  % the save), so their keys are not checked.
+  dup { null } {
+    5 index 5 index
+    2 copy eq { 6 } { dup /oop--fields get length 1 add } ifelse
+    2 index length eq { pop pop null } { //oop--repair exec } ifelse
+  } ifelse
+  //oop--state /base 4 index put
+  //oop--state /self 5 index put
+  4 index dup length 1 sub -1 0 { 1 index exch get begin } for pop
+  exch {
+    pop 3 index //oop--cname exec dup (?) eq {    % the class too was made after the save
+      pop (oop: restore in a method undid a save made before the send)
+    } {
+      (oop: restore in a method of ) exch //oop--cat exec
+      ( undid a save made before the send) //oop--cat exec
+    } ifelse
+  } if
+  7 1 roll pop pop pop pop pop                    % mode message flag
+  3 -1 roll setglobal
+  { pop stop } if
+  dup null eq { pop } { //oop--fail exec } ifelse
+} bind def
+
+%%SelfTest: oop-send-refusals
+% { /x << >> send } (oop: send needs an object) cvn (a plain dictionary) mustguard
+% { /x << /oop--class 1 >> send } (oop: send needs an object) cvn (a forged class) mustguard
+% { /x << /oop--isa << /oop--table 1 >> >> send } (oop: send needs an object) cvn (a forged instance) mustguard
+% { /frob << >> /new Object send send } (oop: Object does not understand /frob) cvn (an unknown message) mustguard
+% { /init Object send } (oop: only /new and the introspection messages go to a class, here Object) cvn (an instance message to a class) mustguard
+% { 5 << >> /new Object send send } (oop: send needs a selector name or a procedure) cvn (a number as selector) mustguard
+% { << /q 1 >> /new Object send } (oop: /new given an undeclared field /q) cvn (an undeclared field) mustguard
+% /classname << >> /new Object send send /Object eq (introspection) mustbe
+%%EndSelfTest
+% @kind: Procedure
+% @summary: Send a message ( ... /selector obj -- ... ) or run a block as a method ( ... {proc} obj -- ... ).
+% @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send send
+/send {
+  //oop--recv exec not { (oop: send needs an object) //oop--fail exec } if   % sel obj class
+  2 copy eq {
+    2 index type /nametype eq { //oop--classmsgs 3 index known } { false } ifelse not {
+      //oop--cname exec (oop: only /new and the introspection messages go to a class, here )
+      exch //oop--cat exec //oop--fail exec
+    } if
+  } if
+  2 index type /nametype eq {
+    dup /oop--table get 3 index 2 copy known {
+      get 4 -1 roll pop 3 1 roll                  % method obj class
+    } {
+      pop /doesNotUnderstand 2 copy known {
+        get 3 1 roll                              % /selector handler obj class
+      } {
+        pop pop //oop--cname exec ( does not understand /) //oop--cat exec
+        2 index //oop--str exec //oop--cat exec (oop: ) exch //oop--cat exec //oop--fail exec
+      } ifelse
+    } ifelse
+  } {
+    2 index //oop--isproc exec not {
+      pop (oop: send needs a selector name or a procedure) //oop--fail exec
+    } if
+  } ifelse
+  //oop--live exec
+  1 index //oop--state /self get eq { pop pop exec } {   % a send to self needs no new context
+    % The frame holds local objects, so it is built in local VM; the method
+    % runs under the caller's allocation mode.
+    currentglobal 4 1 roll false setglobal
+    //oop--state /self get null eq { //oop--empty } {     % the sender's dictionaries, innermost first
+      [ countdictstack //oop--state /base get sub { currentdict end } repeat ]
+    } ifelse
+    //oop--state /self get //oop--state /base get countdictstack vmstatus pop pop
+    % method obj class saved prevself prevbase entrybase level
+    //oop--state /base 3 index put
+    //oop--state /self 8 index put
+    5 index /oop--table get begin 6 index begin
+    % Built with [ ], not astore: pscat journals a store into a new array, so a
+    % restore inside the method would empty the frame before it could leave.
+    //oop--ops 0 get 8 1 roll //oop--leave //oop--ops 1 get [ 12 1 roll ] cvx exch setglobal exec
+  } ifelse
+} bind def
+
+% Object, the root class. /new is a class message; /init is the hook it runs
+% on the new instance. Built inside a procedure because build.rs's catalog
+% scanner reads only `/name value def` at the top level.
+{
+/Object null << >> classbegin
+  % ( values /new Class send -- instance ) values: a dictionary of field values.
+  /new {
+    self //oop--isclass exec not { (oop: /new goes to a class, not an instance) //oop--fail exec } if
+    dup type /dicttype ne { (oop: /new takes a dictionary of field values) //oop--fail exec } if
+    self /oop--fields get dup length 1 add dict copy
+    exch {
+      2 index 2 index known not {
+        pop //oop--str exec (oop: /new given an undeclared field /) exch //oop--cat exec //oop--fail exec
+      } if
+      2 index 3 1 roll put
+    } forall
+    dup /oop--isa self put
+    dup /init exch send
+  } def
+  /init { } def
+  /class { self //oop--classof exec } def
+  /classname { self //oop--classof exec /oop--name get } def
+  % ( /selector -- bool )
+  /understands? { self //oop--classof exec /oop--table get exch known } def
+  % ( class -- bool ) is the receiver's class this class or one below it?
+  /instanceof? {
+    self //oop--classof exec {
+      dup null eq { pop pop false exit } if
+      2 copy eq { pop pop true exit } if
+      /oop--super get
+    } loop
+  } def
+  % Print the class, its chain, its fields and its messages.
+  /describe {
+    self //oop--classof exec dup //oop--cname exec print
+    dup { /oop--super get dup null eq { pop exit } if dup ( < ) print //oop--cname exec print } loop
+    (\n  fields:) print dup /oop--fields get { pop ( ) print //oop--str exec print } forall
+    (\n  messages:) print /oop--table get { pop ( ) print //oop--str exec print } forall (\n) print
+  } def
+classend def
+} exec
+% The catalog entry for the class just built; the def changes nothing.
+% @kind: Dial
+% @summary: The root class. Every class descends from it; it answers /new, /init and the introspection messages.
+% @example: /Point Object << /x 0 /y 0 >> classbegin classend def
+/Object Object def
+
+% @kind: Procedure
+% @summary: True for a class or an instance made by lib/oop.ps.
+% @example: << >> oop-object?
+/oop-object? { //oop--recv exec { pop pop true } { pop false } ifelse } bind def
+
+% @kind: Procedure
+% @summary: True for a class made by classbegin and classend.
+% @example: Object oop-class?
+/oop-class? { //oop--recv exec { eq } { pop false } ifelse } bind def
+
+% ( /selector obj -- proc ) a procedure that sends the message later, for a
+% callback kept after the method that made it has returned.
+% @kind: Procedure
+% @summary: Make a procedure that sends a selector to an object when run, keeping its receiver.
+% @example: /P Object << /x 3 >> classbegin /getx { x } def classend def /getx << >> /new P send oop-bound exec
+/oop-bound { [ 3 1 roll //send //oop--ops 1 get ] cvx } bind def
