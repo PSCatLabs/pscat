@@ -9,8 +9,8 @@ reproducible from the committed sources before the change). `lib/` and `src/` ar
 | Finding | Fix |
 |---|---|
 | Status at tick 60 ran ahead of the gauge (66% under "72%") | The gauge eases 13% of the way a tick, so it needs about 30 ticks to read its goal. The `/Build` message now arrives at script tick 35 (heard at 36, it was 45/46), and the strip shows frame 70, the last frame before the Build window is lifted. The gauge reads 72%. Moving the message was needed: with it at 45, the latest frame before the lift would read 70%. |
-| Dial hand near one o'clock under "back to twelve" (tick 105) | The strip shows frame 97, one tick after the reset (the hand turns 2.4 degrees a tick). |
-| Pointer covered the "Resume" label (tick 30) | The Pause button is 124 wide (was 92) and the script presses it at x 58, its left end, so the pointer glyph (13 points wide) stops short of the label, which now starts at x 85. |
+| Dial hand near one o'clock under "back to twelve" (tick 105) | The strip shows frame 97, one tick after the reset heard at 96 (the hand turns 2.4 degrees a tick and has stepped twice, 4.8 degrees). |
+| Pointer covered the "Resume" label (tick 30) | The Pause button is 124 wide (was 92) and the script presses it at x 58, its left end, so the pointer glyph (13 points wide) stops short of the label, which now starts at about x 84. |
 | Small type in the windows | Window titles 12 to 16, button captions 12 to 15, gauge number 20 to 24, gauge caption 11 to 14 (and a little darker). The page, the cells and the 0.75 scale are unchanged. |
 
 The strip is now ticks 0, 30, 70, 84, 97, 140. `tests/oop_psanim.rs` only changes the tick the gauge line is heard
