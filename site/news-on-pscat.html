@@ -8,6 +8,9 @@
 .shot { margin: 18px 0 6px; }
 .shot img { width:100%; height:auto; border:1px solid var(--edge); border-radius:6px; background:#fff; }
 .shot figcaption { color:var(--dim); font-size:13px; margin-top:6px; max-width:72ch; }
+.film { margin: 22px 0 8px; }
+.film video { display:block; width:100%; height:auto; aspect-ratio:16/9; border:1px solid var(--edge); border-radius:6px; background:#14161c; }
+.film figcaption { color:var(--dim); font-size:13px; margin-top:6px; max-width:72ch; }
 .status { border-left:3px solid var(--accent); padding:2px 0 2px 14px; color:var(--dim); }
 .parts { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin:16px 0 6px; }
 .parts div { border:1px solid var(--edge); border-radius:6px; padding:10px 14px; background:var(--panel); }
@@ -35,12 +38,46 @@ td.no { color:var(--dim); }
   psanim already go, with two programs you can run, and what is still to
   build.</p>
 
+  <figure class="film">
+    <video controls playsinline preload="metadata" width="1280" height="720"
+      poster="assets/video/news-explainer.png"
+      aria-label="NeWS for the age of agents, the engineering cut: a silent animated explainer in five captioned parts">
+      <source src="assets/video/news-explainer.mp4" type="video/mp4">
+      <a href="assets/video/news-explainer.mp4">Download the film (MP4)</a>
+    </video>
+    <figcaption>The engineering cut: this page as a film, 1 min 55 s, no sound
+    (the captions are the narration). Five parts: NeWS in 1986; the pieces
+    today; what objects add; what is built, sketched and planned; why it
+    matters for agents. The film is itself a psanim movie written on
+    <code>lib/oop.ps</code>: the desk in the display and the bouncing spark
+    are live objects, stepped thirty times a second.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_psanim/news_explainer.ps">Source</a>.</figcaption>
+  </figure>
+
   <p class="status">Status, December 2026: the two programs on this page run
   today, on pscat and inside psanim 0.2.0. Everything under "The plan" is a
   proposal. The long form, with every source and measurement, is the
   <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/news-on-pscat.md">design document</a>.
   The page before this one is
   <a href="oop-postscript.html">Objects in PostScript, after NeWS</a>.</p>
+
+  <h2>In one minute</h2>
+  <figure class="film">
+    <video controls playsinline preload="metadata" width="1280" height="720"
+      poster="assets/video/news-product.png"
+      aria-label="Send a program once, get a living surface: a silent one-minute film of what a pscat surface does">
+      <source src="assets/video/news-product.mp4" type="video/mp4">
+      <a href="assets/video/news-product.mp4">Download the film (MP4)</a>
+    </video>
+    <figcaption>The short cut, 58 s, no sound: what you get. An agent writes
+    one program; the surface redraws itself from small inputs (a number a
+    host sets by name) and answers its own clicks; the output is exact and
+    repeatable. It runs today in the
+    browser, on the command line and in psanim. Sending a message later to a
+    surface that is still running, over MCP, is shown dashed because it is
+    not built yet.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/oop_psanim/news_product.ps">Source</a>.</figcaption>
+  </figure>
 
   <h2>The question, and the short answer</h2>
   <p>pscat has an object system, <code>lib/oop.ps</code>: classes, messages
@@ -290,7 +327,13 @@ pscat --page 1110x1074 --png desk.png examples/oop_psanim/desk.ps
 
 # with psanim 0.2.0: the same files as clips
 psanim sheet  --read-root . examples/oop_psanim/desk.ps -o sheet.png
-psanim render --read-root . examples/oop_psanim/cast.ps -o cast.gif</code></pre>
+psanim render --read-root . examples/oop_psanim/cast.ps -o cast.gif
+
+# the two films at the top of this page
+psanim render --read-root . examples/oop_psanim/news_explainer.ps -o news-explainer.mp4
+psanim render --read-root . examples/oop_psanim/news_product.ps -o news-product.mp4
+# or one frame of a film on pscat alone: here, psanim's frame 1700
+pscat --page 1280x720 --png frame.png -e '/NewsFrameAt 1700 def (examples/oop_psanim/news_explainer.ps) run'</code></pre>
   <p><code>--read-root .</code> lets psanim 0.2.0 find
   <code>lib/oop.ps</code>, which is newer than the pscat it was built on.</p>
 

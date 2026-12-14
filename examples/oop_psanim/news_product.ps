@@ -1,0 +1,89 @@
+%!PS-Adobe-3.0
+%%Title: NeWS on pscat, the product cut: what a surface you send once can do, played by psanim
+%%BoundingBox: 0 0 1330 400
+%%EndComments
+% Issue #1817. The short film, for someone deciding whether to try pscat:
+% an agent writes one program and gets a surface that redraws itself from
+% small inputs (a named number a host sets: what psanim calls a signal, and
+% what exists today; an input that carries a dictionary is planned, and only
+% the engineering cut shows it, dashed) and answers its own clicks; the output is exact and
+% repeatable; it runs today in the browser, on the command line and in
+% psanim, and live agent sessions over MCP are marked as coming, not as
+% shipped. 58 seconds, no sound. It is cut from the same scenes as the
+% engineering cut (news_explainer.ps); both run news_scenes.ps.
+%
+%   psanim render --read-root . examples/oop_psanim/news_product.ps -o news-product.mp4 --crf 22
+%   pscat --page 1330x400 --png strip.png examples/oop_psanim/news_product.ps
+%   /NewsFrameAt 700 def (examples/oop_psanim/news_product.ps) run      % psanim's frame 700
+
+(examples/oop_psanim/news_scenes.ps) run
+
+/NewsCut <<
+  /label (pscat: a display you send programs to)
+  /scenes [
+    << /t0 0 /dur 4
+       /kicker (pscat)
+       /title (Send a program once.) /title2 (Get a living surface.)
+       /under (PostScript objects that draw themselves and answer for themselves)
+    >> /new NewsTitle send
+
+    << /t0 4 /dur 27 /tag (one program, one surface)
+       /who (an AI agent) /whosub (writes one program)
+       /screen (a surface) /wiresays (PostScript, once)
+       /cuesays [ (the press, as an event: a dictionary) (an input by name: a number the host sets) ]
+       /parcels [ [ 1.2 (one program) /teal 0 ]
+                  [ 11.0 (build = 0.45) /amber 1 ]
+                  [ 13.5 (build = 0.72) /amber 1 ] ]
+       /shows 3.2 /dims 9.5 /feed 9.5 /feedsays [ (a clock or a sensor) (no model call) ]
+       /surface NxSurfaceMake
+       /cues [ [ 390 << /Name /Build /Value 0.45 >> (build = 0.45) ] [ 465 << /Name /Build /Value 0.72 >> (build = 0.72) ]
+               [ 630 << /Name /Down /X 120 /Y 122 >> (<< /Name /Down /X 120 /Y 122 >>) ] [ 735 << /Name /Down /X 120 /Y 122 >> (<< /Name /Down /X 120 /Y 122 >>) ] ]
+       /says [ [ 0 [ (An AI agent writes one PostScript program. Out comes)
+                     (a surface: a dashboard, a set of widgets, a picture frame.) ] ]
+               [ 9 [ (It redraws itself from small inputs.)
+                     (No model call for each update.) ] ]
+               [ 18 [ (It answers its own clicks.)
+                      (The logic lives in the surface.) ] ] ]
+    >> /new NewsLink send
+
+    << /t0 31 /dur 10 /tag (what comes out)
+       /heading (drawn by an interpreter, not guessed by a model) /cardw 340
+       /cards [ [ (exact) [ (vector shapes and real type,) (sharp at any size) ] /have (curveto) ]
+                [ (print-ready) [ (PNG, SVG and PDF) (from the same program) ] /have (--pdf  --svg  --png) ]
+                [ (repeatable) [ (the same input gives) (the same pixels) ] /have (same in, same out) ] ]
+       /says [ [ 0 [ (Exact and checkable: sharp vector output, print-ready PDF,)
+                     (and the same input gives the same pixels.) ] ] ]
+    >> /new NewsCards send
+
+    << /t0 41 /dur 10 /tag (where it runs)
+       /heading (solid: today.  dashed: coming.)
+       /cards [ [ (the browser) [ (a WebAssembly build,) (nothing to install) ] /have (wasm) ]
+                [ (the command line) [ (pscat: one program in,) (PNG, SVG or PDF out) ] /have ($ pscat) ]
+                [ (psanim) [ (films, and widgets) (that stay live) ] /have (30 ticks/s) ]
+                [ (agent sessions) [ (send now, message later,) (over MCP: coming) ] /plan (MCP) ] ]
+       /says [ [ 0 [ (Runs today in the browser, on the command line and in psanim.)
+                     (Live agent sessions are coming.) ] ] ]
+    >> /new NewsCards send
+
+    << /t0 51 /dur 7
+       /kicker (pscat: a PostScript interpreter for agents)
+       /title (Send a program once.)
+       /under (See how it works, and how much of it is built.)
+       /url (pscatlabs.github.io/pscat)
+    >> /new NewsTitle send
+  ]
+>> /new NewsFilm send def
+
+/animation where {
+  pop
+  << /Size [NxW NxH] /Duration 58 /FPS NxRate /StepRate NxRate
+     /Background [0.078 0.086 0.110] >> animation
+  /step { /tick NewsCut send } def
+  /scene { /paint NewsCut send } def
+} {
+  /NewsFrameAt where {
+    pop NewsFrameAt { /tick NewsCut send } repeat /paint NewsCut send showpage
+  } {
+    NewsCut [ 80 250 500 620 790 1100 1400 1650 ] NxStrip
+  } ifelse
+} ifelse
