@@ -1,0 +1,81 @@
+## oop: oop-reserve, so a host can protect its own words (issue #1815, 2026-12-14)
+
+Phase 0.2 of the NeWS-on-pscat roadmap (`docs/design/news-on-pscat.md`,
+section 8; parent epic #1813). `lib/oop.ps` already refused a field or method
+named like an operator, one of its own `oop-` keys or its vocabulary (#1780),
+but knew nothing of a host's words. Inside a method the instance sits above
+the host's dictionaries, so a field called `width` hides psanim's `width` for
+that object's methods, silently (section 1, gap 2). The sketches in
+`examples/oop_psanim/` walked into three of them (`backdrop`, `ground`, `note`).
+
+### Decision: one word, `oop-reserve`
+
+`oop-reserve` ( `/name --` or `[ /name ... ] --` ) adds names to a dictionary
+of the host's words, `oop--hostwords`, which `oop--plain` (the name check
+every own field, method and protocol selector goes through) reads after the
+operator list. A class that takes one is refused when it is closed:
+
+    oop: /backdrop is reserved by the host, choose another for a field or method
+
+- A separate dictionary, not `oop--reserved`, so the message says where the
+  name comes from ("by the host"); the library's own vocabulary keeps its
+  message. The check holds the dictionary itself (`//oop--hostwords`), and
+  `oop-reserve` puts into it, so the five call sites see later additions.
+- The argument is a name, or a literal array of names (packed accepted, as
+  `oop--fieldsdict` does). Every element is checked before any is added, so a
+  refused call (`[ /a 5 ] oop-reserve`) reserves nothing.
+- A reservation is an ordinary `put`: a `restore` of a save made before it
+  takes it back. That is what a host that rolls back each frame wants; a
+  host reserves once, in its prelude, before the program's first save.
+
+### What it does not do (documented in the library header)
+
+- **No recheck of what exists.** A class, trait or protocol closed before
+  the call is not checked again, and a subclass's inherited fields are not
+  checked (they never pass through `oop--plain`; only a class's own names
+  do). The host calls it before any class is defined; a recheck would need
+  a list of every class, which the library does not keep. Pinned by a check
+  (a class closed before the reservation, and a subclass of it, still work).
+- **Top-level procedures are not covered.** `cast.ps`'s `backdrop` is a
+  global procedure, not a field or method, so no class check can see it;
+  renaming it is the example's business (stage 2 of this issue).
+- **psanim's word list is not here.** psanim's prelude makes the call
+  (roadmap 0.3, psanim repo); this library knows no host by name.
+
+### Cost
+
+`send` is not touched: the extra test runs only at `classend`,
+`oop-traitend` and `oop-protocol`, once per own name. pscat `ci` build at
+`2fdbdd99` plus this change, steps per call in a `repeat` loop (the difference
+between 1000 and 3000 calls over 2000, as in #1803):
+
+| Call | `origin/main` | this change | this change, 9 words reserved |
+|---|---|---|---|
+| `send` from outside any method | 293 | 293 | 293 |
+| `send` to another object from a method | 343 | 343 | 343 |
+
+Loading the library costs 103 steps more (the new definitions), and the
+`oop-reserve` call with nine names 121 more, once.
+
+### Tests
+
+- `tests/data/oop_checks.ps`, 11 more checks (144), placed last since a
+  reservation lasts for the rest of the program. The same lines print on
+  pscat and on Ghostscript 10.07.1, each plain and under `true setpacking`
+  (one md5 for all four). Covered: a reserved field (dictionary and array
+  forms), a method, a trait's field and method, a protocol selector, the
+  single-name, array and packed-array forms, the refusal of a bad argument
+  and that it reserves nothing, classes closed earlier still working, a
+  reservation under global allocation, one undone by `restore`, and the
+  operator message still coming first.
+- A `%%SelfTest` block, `oop-reserve`, in `lib/oop.ps`.
+- Mutations, by hand: with the `oop--hostwords` test in `oop--plain` taken
+  out, 7 checks fail; with the elements added as they are checked (no
+  check-first), the "reserves none of them" check fails.
+
+### DEVIATIONS
+
+| Asked | Shipped | Why |
+|---|---|---|
+| "a class that defines `/backdrop` as a field then fails at classend" | It does; a trait fails at `oop-traitend` and a protocol at `oop-protocol`, which run the same name check | One check for every place a name is declared. |
+| The issue's form `[names] --`, or one name | Both, plus a packed array | Matches how the library accepts field lists. |

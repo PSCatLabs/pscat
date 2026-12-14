@@ -4,8 +4,8 @@
 % Classes and message sending in the style of NeWS (Densmore 1986), in pure
 % Level 2 PostScript; runs unchanged on Ghostscript. Design and reasons:
 % docs/design/oop-postscript.md. Decisions taken here: notes/1780-oop-core.md,
-% notes/1781-oop-traits-protocols.md, notes/1782-oop-functional-aspect.md and
-% notes/1803-oop-scratch.md.
+% notes/1781-oop-traits-protocols.md, notes/1782-oop-functional-aspect.md,
+% notes/1803-oop-scratch.md and notes/1815-oop-reserve.md.
 %
 %   /Shape Object << /x 0 /y 0 >> classbegin   % name, superclass, fields with defaults
 %     /area { 0 } def                          % a procedure in the body is a method
@@ -46,6 +46,8 @@
 %     method and no `begin` is open at that point; and the operators that
 %     pscat and Ghostscript both have are bound (oop--operators). A field or method may not take a
 %     name on that list, so pscat and Ghostscript accept the same classes.
+%     A host adds its own words to the names refused with
+%     `[ /now /dt ] oop-reserve`, before any class is defined (#1815).
 %   - An unknown message is an error naming the class and the selector,
 %     unless the class defines /doesNotUnderstand, which receives the
 %     selector. Errors are `undefined` with the message as the offending
@@ -163,6 +165,13 @@
 % @internal
 /oop--reserved << /classbegin true /classend true /send true /self true
   /super true /true true /false true /null true >> def
+
+% Names the host has reserved with oop-reserve (#1815): a host's own words,
+% which a field or method of the same name would hide inside that object's
+% methods. Empty until a host adds to it; oop-reserve puts into it, and
+% oop--plain holds it, so every check sees the names added later.
+% @internal
+/oop--hostwords << >> def
 
 % Operator names a field or method may not take. Fixed, so that every
 % interpreter refuses the same names: the operators in the systemdict of
@@ -438,7 +447,7 @@
 } bind def
 
 % ( key -- ) refuse a field or method name the library cannot keep apart
-% from an operator, its own keys or its vocabulary.
+% from an operator, its own keys or its vocabulary, or that the host reserved.
 % @internal
 /oop--plain {
   dup type /nametype ne {
@@ -453,8 +462,47 @@
     //oop--str exec (oop: /) exch //oop--cat exec
     ( is an operator name, choose another for a field or method) //oop--cat exec //oop--fail exec
   } if
+  //oop--hostwords 1 index known {
+    //oop--str exec (oop: /) exch //oop--cat exec
+    ( is reserved by the host, choose another for a field or method) //oop--cat exec //oop--fail exec
+  } if
   pop
 } bind def
+
+% A host that runs programs written with this library (psanim's prelude, for
+% one) names its own words here, before any class is defined, so that a
+% class taking one as a field or method name is refused when it is closed,
+% instead of hiding the host's word inside its methods. Every name is
+% checked before any is added, so a refused call reserves nothing. A class,
+% trait or protocol closed before the call is not checked again, and neither
+% are the fields a subclass inherits from one. A reservation is an ordinary
+% `put`: a `restore` of a save made before it takes it back.
+% @kind: Procedure
+% @summary: Reserve a host's words so that no field or method may take them: ( /name -- ) or ( [ /name ... ] -- ); a class that does is refused at classend.
+% @example: [ /backdrop /ground ] oop-reserve
+/oop-reserve {
+  dup type /nametype eq {
+    //oop--hostwords exch true put
+  } {
+    dup type dup /arraytype eq exch /packedarraytype eq or 1 index xcheck not and {
+      true 1 index { type /nametype eq and } forall
+    } { false } ifelse
+    not { pop (oop: oop-reserve takes a name or an array of names) //oop--fail exec } if
+    { //oop--hostwords exch true put } forall
+  } ifelse
+} bind def
+
+%%SelfTest: oop-reserve
+% { 5 oop-reserve } (oop: oop-reserve takes a name or an array of names) cvn (a number) mustguard
+% { { /a /b } oop-reserve } (oop: oop-reserve takes a name or an array of names) cvn (a procedure) mustguard
+% { [ /a (b) ] oop-reserve } (oop: oop-reserve takes a name or an array of names) cvn (a string in the array) mustguard
+% { mark { [ /a 5 ] oop-reserve } stopped pop cleartomark /A Object << /a 1 >> classbegin classend pop pop }
+%   (a refused call reserves nothing) mustpass
+% { /ground oop-reserve /S Object << /ground 96 >> classbegin classend }
+%   (oop: /ground is reserved by the host, choose another for a field or method) cvn (a reserved field) mustguard
+% { [ /backdrop ] oop-reserve /S Object << >> classbegin /backdrop { } def classend }
+%   (oop: /backdrop is reserved by the host, choose another for a field or method) cvn (a reserved method) mustguard
+%%EndSelfTest
 
 % Holds oop--compile, so that it can call itself: a `//` name is looked up
 % when the procedure is read, before it is defined.

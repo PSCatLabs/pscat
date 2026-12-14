@@ -1,4 +1,4 @@
-//! lib/oop.ps (#1780, #1781, #1782): classes, send, self and super, traits,
+//! lib/oop.ps (#1780, #1781, #1782, #1803, #1815): classes, send, self and super, traits,
 //! protocols, self-description, and the callbacks, advice and tracing that
 //! work with lib/functional.ps and lib/aspect.ps. The check corpus in
 //! tests/data/oop_checks.ps runs everything the phase 1 prototype's
@@ -16,7 +16,7 @@ const FUNCTIONAL: &str = include_str!("../lib/functional.ps");
 const ASPECT: &str = include_str!("../lib/aspect.ps");
 const OOP: &str = include_str!("../lib/oop.ps");
 const CHECKS: &str = include_str!("data/oop_checks.ps");
-const ALL_PASSED: &str = "133 of 133 checks passed\n";
+const ALL_PASSED: &str = "144 of 144 checks passed\n";
 const TRACE: &str = include_str!("data/oop_trace.ps");
 
 /// The whole program as one file, as Ghostscript gets it: the check corpus
