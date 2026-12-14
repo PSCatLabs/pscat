@@ -44,3 +44,6 @@ What landed:
    action runs inside the method, so a `def` in it is a field `def`
    (`oop: undeclared field ... defined in a method of Button`): the example's
    action uses `store`.
+5. **Agent review round 1 nitpicks taken:** `clone`, `new` and `init` are
+   refused only as field names (a method named `/init` is the normal hook), and
+   `store` needs the global to exist already; both are now stated that way.

@@ -136,13 +136,14 @@ actors work:
 - A field or method named like a word the host defines (psanim's `now`, `dt`,
   `frame`, `width`, `height`, `span`, `backdrop`, `ground`, `note`) hides that
   word inside the object's methods (and the plain procedures they call), with
-  no error: the library refuses operator names and its own, not a host's.
+  no error: the library refuses operator names and field names an `Object`
+  message uses, not a host's words.
   Until `oop-reserve` lands, pick other names (`/sparkGround`, not `/ground`).
   <!-- oop-reserve (#1815): when it lands, replace the sentence before this comment with how to call it. -->
 - A field that holds a procedure runs when named (as a `Button`'s `action`
   does): store it with `/action { ... }` in the fields and fetch it as data
   with `self /action get`. Inside a method a `def` is a field `def`, so a
-  procedure run that way changes a global with `store`.
+  procedure run that way changes an existing global with `store`.
 - Give fields specific names (`/tankLevel`, not `/n`): a method's fields are
   in scope for every procedure it calls, so a global procedure that reads a
   global `n` reads the field instead.

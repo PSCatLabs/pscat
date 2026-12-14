@@ -673,8 +673,8 @@ paints a film strip; in [psanim](https://github.com/PSCatLabs/psanim), the
 program that runs a PostScript file once per frame to make a clip, the same
 file is a clip, because it hands psanim a `step` and a `scene` (`/animation
 where` says which host it is in). The files' headers have the commands.
-They were checked with psanim 0.2.0, which is built on a pscat that has no
-`lib/oop.ps`, so there `--read-root .` tells it where the library is.
+As of psanim 0.2.0, which is built on a pscat that has no
+`lib/oop.ps`, they are run with `--read-root .` so psanim can find the library.
 [`docs/design/news-on-pscat.md`](../design/news-on-pscat.md) has the
 architecture and what is planned.
 
@@ -705,8 +705,9 @@ A host defines words of its own, and a field or method named like one hides it
 inside that object's methods, with no error. psanim defines about 160, among
 them `now`, `dt`, `frame`, `width`, `height`, `span`, `backdrop`, `ground` and
 `note` (`psanim api <word>` shows one). The library refuses the names of
-PostScript operators and its own (`clone`, `new`, `init` and the rest of
-`Object`'s messages), and knows no word a host defines, so this passes. The
+PostScript operators, and field names that an `Object` message already uses
+(`clone`, `new`, `init` and the rest), and knows no word a host defines, so
+this passes. The
 shadowing reaches every plain procedure a method calls, too (see
 [a method's fields are in scope for everything it calls](#what-stays-hazardous)):
 
@@ -741,7 +742,7 @@ A field that holds a procedure runs when its name is used, as a `Button`'s
 `action` does in `desk.ps`. To keep the procedure as data, fetch it with `get`
 (`self /action get`), which leaves it unrun. A procedure that runs this way
 has the receiver's fields in scope, so a `def` in it is a field `def`: use
-`store` for a global.
+`store` for a global that already exists.
 
 ```postscript
 (lib/oop.ps) run
