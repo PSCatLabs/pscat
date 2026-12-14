@@ -110,7 +110,8 @@ actors work:
   and `/draw` in `scene`.
 - **Replayed from a seed** (a host with no memory between calls rebuilds the
   state from tick zero): keep `/step` deterministic, with a fixed `dt`, `rand`
-  seeded by `srand`, no clock, and no change made in `/draw`.
+  seeded by `srand`, no wall clock (`realtime`, `usertime`), and no change made
+  in `/draw`.
 
 ## Mistakes to avoid
 
@@ -134,8 +135,8 @@ actors work:
   `fp-each` none, or `fp-callback-stack-effect`.
 - A field or method named like a word the host defines (psanim's `now`, `dt`,
   `frame`, `width`, `height`, `span`, `backdrop`, `ground`, `note`) hides that
-  word inside the object's methods, with no error, because the library only
-  refuses PostScript operator names.
+  word inside the object's methods (and the plain procedures they call), with
+  no error: the library refuses operator names and its own, not a host's.
   Until `oop-reserve` lands, pick other names (`/sparkGround`, not `/ground`).
   <!-- oop-reserve (#1815): when it lands, replace the sentence before this comment with how to call it. -->
 - A field that holds a procedure runs when named (as a `Button`'s `action`

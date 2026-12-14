@@ -695,16 +695,20 @@ The third row is a rule on the second, not a different mechanism, and it is
 what the host will do to your actors sooner or later (psanim also goes back in
 time by replaying ticks from a checkpoint). Keep `/step` a function of the
 past ticks alone: a fixed `dt` (not a measured one), `rand` seeded in setup
-with `srand`, no reading of the clock, and no change made in `/draw`. Then a
-replay draws the same picture.
+with `srand`, no reading of the wall clock (`realtime`, `usertime`; a movie's
+own time, such as psanim's `now`, is fine), and no change made in `/draw`.
+Then a replay draws the same picture.
 
 ### Names to keep out of your objects
 
 A host defines words of its own, and a field or method named like one hides it
 inside that object's methods, with no error. psanim defines about 160, among
 them `now`, `dt`, `frame`, `width`, `height`, `span`, `backdrop`, `ground` and
-`note` (`psanim api <word>` shows one). The library refuses only names of
-PostScript operators, so this passes:
+`note` (`psanim api <word>` shows one). The library refuses the names of
+PostScript operators and its own (`clone`, `new`, `init` and the rest of
+`Object`'s messages), and knows no word a host defines, so this passes. The
+shadowing reaches every plain procedure a method calls, too (see
+[a method's fields are in scope for everything it calls](#what-stays-hazardous)):
 
 ```postscript
 (lib/oop.ps) run

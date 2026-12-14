@@ -11,7 +11,8 @@ What landed:
   runnable example, then `cast.ps` and `desk.ps`), "Three ways a host treats
   state", "Names to keep out of your objects" and "A field that holds a
   procedure". Three new runnable blocks, two with `output` fences, all run on
-  pscat under `--lint-strict` (`tests/skill_blocks.rs`) and on Ghostscript.
+  pscat under `--lint-strict` (`tests/skill_blocks.rs`) and on Ghostscript
+  (10.07.1).
   The intro and "Where next" point at it.
 - `plugin/skills/object-postscript/SKILL.md`: a short "Objects that move"
   section (one block) and two bullets in "Mistakes to avoid". The
