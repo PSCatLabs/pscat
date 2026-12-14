@@ -71,6 +71,47 @@ scene { /classname exch send 20 string cvs = } fp-each     % Disc Box Disc
 showpage
 ```
 
+## Objects that move
+
+An actor keeps its own state and answers `/step` (`dt --`, move on) and
+`/draw` (paint as you are now); a cast is a list of them, and the frame loop
+is two lines. It is the pattern for an animation or a live display.
+
+```postscript
+(lib/functional.ps) run
+(lib/oop.ps) run
+
+/Dot Object << /x 40 /y 300 /vx 90 /vy 0 >> classbegin
+  /step { dup vx mul x add /x exch def  dup vy mul y add /y exch def
+          -300 mul vy add /vy exch def  y 20 lt { /y 20 def /vy vy neg 0.8 mul def } if } def
+  /draw { newpath x y 8 0 360 arc fill } def
+classend def
+
+/cast [ << /y 320 >> /new Dot send  << /x 90 /vx 50 /vy 120 >> /new Dot send ] def
+/tick  { cast { 1 30 div exch /step exch send } fp-each } def
+/paint { cast /draw oop-sender fp-each } def
+0 1 5 { pop 8 { tick } repeat paint } for
+showpage
+```
+
+Real ones to copy: `examples/oop_psanim/` in the repository has
+[cast.ps](https://github.com/PSCatLabs/pscat/blob/main/examples/oop_psanim/cast.ps)
+(four actors, four ways of keeping state) and
+[desk.ps](https://github.com/PSCatLabs/pscat/blob/main/examples/oop_psanim/desk.ps)
+(windows, events as dictionaries, a button). Each file plays its own loop on
+pscat and is a clip in psanim. How the host treats state decides whether the
+actors work:
+
+- **Fresh each frame** (a pure movie, psanim's default; pscat's `/redraw`):
+  every change is rolled back before the next frame, so objects can only
+  describe the scene at time `t`. Nothing may accumulate.
+- **Stateful, in order** (the program defines `step`): the host keeps what
+  `step` changes and rolls back what `scene` changes. Send `/step` in `step`
+  and `/draw` in `scene`.
+- **Replayed from a seed** (a host with no memory between calls rebuilds the
+  state from tick zero): keep `/step` deterministic, with a fixed `dt`, `rand`
+  seeded by `srand`, no clock, and no change made in `/draw`.
+
 ## Mistakes to avoid
 
 - A field is not a message: `/r obj send` is `oop: Disc does not understand
@@ -91,6 +132,16 @@ showpage
   anything else write the callback `{ /amount exch send 2 mul }`.
   `oop-bound` takes a name or a block. `fp-map` wants one result per call and
   `fp-each` none, or `fp-callback-stack-effect`.
+- A field or method named like a word the host defines (psanim's `now`, `dt`,
+  `frame`, `width`, `height`, `span`, `backdrop`, `ground`, `note`) hides that
+  word inside the object's methods, with no error, because the library only
+  refuses PostScript operator names.
+  Until `oop-reserve` lands, pick other names (`/sparkGround`, not `/ground`).
+  <!-- oop-reserve (#1815): when it lands, replace the sentence before this comment with how to call it. -->
+- A field that holds a procedure runs when named (as a `Button`'s `action`
+  does): store it with `/action { ... }` in the fields and fetch it as data
+  with `self /action get`. Inside a method a `def` is a field `def`, so a
+  procedure run that way changes a global with `store`.
 - Give fields specific names (`/tankLevel`, not `/n`): a method's fields are
   in scope for every procedure it calls, so a global procedure that reads a
   global `n` reads the field instead.

@@ -15,7 +15,8 @@ checkout, and the same file runs unchanged on Ghostscript (10.07.1 checked).
 
 Use objects when several kinds of thing answer one request in different ways
 (a scene of shapes that each draw themselves), when a thing keeps state
-between requests (a widget that is told new data), or when new kinds must
+between requests (a widget that is told new data, or an actor in an
+[animation](#objects-that-move)), or when new kinds must
 arrive without editing the code that uses them (a discount line in an
 invoice). For a list of plain records that you map, filter and fold, stay
 with [Functional PostScript](functional.md); the two work together and a
@@ -620,6 +621,152 @@ prints nothing; `oop-advise` with `aop-trace` traces those calls, because the
 bare name finds the decorated method. Tracing is for looking at a program and
 costs several hundred steps a send while it is on.
 
+## Objects that move
+
+An object that keeps its own state and is told when time passes is an
+**actor**. It answers two messages, `/step` (move on by `dt` seconds) and
+`/draw` (paint yourself as you are now), and a **cast** is a list of actors.
+The loop that runs them is two lines: one `fp-each` that sends `/step` to
+each, one `oop-sender` that sends `/draw` to each.
+
+```postscript
+(lib/functional.ps) run
+(lib/oop.ps) run
+
+/Ball Object << /x 40 /y 330 /vx 110 /vy 160 /ink [0.8 0.3 0.2] >> classbegin
+  /step (dt --) (move on by dt seconds) oop-doc
+  /draw (--) (paint yourself as you are now) oop-doc
+  /step {                                          % ( dt -- )
+    dup vx mul x add /x exch def
+    dup vy mul y add /y exch def
+    -400 mul vy add /vy exch def                   % gravity
+    y 20 lt { /y 20 def  /vy vy neg 0.8 mul def } if
+  } def
+  /draw { ink aload pop setrgbcolor newpath x y 10 0 360 arc fill } def
+classend def
+
+/cast [
+  << /x 40 /y 330 >> /new Ball send
+  << /x 80 /y 250 /vx 70 /ink [0.2 0.4 0.8] >> /new Ball send
+] def
+/Tick 1 30 div def                                 % one tick is 1/30 s
+/tick  { cast { Tick exch /step exch send } fp-each } def
+/paint { cast /draw oop-sender fp-each } def
+
+0 1 5 { pop 8 { tick } repeat paint } for          % six moments of one run
+showpage
+```
+
+Each ball is an object, so each keeps its own position and velocity, and a new
+kind of actor (one that fades, one that follows another) is a new class with
+the same two messages. Nothing in the loop knows which kinds are in the cast.
+
+Two files in [`examples/oop_psanim/`](../../examples/oop_psanim/) grow this
+into whole pieces. [`cast.ps`](../../examples/oop_psanim/cast.ps) is a cast of
+four actors that keep state four ways: a position that wraps round (`Cloud`),
+a position and a phase (`Boat`), a countdown and a flag (`Lamp`), and a
+velocity with a trail of past places (`Spark`).
+[`desk.ps`](../../examples/oop_psanim/desk.ps) is a small desk of windows:
+canvases that paint and hit-test themselves, events as dictionaries, a button
+that runs an action. Each is one file. On pscat it plays its own loop and
+paints a film strip; in [psanim](https://github.com/PSCatLabs/psanim), the
+program that runs a PostScript file once per frame to make a clip, the same
+file is a clip, because it hands psanim a `step` and a `scene` (`/animation
+where` says which host it is in). The files' headers have the commands.
+They were checked with psanim 0.2.0, which is built on a pscat that has no
+`lib/oop.ps`, so there `--read-root .` tells it where the library is.
+[`docs/design/news-on-pscat.md`](../design/news-on-pscat.md) has the
+architecture and what is planned.
+
+### Three ways a host treats state
+
+An actor is only useful if what `/step` changes is still there at the next
+frame, and that depends on how the host calls your program
+([`news-on-pscat.md`](../design/news-on-pscat.md#1-the-direct-answer), section
+1, has the full table):
+
+| How the host calls the program | What happens to a change an object makes | What objects are for there |
+|---|---|---|
+| **Fresh each frame.** A pure movie, psanim's default: the host draws a frame, then rolls everything back, so any frame can be drawn alone, in any order. | Undone before the next frame. | A description: build the scene once, then ask it to draw itself at time `t`. Nothing may accumulate. pscat's own `/redraw` convention ([interactive programs](interactive-programs.md)) is of this kind too: undone after each call, and what `/init` built stays. |
+| **Stateful, in order.** A movie that defines `step`: the host calls it at a fixed rate and keeps what it changes. `scene` then draws, and what `scene` changes is rolled back. | Kept, if made in `step`. | Actors: `step` sends `/step`, `scene` sends `/draw`. |
+| **Replayed from a seed.** A host that keeps no interpreter between calls (`psanim frame`, each call through `psanim mcp`) builds the state again, by running the setup and every tick from zero. | Rebuilt, so it must come out the same each time. | Actors whose `/step` is deterministic. |
+
+The third row is a rule on the second, not a different mechanism, and it is
+what the host will do to your actors sooner or later (psanim also goes back in
+time by replaying ticks from a checkpoint). Keep `/step` a function of the
+past ticks alone: a fixed `dt` (not a measured one), `rand` seeded in setup
+with `srand`, no reading of the clock, and no change made in `/draw`. Then a
+replay draws the same picture.
+
+### Names to keep out of your objects
+
+A host defines words of its own, and a field or method named like one hides it
+inside that object's methods, with no error. psanim defines about 160, among
+them `now`, `dt`, `frame`, `width`, `height`, `span`, `backdrop`, `ground` and
+`note` (`psanim api <word>` shows one). The library refuses only names of
+PostScript operators, so this passes:
+
+```postscript
+(lib/oop.ps) run
+/Helvetica findfont 11 scalefont setfont
+/yy 740 def
+/say { dup = 54 yy moveto show /yy yy 14 sub def } def
+
+/ground { 96 } def                 % stands for a word the host defines (psanim has a ground)
+/Spark Object << /ground 0 >> classbegin
+  /low { ground } def              % meant for the host's ground; reads the field
+classend def
+/s << >> /new Spark send def
+ground 20 string cvs say           % 96, outside any object
+/low s send 20 string cvs say      % 0, inside a method of Spark
+showpage
+```
+
+```output
+96
+0
+```
+
+<!-- oop-reserve (#1815): when `oop-reserve` lands, replace the next sentence with how to call it. -->
+Until `oop-reserve` lands, pick other names: give fields specific ones
+(`/sparkGround`, not `/ground`) and keep the host's words out of your classes.
+
+### A field that holds a procedure
+
+A field that holds a procedure runs when its name is used, as a `Button`'s
+`action` does in `desk.ps`. To keep the procedure as data, fetch it with `get`
+(`self /action get`), which leaves it unrun. A procedure that runs this way
+has the receiver's fields in scope, so a `def` in it is a field `def`: use
+`store` for a global.
+
+```postscript
+(lib/oop.ps) run
+/Helvetica findfont 11 scalefont setfont
+/yy 740 def
+/say { dup = 54 yy moveto show /yy yy 14 sub def } def
+/taps 0 def
+
+/Button Object << /presses 0 /action { } >> classbegin
+  /press { /presses presses 1 add def  action } def     % naming the field runs it
+  /actionData { self /action get } def                  % get leaves it unrun
+classend def
+
+/b << /action { /taps taps 1 add store } >> /new Button send def
+/press b send  /press b send
+taps 20 string cvs say                                  % 2: the action ran twice
+/actionData b send                                      % the procedure, as data
+dup xcheck { (a procedure) } { (not one) } ifelse say
+exec                                                    % run it ourselves
+taps 20 string cvs say                                  % 3
+showpage
+```
+
+```output
+2
+a procedure
+3
+```
+
 ## What stays hazardous
 
 An object here is a dictionary on the dictionary stack, with PostScript's
@@ -960,11 +1107,12 @@ and example, comes from `pscat --capabilities` and the
   has the NeWS research, every decision with its reason, and what the library
   deliberately does not do (no multiple inheritance, no `/subclasses`, no
   processes or events).
-- Objects that move: [`examples/oop_psanim/`](../../examples/oop_psanim/) has a
-  cast of actors that answer `/step` and `/draw`, and a small desk of
-  windows, each one file that pscat draws as a film strip and psanim plays
-  as a clip. [`docs/design/news-on-pscat.md`](../design/news-on-pscat.md)
-  says how a host treats an object's state and what is planned.
+- [Objects that move](#objects-that-move), above: actors that answer `/step`
+  and `/draw`, how a host treats an object's state, and the names to keep out
+  of your classes. [`examples/oop_psanim/`](../../examples/oop_psanim/) has a
+  cast and a desk, each one file that pscat draws as a film strip and psanim
+  plays as a clip; [`docs/design/news-on-pscat.md`](../design/news-on-pscat.md)
+  says what is planned.
 - The `object-postscript` agent skill
   ([`plugin/skills/object-postscript/SKILL.md`](../../plugin/skills/object-postscript/SKILL.md))
   is the short version for a coding agent, and ships with the pscat plugin.
