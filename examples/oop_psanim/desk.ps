@@ -133,7 +133,7 @@ classend def
   /content {
     0.99 0.98 0.96 setrgbcolor 0 0 w h DeskBox fill
     tint aload pop setrgbcolor 0 h 24 sub w 24 DeskBox fill
-    1 setgray 12 DeskBold 10 h 16 sub moveto title show
+    1 setgray 16 DeskBold 10 h 18 sub moveto title show
     0.2 0.22 0.3 setrgbcolor 1.5 setlinewidth 0.75 0.75 w 1.5 sub h 1.5 sub DeskBox stroke
   } def
   /handle { pop  self /lift owner send  (lifted the ") title DeskCat (" window) DeskCat /say desk send } def
@@ -146,8 +146,8 @@ classend def
   /outline { newpath 6 0 moveto w 0 w h 6 arct w h 0 h 6 arct 0 h 0 0 6 arct 0 0 w 0 6 arct closepath } def
   /content {
     on { 0.84 0.42 0.26 } { 0.2 0.5 0.46 } ifelse setrgbcolor outline fill
-    1 setgray 12 DeskBold on { other } { caption } ifelse
-    dup stringwidth pop w exch sub 2 div h 2 div 4 sub moveto show
+    1 setgray 15 DeskBold on { other } { caption } ifelse
+    dup stringwidth pop w exch sub 2 div h 2 div 5 sub moveto show
   } def
   /handle { pop /on on not def  action } def        % the field holds a procedure, so its name runs it
 classend def
@@ -182,8 +182,8 @@ classend def
   /content {
     0.88 0.89 0.92 setrgbcolor 0 0 w 18 DeskBox fill
     0.2 0.5 0.46 setrgbcolor 0 0 w shown mul 18 DeskBox fill
-    0.2 0.22 0.3 setrgbcolor 20 DeskBold 0 30 moveto shown 100 mul DeskNum show (%) show
-    11 DeskFace 0.4 0.42 0.5 setrgbcolor 66 32 moveto (of the build, as last sent) show
+    0.2 0.22 0.3 setrgbcolor 24 DeskBold 0 30 moveto shown 100 mul DeskNum show (%) show
+    14 DeskFace 0.36 0.38 0.46 setrgbcolor 76 32 moveto (of the build, as last sent) show
   } def
   /handle { /Value get /goal exch def
             (the gauge took /Build ) goal 100 mul DeskNum DeskCat (%) DeskCat /say desk send } def
@@ -256,7 +256,7 @@ classend def
 /DeskBuild {
   12 dict begin
   /ball   << /x 12 /y 50 /w 276 /h 144 >> /new Bouncer send def
-  /pause  << /x 12 /y 12 /w 92 /h 28 /action /toggle ball oop-bound >> /new Button send def
+  /pause  << /x 12 /y 12 /w 124 /h 28 /action /toggle ball oop-bound >> /new Button send def
   /winA   << /x 40 /y 170 /w 300 /h 230 /title (Ball) >> /new Window send def
   /gauge  << /x 16 /y 22 /w 268 /h 60 >> /new Gauge send def
   /winB   << /x 262 /y 70 /w 300 /h 132 /title (Build) /tint [0.42 0.26 0.36] >> /new Window send def
@@ -271,11 +271,11 @@ DeskBuild
 % --- the agent's side: small dictionaries, sent after the program ------------------
 
 /DeskScript [
-  [  20 << /Name /Down /X 97 /Y 195 >> ]            % press Pause, in the Ball window
-  [  45 << /Name /Build /Value 0.72 >> ]            % data: the build is at 72%
+  [  20 << /Name /Down /X 58 /Y 195 >> ]            % press Pause, in the Ball window (its left end, so the pointer leaves the label clear)
+  [  35 << /Name /Build /Value 0.72 >> ]            % data: the build is at 72%
   [  70 << /Name /Down /X 470 /Y 190 >> ]           % press the Build window's title bar
   [  95 << /Name /Down /X 638 /Y 360 >> ]           % press the dial
-  [ 118 << /Name /Down /X 97 /Y 195 >> ]            % press Resume
+  [ 118 << /Name /Down /X 58 /Y 195 >> ]            % press Resume
   [ 135 << /Name /Down /X 676 /Y 322 >> ]           % the dial's box, but outside its circle
 ] def
 
@@ -310,7 +310,7 @@ DeskBuild
     1 setgray 0 0 1110 1074 rectfill
     /DeskDone 0 def
     0 1 5 {
-      dup [ 0 30 60 80 105 140 ] exch get
+      dup [ 0 30 70 84 97 140 ] exch get
       dup DeskDone sub { DeskTick } repeat /DeskDone exch def
       gsave
         dup 2 mod 550 mul 10 add  1 index 2 idiv 2 exch sub 353 mul 15 add  translate

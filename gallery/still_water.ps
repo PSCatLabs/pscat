@@ -332,14 +332,14 @@ classend def
 /reeds << /tag (reeds) /ink reed-ink /kids [
   7 srand
   0 1 30 {
-    dup 6 mul rand 5 mod add -6 add                % x
+    dup 6 mul rand 5 mod add 30 add                % x, clear of the left edge
     exch dup 13 mod 4 mul rand 50 mod add 40 add   % x height
     exch 7 mod 3 sub 6 mul rand 11 mod 5 sub add   % x height bend
     blade
   } for
-  86 150 -4 cattail
-  122 128 5 cattail
-  58 112 -9 cattail
+  122 150 -4 cattail
+  158 128 5 cattail
+  94 112 -9 cattail
 ] >> /new Group send def
 /draw reeds send
 
