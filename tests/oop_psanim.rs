@@ -128,7 +128,7 @@ fn the_script_plays_out_as_written() {
         [
             (1, "the classes are loaded; nothing has happened yet"),
             (21, "the button paused the ball"),
-            (46, "the gauge took /Build 72%"),
+            (36, "the gauge took /Build 72%"),
             (71, "lifted the \"Build\" window"),
             (96, "the dial went back to twelve"),
             (119, "the button resumed the ball"),
