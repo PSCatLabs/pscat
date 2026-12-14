@@ -55,6 +55,7 @@ usage guide; for how to use a library, see the [guides](../guides/README.md).
 | [`design/QR_CODE.md`](design/QR_CODE.md) | Native QR library feature plan, current scope, independent verification and business-card integration. |
 | [`../design/oop-postscript.md`](../design/oop-postscript.md) | Object-oriented PostScript in the style of NeWS: the research, the hindsight review and the design for `lib/oop.ps` (the phase 1 prototype is retired; the showcases are `gallery/still_water.ps` and the `examples/oop_*.ps` programs; readable version at `site/oop-postscript.html`). |
 | [`../design/news-on-pscat.md`](../design/news-on-pscat.md) | NeWS on pscat: whether `lib/oop.ps` objects animate and run in psanim (they do), each NeWS idea mapped to what pscat and psanim have, the layered architecture for a display an agent sends programs to, and a roadmap of proposed issues (sketches in `examples/oop_psanim/`; readable version at `site/news-on-pscat.html`). |
+| [`../design/news-on-pscat-response.md`](../design/news-on-pscat-response.md) | A review of the NeWS design (2026-12-14, not adopted): it plans the inside of one window but not a window system across hosts and displays; proposes a display server, a protocol, a replaceable window manager and a desk manager, and what that does to its roadmap. |
 
 For the QR checkpoint's independent review, use the
 [review handoff](design/QR_CODE_REVIEW.md), [API contracts](design/QR_CODE_API.md)
