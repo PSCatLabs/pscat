@@ -24,16 +24,19 @@ operator list. A class that takes one is refused when it is closed:
 - The argument is a name, or a literal array of names (packed accepted, as
   `oop--fieldsdict` does). Every element is checked before any is added, so a
   refused call (`[ /a 5 ] oop-reserve`) reserves nothing.
-- A reservation is an ordinary `put`: a `restore` of a save made before it
-  takes it back. That is what a host that rolls back each frame wants; a
-  host reserves once, in its prelude, before the program's first save.
+- A reservation is an ordinary `put`: with the library in local VM (loaded
+  normally) a `restore` of a save made before it takes it back. A host
+  reserves once, in its prelude, before the program's first save. Loaded
+  under `true setglobal`, the dictionary is global and Ghostscript keeps a
+  reservation across a `restore` while pscat drops it (pscat has one VM,
+  `docs/dev/HANDOFF.md`, #1146): a known pscat difference, not this word's.
 
 ### What it does not do (documented in the library header)
 
 - **No recheck of what exists.** A class, trait or protocol closed before
   the call is not checked again, and a subclass's inherited fields are not
-  checked (they never pass through `oop--plain`; only a class's own names
-  do). The host calls it before any class is defined; a recheck would need
+  checked, nor what a class takes from a trait closed earlier (they never
+  pass through `oop--plain`; only a class's or trait's own names do). The host calls it before any class is defined; a recheck would need
   a list of every class, which the library does not keep. Pinned by a check
   (a class closed before the reservation, and a subclass of it, still work).
 - **An override is a new own name.** After `/tick oop-reserve`, a subclass

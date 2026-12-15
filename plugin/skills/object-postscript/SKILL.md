@@ -33,7 +33,7 @@ the design is
 | `/sel obj oop-bound`, `{ ... } obj oop-bound` | a procedure that keeps its receiver, for a callback run later |
 | `/New Class /sel { counter aop-count } oop-advise def` | a decorated subclass; the decorator is `( method -- wrapper )` |
 | `true oop-trace`, `true oop-checked` | print every send through `aop-trace`; hold sends to their declared effects |
-| `[ /now /dt ] oop-reserve` | a host's prelude: no field, method or selector may take these names (refused at `classend`) |
+| `[ /now /dt ] oop-reserve` | a host's prelude: no field, method or selector may take these names (refused when the class, trait or protocol is closed) |
 
 Every object answers `/class /classname /superclasses /understands?
 /instanceof? /describe /clone /with`; `/describe` prints the class, its

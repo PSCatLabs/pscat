@@ -475,8 +475,10 @@
 % instead of hiding the host's word inside its methods. Every name is
 % checked before any is added, so a refused call reserves nothing. A class,
 % trait or protocol closed before the call is not checked again, and neither
-% are the fields a subclass inherits from one. A reservation is an ordinary
-% `put`: a `restore` of a save made before it takes it back.
+% are the fields a subclass inherits from one, or what a class takes from a
+% trait closed before it. A reservation is an ordinary `put`, so with the
+% library in local VM (loaded normally) a `restore` of a save made before
+% it takes it back: reserve once, before the program's first save.
 % @kind: Procedure
 % @summary: Reserve a host's words so that no field or method may take them: ( /name -- ) or ( [ /name ... ] -- ); a class that does is refused at classend.
 % @example: [ /backdrop /ground ] oop-reserve

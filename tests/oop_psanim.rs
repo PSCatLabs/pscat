@@ -81,7 +81,10 @@ fn reserved_run(src: &str, w: u32, h: u32) -> Result<(), String> {
         1,
     );
     let mut it = Interp::with_page(w, h).expect("test page");
-    it.run_str(&src).map_err(|e| it.error_report(&e))
+    it.run_str(&src).map_err(|e| it.error_report(&e))?;
+    assert_eq!(it.dict_stack_len(), 3, "a dictionary was left open");
+    assert!(it.operand_stack().is_empty(), "operands left behind");
+    Ok(())
 }
 
 #[test]

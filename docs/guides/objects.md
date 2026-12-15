@@ -738,9 +738,11 @@ A host closes the gap with `oop-reserve` ( `/name --` or `[ /name ... ] --` ):
 it adds its own words to the names a field, a method or a protocol's selector
 may not take, and a class that takes one is then refused when it is closed,
 like an operator name. It is meant for the host's prelude (psanim's will make
-the call), before any class is defined: a class closed earlier is not checked
-again. Every name is checked before any is added, so a refused call reserves
-nothing, and a `restore` takes a reservation back like any other change.
+the call), before any class is defined: a class, trait or protocol closed earlier (and a
+class that inherits from or uses one) is not checked again. Every name is
+checked before any is added, so a refused call reserves nothing. Reserve
+once, before the program's first `save`: with the library loaded normally a
+`restore` takes a reservation back like any other change.
 
 ```postscript
 (lib/oop.ps) run
@@ -1129,7 +1131,7 @@ loop of a per-pixel procedure: keep that in plain procedures, or in a
 | `oop-trace` | `bool --` | trace every send through `aop-trace` |
 | `oop-checked` | `bool --` | hold sends to their declared stack effects |
 | `oop-scratch` | `... proc -- ...` | run a procedure under a dictionary of its own, so a library call's `def`s stay out of the object |
-| `oop-reserve` | `/name --` or `[ /name ... ] --` | a host's words: no field, method or selector may take them afterwards (refused at `classend`) |
+| `oop-reserve` | `/name --` or `[ /name ... ] --` | a host's words: no field, method or selector may take them afterwards (refused when the class, trait or protocol is closed) |
 
 Messages every object answers: `/new` (a class), `/init`, `/class`,
 `/classname`, `/superclasses`, `/understands?`, `/instanceof?`, `/describe`,
