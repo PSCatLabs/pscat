@@ -108,7 +108,7 @@ classend def
   } def
 classend def
 
-/Spark Actor << /vx 150 /vy 210 /ground 96 /trail null /steps 0 >> classbegin
+/Spark Actor << /vx 150 /vy 210 /sparkGround 96 /trail null /steps 0 >> classbegin
   /init { /trail CastTrail 2 mul array def } def  % a fresh array: a default would be shared
   /remember {                                     % write ( x y ) over the oldest place
     trail steps CastTrail mod 2 mul 2 copy x put 1 add y put
@@ -119,7 +119,7 @@ classend def
     dup vx mul x add /x exch def
     dup vy mul y add /y exch def
     -520 mul vy add /vy exch def
-    y ground lt { /y ground dup add y sub def  /vy vy neg 0.86 mul def
+    y sparkGround lt { /y sparkGround dup add y sub def  /vy vy neg 0.86 mul def
                   vy 150 lt { /vy 250 def } if } if
     x 14 lt { /x 14 def /vx vx abs def } if
     x CastW 14 sub gt { /x CastW 14 sub def /vx vx abs neg def } if
@@ -149,11 +149,11 @@ classend def
 
 /cast CastMake def
 /tick  { cast { CastDt exch /step exch send } fp-each } def
-/paint { backdrop  cast /draw oop-sender fp-each  quay } def
+/paint { castBackdrop  cast /draw oop-sender fp-each  quay } def
 
 % --- the set: sky, sea, a quay and a lighthouse (no state, so no objects) -------
 
-/backdrop {
+/castBackdrop {
   0.13 0.16 0.3 setrgbcolor 0 0 CastW CastH rectfill
   0.2 0.22 0.4 setrgbcolor 0 150 CastW 90 rectfill
   0.42 0.32 0.46 setrgbcolor 0 118 CastW 46 rectfill

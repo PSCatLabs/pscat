@@ -33,6 +33,7 @@ the design is
 | `/sel obj oop-bound`, `{ ... } obj oop-bound` | a procedure that keeps its receiver, for a callback run later |
 | `/New Class /sel { counter aop-count } oop-advise def` | a decorated subclass; the decorator is `( method -- wrapper )` |
 | `true oop-trace`, `true oop-checked` | print every send through `aop-trace`; hold sends to their declared effects |
+| `[ /now /dt ] oop-reserve` | a host's prelude: no field, method or selector may take these names (refused when the class, trait or protocol is closed) |
 
 Every object answers `/class /classname /superclasses /understands?
 /instanceof? /describe /clone /with`; `/describe` prints the class, its
@@ -137,9 +138,12 @@ actors work:
   `frame`, `width`, `height`, `span`, `backdrop`, `ground`, `note`) hides that
   word inside the object's methods (and the plain procedures they call), with
   no error: the library refuses operator names and field names an `Object`
-  message uses, not a host's words.
-  Until `oop-reserve` lands, pick other names (`/sparkGround`, not `/ground`).
-  <!-- oop-reserve (#1815): when it lands, replace the sentence before this comment with how to call it. -->
+  message uses, and a host's words only once the host names them:
+  a host names its words with `[ /now /dt /ground ] oop-reserve` before any
+  class is defined (psanim's prelude will); a class that takes one is then
+  refused at `classend` (`oop: /ground is reserved by the host, choose
+  another for a field or method`). Without that, pick specific names
+  (`/sparkGround`, not `/ground`), and for global procedures too.
 - A field that holds a procedure runs when named (as a `Button`'s `action`
   does): store it with `/action { ... }` in the fields and fetch it as data
   with `self /action get`. Inside a method a `def` is a field `def`, so a

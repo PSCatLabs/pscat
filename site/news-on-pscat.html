@@ -112,7 +112,7 @@ td.no { color:var(--dim); }
   "paint yourself as you are now". A <em>cast</em> is a list of actors. The
   whole frame loop is two lines:</p>
 <pre><code>/tick  { cast { CastDt exch /step exch send } fp-each } def     % everyone moves on
-/paint { backdrop  cast /draw oop-sender fp-each  quay } def    % everyone draws</code></pre>
+/paint { castBackdrop  cast /draw oop-sender fp-each  quay } def    % everyone draws</code></pre>
   <p>Each actor keeps a different kind of memory. A cloud has a position. The
   lamp has a countdown and an on-off flag. The spark has a speed, and a trail:
   the last fourteen places it has been. Here is the lamp, complete:</p>

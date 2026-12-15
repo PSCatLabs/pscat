@@ -611,6 +611,52 @@ true setglobal /wrapped sa send { /o sa def o } oop-scratch false setglobal
 { 5 oop-scratch } failure (oop: oop-scratch takes a procedure) eq tidy and
   (oop-scratch takes a procedure) check
 
+% oop-reserve (#1815): a host's own words, refused as field and method names.
+% These come last, since a reservation lasts for the rest of the program.
+/Early Object << /ground 1 >> classbegin /note { ground } def classend def
+[ /now /dt ] oop-reserve /backdrop oop-reserve
+{ /Bad Object << /now 0 >> classbegin classend } failure
+  (oop: /now is reserved by the host, choose another for a field or method) eq tidy and
+  (a field named like a reserved word is refused at classend) check
+{ /Bad Object [ /dt ] classbegin classend } failure
+  (oop: /dt is reserved by the host, choose another for a field or method) eq tidy and
+  (a reserved word in an array of field names is refused) check
+{ /Bad Object << >> classbegin /backdrop { 1 } def classend } failure
+  (oop: /backdrop is reserved by the host, choose another for a field or method) eq tidy and
+  (a method named like a word reserved alone is refused) check
+{ /T << /now 0 >> oop-traitbegin oop-traitend } failure
+  (oop: /now is reserved by the host, choose another for a field or method) eq
+  { /T << >> oop-traitbegin /dt { } def oop-traitend } failure
+  (oop: /dt is reserved by the host, choose another for a field or method) eq and tidy and
+  (a trait's field or method named like a reserved word is refused at oop-traitend) check
+{ /P << /backdrop (--) >> oop-protocol } failure
+  (oop: /backdrop is reserved by the host, choose another for a field or method) eq tidy and
+  (a protocol's selector named like a reserved word is refused) check
+{ [ /ground /note 5 ] oop-reserve } failure (oop: oop-reserve takes a name or an array of names) eq
+  { 5 oop-reserve } failure (oop: oop-reserve takes a name or an array of names) eq and
+  { { /ground } oop-reserve } failure (oop: oop-reserve takes a name or an array of names) eq and
+  { /Ok Object << /ground 2 >> classbegin /note { } def classend pop pop } failure (none) eq and tidy and
+  (oop-reserve takes a name or an array of names, and a refused call reserves none of them) check
+[ /ground /note ] oop-reserve
+/Later Early << /z 0 >> classbegin /twice { /note self send 2 mul } def classend def
+/note << /ground 21 >> /new Early send send 21 eq
+  /twice << /ground 4 >> /new Later send send 8 eq and tidy and
+  (a class closed before a reservation, and a subclass inheriting its names, still work) check
+/pk1 /pk2 2 packedarray oop-reserve
+{ /Bad Object << /pk2 0 >> classbegin classend } failure
+  (oop: /pk2 is reserved by the host, choose another for a field or method) eq tidy and
+  (oop-reserve takes a packed array of names) check
+true setglobal /gl oop-reserve false setglobal
+{ /Bad Object << /gl 0 >> classbegin classend } failure
+  (oop: /gl is reserved by the host, choose another for a field or method) eq tidy and
+  (a word reserved under global allocation is refused) check
+save /span oop-reserve restore
+{ /Ok Object << /span 1 >> classbegin classend pop pop } failure (none) eq tidy and
+  (a reservation made inside a save is undone by its restore) check
+{ /Bad Object << /x 0 >> classbegin /scale { } def classend } failure
+  (oop: /scale is an operator name, choose another for a field or method) eq tidy and
+  (an operator name is still refused as one once the host has reserved words) check
+
 count 0 eq (no operands left behind) check
 
 passed 4 string cvs print ( of ) print total 4 string cvs print ( checks passed) =
