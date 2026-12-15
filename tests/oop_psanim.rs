@@ -68,6 +68,39 @@ fn both_film_strips_run_clean() {
     }
 }
 
+/// psanim's words the sketches once reused (#1815): with them reserved,
+/// as psanim's prelude will do, both sketches still load and run their
+/// strip, and putting one of the old names back is refused at `classend`.
+const HOST_WORDS: &str =
+    "[ /now /dt /frame /width /height /span /backdrop /ground /note ] oop-reserve";
+
+fn reserved_run(src: &str, w: u32, h: u32) -> Result<(), String> {
+    let src = src.replacen(
+        "(lib/oop.ps) run",
+        &format!("(lib/oop.ps) run {HOST_WORDS}"),
+        1,
+    );
+    let mut it = Interp::with_page(w, h).expect("test page");
+    it.run_str(&src).map_err(|e| it.error_report(&e))
+}
+
+#[test]
+fn the_sketches_take_none_of_psanims_words() {
+    for (file, w, h, old, new) in [
+        ("cast.ps", 1000, 452, "/sparkGround 96", "/ground 96"),
+        ("desk.ps", 1110, 1074, "/deskNote (", "/note ("),
+    ] {
+        let src = std::fs::read_to_string(format!("examples/oop_psanim/{file}"))
+            .unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(src.contains("(lib/oop.ps) run"), "{file}: loads lib/oop.ps");
+        reserved_run(&src, w, h).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(src.contains(old), "{file}: no {old}");
+        let err =
+            reserved_run(&src.replacen(old, new, 1), w, h).expect_err("an old name was accepted");
+        assert!(err.contains("is reserved by the host"), "{file}: {err}");
+    }
+}
+
 #[test]
 fn actors_keep_their_state_between_ticks() {
     let mut it = loaded("CastFrameAt", "cast.ps", 640, 360);
@@ -108,7 +141,7 @@ fn a_run_is_repeatable_and_frames_differ() {
 fn after(it: &mut Interp, event: &str) -> String {
     say(
         it,
-        &format!("{event} /post desk send /tick desk send {{ note }} desk send ="),
+        &format!("{event} /post desk send /tick desk send {{ deskNote }} desk send ="),
     )
 }
 
@@ -117,7 +150,7 @@ fn the_script_plays_out_as_written() {
     let mut it = loaded("DeskFrameAt", "desk.ps", 720, 450);
     let mut heard = Vec::new();
     for tick in 1..=150 {
-        let note = say(&mut it, "DeskTick { note } desk send =");
+        let note = say(&mut it, "DeskTick { deskNote } desk send =");
         if heard.last().map(|(_, n)| n) != Some(&note) {
             heard.push((tick, note));
         }

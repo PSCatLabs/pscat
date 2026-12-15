@@ -78,7 +78,7 @@ two lines:
 
 ```postscript
 /tick  { cast { CastDt exch /step exch send } fp-each } def
-/paint { backdrop  cast /draw oop-sender fp-each  quay } def
+/paint { castBackdrop  cast /draw oop-sender fp-each  quay } def
 ```
 
 **What is missing**, in the order it would be noticed:
@@ -86,7 +86,7 @@ two lines:
 | # | Gap | Where | What it costs today |
 |---|---|---|---|
 | 1 | psanim 0.2.0 is built on pscat 0.8.0, which does not carry `lib/oop.ps`. | psanim (its pscat version) | The clip needs `--read-root .` to find the file, or the library pasted into the clip. The browser host and the C library read built-in libraries only (`crates/psanim-ffi/src/lib.rs` sets empty read roots; checked), so there it must be pasted in. Goes away when psanim moves to pscat 0.9.0. |
-| 2 | `oop.ps` refuses a field or method named like a PostScript operator, but knows nothing of psanim's words. | `lib/oop.ps` | A field called `width` hides psanim's `width` inside that object's methods, silently (found by the research run). Avoid `now`, `dt`, `frame`, `width`, `height`, `span` as field names. The sketches themselves reuse three psanim words they never call: `cast.ps` defines its own `backdrop` and has a field `ground`, and `desk.ps` has a field `note` (review of this PR; `psanim api backdrop` shows the word). Harmless there, and proof that the collision is easy to walk into. |
+| 2 | `oop.ps` refuses a field or method named like a PostScript operator, but knows nothing of psanim's words. | `lib/oop.ps` | A field called `width` hides psanim's `width` inside that object's methods, silently (found by the research run). Avoid `now`, `dt`, `frame`, `width`, `height`, `span` as field names. The sketches themselves reuse three psanim words they never call: `cast.ps` defines its own `backdrop` and has a field `ground`, and `desk.ps` has a field `note` (review of this PR; `psanim api backdrop` shows the word). Harmless there, and proof that the collision is easy to walk into. Since #1815 a host can name its words with `oop-reserve` so that such a field is refused at `classend`, and the sketches use `castBackdrop`, `sparkGround` and `deskNote`. |
 | 3 | Nothing reaches a running movie except numbers, short strings and "an event happened at time t". There is no way to hand it a dictionary. | psanim | A message such as "the build is at 72%" has to be squeezed into a number signal, and "here is today's agenda" cannot be sent at all. The desk sketch reads its messages from a list inside the file. |
 | 4 | A program hears about input only by asking every tick (`/click eventcount`). The host cannot call a procedure. | psanim | Works (the desk sketch does it), but every interactive program writes the same polling loop. |
 | 5 | The state exists only inside one running interpreter. `psanim frame`, and each call through `psanim mcp`, starts a new process and replays every tick from zero. pscat's own MCP server and the separate `pscat-mcp` server keep no interpreter between calls either (the first holds only a table of render jobs). | psanim, the MCP servers | An agent cannot send a program now and a message later. This is the largest gap between what exists and NeWS. |

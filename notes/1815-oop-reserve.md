@@ -73,9 +73,29 @@ Loading the library costs 103 steps more (the new definitions), and the
   out, 7 checks fail; with the elements added as they are checked (no
   check-first), the "reserves none of them" check fails.
 
+### The sketches' three names, and the docs
+
+After #1814 (the guide's section on objects that move) and #1816 merged, the
+three psanim words the sketches reused were renamed: `cast.ps`'s global
+procedure `backdrop` to `castBackdrop` and its `Spark` field `ground` to
+`sparkGround`, and `desk.ps`'s `Desk` field `note` to `deskNote` (the quotes
+of the `/paint` line in `docs/design/news-on-pscat.md` and
+`site/news-on-pscat.html` follow). Frames are unchanged: the strips of both
+files and ten single frames (cast ticks 0, 1, 45, 120, 300; desk ticks 0, 36,
+80, 140, 300) render to the same PNG md5 before and after, so the committed
+`oop_cast` and `oop_desk` specimens stand. `tests/oop_psanim.rs` has a new
+test that loads both sketches with nine psanim words reserved (they run
+clean) and puts each old field name back (refused at `classend`).
+
+`docs/guides/objects.md` ("Names to keep out of your objects") replaces its
+"until `oop-reserve` lands" sentence with the call and a sample whose output
+is checked; "Names and checks" and the table of names list it; the
+`object-postscript` skill says the same in its mistakes list and table.
+
 ### DEVIATIONS
 
 | Asked | Shipped | Why |
 |---|---|---|
 | "a class that defines `/backdrop` as a field then fails at classend" | It does; a trait fails at `oop-traitend` and a protocol at `oop-protocol`, which run the same name check | One check for every place a name is declared. |
 | The issue's form `[names] --`, or one name | Both, plus a packed array | Matches how the library accepts field lists. |
+| Rename the three shadowing words | Renamed; `backdrop` is a global procedure, which `oop-reserve` cannot see, so the new test covers the two fields only | A global name is outside what a class check can reach; the guide says so. |

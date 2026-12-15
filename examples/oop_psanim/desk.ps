@@ -209,12 +209,12 @@ classend def
 
 % --- Desk: the root canvas, the event queue and the round of processes ------------
 
-/Desk Canvas << /procs null /queue null /note (the classes are loaded; nothing has happened yet)
+/Desk Canvas << /procs null /queue null /deskNote (the classes are loaded; nothing has happened yet)
                 /px -40 /py -40 /ring 99 /ticks 0 /seen 0 >> classbegin
   /init { /init super send  /procs [ ] def  /queue [ ] def  /wants [ /Down ] def } def
   /spawn { 1 array astore procs exch DeskJoin /procs exch def } def    % ( object -- ) it will get /step
   /post { 1 array astore queue exch DeskJoin /queue exch def } def     % ( event -- )
-  /say { /note exch def } def                                          % ( string -- )
+  /say { /deskNote exch def } def                                      % ( string -- )
   /handle { pop (nothing wanted that press but the desk) say } def
   /content {
     0.83 0.8 0.74 setrgbcolor 0 0 w h DeskBox fill
@@ -235,7 +235,7 @@ classend def
     0.16 0.17 0.22 setrgbcolor 0 0 w 40 DeskBox fill
     0.75 0.74 0.72 setrgbcolor 17 DeskFace 14 13 moveto
     (tick ) show ticks 12 string cvs show
-    0.98 0.96 0.9 setrgbcolor 17 DeskBold 110 13 moveto note show
+    0.98 0.96 0.9 setrgbcolor 17 DeskBold 110 13 moveto deskNote show
     ring 12 lt {                               % a ring where the last press landed
       0.84 0.42 0.26 setrgbcolor 2 setlinewidth newpath px py ring 2 mul 4 add 0 360 arc stroke
     } if

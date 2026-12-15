@@ -217,6 +217,8 @@ oop: send needs an object
   `classbegin classend send self super`, `true false null`, and the names of
   `Object`'s messages (`clone`, `with`, `class`, `new`, `init` ...) as field
   names.
+- **A host's words**, once the host has named them with `oop-reserve`
+  ([names to keep out of your objects](#names-to-keep-out-of-your-objects)).
 - A class takes `/new` and the introspection messages and nothing else, and
   an instance does not take `/new`.
 - Inside a local dictionary (`3 dict begin ... end`) a name you `def` is
@@ -706,8 +708,8 @@ inside that object's methods, with no error. psanim defines about 160, among
 them `now`, `dt`, `frame`, `width`, `height`, `span`, `backdrop`, `ground` and
 `note` (`psanim api <word>` shows one). The library refuses the names of
 PostScript operators, and field names that an `Object` message already uses
-(`clone`, `new`, `init` and the rest), and knows no word a host defines, so
-this passes. The
+(`clone`, `new`, `init` and the rest), and knows no word a host defines
+until the host names it (below), so this passes. The
 shadowing reaches every plain procedure a method calls, too (see
 [a method's fields are in scope for everything it calls](#what-stays-hazardous)):
 
@@ -732,9 +734,39 @@ showpage
 0
 ```
 
-<!-- oop-reserve (#1815): when `oop-reserve` lands, replace the next sentence with how to call it. -->
-Until `oop-reserve` lands, pick other names: give fields specific ones
-(`/sparkGround`, not `/ground`) and keep the host's words out of your classes.
+A host closes the gap with `oop-reserve` ( `/name --` or `[ /name ... ] --` ):
+it adds its own words to the names a field, a method or a protocol's selector
+may not take, and a class that takes one is then refused when it is closed,
+like an operator name. It is meant for the host's prelude (psanim's will make
+the call), before any class is defined: a class closed earlier is not checked
+again. Every name is checked before any is added, so a refused call reserves
+nothing, and a `restore` takes a reservation back like any other change.
+
+```postscript
+(lib/oop.ps) run
+/Helvetica findfont 11 scalefont setfont
+/yy 740 def
+/say { dup = 54 yy moveto show /yy yy 14 sub def } def
+/try { mark exch stopped { $error /command get 200 string cvs say } if cleartomark } def
+
+[ /now /dt /ground ] oop-reserve       % the host's prelude, before any class
+{ /Spark Object << /ground 0 >> classbegin classend } try
+{ /Spark Object << >> classbegin /now { 0 } def classend } try
+/Spark Object << /sparkGround 0 >> classbegin classend def
+(a specific name is accepted) say
+showpage
+```
+
+```output
+oop: /ground is reserved by the host, choose another for a field or method
+oop: /now is reserved by the host, choose another for a field or method
+a specific name is accepted
+```
+
+Without a host that reserves its words, give fields specific names
+(`/sparkGround`, not `/ground`). A global procedure of your own named like a
+host's word (`/backdrop { ... } def`) is not a field or a method, so no check
+sees it: name those specifically too.
 
 ### A field that holds a procedure
 
@@ -1097,6 +1129,7 @@ loop of a per-pixel procedure: keep that in plain procedures, or in a
 | `oop-trace` | `bool --` | trace every send through `aop-trace` |
 | `oop-checked` | `bool --` | hold sends to their declared stack effects |
 | `oop-scratch` | `... proc -- ...` | run a procedure under a dictionary of its own, so a library call's `def`s stay out of the object |
+| `oop-reserve` | `/name --` or `[ /name ... ] --` | a host's words: no field, method or selector may take them afterwards (refused at `classend`) |
 
 Messages every object answers: `/new` (a class), `/init`, `/class`,
 `/classname`, `/superclasses`, `/understands?`, `/instanceof?`, `/describe`,
