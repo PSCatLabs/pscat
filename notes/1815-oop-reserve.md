@@ -36,6 +36,11 @@ operator list. A class that takes one is refused when it is closed:
   do). The host calls it before any class is defined; a recheck would need
   a list of every class, which the library does not keep. Pinned by a check
   (a class closed before the reservation, and a subclass of it, still work).
+- **An override is a new own name.** After `/tick oop-reserve`, a subclass
+  of a class closed earlier that overrides `/tick` (or `oop-advise` on
+  `/tick`, which defines it in a subclass) is refused; a subclass that does
+  not define it closes. Reserve before the classes exist and this never
+  comes up.
 - **Top-level procedures are not covered.** `cast.ps`'s `backdrop` is a
   global procedure, not a field or method, so no class check can see it;
   renaming it is the example's business (stage 2 of this issue).
@@ -82,8 +87,9 @@ procedure `backdrop` to `castBackdrop` and its `Spark` field `ground` to
 of the `/paint` line in `docs/design/news-on-pscat.md` and
 `site/news-on-pscat.html` follow). Frames are unchanged: the strips of both
 files and ten single frames (cast ticks 0, 1, 45, 120, 300; desk ticks 0, 36,
-80, 140, 300) render to the same PNG md5 before and after, so the committed
-`oop_cast` and `oop_desk` specimens stand. `tests/oop_psanim.rs` has a new
+80, 140, 300) render to the same PNG md5 before and after, and the 2x renders
+(`--dpi 144`) of the renamed files have the same pixels as the committed
+`gallery/specimens/oop_cast.png` and `oop_desk.png`. `tests/oop_psanim.rs` has a new
 test that loads both sketches with nine psanim words reserved (they run
 clean) and puts each old field name back (refused at `classend`).
 
