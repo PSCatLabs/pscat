@@ -13,7 +13,11 @@ This fragment keeps what was decided on the way and what was measured.
 
 `lib/canvas.ps`, private prefix `cv-`, classes `Canvas` and `Surface`.
 "Canvas" is NeWS's word for this thing and the one `desk.ps` used. The
-roadmap's working name `deskkit` names one use of it. Checked before
+roadmap's working name `deskkit` names one use of it, and the issue's
+provisional `canvaskit.ps` is the name of a well-known product (Skia's
+CanvasKit, a browser graphics library), which a search for help would find
+first; the newer libraries here (`oop.ps`, `functional.ps`, `aspect.ps`,
+`qr.ps`) are plain words without `kit`. Checked before
 choosing: no file under `lib/`, no catalog procedure and no psanim word is
 `canvas`, `Canvas`, `Surface` or starts `cv-`. (`lib/surfacekit.ps` is the
 paper-texture library; its words start `sf`. `/Surface` appears in drykit as
