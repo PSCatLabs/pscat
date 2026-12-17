@@ -1,0 +1,840 @@
+%!PS-Adobe-3.0
+%%Title: Events — local input for a tree of canvases: interests, delivery, focus and a log that replays
+%%EndComments
+% @requires: (lib/oop.ps) run (lib/canvas.ps) run
+% Prerequisite check (#1455): one line per @requires entry, in order, naming the
+% library to load first. It runs before any `//name` below is scanned and
+% defines nothing. tests/lib_requires_check.rs keeps it in step with that line.
+/classbegin where { pop } { (events needs (lib/oop.ps) run first) errordict /undefined get exec } ifelse
+/cv-failed where { pop } { (events needs (lib/canvas.ps) run first) errordict /undefined get exec } ifelse
+
+% Local input for lib/canvas.ps in pure Level 2 PostScript (#1826, the second
+% part of "live surfaces", epic #1813). An event is a small dictionary. A
+% canvas says which events it wants with an interest, a template in which
+% null matches anything. An Events object belongs to one Surface: it keeps
+% the queue, finds who an event is for (by the shapes on the screen, by the
+% focus, or by name), offers it, and keeps a log that plays back exactly.
+% Guide: docs/guides/events.md. Design and reasons: docs/design/live-events.md.
+% Decisions: notes/1826-live-events.md.
+%
+%   (lib/oop.ps) run (lib/canvas.ps) run (lib/events.ps) run
+%   /screen << /w 400 /h 240 >> /new Surface send def
+%   /lamp << /x 40 /y 40 /w 80 /h 80 /props << /lit false >> >> /new Canvas send def
+%   lamp /adopt screen send
+%   /ev << /surface screen >> /new Events send def        % the surface's events
+%   lamp /press << /Name /Down >>                          % canvas, key, template
+%     { pop /lit /lit /prop self send not /setprop self send true } ev-on
+%   << /Name /Down /X 60 /Y 60 >> /post ev send            % queued
+%   /tick screen send                                      % input (delivered here), time, paint
+%   << /Name /Down /X 60 /Y 60 >> /deliver ev send         % or at once: true, the lamp took it
+%
+% Names: the class Events, and ev-want ev-on ev-off ev-first ev-wants.
+% Everything else is a message to an Events. Internals are ev-- names. The
+% library keeps two props: /ev-interests on a canvas, /ev-events on a surface
+% (its Events). No field or message takes a psanim word or an operator's name.
+%
+% The event keys:
+%   /Name    a name, always: /Down /Up /Move /Key, or any name of the program's
+%   /X /Y    both or neither: a point in the space /pick on the surface reads.
+%            An event with a point is a pointer event.
+%   /Key     what was typed; an event with a /Key and no point is a key event
+%   /Button /Data   whatever the sender likes; the library does not read them
+% and, in the copy a handler is given: /X /Y in its own canvas's space with
+% the posted point as /RootX /RootY, /Target (the canvas picked, the one with
+% the focus or the grab), /Stage (/first on the way down, /after on the way
+% back up and for a broadcast), /Tick, and /Events.
+%
+% The rules (docs/design/live-events.md, section 3):
+%   - An interest is ( canvas key template ). Every key of the template must
+%     be in the event with an equal value; null matches anything, a missing
+%     key too; an array matches any one of its elements. A key given again
+%     replaces that interest and keeps its turn. Interests stay with their
+%     canvas when it moves; a canvas outside the tree is offered nothing.
+%   - A pointer event goes to /pick's canvas and the canvases above it: each
+%     /first interest from the surface down, then the others from the canvas
+%     back up, until a handler answers true. With a grab, the canvas that
+%     holds it stands in for /pick's, wherever the point is. A canvas the
+%     pointer should pass through is /pickable false; nothing falls through
+%     to a sibling underneath.
+%   - A key event goes the same way along the line from the surface to the
+%     canvas with the focus. With no focus it is a broadcast.
+%   - Any other event is a broadcast: every interest that matches, in paint
+%     order, hidden canvases too. An answer of true does not stop it.
+%   - Order is fixed: events in the order posted; one tick delivers what was
+%     queued before it began, and an event posted by a handler waits for the
+%     next tick. Interests are those in force when the event's delivery
+%     begins, less any revoked since. A canvas that leaves the tree during a
+%     delivery is not offered that event; its focus or grab is dropped.
+%   - A handler is ( event -- taken? ), run as a method of its canvas. One
+%     that fails, or leaves anything but one boolean, is recorded in /errors
+%     and said on the output (unless /quiet); it counts as false and the
+%     delivery goes on. The operand stack, the dictionary stack and the
+%     graphics state are put back first. Not undone: operands the handler
+%     took from below its own, a save, a begingroup, a grestoreall.
+%   - /delivered is the log: [ tick event taker ] for each event, the event
+%     as posted. /replay of a log on a tree built the same way delivers the
+%     same events at the same ticks in the same order, and drops any other
+%     post for the ticks the log covers. /play adds scripted events and
+%     drops nothing: it is the way to press a program's own buttons.
+%
+% Limits:
+%   - /limit events may wait (256): a post past that is an error. /keep log
+%     entries are kept (2,000); after that /delivered stops growing. The
+%     first 100 errors are kept.
+%   - A handler that never returns is not stopped by the library; that is
+%     the host's step or time limit.
+%   - Measured on a tree of 50 canvases with 118 interests: a press costs
+%     about 13,600 interpreter steps, 10,000 of them the /pick; a broadcast
+%     that every canvas hears about 41,000 (some 600 an offer); a tick with
+%     nothing waiting about 1,200. notes/1826-live-events.md has the table.
+%   - Delivery nests as deep as a pick: 1,000 canvases on pscat, about 400
+%     on Ghostscript 10.07.
+
+% The library's own record: /version counts every change to any canvas's
+% interests, so each Events knows when the list it keeps of the canvases
+% that have interests is out of date; /Canvas /Surface /Events are the
+% classes, kept here so that a program's own names cannot hide them. Made
+% once: a second load of this file keeps the record and the class.
+/ev--state where { pop } {
+  /ev--state << /version 0 /Events null /Canvas Canvas /Surface Surface >> def
+} ifelse
+% Said again at the top level, where the procedure catalog (build.rs) reads
+% definitions; the value is the record made above, on a second load too.
+% @internal
+/ev--state ev--state def
+
+% The sentinel for the graphics-state level a handler runs in: a miter limit
+% no program sets by accident, and not one of lib/canvas.ps's two.
+% @internal
+/ev--mark 7919.25 def
+
+% @internal
+/ev--none [ ] def
+
+% ( string -- ) raise `undefined` with the message as the offending command,
+% as lib/oop.ps does.
+% @internal
+/ev--fail { dup length 200 gt { 0 200 getinterval } if cvn cvx exec } bind def
+
+% ( any -- bool )
+% @internal
+/ev--proc? {
+  dup xcheck exch type dup /arraytype eq exch /packedarraytype eq or and
+} bind def
+
+% ( any -- bool ) a literal name
+% @internal
+/ev--name? { dup type /nametype eq exch xcheck not and } bind def
+
+% ( any -- bool ) a number
+% @internal
+/ev--num? { type dup /integertype eq exch /realtype eq or } bind def
+
+% ( any -- bool ) whether it is a Canvas or an instance of a subclass.
+% @internal
+/ev--canvas? {
+  dup oop-object? {
+    dup oop-class? { pop false } { //ev--state /Canvas get exch /instanceof? exch send } ifelse
+  } { pop false } ifelse
+} bind def
+
+% ( a b -- ab ) two arrays into a new one.
+% @internal
+/ev--join {
+  2 copy length exch length add array
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} bind def
+
+% ( canvas -- interests ) the canvas's interests, in the order first made.
+% @internal
+/ev--of { /ev-interests /prop 3 -1 roll send dup null eq { pop //ev--none } if } bind def
+
+% ( event template -- bool ) every key of the template is in the event with
+% an equal value; null matches anything, an array any one of its elements.
+% @internal
+/ev--match {
+  true exch {                                       % event sofar key value
+    dup null eq { pop pop } {
+      3 index 2 index known {
+        exch 3 index exch get exch                  % event sofar got value
+        dup type dup /arraytype eq exch /packedarraytype eq or 1 index xcheck not and {
+          false exch { 2 index eq or } forall exch pop
+        } { eq } ifelse
+        and
+      } { pop pop pop false } ifelse
+    } ifelse
+  } forall
+  exch pop
+} bind def
+
+% ( interests record -- interests' ) the record in place of the one with its
+% key, which is no longer live; at the end if there is none. The working
+% names are in a dictionary of its own, and nothing is sent while it is open.
+% @internal
+/ev--with {
+  3 dict begin /ev.r exch def /ev.seen false def
+  [ exch { dup /Key get ev.r /Key get eq { /Live false put ev.r /ev.seen true def } if } forall
+    ev.seen not { ev.r } if ]
+  end
+} bind def
+
+% ( interests key -- interests' ) without the interest under the key, which
+% is no longer live.
+% @internal
+/ev--without {
+  2 dict begin /ev.k exch def
+  [ exch { dup /Key get ev.k eq { /Live false put } if } forall ]
+  end
+} bind def
+
+% ( canvas key template proc|null -- ) make the interest.
+% @internal
+/ev--subscribe {
+  3 index //ev--canvas? exec not {
+    pop pop pop pop (events: an interest belongs to a Canvas: canvas key template) //ev--fail exec
+  } if
+  2 index //ev--name? exec not {
+    pop pop pop pop (events: an interest's key is a name, as /press) //ev--fail exec
+  } if
+  1 index type /dicttype ne {
+    pop pop pop pop (events: an interest's template is a dictionary, as << /Name /Down >>) //ev--fail exec
+  } if
+  5 dict dup /Do 3 index put dup /Match 4 index dup length dict copy put dup /Key 5 index put
+  dup /First false put dup /Live true put            % canvas key template proc record
+  4 1 roll pop pop pop                               % canvas record
+  1 index //ev--of exec exch //ev--with exec         % canvas interests'
+  /ev-interests exch /setprop 4 -1 roll send
+  //ev--state /version 2 copy get 1 add put
+} bind def
+
+% ( canvas c -- bool ) whether c is the canvas or under it.
+% @internal
+/ev--under { /lineage exch send false exch { 2 index eq or } forall exch pop } bind def
+
+% ( -- string ) the offending command of the error just caught, as text.
+% @internal
+/ev--cmd {
+  $error /command get dup type /stringtype eq {
+    dup length 200 gt { 0 200 getinterval } if dup length string copy
+  } {
+    { 256 string cvs } stopped { pop pop (?) } if
+  } ifelse
+} bind def
+
+% The procedures from here to the class are the private half of an Events.
+% They are not messages (so /describe lists only what a program may send),
+% yet each runs as a method: it is called from a method, or sent as a block,
+% so the receiver's fields are bare names in it and `self` is the receiver.
+% Everything an Events keeps is in the one dictionary /st, and while a
+% handler runs nothing of the library's is on the operand stack: a handler
+% that pops one value too many takes none of the delivery's.
+
+% ( -- tick ) the tick an event handed over now is input to: this one if
+% the surface is in a tick whose input has not been delivered, else the next.
+% @internal
+/ev--due { /ticks surface send dup st /drained get le { 1 add } if } bind def
+
+% ( event -- event' ) check an event's shape and copy it, so that what is
+% queued and logged is the event as it was posted.
+% @internal
+/ev--checked {
+  dup type /dicttype ne {
+    pop (events: an event is a dictionary with a /Name, as << /Name /Down /X 10 /Y 20 >>) //ev--fail exec
+  } if
+  dup /Name known { dup /Name get //ev--name? exec } { false } ifelse not {
+    pop (events: an event needs a /Name that is a name, as /Down) //ev--fail exec
+  } if
+  dup /X known 1 index /Y known ne {
+    pop (events: an event has both /X and /Y, or neither) //ev--fail exec
+  } if
+  dup /X known {
+    dup /X get //ev--num? exec 1 index /Y get //ev--num? exec and not {
+      pop (events: /X and /Y are numbers) //ev--fail exec
+    } if
+  } if
+  dup length dict copy
+} bind def
+
+% ( n -- ) drop n operands, if there are any to drop.
+% @internal
+/ev--drop { dup 0 gt { { pop } repeat } { pop } ifelse } bind def
+
+% ( -- ) print one line for the fault on record.
+% @internal
+/ev--say {
+  (events: tick ) print st /tick get 12 string cvs print
+  (, /) print st /e get /Name get 100 string cvs print
+  st /orec get null ne {
+    (, interest /) print st /orec get /Key get 100 string cvs print
+  } if
+  st /ocan get null ne {
+    ( on ) print /classname st /ocan get send 100 string cvs print
+    { tag } st /ocan get send dup null eq { pop } {
+      ( ) print dup type /stringtype eq { print } { 100 string cvs print } ifelse
+    } ifelse
+  } if
+  (: ) print
+  st /fault get /noanswer eq { (the handler did not leave one true or false) print } {
+    st /fault get 40 string cvs print ( in ) print st /fcmd get print
+  } ifelse
+  (\n) print
+} bind def
+
+% ( -- ) put the fault noted in /fault /fcmd /ocan /orec on record.
+% @internal
+/ev--fault {
+  st /nfault 2 copy get 1 add put
+  st /faults get length 100 lt {
+    6 dict dup /Canvas st /ocan get put
+    dup /Key st /orec get dup null ne { /Key get } if put
+    dup /Event st /e get put dup /Tick st /tick get put
+    dup /Error st /fault get put dup /Command st /fcmd get put
+    1 array astore st /faults get exch //ev--join exec st /faults 3 -1 roll put
+  } if
+  quiet not {
+    count st /c1 3 -1 roll put
+    //ev--say stopped pop
+    count st /c1 get sub //ev--drop exec
+  } if
+  strict { st /raise true put } if
+} bind def
+
+% ( canvas record -- ) offer the event in delivery to one canvas through one
+% of its interests. The handler runs in a graphics-state level of its own,
+% found again by the sentinel however many gsaves it leaves open.
+% @internal
+/ev--offer {
+  st /orec 3 -1 roll put  st /ocan 3 -1 roll put
+  st /treev get st /tv0 get ne { /root st /ocan get send surface ne } { false } ifelse
+  st /orec get /Live get not or st /open get not or not {
+    st /e get dup length 8 add dict copy
+    dup /Tick st /tick get put
+    dup /Stage st /stage get put
+    dup /Events self put
+    st /target get null ne { dup /Target st /target get put } if
+    st /lx get null ne {
+      dup /RootX 1 index /X get put  dup /RootY 1 index /Y get put
+      dup /X st /lx get put  dup /Y st /ly get put
+    } if
+    st /ecopy 3 -1 roll put
+    st /m0 currentmiterlimit put
+    //ev--mark setmiterlimit gsave st /m0 get setmiterlimit
+    st /d0 countdictstack put
+    $error /newerror false put
+    count st /c0 3 -1 roll put
+    {
+      st /ecopy get
+      st /orec get /Do get dup null eq { pop /handle st /ocan get send } { st /ocan get send } ifelse
+    } stopped
+    st /bad 3 -1 roll put
+    countdictstack st /d0 get sub dup 0 gt { { end } repeat } { pop } ifelse
+    currentmiterlimit //ev--mark ne {
+      2000 { grestore currentmiterlimit //ev--mark eq { exit } if } repeat
+    } if
+    st /m0 get setmiterlimit
+    st /fault null put
+    count st /c0 get sub                             % what the handler left
+    st /bad get {
+      //ev--drop exec
+      $error /newerror get {
+        st /fault $error /errorname get put  st /fcmd //ev--cmd exec put
+      } {
+        st /fault /stop put  st /fcmd (stop) put
+      } ifelse
+    } {
+      % one boolean, or the count goes back for the drop
+      dup 1 eq { pop dup type /booleantype eq dup not { 1 exch } if } { false } ifelse {
+        {
+          st /taken true put
+          st /taker get null eq { st /taker st /ocan get put } if
+        } if
+      } {
+        //ev--drop exec
+        st /fault /noanswer put  st /fcmd () put
+      } ifelse
+    } ifelse
+    st /fault get null ne //ev--fault if
+  } if
+} bind def
+
+% ( i -- ) make /lx /ly the event's point in the space of canvas i of the
+% path; null when the event has no point. The point is known for the last
+% canvas (from /pick) and is carried up a parent at a time, as far as asked.
+% @internal
+/ev--point {
+  st /pts get null eq { pop st /lx null put st /ly null put } {
+    st /pts get length 2 sub -1 2 index {            % i j
+      st /pts get 1 index get null eq {
+        st /pts get 1 index 1 add get aload pop      % i j x y
+        /toparent st /path get 4 index 1 add get send
+        2 array astore st /pts get 3 1 roll put
+      } { pop } ifelse
+    } for
+    st /pts get exch get aload pop st /ly 3 -1 roll put st /lx 3 -1 roll put
+  } ifelse
+} bind def
+
+% ( i -- ) offer the event through the interests of canvas i of the path
+% that belong to this pass (/pf: the /first ones, or the others).
+% @internal
+/ev--pass {
+  st /pi 3 -1 roll put
+  st /ints get st /pi get get {
+    dup /First get st /pf get eq 1 index /Live get and
+    { dup /Match get st /e get exch //ev--match exec } { false } ifelse {
+      st /pi get //ev--point exec
+      st /path get st /pi get get exch //ev--offer exec
+      st /taken get st /raise get or { exit } if
+    } { pop } ifelse
+  } forall
+} bind def
+
+% ( -- ) the two passes along /path: down through the /first interests,
+% then back up through the others, until a handler takes the event.
+% @internal
+/ev--walk {
+  st /ints [ st /path get { //ev--of exec } forall ] put
+  st /pf true put  st /stage /first put
+  0 1 st /path get length 1 sub {
+    //ev--pass exec st /taken get st /raise get or { exit } if
+  } for
+  st /taken get st /raise get or not {
+    st /pf false put  st /stage /after put
+    st /path get length 1 sub -1 0 {
+      //ev--pass exec st /taken get st /raise get or { exit } if
+    } for
+  } if
+} bind def
+
+% ( -- pairs ) [ canvas interests ] for each canvas under the surface that
+% has interests, in paint order. Kept until the tree or any interest changes.
+% @internal
+/ev--heard {
+  st /heard get null eq st /heardv get //ev--state /version get ne or {
+    st /heardv //ev--state /version get put
+    st /heard [
+      /canvases surface send {
+        dup //ev--of exec dup length 0 eq { pop pop } { 2 array astore } ifelse
+      } forall
+    ] put
+  } if
+  st /heard get
+} bind def
+
+% ( -- ) a broadcast: every interest that matches, in paint order.
+% @internal
+/ev--all {
+  st /stage /after put  st /lx null put  st /ly null put
+  //ev--heard exec {
+    aload pop st /bints 3 -1 roll put st /bcan 3 -1 roll put
+    st /bints get {
+      dup /Live get { dup /Match get st /e get exch //ev--match exec } { false } ifelse {
+        st /bcan get exch //ev--offer exec
+        st /raise get { exit } if
+      } { pop } ifelse
+    } forall
+    st /raise get { exit } if
+  } forall
+} bind def
+
+% ( -- ) find who the event in /e is for, and offer it.
+% @internal
+/ev--route {
+  st /target null put  st /pts null put
+  st /e get /X known {
+    st /gc get null ne {
+      st /path /lineage st /gc get send put  st /target st /gc get put
+      st /e get /X get st /e get /Y get /fromroot st /gc get send 2 array astore
+      st /path get length array dup dup length 1 sub 4 -1 roll put
+      st /pts 3 -1 roll put
+      //ev--walk exec
+    } {
+      st /e get /X get st /e get /Y get /pick surface send
+      dup null eq { pop } {
+        dup /path get st /path 3 -1 roll put
+        dup /canvas get st /target 3 -1 roll put
+        st /path get length array
+        dup dup length 1 sub 4 -1 roll dup /x get exch /y get 2 array astore put
+        st /pts 3 -1 roll put
+        //ev--walk exec
+      } ifelse
+    } ifelse
+  } {
+    st /e get /Key known st /fc get null ne and {
+      st /path /lineage st /fc get send put  st /target st /fc get put
+      //ev--walk exec
+    } //ev--all ifelse
+  } ifelse
+} bind def
+
+% ( -- ) add the event just delivered to the log.
+% @internal
+/ev--note {
+  logging {
+    st /nrec get keep lt {
+      st /nrec get st /rec get length ge {
+        st /rec get dup length 2 mul array dup 0 4 -1 roll putinterval st /rec 3 -1 roll put
+      } if
+      st /rec get st /nrec get [ st /tick get st /e get st /taker get ] put
+      st /nrec 2 copy get 1 add put
+    } { st /lost 2 copy get 1 add put } ifelse
+  } if
+} bind def
+
+% ( -- ) deliver the event in /e, input to tick /tick. An error outside a
+% handler (a shape that fails in the pick, a canvas that cannot be reached
+% through its placement) is contained here and put on record the same way.
+% @internal
+/ev--one {
+  st /taken false put  st /taker null put  st /raise false put
+  st /tv0 st /treev get put
+  st /ocan null put  st /orec null put
+  count st /ce0 3 -1 roll put
+  //ev--route stopped {
+    count st /ce0 get sub //ev--drop exec
+    st /ocan cv-failed put  st /orec null put
+    st /fault $error /errorname get put  st /fcmd //ev--cmd exec put
+    //ev--fault exec
+  } if
+  st /ndel 2 copy get 1 add put
+  //ev--note exec
+} bind def
+
+% ( -- ) let go of what a delivery held, so that an Events between
+% deliveries refers to no canvas but its focus and its grab.
+% @internal
+/ev--tidy {
+  [ /e /ecopy /path /ints /pts /target /ocan /orec /bcan /bints /batch ] { st exch null put } forall
+} bind def
+
+% ( -- ) pass on the error a strict Events kept back until it had cleaned up.
+% @internal
+/ev--raise {
+  st /raise false put
+  st /fault get /noanswer eq { (events: a handler must leave one true or false) //ev--fail exec } { stop } ifelse
+} bind def
+
+% ( tick -- n ) deliver what is queued, as input to the tick; events posted
+% meanwhile wait for the next drain. If a strict Events stops on a handler's
+% error, the events not yet delivered go back to the front of the queue.
+% @internal
+/ev--drain {
+  st /busy get {
+    pop (events: a tick or a /drain during a delivery; a handler posts, and the next tick delivers) //ev--fail exec
+  } if
+  st /tick 3 -1 roll put
+  st /busy true put
+  st /batch st /queue get put  st /queue [ ] put  st /bi 0 put
+  {
+    {
+      st /bi get st /batch get length ge { exit } if
+      st /open get not { exit } if
+      st /e st /batch get st /bi get get put
+      st /bi 2 copy get 1 add put
+      //ev--one exec
+      st /raise get { exit } if
+    } loop
+  } stopped
+  st /busy false put
+  { st /raise false put  st /fault null put  st /bad true put } { st /bad false put } ifelse
+  st /raise get st /bad get or {
+    st /queue st /batch get st /bi get dup st /batch get length exch sub getinterval
+    st /queue get //ev--join exec put
+  } if
+  st /bi get
+  //ev--tidy exec
+  st /bad get { pop stop } if
+  st /raise get { pop //ev--raise exec } if
+} bind def
+
+% ( -- ) the surface's input phase: note the tick, add what a script holds
+% for it after what is already waiting, and deliver.
+% @internal
+/ev--pump {
+  /ticks surface send
+  st /drained 2 index put
+  st /plan get null ne {
+    st /plan get 1 index known {
+      st /queue st /queue get st /plan get 4 index get //ev--join exec put
+      st /plan get 1 index undef
+    } if
+  } if
+  //ev--drain exec pop
+} bind def
+
+% ( surface canvas what -- ) the surface's tree changed. The list of
+% canvases with interests is out of date; a canvas that is leaving takes
+% the focus and the grab with it if it is, or holds, the canvas that has them.
+% @internal
+/ev--tree {
+  st /treev 2 copy get 1 add put
+  st /heard null put
+  /detaching eq {
+    st /fc get null ne { dup st /fc get //ev--under exec { st /fc null put } if } if
+    st /gc get null ne { dup st /gc get //ev--under exec { st /gc null put } if } if
+  } if
+  pop pop
+} bind def
+
+% ( canvas -- canvas ) a canvas under this surface, for /focus and /grab.
+% @internal
+/ev--mine {
+  dup //ev--canvas? exec { dup /root exch send surface eq } { false } ifelse not {
+    pop (events: /focus and /grab take a canvas under this surface) //ev--fail exec
+  } if
+} bind def
+
+% ( script exact? -- ) check every entry, then add them to the plan.
+% @internal
+/ev--plan {
+  st /px 3 -1 roll put
+  dup type dup /arraytype eq exch /packedarraytype eq or not {
+    pop (events: a script is an array of [ tick event ] entries) //ev--fail exec
+  } if
+  st /scr 3 -1 roll put
+  st /sdue //ev--due exec put
+  st /scr get {
+    dup type dup /arraytype eq exch /packedarraytype eq or {
+      dup length 2 ge { dup 0 get type /integertype eq } { false } ifelse
+    } { false } ifelse not {
+      pop (events: a script entry is [ tick event ], the tick a whole number) //ev--fail exec
+    } if
+    dup 0 get st /sdue get lt {
+      pop (events: a script entry's tick has gone by; ticks count from 1, and the next is one more than /ticks) //ev--fail exec
+    } if
+    1 get //ev--checked exec pop
+  } forall
+  st /plan get null eq { st /plan 16 dict put } if
+  st /px get {
+    % exact: what is waiting, and what an earlier script holds for the ticks
+    % this log covers, is dropped
+    st /dropped st /dropped get st /queue get length add put  st /queue [ ] put
+    st /scr get { 0 get dup st /until get gt { st /until 3 -1 roll put } { pop } ifelse } forall
+    [ st /plan get { pop } forall ] {
+      dup st /until get le {
+        st /dropped st /dropped get st /plan get 4 index get length add put
+        st /plan get exch undef
+      } { pop } ifelse
+    } forall
+  } if
+  st /scr get {
+    dup 0 get st /px get { dup st /until get gt { st /until 3 -1 roll put } { pop } ifelse } { pop } ifelse
+    dup 0 get exch 1 get //ev--checked exec 1 array astore       % tick [ event ]
+    st /plan get 2 index known { st /plan get 2 index get exch //ev--join exec } if
+    st /plan get 3 1 roll put
+  } forall
+  st /scr null put
+} bind def
+
+% The methods reach the larger private procedures through this dictionary.
+% lib/oop.ps compiles a method by copying its body, nested procedures and
+% all, and a `//ev--drain` written in a method would be copied whole into
+% it, with everything that procedure holds in turn (loading the library
+% took 1.66 million steps that way, and takes 104,000 this way).
+% @internal
+/ev--do << /one //ev--one /drain //ev--drain /pump //ev--pump /tree //ev--tree /plan //ev--plan >> def
+
+% The class is built inside a procedure because build.rs's catalog scanner
+% reads only `/name value def` at the top level, and only on the first load.
+//ev--state /Events get null eq {
+/Events Object << /surface null /limit 256 /keep 2000 /logging true /strict false /quiet false
+                  /st null >> classbegin
+
+  /post (event --) (Queue an event, a dictionary with a /Name; it is delivered in the surface's next input phase, after those already waiting.) oop-doc
+  /deliver (event -- taken?) (Deliver an event now, as input to the coming tick; true if a handler took it. Not from inside a handler: post there.) oop-doc
+  /drain (-- n) (Deliver everything waiting now, for a host with no tick; the number delivered. The surface's input phase does this each tick.) oop-doc
+  /pending (-- n) (How many events are waiting.) oop-doc
+  /play (script --) (Add scripted input: an array of [ tick event ] entries, each event queued at the start of its tick, after those already waiting.) oop-doc
+  /replay (entries --) (Play a log back exactly: its events at their ticks, and any other event for a tick the log covers is dropped.) oop-doc
+  /delivered (-- entries) (The log: [ tick event taker ] for each event delivered, in order, the event as it was posted and the taker a canvas or null.) oop-doc
+  /tally (-- counts) (The numbers so far, a dictionary: /Delivered, /Pending, /Errors, /Lost (delivered and not logged, the log being full) and /Dropped (posted during a replay, for a tick its log covers).) oop-doc
+  /errors (-- records) (What went wrong in handlers: a dictionary each with /Canvas /Key /Event /Tick /Error /Command; the first 100.) oop-doc
+  /focus (canvas|null --) (Send key events, those with a /Key and no point, to this canvas and the canvases above it; null for no focus.) oop-doc
+  /focused (-- canvas|null) (The canvas with the focus.) oop-doc
+  /grab (canvas --) (Send every pointer event to this canvas and the canvases above it, wherever the point is, until /release.) oop-doc
+  /release (--) (End a grab.) oop-doc
+  /grabbed (-- canvas|null) (The canvas that holds the grab.) oop-doc
+  /close (--) (Leave the surface: nothing more is delivered, and what was waiting is dropped.) oop-doc
+
+  /init {
+    surface dup //ev--canvas? exec {
+      //ev--state /Surface get exch /instanceof? exch send
+    } { pop false } ifelse not {
+      (events: /new Events needs its surface: << /surface screen >> /new Events send) //ev--fail exec
+    } if
+    /st << /open true /queue [ ] /busy false /drained 0 /plan null /until 0 /dropped 0
+           /rec 16 array /nrec 0 /ndel 0 /lost 0 /faults [ ] /nfault 0 /fc null /gc null
+           /treev 0 /tv0 0 /heard null /heardv -1 /raise false /bad false /fault null /fcmd ()
+           /taken false /taker null /tick 0 /stage /after /bi 0 /pi 0 /pf false
+           /lx null /ly null /m0 10 /d0 0 /c0 0 /c1 0 /ce0 0 /px false /sdue 0 /scr null
+           /e null /ecopy null /path null /ints null /pts null /target null
+           /ocan null /orec null /bcan null /bints null /batch null >> def
+    % one Events to a surface: a new one takes the place of the old
+    /ev-events /prop surface send dup null eq { pop } {
+      dup oop-object? { /close exch send } { pop } ifelse
+    } ifelse
+    /input /ev-events [ /pop cvx self { //ev--do /pump get exec } /exch cvx /send cvx ] cvx /on surface send
+    /tree /ev-events [ self { //ev--do /tree get exec } /exch cvx /send cvx ] cvx /on surface send
+    /ev-events self /setprop surface send
+  } def
+
+  /post {
+    st /open get not { pop (events: this Events was closed; make another for the surface) //ev--fail exec } if
+    //ev--checked exec
+    st /until get //ev--due exec ge { pop st /dropped 2 copy get 1 add put } {
+      st /queue get length limit ge {
+        pop (events: the queue is full; tick the surface, or make the Events with a larger /limit) //ev--fail exec
+      } if
+      1 array astore st /queue get exch //ev--join exec st /queue 3 -1 roll put
+    } ifelse
+  } def
+
+  /deliver {
+    st /open get not { pop (events: this Events was closed; make another for the surface) //ev--fail exec } if
+    st /busy get {
+      pop (events: /deliver during a delivery; a handler posts, and the next tick delivers) //ev--fail exec
+    } if
+    //ev--checked exec
+    st /until get //ev--due exec ge { pop st /dropped 2 copy get 1 add put false } {
+      st /e 3 -1 roll put  st /tick //ev--due exec put
+      st /busy true put
+      //ev--do /one get stopped
+      st /busy false put
+      st /taken get exch
+      //ev--tidy exec
+      { pop stop } if
+      st /raise get { pop //ev--raise exec } if
+    } ifelse
+  } def
+
+  /drain { //ev--due exec //ev--do /drain get exec } def
+  /pending { st /queue get length } def
+
+  /play { false //ev--do /plan get exec } def
+  /replay { true //ev--do /plan get exec } def
+  /delivered { st /rec get 0 st /nrec get getinterval dup length array copy } def
+  /errors { st /faults get dup length array copy } def
+  /tally {
+    << /Delivered st /ndel get /Pending st /queue get length /Errors st /nfault get
+       /Lost st /lost get /Dropped st /dropped get >>
+  } def
+
+  /focus { dup null eq { pop st /fc null put } { //ev--mine exec st /fc 3 -1 roll put } ifelse } def
+  /focused { st /fc get } def
+  /grab { //ev--mine exec st /gc 3 -1 roll put } def
+  /release { st /gc null put } def
+  /grabbed { st /gc get } def
+
+  /close {
+    st /open get {
+      /ev-events /prop surface send self eq {
+        /input /ev-events /off surface send
+        /tree /ev-events /off surface send
+        /ev-events null /setprop surface send
+      } if
+      st /open false put  st /queue [ ] put  st /plan null put  st /heard null put
+      st /fc null put  st /gc null put
+    } if
+  } def
+classend def
+//ev--state /Events Events put
+} if
+% A program may have its own /Events: after any load the name is the
+% library's class.
+{ /Events //ev--state /Events get def } exec
+
+% The catalog entry for the class just built; a second load of the file
+% binds the name to the same class again.
+% @kind: Dial
+% @summary: The events of one Surface: a queue delivered in its input phase, hit-tested and focused delivery to the canvases that want an event, grab, scripted input, and a log that replays. Messages: /post /deliver /drain /play /replay /delivered /errors /tally /focus /grab /release; /describe lists them all.
+% @example: /s << /w 200 /h 100 >> /new Surface send def /ev << /surface s >> /new Events send def << /Name /Down /X 10 /Y 10 >> /post ev send /tick s send
+/Events Events def
+
+% @kind: Procedure
+% @summary: Give a canvas an interest: events that match the template are offered to it through /handle, which runs its /handler field: ( canvas key template -- ). In the template null matches anything and an array any one of its elements; the same key again replaces the interest.
+% @example: /c << /handler { pop true } >> /new Canvas send def c /press << /Name /Down >> ev-want
+/ev-want { null //ev--subscribe exec } bind def
+
+% @kind: Procedure
+% @summary: Give a canvas an interest with its own handler, a procedure ( event -- taken? ) run as a method of the canvas: ( canvas key template proc -- ).
+% @example: /c << >> /new Canvas send def c /press << /Name /Down >> { pop true } ev-on
+/ev-on {
+  dup //ev--proc? exec not {
+    pop pop pop pop (events: ev-on takes a canvas, a key, a template and a procedure) //ev--fail exec
+  } if
+  //ev--subscribe exec
+} bind def
+
+% @kind: Procedure
+% @summary: Revoke a canvas's interest by its key; nothing more is offered through it, not even an event in delivery: ( canvas key -- ).
+% @example: /c << >> /new Canvas send def c /press << /Name /Down >> ev-want c /press ev-off
+/ev-off {
+  1 index //ev--canvas? exec 1 index //ev--name? exec and not {
+    pop pop (events: ev-off takes a canvas and the key of an interest) //ev--fail exec
+  } if
+  1 index //ev--of exec dup length 0 eq { pop pop pop } {
+    exch //ev--without exec /ev-interests exch /setprop 4 -1 roll send
+    //ev--state /version 2 copy get 1 add put
+  } ifelse
+} bind def
+
+% @kind: Procedure
+% @summary: Make an interest one that hears an event first, on the way down from the surface, before the canvases under its own: ( canvas key -- ).
+% @example: /c << >> /new Canvas send def c /guard << /Name /Down >> { pop false } ev-on c /guard ev-first
+/ev-first {
+  1 index //ev--canvas? exec 1 index //ev--name? exec and not {
+    pop pop (events: ev-first takes a canvas and the key of an interest) //ev--fail exec
+  } if
+  % The interest is replaced by a copy marked /First, in a new list: a
+  % delivery under way goes by the list and the records it began with, so
+  % the change is for the next event (and nothing is sent while the working
+  % names are open).
+  1 index //ev--of exec
+  3 dict begin /ev.i exch def /ev.k exch def /ev.seen false def
+  [ ev.i { dup /Key get ev.k eq { dup length dict copy dup /First true put /ev.seen true def } if } forall ]
+  ev.seen
+  end
+  not { pop pop (events: ev-first: the canvas has no interest under that key) //ev--fail exec } if
+  /ev-interests exch /setprop 4 -1 roll send
+  //ev--state /version 2 copy get 1 add put
+} bind def
+
+% @kind: Procedure
+% @summary: A canvas's interests, in the order first made, each a dictionary with /Key, /Match (the template), /First and /Do (its own handler, or null): ( canvas -- array ). To read, not to change.
+% @example: /c << >> /new Canvas send def c /press << /Name /Down >> ev-want c ev-wants length
+/ev-wants {
+  dup //ev--canvas? exec not { pop (events: ev-wants takes a Canvas) //ev--fail exec } if
+  //ev--of exec dup length array copy
+} bind def
+
+%%SelfTest: events-interest-refusals
+% { 5 /k << >> ev-want } (events: an interest belongs to a Canvas: canvas key template) cvn (a number as the canvas) mustguard
+% { << >> /new Canvas send (k) << >> ev-want } (events: an interest's key is a name, as /press) cvn (a string as the key) mustguard
+% { << >> /new Canvas send /k /Down ev-want } (events: an interest's template is a dictionary, as << /Name /Down >>) cvn (a name as the template) mustguard
+% { << >> /new Canvas send /k << >> 5 ev-on } (events: ev-on takes a canvas, a key, a template and a procedure) cvn (a number as the handler) mustguard
+% { << >> /new Canvas send /k ev-first } (events: ev-first: the canvas has no interest under that key) cvn (no such interest) mustguard
+% { 5 /k ev-off } (events: ev-off takes a canvas and the key of an interest) cvn (a number for ev-off) mustguard
+% { 5 ev-wants } (events: ev-wants takes a Canvas) cvn (a number for ev-wants) mustguard
+% { /c << >> /new Canvas send def c /k << /Name /Down >> ev-want c /k << /Name /Up >> { pop true } ev-on c /k ev-first c /k ev-off c /k ev-off c /gone ev-off }
+%   (making, replacing, promoting and revoking an interest, twice) mustpass
+% << >> /new Canvas send dup /a << >> ev-want dup /b << >> ev-want dup /a << /Name null >> ev-want ev-wants dup length 2 eq exch 0 get /Key get /a eq and (a key given again keeps its turn) mustbe
+%%EndSelfTest
+
+%%SelfTest: events-refusals
+% { << >> /new Events send } (events: /new Events needs its surface: << /surface screen >> /new Events send) cvn (no surface) mustguard
+% { << /surface << >> /new Canvas send >> /new Events send } (events: /new Events needs its surface: << /surface screen >> /new Events send) cvn (a canvas that is no surface) mustguard
+% { 5 /post << /surface << >> /new Surface send >> /new Events send send } (events: an event is a dictionary with a /Name, as << /Name /Down /X 10 /Y 20 >>) cvn (a number as an event) mustguard
+% { << /Name (Down) >> /post << /surface << >> /new Surface send >> /new Events send send } (events: an event needs a /Name that is a name, as /Down) cvn (a string as the name) mustguard
+% { << /Name /Down /X 5 >> /post << /surface << >> /new Surface send >> /new Events send send } (events: an event has both /X and /Y, or neither) cvn (half a point) mustguard
+% { << /Name /Down /X 5 /Y (6) >> /post << /surface << >> /new Surface send >> /new Events send send } (events: /X and /Y are numbers) cvn (a string as /Y) mustguard
+% { << >> /new Canvas send /focus << /surface << >> /new Surface send >> /new Events send send } (events: /focus and /grab take a canvas under this surface) cvn (a focus outside the tree) mustguard
+% { 5 /play << /surface << >> /new Surface send >> /new Events send send } (events: a script is an array of [ tick event ] entries) cvn (a number as a script) mustguard
+% { [ [ 1.5 << /Name /Down >> ] ] /play << /surface << >> /new Surface send >> /new Events send send } (events: a script entry is [ tick event ], the tick a whole number) cvn (a real tick) mustguard
+% { [ [ 0 << /Name /Down >> ] ] /play << /surface << >> /new Surface send >> /new Events send send } (events: a script entry's tick has gone by; ticks count from 1, and the next is one more than /ticks) cvn (tick 0) mustguard
+% { /e << /surface << >> /new Surface send /limit 2 >> /new Events send def 3 { << /Name /Down >> /post e send } repeat } (events: the queue is full; tick the surface, or make the Events with a larger /limit) cvn (a third event in a queue of two) mustguard
+% { /e << /surface << >> /new Surface send >> /new Events send def /close e send << /Name /Down >> /post e send } (events: this Events was closed; make another for the surface) cvn (a post to a closed Events) mustguard
+% { /s << >> /new Surface send def /e << /surface s >> /new Events send def << /Name /Down >> /post e send /tick s send /pending e send 0 ne { nosuchcount } if /close e send /close e send /tick s send }
+%   (a tick drains the queue, and closing twice is nothing) mustpass
+%%EndSelfTest

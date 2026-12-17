@@ -76,6 +76,11 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
   and clips (`lib/canvas.ps`) that paint back to front and answer what is at
   a point, and a root surface whose tick runs input, time and paint in order;
   for clocks, cards, dials and dashboards.
+- [Events](events.md): local input for a tree of canvases (`lib/events.ps`).
+  Events are dictionaries, a canvas says what it wants with a template, and
+  delivery goes by what is under the point, by the focus or by name, in a
+  fixed order, with scripted input and a log that replays exactly; for
+  control panels, sliders, knobs and anything that is pressed.
 - [Timelines](timeline.md): timers, eased tweens, sequences and groups on a
   clock the host ticks (`lib/timeline.ps`), with cancelling, a fixed order and
   the same state for the same ticks; for anything that moves or happens later.

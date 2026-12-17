@@ -366,6 +366,33 @@ fn every_canvas_guide_block_runs_clean_and_prints_what_it_says() {
     );
 }
 
+/// `docs/guides/events.md` (#1826): the same bar again. Every runnable
+/// example runs under the strict lint on a bare install and prints exactly
+/// the `output` fence that follows it.
+#[test]
+fn every_events_guide_block_runs_clean_and_prints_what_it_says() {
+    let rel = "docs/guides/events.md";
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap();
+    let blocks = blocks_of(rel, &text);
+    assert!(
+        blocks.len() >= 9,
+        "the events guide lost blocks: {}",
+        blocks.len()
+    );
+    assert!(
+        blocks.iter().filter(|b| b.expect.is_some()).count() >= 9,
+        "the events guide lost its output fences"
+    );
+    let failures = failures_of("events", &blocks, true);
+    assert!(
+        failures.is_empty(),
+        "{} of {} events-guide blocks fail:\n\n{}",
+        failures.len(),
+        blocks.len(),
+        failures.join("\n")
+    );
+}
+
 /// The pscat skill keeps only the common path in `SKILL.md` and links each
 /// advanced section's reference file (#922). A reference file nothing links
 /// to is never read, so its examples would be tested but unreachable.

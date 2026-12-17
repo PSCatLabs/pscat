@@ -257,8 +257,10 @@ To change the test for a class of canvas, override `/hits?`
 
 ## Taking events
 
-The library does not define events; that is the next library's job. It gives
-what delivery is built from. `/handle` offers one event to one canvas and
+This library does not define events. [`lib/events.ps`](events.md) does:
+a queue, interests, delivery by hit test and focus, and a log that replays.
+This section is what that delivery is built from, for a program that wants
+its own. `/handle` offers one event to one canvas and
 says whether it was taken: it runs the canvas's `/handler` procedure with the
 event, or answers false. `/setprop` and `/prop` keep a value on a canvas for
 a program that cannot add a field, such as the names of the events it wants.
@@ -569,4 +571,5 @@ Names starting `cv--` are the library's own and may change.
   frame above, and [`examples/canvas_desk.ps`](../../examples/canvas_desk.ps),
   a small desk of windows with an event queue written in the program.
 - [`docs/design/live-canvas.md`](../design/live-canvas.md): the decisions,
-  what was reused, and what events (#1826) and timelines (#1827) build on.
+  what was reused, and what events and timelines (#1827) build on.
+- [Events](events.md): `lib/events.ps`, input for a tree of canvases.

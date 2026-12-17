@@ -57,6 +57,7 @@ usage guide; for how to use a library, see the [guides](../guides/README.md).
 | [`../design/news-on-pscat.md`](../design/news-on-pscat.md) | NeWS on pscat: whether `lib/oop.ps` objects animate and run in psanim (they do), each NeWS idea mapped to what pscat and psanim have, the layered architecture for a display an agent sends programs to, and a roadmap of proposed issues (sketches in `examples/oop_psanim/`; readable version at `site/news-on-pscat.html`). |
 | [`../design/timeline.md`](../design/timeline.md) | Live surfaces, phase 1.3: `lib/timeline.ps`, timers and tweens on a clock the host ticks. Each rule and its reason, catch-up after a long step, where a callback runs, contained errors, the pure form for psanim, limits, and what is deferred. |
 | [`../design/live-canvas.md`](../design/live-canvas.md) | Live surfaces, phase 1.1: `lib/canvas.ps`, nested canvases that paint and hit-test themselves. What was reused, each rule and its reason, error recovery, the interface events (#1826) and timelines (#1827) build on, psanim, limits, and what is deferred. |
+| [`../design/live-events.md`](../design/live-events.md) | Live surfaces, phase 1.2: `lib/events.ps`, events, interests and delivery for canvases. Each rule and its reason (path delivery with interests heard first, no fall-through to siblings), handler failure, the log and exact replay, what was and was not taken from NeWS, psanim, cost, and what is deferred. |
 
 For the QR checkpoint's independent review, use the
 [review handoff](design/QR_CODE_REVIEW.md), [API contracts](design/QR_CODE_API.md)
