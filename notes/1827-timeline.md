@@ -106,6 +106,22 @@ Gaps: psanim needs `--read-root` until its pin moves to a pscat that carries
 `lib/oop.ps` and `lib/timeline.ps`. In a pure scene, calls and `/done` do
 not run (by design: `/pose` is a function of the tick). Nothing else.
 
+### The committed renders
+
+From the repository root, with a build of this tree:
+
+```sh
+pscat --page 960x600 --dpi 144 --png gallery/specimens/timeline_board.png examples/timeline_board.ps
+(echo "/BoardStrip [ 0 76 84 100 126 164 ] def"; cat examples/timeline_board.ps) > strip.ps
+pscat --page 1000x480 --dpi 144 --png gallery/specimens/timeline_board_strip.png strip.ps
+psanim render --read-root . examples/timeline_board.ps --width 640 --fps 20 --gif-colors 64 \
+  -o gallery/specimens/timeline_board.gif
+```
+
+The GIF (0.8 MB) is the first one in the repository; the films of #1817 are
+MP4 under `site/video/`, which a Markdown page on GitHub does not play
+inline.
+
 ### Left out
 
 Looping and there-and-back tweens, `/finish`, dropping an older tween of the

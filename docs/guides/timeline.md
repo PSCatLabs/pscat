@@ -24,7 +24,8 @@ tweens on one timeline that the board's surface ticks.*
 
 ![The same board as a short film: a row leaves, the rows move up, a new one arrives, a number flips, a notice slides in and out](../../gallery/specimens/timeline_board.gif)
 
-*The same file played by psanim, one tick a step
+*The same file played by psanim, one tick a step; its first frame is
+[`timeline_board.png`](../../gallery/specimens/timeline_board.png)
 (`psanim render --read-root . examples/timeline_board.ps -o board.gif`).*
 
 `lib/timeline.ps` is not in a release yet: it is in builds of `main` made
@@ -612,7 +613,7 @@ Three things to keep in mind there:
 | `/play` of one tween | about 1,500 to 2,000 |
 | `/pose`, each tween | about 250 |
 
-A tween costs less than a fifth of painting the canvas it moves.
+A tween costs about a quarter of painting the canvas it moves (about 700 steps).
 
 ## The names
 

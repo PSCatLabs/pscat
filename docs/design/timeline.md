@@ -45,7 +45,7 @@ a plain record's `/level` by the same code and never loads `lib/canvas.ps`.
 
 | From | What |
 |---|---|
-| psanim `crates/psanim/src/ease.rs` (at a9e8c746) | the thirty-five easing names and their arithmetic, ported line for line; the constants (`1.70158`, `2.5949095`, `7.5625`, `2.75`, the spring's 7 and 11) are psanim's |
+| psanim `crates/psanim/src/ease.rs` (at a9e8c746) | the thirty-five easing names and their arithmetic, ported line for line; the constants (`1.70158`, `2.5949095`, `7.5625`, `2.75`, the spring's 6.5 and 11) are psanim's |
 | psanim's vocabulary | the ideas of a tween record, a sequence and a parallel group; none of its words (section 8) |
 | `lib/oop.ps` | the class, `send`, and the block send that runs a callback as a method of its owner |
 | `lib/canvas.ps` | `Surface`'s `/on` and `/off` with the `/time` phase, used only by `/attach` and `/release`, by message, so the canvas library need not be loaded |
@@ -271,7 +271,7 @@ due. 200 timers every tick: 123,300, about 615 each, nearly all of it the
 block send and the containment. `/pose` of 200 tweens: 49,338. An idle
 `/advanceby` of 240: 6,325.
 
-A test holds a tick to ceilings a fifth to a quarter above these, and holds
+A test holds a tick to ceilings a quarter to three tenths above these, and holds
 an advance of a million ticks to the cost of 240. They guard against a
 regression and are not a target. The list is replaced, not edited, when it
 changes (a tick works from a snapshot), which costs a copy at each `/play`;
