@@ -538,6 +538,17 @@ ck /bell << /Name /Bell >> { pop (kid) note false } ev-on
 << /Name /Bell >> /post ce send << /Name /Bell >> /post ce send /tick cs send
 heard [ (shut) ] same /errors ce send length 0 eq and
   (an Events closed by a handler offers that event to nobody else, and delivers no more) check
+% an interest promoted during a delivery still hears the event in hand, in its old place (Codex, round 2)
+/ps << /w 50 /h 50 >> /new Surface send def
+/pe << /surface ps /quiet true >> /new Events send def
+/heard [ ] store
+ps /b << /Name /Down >> { /Stage get 6 string cvs (b ) exch cat note false } ev-on
+ps /a << /Name /Down >> { pop self /b ev-first (a) note false } ev-on
+ps /a ev-first
+<< /Name /Down /X 5 /Y 5 >> /deliver pe send pop
+<< /Name /Down /X 5 /Y 5 >> /deliver pe send pop
+heard [ (a) (b after) (b first) (a) ] same ps ev-wants length 2 eq and
+  (ev-first from a handler is for the next event: the interest still hears this one, after) check
 count 0 eq tidy and (the last checks leave no operand and no dictionary) check
 
 total passed eq { passed 10 string cvs print ( of ) print total 10 string cvs print ( checks passed) = }

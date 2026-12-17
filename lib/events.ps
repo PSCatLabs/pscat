@@ -787,11 +787,17 @@ classend def
   1 index //ev--canvas? exec 1 index //ev--name? exec and not {
     pop pop (events: ev-first takes a canvas and the key of an interest) //ev--fail exec
   } if
-  1 index //ev--of exec false exch {
-    dup /Key get 3 index eq { /First true put pop true } { pop } ifelse
-  } forall
+  % The interest is replaced by a copy marked /First, in a new list: a
+  % delivery under way goes by the list and the records it began with, so
+  % the change is for the next event (and nothing is sent while the working
+  % names are open).
+  1 index //ev--of exec
+  3 dict begin /ev.i exch def /ev.k exch def /ev.seen false def
+  [ ev.i { dup /Key get ev.k eq { dup length dict copy dup /First true put /ev.seen true def } if } forall ]
+  ev.seen
+  end
   not { pop pop (events: ev-first: the canvas has no interest under that key) //ev--fail exec } if
-  pop pop
+  /ev-interests exch /setprop 4 -1 roll send
   //ev--state /version 2 copy get 1 add put
 } bind def
 

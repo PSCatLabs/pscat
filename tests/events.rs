@@ -20,7 +20,7 @@ const CANVAS: &str = include_str!("../lib/canvas.ps");
 const EVENTS: &str = include_str!("../lib/events.ps");
 const CHECKS: &str = include_str!("data/events_checks.ps");
 const PSANIM_WORDS: &str = include_str!("data/psanim_words.txt");
-const ALL_PASSED: &str = "134 of 134 checks passed";
+const ALL_PASSED: &str = "135 of 135 checks passed";
 /// The one line the corpus prints that is not a check: an Events that is
 /// not quiet says what went wrong in a handler.
 const SAID: &str = "events: tick 1, /Down, interest /oops on Canvas lc: undefined in nosuchname";

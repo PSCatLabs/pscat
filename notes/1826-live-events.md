@@ -78,7 +78,7 @@ and what was measured.
 
 `tests/events.rs`, 14 tests, class `postscript`:
 
-- `tests/data/events_checks.ps`, 134 checks in ten sections, printed
+- `tests/data/events_checks.ps`, 135 checks in ten sections, printed
   identically by pscat, pscat with packed procedures, Ghostscript 10.07.1
   and Ghostscript packed: templates; a pointer event's two passes with local
   coordinates under turned and scaled parents, overlap, hidden and
