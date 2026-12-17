@@ -51,8 +51,8 @@
 %     parent and the top kid first, and each is tested by its shape
 %     (infill), not its box. /pickable false takes a canvas out of the
 %     answer and leaves its kids in. /pick and /pickall take the point in
-%     the receiver's parent's space (for a root at 0 0: the root's own) and
-%     do not read the current matrix.
+%     the receiver's parent's space (for a root at 0 0: the root's own), do
+%     not read the current matrix, and are good to a sixteenth of a unit.
 %   - Ownership. A canvas has at most one parent. /adopt and /insert move a
 %     canvas that has one, and refuse a canvas that holds the receiver (no
 %     cycles). /detach takes it out; it keeps its own kids. The kids array
@@ -101,8 +101,12 @@
 % @internal
 /cv--mark 7919.0625 def
 
+% The matrix a pick works under, in place of the caller's. infill answers
+% for the device pixel the point is in, so a plain identity would hit-test
+% to the nearest whole unit; under this one a pick is good to a sixteenth
+% of a unit, on any page and at any resolution.
 % @internal
-/cv--identity [ 1 0 0 1 0 0 ] def
+/cv--base [ 16 0 0 16 0 0 ] def
 
 % @internal
 /cv--phases << /input true /time true /paint true /tree true >> def
@@ -313,7 +317,12 @@
   //cv--state /stop false put
   //cv--state /found [ ] put
   //cv--state /tn 0 put
-  { //cv--identity setmatrix //cv--hit exec } //cv--guard exec
+  {
+    //cv--base setmatrix
+    //cv--state /px get //cv--state /py get transform
+    //cv--state /py 3 -1 roll put //cv--state /px 3 -1 roll put
+    //cv--hit exec
+  } //cv--guard exec
   //cv--state /found get
   //cv--state /found [ ] put
 } bind def

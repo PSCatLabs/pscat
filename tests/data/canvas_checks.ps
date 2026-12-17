@@ -247,17 +247,17 @@ count 0 eq tidy and (the error checks leave no operand and no dictionary) check
 % ---------------------------------------------------------------------------
 % 6. Subclasses, fields that hold procedures, values kept on a canvas
 % ---------------------------------------------------------------------------
-/Knob Canvas << /turns 0 >> classbegin
+/Knob Canvas << /spins 0 >> classbegin
   /outline { w 2 div h 2 div w 2 div 0 360 arc closepath } def
-  /content { /turns turns 1 add def } def
-  /handle { /Name get /Down eq { /turns 0 def true } { false } ifelse } def
-  /paint { /paint super send /turns turns 100 add def } def
+  /content { /spins spins 1 add def } def
+  /handle { /Name get /Down eq { /spins 0 def true } { false } ifelse } def
+  /paint { /paint super send /spins spins 100 add def } def
 classend def
 /knob << /x 0 /y 200 /w 40 /h 40 /tag (knob) >> /new Knob send def
 knob /adopt rt send
 20 220 /pick rt send hit-tag (knob) eq 2 202 /pick rt send hit-tag (root) eq and (a subclass's outline is its shape) check
-/paint rt send { turns } knob send 101 eq (a subclass's content and its paint both run when it is painted as a kid) check
-<< /Name /Up >> /handle knob send not << /Name /Down >> /handle knob send and { turns } knob send 0 eq and
+/paint rt send { spins } knob send 101 eq (a subclass's content and its paint both run when it is painted as a kid) check
+<< /Name /Up >> /handle knob send not << /Name /Down >> /handle knob send and { spins } knob send 0 eq and
   (a subclass's handle answers for it) check
 Canvas /instanceof? knob send (a subclass instance is a Canvas) check
 /detach knob send
