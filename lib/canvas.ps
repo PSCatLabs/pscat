@@ -65,7 +65,9 @@
 %     tested. lib/oop.ps puts the dictionary stack back. The operand stack
 %     is left as the failing code left it, as `stopped` leaves it. What the
 %     library cannot undo: a `save` or a `begingroup` that the failing code
-%     opened itself and did not close.
+%     opened itself and did not close. A drawing that leaves gsaves open
+%     and does not fail is put right when its canvas ends, so the canvases
+%     after it are placed and clipped as if it had not.
 %   - A Surface is a root canvas with a tick: /advance runs the procedures
 %     registered under /input, then those under /time; /paint paints the
 %     tree, then runs those under /paint; /tick is both. Ticks are counted
@@ -77,33 +79,34 @@
 %     Measured: Ghostscript 10.07 picks through a chain 400 canvases deep
 %     and paints one 480 deep, then stops with execstackoverflow; pscat
 %     does both at 1,000.
-%   - A canvas costs about 500 interpreter steps to paint and up to 170 to
+%   - A canvas costs about 610 interpreter steps to paint and up to 200 to
 %     test, before its own drawing; notes/1825-live-canvas.md has the table.
 %   - /pick must not be called from inside a /shape or /hits? that a pick is
 %     running: one pick is in progress at a time.
 
 % The library's working record. /depth is above 0 while a paint or a pick is
-% running; /ats and /an list the canvases being painted, innermost last, /at
-% is the canvas being tested by a pick, and /failed the one an
-% error stopped in; /px /py /all /stop /found /trail /tn belong to the pick
+% running; /ats and /an list the canvases whose levels are open, innermost
+% last, with the miter limit each was opened under in /ms; /at is the canvas
+% an error stopped in while it is on its way out, and /failed the same once
+% the call has ended; /px /py /all /stop /found /trail /tn belong to the pick
 % in progress; /miter keeps the caller's miter limit while the sentinel
 % (cv--mark) sits in its graphics state; /Canvas and /Surface are the
 % classes, kept here so that a program's own /Canvas cannot hide them.
 % Made once: a second load of this file keeps the record and the classes.
 /cv--state where { pop } {
   /cv--state << /depth 0 /at null /failed null /px 0 /py 0 /all false /stop false
-    /found [ ] /trail 16 array /tn 0 /ats 16 array /an 0 /miter 10 /Canvas null /Surface null >> def
+    /found [ ] /trail 16 array /tn 0 /ats 16 array /ms 16 array /an 0 /miter 10 /Canvas null /Surface null >> def
 } ifelse
 % Said again at the top level, where the procedure catalog (build.rs) reads
 % definitions; the value is the record made above, on a second load too.
 % @internal
 /cv--state cv--state def
 
-% The sentinel: a miter limit no program sets by accident. The guard puts it
-% in the caller's graphics state before its own gsave, so the way back after
-% an error is "grestore until the sentinel shows", however many gsaves the
-% failing code left open. gsave copies it into no other level, because the
-% guard's own level sets the caller's value again at once.
+% The sentinel: a miter limit no program sets by accident. It is put in a
+% graphics-state level just before the gsave that opens the next one (the
+% guard's, and every canvas's), and the new level gets the real limit back
+% at once. So the way back to a level is "grestore until the sentinel
+% shows", however many gsaves a drawing left open, with or without an error.
 % @internal
 /cv--mark 7919.0625 def
 
@@ -200,33 +203,80 @@
 % @internal
 /cv--say { dup type /stringtype eq { print } { 40 string cvs print } ifelse } bind def
 
-% ( -- ) the receiver onto the list of canvases being painted, the innermost
-% last. A paint started from inside a /draw (a mirror, a thumbnail of another
-% tree) adds to the same list, so when it returns the canvas whose /draw
-% called it is the innermost again, and is the one named if it then fails.
-% @internal
-/cv--enter {
-  //cv--state /ats get //cv--state /an get
-  2 copy exch length ge {
-    exch dup length 2 mul array dup 0 4 -1 roll putinterval
-    //cv--state /ats 2 index put exch
-  } if
-  self put
-  //cv--state /an 2 copy get 1 add put
-} bind def
-
-% Pop graphics-state levels until the guard's sentinel shows. The count is
-% capped because grestore pops nothing at a `save` or at a transparency
-% group's own level: failing code that left one of those open cannot be
-% unwound from here, and the loop must still end.
+% Pop graphics-state levels until a sentinel shows. The count is capped
+% because grestore pops nothing at a `save` or at a transparency group's own
+% level: code that left one of those open cannot be unwound from here, and
+% the loop must still end.
 % @internal
 /cv--unwind {
   2000 { currentmiterlimit //cv--mark eq { exit } if grestore } repeat
 } bind def
 
+% ( -- ) open the receiver's own graphics-state level. The receiver and the
+% miter limit in force go onto the list of open canvases, innermost last;
+% the sentinel is set in the level the canvas was called from, and the new
+% level gets the miter limit back at once, so a drawing sees its caller's.
+% A paint or a pick started from inside a /draw (a mirror, a thumbnail of
+% another tree) adds to the same list.
+% @internal
+/cv--open {
+  //cv--state /an get
+  dup //cv--state /ats get length ge {
+    [ /ats /ms ] {
+      //cv--state exch 2 copy get dup length 2 mul array dup 0 4 -1 roll putinterval put
+    } forall
+  } if
+  //cv--state /ats get 1 index self put
+  currentmiterlimit //cv--state /ms get 2 index 2 index put
+  exch 1 add //cv--state /an 3 -1 roll put
+  //cv--mark setmiterlimit gsave setmiterlimit
+} bind def
+
+% ( -- ) close the innermost open canvas: back to the level it was opened
+% from, however many gsaves its drawing left open, with that level's miter
+% limit put back.
+% @internal
+/cv--shut {
+  grestore currentmiterlimit //cv--mark ne //cv--unwind if
+  //cv--state /an get 1 sub dup //cv--state /an 3 -1 roll put
+  //cv--state /ms get exch get setmiterlimit
+} bind def
+
+% ( -- ) close the canvases opened inside the receiver and still open: an
+% error stopped them, and either it was caught in the receiver's drawing or
+% it is on its way out through the receiver.
+% @internal
+/cv--trim {
+  {
+    //cv--state /an get 1 le { exit } if
+    //cv--state /ats get //cv--state /an get 1 sub get self eq { exit } if
+    //cv--shut exec
+  } loop
+} bind def
+
+% ( -- ) close the receiver's level, and any left open inside it. A canvas
+% that closes this way was not stopped, so no failure is on record.
+% @internal
+/cv--close {
+  //cv--state /ats get //cv--state /an get 1 sub get self ne //cv--trim if
+  //cv--shut exec
+  //cv--state /at null put
+} bind def
+
+% ( -- ) note the innermost open canvas as the one an error stopped in,
+% unless one is noted already.
+% @internal
+/cv--blame {
+  //cv--state /at get null eq {
+    //cv--state /an get 0 gt {
+      //cv--state /at //cv--state /ats get //cv--state /an get 1 sub get put
+    } if
+  } if
+} bind def
+
 % ( proc -- ) run a paint or a pick so that the caller's graphics state and
 % graphics-state stack come back on every exit. Only the outermost call
-% sets the sentinel; one inside it is a plain gsave ... grestore.
+% sets up the record; one inside it is a plain gsave ... grestore.
 % @internal
 /cv--guard {
   //cv--state /depth get 0 gt { gsave exec grestore } {
@@ -239,17 +289,12 @@
     gsave
     //cv--state /miter get setmiterlimit
     stopped
+    //cv--blame exec
+    { //cv--state /an get 0 le { exit } if //cv--shut exec } loop
     //cv--unwind exec
     //cv--state /miter get setmiterlimit
     //cv--state /depth 0 put
-    {
-      //cv--state /failed
-      //cv--state /an get 0 gt
-        { //cv--state /ats get //cv--state /an get 1 sub get } { //cv--state /at get } ifelse
-      put
-      //cv--state /an 0 put
-      stop
-    } if
+    { //cv--state /failed //cv--state /at get put stop } if
   } ifelse
 } bind def
 
@@ -289,23 +334,24 @@
 } bind def
 
 % A faded canvas paints into a transparency group. The group is closed on an
-% error too, which also drops any gsave its body left open.
+% error too: the canvases still open inside it are closed first, while their
+% levels are still there, and then the group.
 % @internal
 /cv--paint {
   //cv--ok exec {
-    //cv--enter exec
-    gsave
+    //cv--open exec
     //cv--place exec
     alpha 1 lt {
       alpha 0 gt {
         //cv--groups {
           //cv--fade /Alpha alpha put //cv--fade begingroup
-          //cv--body stopped endgroup { stop } if
+          //cv--body stopped
+          dup { //cv--blame exec //cv--trim exec } if
+          endgroup { stop } if
         } //cv--body ifelse
       } if
     } //cv--body ifelse
-    grestore
-    //cv--state /an 2 copy get 1 sub put
+    //cv--close exec
   } if
 } bind def
 
@@ -315,9 +361,8 @@
 % @internal
 /cv--hit {
   //cv--state /stop get { false } //cv--ok ifelse {
-    //cv--state /at self put
     self //cv--push exec
-    gsave
+    //cv--open exec
     //cv--place exec
     //cv--state /px get //cv--state /py get itransform
     2 copy hits?                                    % lx ly inside
@@ -335,7 +380,7 @@
       //cv--state /found 3 -1 roll put
       //cv--state /all get not { //cv--state /stop true put } if
     } { pop pop } ifelse
-    grestore
+    //cv--close exec
     //cv--state /tn 2 copy get 1 sub put
   } if
 } bind def

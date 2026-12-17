@@ -400,7 +400,9 @@ canvases deep, with clips, groups and `gsave`s open. `/paint`, `/pick` and
 `/pickall` then:
 
 - put back the graphics state they were called with, and the graphics-state
-  stack too, even when the failing code left `gsave`s of its own open;
+  stack too, even when the failing code left `gsave`s of its own open (a
+  drawing that forgets a `grestore` without failing is put right the same
+  way when its canvas ends, so the canvases after it are not moved);
 - close the transparency groups the library opened;
 - leave the dictionary stack as it was (`lib/oop.ps` does this for every
   send);
@@ -435,8 +437,8 @@ broken is hidden
 
 What the library cannot undo: a `save` or a `begingroup` that the failing
 code opened itself and did not close, and whatever the failing code left on
-the operand stack (as with any `stopped`). The way back pops at most 2,000
-`gsave` levels, far more than any real tree holds.
+the operand stack (as with any `stopped`). The way back out of one canvas pops at
+most 2,000 `gsave` levels, far more than a drawing leaves open.
 
 A `/draw` may paint or pick another tree (a mirror, a thumbnail): the same
 rules hold, and `cv-failed` is the innermost canvas that was being painted.
@@ -501,13 +503,13 @@ that pscat paints as a still and psanim plays as a clip.
 
 | What | Steps |
 |---|---|
-| Loading `lib/canvas.ps` after `lib/oop.ps` (once) | about 225,000 |
-| Loading it again | about 200 |
-| `/new Canvas` | about 820 |
-| `/paint`, 50 canvases | about 26,200 (525 a canvas) |
-| `/pick`, the kid found last | about 8,300 |
-| `/pick`, a point that misses every kid | about 4,800 |
-| `/pickall` at a kid | about 8,500 |
+| Loading `lib/canvas.ps` after `lib/oop.ps` (once) | about 303,000 |
+| Loading it again | about 230 |
+| `/new Canvas` | about 800 |
+| `/paint`, 50 canvases | about 30,600 (610 a canvas) |
+| `/pick`, the kid found last | about 10,000 |
+| `/pick`, a point that misses every kid | about 5,800 |
+| `/pickall` at a kid | about 10,200 |
 | `/advance` with nothing registered | about 320 |
 
 A canvas costs a send and a clip to paint. Use canvases for the parts of a

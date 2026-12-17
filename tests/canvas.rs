@@ -17,7 +17,7 @@ const OOP: &str = include_str!("../lib/oop.ps");
 const CANVAS: &str = include_str!("../lib/canvas.ps");
 const CHECKS: &str = include_str!("data/canvas_checks.ps");
 const PSANIM_WORDS: &str = include_str!("data/psanim_words.txt");
-const ALL_PASSED: &str = "126 of 126 checks passed\n";
+const ALL_PASSED: &str = "127 of 127 checks passed\n";
 
 /// The whole program as one file, as Ghostscript gets it. The library is
 /// there twice: the second load must change nothing.
@@ -510,6 +510,38 @@ fn a_drawing_may_paint_and_pick_another_tree() {
     assert_eq!(it.open_group_count(), 0, "a group was left open");
 }
 
+// A drawing or a shape that leaves gsaves open does not fail, so nothing is
+// unwound by an error: each canvas closes its own level instead, and the
+// sibling painted or tested next starts from its parent's space, not from
+// whatever the one before left. A drawing that catches a failure in a tree
+// it paints leaves no level open either, and no failure on record.
+#[test]
+fn a_drawing_that_forgets_its_grestore_does_not_move_its_siblings() {
+    let mut it = loaded(200, 100);
+    let out = say(
+        &mut it,
+        "/root << /w 200 /h 100 >> /new Canvas send def
+         /a << /x 50 /w 20 /h 20 /draw { gsave gsave 3 3 scale } >> /new Canvas send def
+         /b << /x 10 /w 20 /h 20
+               /draw { 0 0 transform pop round cvi = currentmiterlimit = } >> /new Canvas send def
+         a /adopt root send b /adopt root send
+         7 setmiterlimit /paint root send currentmiterlimit =
+         /c << /x 100 /w 20 /h 20
+               /shape { gsave 5 5 translate 0 0 moveto 20 0 lineto 20 20 lineto 0 20 lineto closepath }
+            >> /new Canvas send def
+         c /adopt root send /tofront b send
+         15 5 /pick root send /canvas get b eq =
+         105 5 /pick root send /canvas get c eq =
+         /inner << /w 10 /h 10 /alpha 0.5 >> /new Canvas send def
+         << /w 5 /h 5 /draw { gsave 1 0 div } >> /new Canvas send /adopt inner send
+         { /draw { { /paint //inner send } stopped { pop pop } if } def } a send
+         /paint root send cv-failed == currentmiterlimit =",
+    );
+    assert_eq!(out, "10\n7.0\n7.0\ntrue\ntrue\n10\n7.0\nnull\n7.0");
+    assert_eq!(it.gsave_depth(), 0, "a gsave was left open");
+    assert_eq!(it.open_group_count(), 0, "a group was left open");
+}
+
 // --- The specimen, examples/canvas_frame.ps: a picture frame whose script of
 // three presses and a doorbell plays through the surface's tick.
 
@@ -620,17 +652,17 @@ fn fewest_steps(body: &str, times: u64) -> u64 {
 fn painting_and_picking_fifty_canvases_stay_within_their_recorded_bounds() {
     // Measured for #1825 (notes/1825-live-canvas.md) on a surface with 7
     // panels of 6 slightly turned kids, 50 canvases, none drawing anything:
-    // a paint 24,700 steps (about 495 a canvas); a pick of the kid found
-    // last 8,270; a pick that misses every kid 4,790; pickall at a kid
-    // 8,480; one tick's /advance with nothing registered 320. The ceilings
+    // a paint 30,600 steps (about 610 a canvas); a pick of the kid found
+    // last 9,950; a pick that misses every kid 5,770; pickall at a kid
+    // 10,160; one tick's /advance with nothing registered 320. The ceilings
     // leave about a quarter of room.
     const TIMES: u64 = 10;
     let base = fewest_steps("", 0);
     for (body, ceiling) in [
-        ("/paint root send", 31_000),
-        ("45 40 /pick root send pop", 10_500),
-        ("690 415 /pick root send pop", 6_000),
-        ("645 380 /pickall root send pop", 10_500),
+        ("/paint root send", 38_000),
+        ("45 40 /pick root send pop", 12_500),
+        ("690 415 /pick root send pop", 7_200),
+        ("645 380 /pickall root send pop", 12_700),
         ("/advance root send", 450),
     ] {
         assert!(
@@ -640,7 +672,7 @@ fn painting_and_picking_fifty_canvases_stay_within_their_recorded_bounds() {
     }
     // Negative control: the budget of a pick does not cover a paint.
     assert!(
-        !finishes("/paint root send", TIMES, base + TIMES * 10_500),
+        !finishes("/paint root send", TIMES, base + TIMES * 12_500),
         "the budget does not tell a paint from a pick"
     );
 }

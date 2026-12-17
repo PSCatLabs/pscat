@@ -246,6 +246,17 @@ grestore currentrgbcolor 0 eq exch 0 eq and exch 1 eq and grestore (a drawing th
 { /draw null def } c send
 count 0 eq tidy and (the error checks leave no operand and no dictionary) check
 
+% A drawing that leaves gsaves open and does not fail: the next sibling is
+% still placed in its parent's space, and the caller's state comes back.
+/lk-root << /w 200 /h 100 >> new-canvas def
+/lk-seen [ ] def
+<< /x 50 /w 20 /h 20 /draw { gsave gsave 3 3 scale } >> new-canvas /adopt lk-root send
+<< /x 10 /w 20 /h 20 /draw { /lk-seen [ 0 0 transform ] store } >> new-canvas /adopt lk-root send
+gsave 0 0 transform /paint lk-root send 0 0 transform 4 2 roll near2
+lk-seen aload pop pop 0 0 transform pop 10 add near and
+grestore
+  (a drawing that forgets its grestore does not move the sibling after it) check
+
 % ---------------------------------------------------------------------------
 % 6. Subclasses, fields that hold procedures, values kept on a canvas
 % ---------------------------------------------------------------------------

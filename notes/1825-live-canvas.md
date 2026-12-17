@@ -40,11 +40,19 @@ touch.) Suggested siblings: `lib/events.ps` (#1826), `lib/timeline.ps`
   the painted picture at 27 of 9,439 sampled points, all on shape edges.
   Working at `[16 0 0 16 0 0]` makes it good to 1/16 unit and independent of
   the caller's CTM, which a pick in psanim's `step` needs anyway. Ghostscript
-  tests the exact point; all 126 corpus checks print the same on both.
-- **The unwind is a marker, not a count.** A miter limit of 7919.0625 is set
-  in the caller's graphics state before the first `gsave`; on any exit
-  `grestore` runs until it shows. It unwinds `gsave`s the failing drawing
-  left open. Capped at 2,000 because `grestore` at a `save` level or a
+  tests the exact point; all 127 corpus checks print the same on both.
+- **The unwind is a marker, not a count, and every canvas has one.** A
+  miter limit of 7919.0625 is set in a level just before the `gsave` that
+  opens the next (the call's, and each canvas's); the way back is `grestore`
+  until it shows. It unwinds `gsave`s a drawing left open, on an error and
+  when a canvas simply ends. The first version had one marker for the whole
+  call and a plain `grestore` per canvas; Codex's first round showed that a
+  drawing `{ gsave }` that does not fail then hands its place and clip to
+  the next sibling (two kids at x 50 and x 10: the second painted at 60).
+  The per-canvas level costs about 110 steps a canvas (paint went from
+  26,150 to 30,577 for 50) and was kept: a misplaced sibling is wrong
+  output, and the cost is a fifth of a send-heavy walk that is not the
+  bottleneck. Capped at 2,000 because `grestore` at a `save` level or a
   group's own level restores without popping (true in main and in 0.8.0). A
   dash-offset marker was tried first; pscat drops the offset of an empty dash.
   The unwind never calls `endgroup`: a faded canvas closes its own group
@@ -75,7 +83,7 @@ touch.) Suggested siblings: `lib/events.ps` (#1826), `lib/timeline.ps`
 
 ### What the tests hold (`tests/canvas.rs`, `tests/data/canvas_checks.ps`)
 
-- 126 checks in eight sections (tree, conversions, pick, paint order,
+- 127 checks in eight sections (tree, conversions, pick, paint order,
   errors, subclasses and handlers, surface phases and notifications, and
   the seam: desk-style delivery built only on the public messages). Run on
   pscat, on pscat with `true setpacking`, and on Ghostscript when it is
@@ -105,17 +113,17 @@ Steps on pscat by `--max-steps` bisection; 50 canvases (a surface, 7 panels,
 
 | What | Steps | Ceiling in the test |
 |---|---|---|
-| `/paint` | 26,150 | 31,000 |
-| `/pick`, first kid found | about 1,970 | |
-| `/pick`, last kid found | 8,287 | 10,500 |
-| `/pick`, a miss | 4,809 | 6,000 |
-| `/pickall` | 8,498 | 10,500 |
-| `/canvases` | 19,154 | |
+| `/paint` | 30,577 | 38,000 |
+| `/pick`, first kid found | 2,346 | |
+| `/pick`, last kid found | 9,952 | 12,500 |
+| `/pick`, a miss | 5,772 | 7,200 |
+| `/pickall` | 10,163 | 12,700 |
+| `/canvases` | 19,153 | |
 | `/advance`, nothing registered | 317 | 450 |
-| `/new Canvas` | about 818 | |
+| `/new Canvas` | about 800 | |
 | load `lib/oop.ps` | 192,531 | |
-| load `lib/canvas.ps` after it | about 224,750 | |
-| load it again | 205 | |
+| load `lib/canvas.ps` after it | about 302,800 | |
+| load it again | 234 | |
 
 Depth, a chain of canvases each the kid of the last: Ghostscript 10.07.1
 picks at 400 and fails at 420, paints at 480 and fails at 500

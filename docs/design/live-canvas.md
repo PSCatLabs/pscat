@@ -141,15 +141,23 @@ perhaps a group, and `gsave`s of its own. `lib/oop.ps` already restores the
 dictionary stack on any exit from a send. The canvas library restores the
 graphics side:
 
-- Before its first `gsave`, `/paint` (and `/pick`) sets a marker in the
-  caller's graphics state: a miter limit of 7919.0625. On any exit it runs
-  `grestore` until the marker shows, then puts the caller's own miter limit
-  back. This unwinds any number of `gsave`s the failing code left open,
-  which a counted unwind cannot. The loop is capped at 2,000, because a
+- Before the `gsave` that opens a level (the call's own, and each
+  canvas's), the library sets a marker in the level it is leaving: a miter
+  limit of 7919.0625. The new level gets the real limit back at once, so a
+  drawing sees its caller's. The way back to a level is `grestore` until
+  the marker shows, then the real limit again. This unwinds any number of
+  `gsave`s a drawing left open, which a counted unwind cannot, and it is
+  done when each canvas ends as well as on an error: a drawing that
+  forgets a `grestore` and does not fail would otherwise leave its place
+  and clip to the sibling painted next (the first Codex round found
+  exactly that with one marker for the whole call). The open canvases and
+  the limit each was opened under are a list in the library's state. The
+  loop is capped at 2,000, because a
   `grestore` at a `save`'s level or at a group's own level restores the
   state without popping, and would otherwise spin.
 - A faded canvas runs its body under `stopped` and always reaches its
-  `endgroup`. The unwind itself never calls `endgroup` blindly: it cannot
+  `endgroup`, after closing the canvases still open inside the group while
+  their levels are still there. The unwind itself never calls `endgroup` blindly: it cannot
   know whose group is open.
 - The canvases being painted are kept as a list, innermost last, so that
   a drawing which paints another tree (a mirror, a thumbnail) and then
@@ -216,7 +224,7 @@ library uses nothing newer: it was probed there before it was written
 - **Loading twice.** Code before `animation` runs twice (psanim#79). The
   classes are built once, guarded by the library's private state dictionary,
   so a canvas made before the second load is still an instance of the same
-  `Canvas`. A second load costs about 200 steps.
+  `Canvas`. A second load costs about 230 steps.
 - **State** is in fields and props (dictionaries and arrays), which psanim
   keeps between `step`s; nothing is written into a string.
 - **Groups and layers.** `begingroup` works inside a scene and is not
@@ -239,19 +247,19 @@ library uses nothing newer: it was probed there before it was written
 | Dictionary stack | `lib/oop.ps` opens the receiver for the length of a send, so depth costs one entry a level | inside the depths above |
 | `gsave` and clip nesting | one `gsave` and one `clip` a level | inside the depths above |
 | psanim layers | 16 nested `layer`s | canvases use none; `begingroup` is not counted |
-| The unwind | 2,000 `grestore`s at most: a drawing that fails with more levels than that open (a tree over about 1,000 deep on pscat, two levels a canvas) leaves the rest open | deeper than any tree that paints on Ghostscript |
+| The unwind | 2,000 `grestore`s at most for one canvas: a drawing that leaves more than that open is not fully unwound | far more than a drawing leaves |
 
 Steps on pscat (`--max-steps` bisection, 50 canvases, 7 panels of 6 kids,
-no drawing): paint 26,150; pick, the last kid found, 8,287; pick, a miss,
-4,809; pickall 8,498; `/canvases` 19,154; `/advance` 317. Loading costs
-about 225,000 steps after `lib/oop.ps`'s 192,500. A test holds each to a
+no drawing): paint 30,577; pick, the last kid found, 9,952; pick, a miss,
+5,772; pickall 10,163; `/canvases` 19,153; `/advance` 317. Loading costs
+about 303,000 steps after `lib/oop.ps`'s 192,500. A test holds each to a
 ceiling a fifth to two fifths above the measurement. These are a guard against a
 regression, not a target: a 20-canvas screen at 960 by 600 spends its time
 in the rasteriser, not in the tree.
 
 Performance was not tuned further, and no engine change is proposed. The
-cost of a paint is one send and one clip a canvas; a send is about 300
-steps in `lib/oop.ps`. If a later showcase measures the tree as the
+cost of a paint is one send, one clip and one guarded level a canvas (about
+610 steps, of which the send is about 300 and the level about 110). If a later showcase measures the tree as the
 bottleneck, the first step is in the library (skip a subtree whose bounds
 miss the clip), and `send` in the engine stays where
 [`news-on-pscat.md`](news-on-pscat.md) item 4.4 left it: only on a measured
