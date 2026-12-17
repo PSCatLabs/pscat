@@ -32,3 +32,4 @@ lib/kernel.ps
 lib/fontkit.ps
 lib/oop.ps
 lib/canvas.ps
+lib/timeline.ps

@@ -315,6 +315,7 @@ interpreter  sweep_identity.rs
 interpreter  syntax.rs
 interpreter  systemdict_readonly.rs
 postscript   text_json_1563.rs
+postscript   timeline.rs
 interpreter  transfer.rs
 interpreter  type1.rs
 postscript   type3.rs
