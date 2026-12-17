@@ -135,8 +135,10 @@ A press that is taken costs less than the pick alone plus the offers
 because the pick is the same pick: delivery adds about 3,600 steps to it.
 Depth, a chain of canvases each the kid of the last: a press is delivered
 through 1,000 on pscat; Ghostscript 10.07.1 delivers at 406 and fails at
-413, the same as `/pick` alone (and paints at 487, failing at 495, which
-agrees with the canvas note's "picks at 400, paints at 480").
+413, the same as `/pick` alone, and paints at 487, failing at 495; the
+figures are the same with a `/draw` on every canvas. So the canvas
+library's recorded depths ("picks through 400, paints 480", in its header,
+guide, design page and note) were remeasured for this issue and stand.
 
 No wall-clock figure is recorded for pscat itself; the step counts are the
 guard. Ghostscript was not timed.
@@ -156,6 +158,7 @@ laptop and are noisy.
 | `psanim sheet --read-root . examples/events_radio.ps` | 12 frames: off, the ignored key, power, the key, the drag, the slider with its focus ring, the first key, the title |
 | `psanim frame --at 5.97 --signals clicks.csv` | a click at 5.66 s on the fourth key (782, 272), posted through `signalat` as a press and a release: the set is on 103.5 "Hearth FM" with that key lit, and the foot line reads `tick 176  /Up at 782, 272: for the key 4` |
 | `psanim check` with the same `--signals` file | `ok: no problems found` |
+| the guide's `step` recipe, as printed, in a two-second clip of one lamp, with a click at 1.0 s on the lamp | `psanim check`: ok; the frame at 0.5 s has the lamp dark, the frame at 1.9 s has it lit and one `/Up` counted |
 | `psanim render --read-root . --signals clicks.csv examples/events_radio.ps` | a 180-frame GIF, 3.4 s on one thread |
 | `psanim bench --read-root . examples/events_radio.ps` | load 68.5 ms; frame median 9.6 ms at 960x600 |
 

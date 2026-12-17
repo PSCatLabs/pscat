@@ -614,10 +614,11 @@ is `signalat`:
 /Seen 0 def
 /step {
   /click eventcount dup Seen gt {
-    /mousex now /click sinceevent sub signalat
-    /mousey now /click sinceevent sub signalat             % where the pointer was at the click
-    2 copy << /Name /Down /X 5 -1 roll /Y 5 -1 roll >> /post ev send
-    << /Name /Up /X 4 -1 roll /Y 4 -1 roll >> /post ev send
+    << /Name /Down                                         % where the pointer was at the click
+       /X /mousex now /click sinceevent sub signalat
+       /Y /mousey now /click sinceevent sub signalat >>
+    dup /post ev send
+    dup length dict copy dup /Name /Up put /post ev send   % and a release at the same place
   } if
   /Seen exch store
   /advance screen send
