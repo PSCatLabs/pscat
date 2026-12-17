@@ -24,7 +24,7 @@ const CANVAS: &str = include_str!("../lib/canvas.ps");
 const TIMELINE: &str = include_str!("../lib/timeline.ps");
 const CHECKS: &str = include_str!("data/timeline_checks.ps");
 const PSANIM_WORDS: &str = include_str!("data/psanim_words.txt");
-const ALL_PASSED: &str = "131 of 131 checks passed\n";
+const ALL_PASSED: &str = "134 of 134 checks passed\n";
 
 /// The whole program as one file, as Ghostscript gets it. The library is
 /// there twice: the second load must change nothing. lib/canvas.ps is not

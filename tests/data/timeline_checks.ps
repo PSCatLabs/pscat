@@ -488,6 +488,23 @@ true [ /quad-inout /cubic-inout /quart-inout /quint-inout /sine-inout /expo-inou
 0.25 /elastic-in tl-ease -0.0055243 near 0.25 /elastic-out tl-ease 0.9116117 near and 0.25 /elastic-inout tl-ease 0.0119694 near and (elastic) check
 0.25 /bounce-in tl-ease 0.0273438 near 0.25 /bounce-out tl-ease 0.4726563 near and 0.75 /bounce-inout tl-ease 0.8828125 near and (bounce) check
 0.25 /spring tl-ease 1.1366 0.001 sub gt 0.99 /hold tl-ease 0 eq and 1 /hold tl-ease 1 eq and (spring and hold) check
+
+% --- found in review: a /via that reaches for its own clock or its own play ---
+/T new-tl def hush
+/vid << /via { pop vid /cancel T send } /from 0 /to 1 /ticks 1 /done { (d) say } >> def
+/vid vid /play T send def
+1 go said () eq /pending T send 0 eq and /failures T send 0 eq and
+(a /via that cancels its own play on the last tick gets no /done) check
+/T new-tl def
+<< /via { pop /advance T send } /from 0 /to 1 /ticks 4 >> /play T send pop
+{ 2 /pose T send } failure (timeline: /advance, /advanceby, /advanceto and /pose cannot be sent from a callback of the same timeline) eq
+/ticks T send 0 eq and /pending T send 1 eq and (a /via cannot advance its timeline from a pose) check
+/T new-tl def /d << /x 0 >> def
+<< /via { pop 1 /pose T send } /from 0 /to 1 /ticks 4 >> /play T send pop
+<< /of d /field /x /to 8 /ticks 4 >> /play T send pop
+{ 2 /pose T send } failure length 0 gt
+/cancelall T send << /of d /field /x /from 0 /to 8 /ticks 4 >> /play T send pop 2 /pose T send d /x get 4 near and
+(nor pose it again; and the timeline can be posed after the refusal) check
 tidy (section 11 leaves nothing open) check
 
 passed 20 string cvs print ( of ) print total 20 string cvs print ( checks passed) =

@@ -443,9 +443,12 @@
     2 copy ge {
       pop pop
       /doing load /to get //tl--set exec
-      /doing load /dead true put /dirty true store
-      /doing load /done get null ne {
-        0 /doing load /done get /doing load /owner get /done //tl--contain exec
+      % a /via that cancelled its own play on this last tick gets no /done
+      /doing load /dead get not {
+        /doing load /dead true put /dirty true store
+        /doing load /done get null ne {
+          0 /doing load /done get /doing load /owner get /done //tl--contain exec
+        } if
       } if
     } {
       div /doing load /curve get exec
@@ -875,12 +878,18 @@
         dup /of get exch dup /field get exch /base get put
       } { pop } ifelse
     } for
-    queue {
-      dup /kind get /tween eq { dup /at get posed le } { false } ifelse {
-        /doing exch def //tl--posetween exec
-      } { pop } ifelse
-    } forall
+    % a /via runs here: the clock is as closed to it as it is in a tick
+    /ticking true def
+    {
+      queue {
+        dup /kind get /tween eq { dup /at get posed le } { false } ifelse {
+          /doing exch def //tl--posetween exec
+        } { pop } ifelse
+      } forall
+    } stopped
+    /ticking false def
     /doing null def
+    { stop } if
   } def
 
   % --- reports -------------------------------------------------------------------

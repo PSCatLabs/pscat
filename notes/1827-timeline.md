@@ -45,6 +45,12 @@ and what was measured.
   `/time key proc /on` to the surface; `lib/canvas.ps` is not loaded or
   named by the library, and was not edited.
 
+- **Found in review (Codex, round 1).** A `/via` that cancelled its own play
+  on the tween's last tick still got its `/done`; and a `/via` run by `/pose`
+  could advance or pose the same timeline, because only a tick closed the
+  clock. Both fixed, each with a check that fails on the library before the
+  fix.
+
 ### Measured (pscat, `--max-steps` bisection)
 
 | What | Steps |
@@ -71,7 +77,7 @@ the cost of `/catchup`. Ghostscript was not timed.
 
 ### Checks
 
-- `tests/data/timeline_checks.ps`: 131 checks in 11 sections (the clock,
+- `tests/data/timeline_checks.ps`: 134 checks in 11 sections (the clock,
   irregular steps, timers and order, tweens, sequences and groups,
   cancelling including from a callback, catch-up, errors and strict, scope,
   pose, easing values). The same text on pscat, pscat with packed
