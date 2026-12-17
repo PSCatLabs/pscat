@@ -8,6 +8,10 @@
 //! against psanim's arithmetic, a second load, the names a load adds,
 //! psanim's words, a surface's tick, the specimen's pixels, and step
 //! ceilings. The library's refusals are in its %%SelfTest blocks.
+
+// The easing reference below is psanim's arithmetic, which uses the
+// platform libm; a reference value may (clippy.toml).
+#![allow(clippy::disallowed_methods)]
 mod common;
 
 use common::CommandDeadline as _;
