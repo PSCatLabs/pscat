@@ -83,9 +83,12 @@
 %     first 100 errors are kept.
 %   - A handler that never returns is not stopped by the library; that is
 %     the host's step or time limit.
-%   - A pointer event costs a /pick and about 350 interpreter steps for each
-%     canvas on its path, plus about 600 an offer; notes/1826-live-events.md
-%     has the table.
+%   - Measured on a tree of 50 canvases with 118 interests: a press costs
+%     about 13,600 interpreter steps, 10,000 of them the /pick; a broadcast
+%     that every canvas hears about 41,000 (some 600 an offer); a tick with
+%     nothing waiting about 1,200. notes/1826-live-events.md has the table.
+%   - Delivery nests as deep as a pick: 1,000 canvases on pscat, about 400
+%     on Ghostscript 10.07.
 
 % The library's own record: /version counts every change to any canvas's
 % interests, so each Events knows when the list it keeps of the canvases
@@ -341,13 +344,14 @@
         st /fault /stop put  st /fcmd (stop) put
       } ifelse
     } {
-      dup 1 eq { pop dup type /booleantype eq } { false } ifelse {
+      % one boolean, or the count goes back for the drop
+      dup 1 eq { pop dup type /booleantype eq dup not { 1 exch } if } { false } ifelse {
         {
           st /taken true put
           st /taker get null eq { st /taker st /ocan get put } if
         } if
       } {
-        count st /c0 get sub //ev--drop exec
+        //ev--drop exec
         st /fault /noanswer put  st /fcmd () put
       } ifelse
     } ifelse

@@ -1,6 +1,6 @@
 ---
 name: object-postscript
-description: Write pscat PostScript with classes and messages using lib/oop.ps (classbegin, classend, send, self, super, traits, protocols, oop-sender, oop-bound, oop-advise, oop-trace), and nested canvases that paint and hit-test themselves with lib/canvas.ps (Canvas, Surface, adopt, pick, tick). Use when several kinds of thing answer one request differently (shapes that draw themselves, widgets, invoice lines), when a thing keeps state between requests, when a screen is made of overlapping, turned or pressed parts (a clock, cards, a dashboard), or when a class must describe itself. Lists of plain records use functional-postscript; plain rendering uses the pscat skill.
+description: Write pscat PostScript with classes and messages using lib/oop.ps (classbegin, classend, send, self, super, traits, protocols, oop-sender, oop-bound, oop-advise, oop-trace), nested canvases that paint and hit-test themselves with lib/canvas.ps (Canvas, Surface, adopt, pick, tick), and events for them with lib/events.ps (Events, ev-on, post, play, replay). Use when several kinds of thing answer one request differently (shapes that draw themselves, widgets, invoice lines), when a thing keeps state between requests, when a screen is made of overlapping, turned or pressed parts (a clock, cards, a dashboard, a control panel that takes presses and keys), or when a class must describe itself. Lists of plain records use functional-postscript; plain rendering uses the pscat skill.
 ---
 <!-- Contributors: tests/skill_blocks.rs runs every postscript code fence under plugin/skills on a bare install and fails on any error. A fragment that cannot run alone is fenced as "postscript partial". -->
 
@@ -188,6 +188,83 @@ true
   it. Place a kid with its own `x y angle sx sy`.
 - **A failed drawing** leaves the graphics state as `/paint` found it and
   passes the error on; `cv-failed` is the canvas that failed.
+
+## Events: presses, keys and messages for canvases
+
+`lib/events.ps` (load it after `lib/canvas.ps`) delivers input to a tree of
+canvases. An event is a dictionary with a `/Name`; a canvas says what it
+wants with an interest (`canvas key template proc ev-on`); one `Events`
+object per surface queues events and delivers them in the surface's input
+phase, to the canvas under the point and its parents, to the canvas with the
+focus, or to everyone who wants a name. It is in builds of `main` made after
+0.8.0 and not in a release yet. The guide is
+[events.md](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/events.md).
+
+```postscript
+(lib/oop.ps) run
+(lib/canvas.ps) run
+(lib/events.ps) run
+
+/screen << /w 400 /h 200 /draw { 0.1 0.12 0.22 setrgbcolor 0 0 w h rectfill } >> /new Surface send def
+/button << /x 40 /y 70 /w 120 /h 60 /tag (button)
+           /draw { 0.96 0.68 0.37 setrgbcolor 0 0 w h rectfill } >> /new Canvas send def
+/meter  << /x 220 /y 70 /w 140 /h 60 /tag (meter) /props << /level 0 >>
+           /draw { 0.3 0.3 0.5 setrgbcolor 0 0 w h rectfill
+                   0.15 0.54 0.51 setrgbcolor 0 0 /level /prop self send 28 mul h rectfill } >> /new Canvas send def
+button /adopt screen send   meter /adopt screen send
+/ev << /surface screen >> /new Events send def
+
+% a press on the button posts an event of the program's own; the meter wants it
+button /press << /Name /Down >> { /Events get << /Name /More /Data 2 >> exch /post exch send true } ev-on
+meter  /more  << /Name /More >> { /Data get /level /prop self send add /level exch /setprop self send true } ev-on
+
+% scripted input: [ tick event ] entries. The same script always gives the same result.
+[ [ 1 << /Name /Down /X 60 /Y 90 >> ]  [ 2 << /Name /Down /X 300 /Y 90 >> ]  [ 4 << /Name /Down /X 100 /Y 100 >> ] ]
+/play ev send
+6 { /advance screen send } repeat          % each tick delivers what is waiting, then time moves
+/paint screen send
+/level /prop meter send =
+/delivered ev send { dup 0 get 2 string cvs print ( ) print dup 1 get /Name get 6 string cvs print ( ) print
+                     2 get dup null eq { pop (-) } { { tag } exch send } ifelse = } forall
+/errors ev send length =
+showpage
+```
+
+```output
+4
+1 Down button
+2 More meter
+2 Down -
+4 Down button
+5 More meter
+0
+```
+
+- **An event:** `/Name` always; `/X` `/Y` make it a pointer event (delivered
+  by `/pick`); `/Key` with no point makes it a key event (delivered to the
+  focus); anything else is a broadcast to every canvas that wants it.
+- **A template:** every key must match; `null` matches anything, an array
+  any one of its elements: `<< /Name [ /Down /Up ] /Button null >>`.
+- **A handler** is `event -- bool`, run as a method of its canvas; `true`
+  means taken. Its copy has `/X` `/Y` in the canvas's own space, `/RootX`
+  `/RootY`, `/Target`, `/Tick` and `/Events`.
+- **Order:** the canvas under the point first, then its parents;
+  `canvas key ev-first` makes a parent's interest run before its kids.
+  Nothing falls through to a sibling underneath: a decoration on top that
+  should not stop a press is `/pickable false`.
+- **Drag and keys:** in a handler, `dup /Events get self exch /grab exch
+  send` sends every pointer event to this canvas until `/release`; `/focus`
+  does the same for key events.
+- **Post, do not call:** a handler that wants to tell another canvas
+  something posts an event; it is delivered on the next tick. `/deliver`
+  inside a handler is an error.
+- **A handler that fails** costs one event: the stacks and graphics state
+  are put back, a line is printed, `/errors ev send` has the record, and the
+  rest are still delivered. `<< /surface s /strict true >>` raises instead.
+- **Replay:** `/delivered ev send` is the log; `/replay` on a tree built the
+  same way delivers the same events at the same ticks.
+- `ev-want` (no procedure) sends the event to the canvas's `/handle`: use it
+  in a class's `/init`, and override `/handle`.
 
 ## Mistakes to avoid
 

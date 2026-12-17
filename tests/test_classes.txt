@@ -103,6 +103,7 @@ interpreter  encoding_resources_memory.rs
 interpreter  error_location.rs
 postscript   etching.rs
 postscript   eval.rs
+postscript   events.rs
 interpreter  exec_strings.rs
 interpreter  execform.rs
 interpreter  execform_memory.rs

@@ -1872,13 +1872,31 @@ exempt from the time limit).
   are global `cv--` procedures and not methods, so `/describe` shows only the interface, and
   `tests/canvas.rs` pins the names a load adds. (2) `/pick` never reads the CTM: it works under its own
   matrix `[16 0 0 16 0 0]` because pscat's `infill` answers for the device pixel; "what is painted at a
-  point is what is hit there" is a test. (3) An error in a paint is unwound by a miter-limit marker
-  set before the first `gsave` (`grestore` until it shows, capped), and a faded canvas always reaches
-  its `endgroup`; the test reads `Interp::gsave_depth` and `open_group_count`. (4) It must keep
+  point is what is hit there" is a test. (3) An error in a paint is unwound by miter-limit markers
+  (`grestore` until one shows, capped): each canvas being painted sets 7919.0625 before its own
+  `gsave`, and its drawing runs in a second level marked 7919.125 that is closed before the kids are
+  painted, so a `/draw` cannot move them. A faded canvas always reaches its `endgroup`; the test
+  reads `Interp::gsave_depth` and `open_group_count`. (4) It must keep
   running on psanim's pinned pscat (0.8.0 today), load twice without rebuilding its classes, and take
   none of psanim's words (`tests/data/psanim_words.txt`, a copy to refresh when psanim's pin moves).
   The events (#1826) and timeline (#1827) libraries build only on the interface in the design
   document's section 6. `notes/1825-live-canvas.md` has the measurements.
+- **Events (#1826, `lib/events.ps`, `docs/design/live-events.md`).** Input for a canvas tree: events
+  are dictionaries, interests are templates kept on the canvas (the prop `/ev-interests`), and one
+  `Events` object per surface queues, delivers in the surface's `/input` phase, and logs. Five things
+  are easy to break. (1) It uses only the canvas library's public messages; `tests/events.rs` fails on
+  a `cv--`, `cv.` or `oop--` name in its code, and `lib/canvas.ps` was not changed for it. (2) A
+  pointer event goes along the pick's path only, `ev-first` interests on the way down and the rest on
+  the way up; nothing falls through to a sibling, on purpose (design section 3, rule 5), which
+  differs from the hand-written loop in `canvas_checks.ps` section 8. (3) A method must not hold a
+  `//ev--name` of a large private procedure: `classend` copies a method's body with every nested
+  procedure, and the load went from 104,000 steps to 1.66 million that way; the methods go through
+  the dictionary `ev--do`, and a step ceiling on the load guards it. (4) Everything an `Events` keeps
+  is in its `st` dictionary and nothing of the library's is on the operand stack while a handler
+  runs; a handler's graphics-state level is found again by a third miter marker, 7919.25. (5)
+  `/replay` is exact because posts for the ticks a log covers are dropped (the log already holds
+  what handlers posted); `/play` is additive. The corpus must print the same on Ghostscript, and the
+  one line it prints that is not a check is the report of a failed handler.
 - **Virtual files and host rasters (#1407, `src/virtual_files.rs`, `Interp::draw_page`,
   `Gfx::plan_raster`/`place_raster`).** `read_resource` (`run`, `file`, `readreals`) and
   `status_fields` ask `Interp::virtual_file` first; it is one `HashMap` lookup, skipped when nothing is
