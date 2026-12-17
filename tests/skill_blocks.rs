@@ -568,3 +568,30 @@ fn the_skill_count_scanner_reads_words_digits_and_emphasis() {
         Vec::<usize>::new()
     );
 }
+
+/// `docs/guides/timeline.md` (#1827): the same bar as the objects and canvas
+/// guides. Every runnable example runs under the strict lint on a bare
+/// install and prints exactly the `output` fence that follows it.
+#[test]
+fn every_timeline_guide_block_runs_clean_and_prints_what_it_says() {
+    let rel = "docs/guides/timeline.md";
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)).unwrap();
+    let blocks = blocks_of(rel, &text);
+    assert!(
+        blocks.len() >= 10,
+        "the timeline guide lost blocks: {}",
+        blocks.len()
+    );
+    assert!(
+        blocks.iter().filter(|b| b.expect.is_some()).count() >= 10,
+        "the timeline guide lost its output fences"
+    );
+    let failures = failures_of("timeline", &blocks, true);
+    assert!(
+        failures.is_empty(),
+        "{} of {} timeline-guide blocks fail:\n\n{}",
+        failures.len(),
+        blocks.len(),
+        failures.join("\n")
+    );
+}

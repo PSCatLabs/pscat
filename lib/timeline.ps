@@ -66,7 +66,7 @@
 %   - A callback runs as a method of its owner when the owner is an object of
 %     lib/oop.ps (fields are bare names, `def` sets them). Any other callback
 %     runs as plain code would where the outermost send was made: none of the
-%     timeline's fields are in its way and `def` defines there.
+%     timeline's fields or messages are in its way and `def` defines there.
 %   - `t /pose` is the other way to use a timeline: it puts every tweened
 %     field where the tweens laid out have it at tick t (a real number will
 %     do), runs no call and no /done, and changes neither the clock nor the
@@ -76,12 +76,17 @@
 %
 % Limits:
 %   - /capacity (4096) things may be waiting at once; /play past it is
-%     refused whole. A tick costs about 60 interpreter steps for each tween
-%     in flight; notes/1827-timeline.md has the table.
+%     refused whole. A tick costs about 155 interpreter steps for each tween
+%     in flight and nothing for what is not due yet; notes/1827-timeline.md
+%     has the table.
 %   - Two tweens of one field at once both write it, the later one last.
 %     Cancel the old one first (its owner or group) for a change of mind.
 %   - /advance, /advanceby, /advanceto and /pose are refused from a callback
 %     of the same timeline.
+%   - What a failing callback cannot have put back: operands it popped that
+%     were not its own, and a `save` it restored.
+%   - The clock is a PostScript integer. /clone shares the records in the
+%     list: clone a timeline only while nothing is waiting.
 
 % The library's record: the class, kept here so that a program's own
 % /Timeline cannot hide it; how many timelines have been made, for the key
