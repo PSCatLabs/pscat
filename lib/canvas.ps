@@ -1,0 +1,611 @@
+%!PS-Adobe-3.0
+%%Title: Canvases — a tree of shaped surfaces that paints and hit-tests itself
+%%EndComments
+% @requires: (lib/oop.ps) run
+% Prerequisite check (#1455): one line per @requires entry, in order, naming the
+% library to load first. It runs before any `//name` below is scanned and
+% defines nothing. tests/lib_requires_check.rs keeps it in step with that line.
+/classbegin where { pop } { (canvas needs (lib/oop.ps) run first) errordict /undefined get exec } ifelse
+
+% Nested canvases in pure Level 2 PostScript on lib/oop.ps (#1825, the first
+% part of "live surfaces", epic #1813). A canvas is an object with a place
+% in its parent (x y, angle, scale, an optional matrix), a shape, a drawing
+% and kids. A tree of them paints itself back to front, each canvas clipped
+% to its shape, and answers "what is at this point?" by the same shapes
+% under the same transforms. Guide: docs/guides/canvas.md. Design and
+% reasons: docs/design/live-canvas.md. Decisions: notes/1825-live-canvas.md.
+%
+%   (lib/oop.ps) run (lib/canvas.ps) run
+%   /face << /x 60 /y 60 /w 120 /h 120
+%            /shape { 60 60 60 0 360 arc closepath }            % any path
+%            /draw  { 0.95 setgray 0 0 w h rectfill } >> /new Canvas send def
+%   /hand << /x 60 /y 60 /angle -30 /clips false
+%            /draw { 0 setgray -2 0 4 50 rectfill } >> /new Canvas send def
+%   hand /adopt face send                    % the hand is the face's kid
+%   /paint face send                         % paints the tree
+%   100 100 /pick face send                  % << /canvas /x /y /path >> or null
+%
+% A canvas made with /new Canvas needs no class of its own: /shape, /draw and
+% /handler are fields that hold procedures, and each runs as a method of its
+% canvas (fields are bare names, `self` is the canvas). A subclass overrides
+% /outline, /content or /handle instead.
+%
+% Names: the classes Canvas and Surface, and cv-failed. Everything else is a
+% message. Internals are cv-- names; a method starting cv-- is not public.
+% No field or message takes a psanim word or an operator's name.
+%
+% The rules (docs/design/live-canvas.md, section 4):
+%   - Coordinates. A canvas's fields x y angle sx sy xform place its own
+%     space in its parent's: translate, then rotate about that origin, then
+%     scale, then xform. Its shape and drawing are in its own space, where
+%     the default shape is the box 0 0 w h.
+%   - Painting is the same every time for the same tree: the canvas's
+%     content, then its kids from first to last (the last is on top), all
+%     inside the canvas's shape unless /clips is false. A hidden canvas, one
+%     scaled to nothing or one whose xform has no inverse paints nothing and
+%     is not hit, and neither is anything under it. alpha below 1 fades the
+%     canvas and its kids as one picture (pscat's begingroup; Ghostscript
+%     has none and paints it solid). alpha 0 paints nothing but is still hit.
+%   - Hit-testing follows what is painted: a point outside a clipping
+%     canvas's shape reaches none of its kids, kids are asked before their
+%     parent and the top kid first, and each is tested by its shape
+%     (infill), not its box. /pickable false takes a canvas out of the
+%     answer and leaves its kids in. /pick and /pickall take the point in
+%     the receiver's parent's space (for a root at 0 0: the root's own) and
+%     do not read the current matrix.
+%   - Ownership. A canvas has at most one parent. /adopt and /insert move a
+%     canvas that has one, and refuse a canvas that holds the receiver (no
+%     cycles). /detach takes it out; it keeps its own kids. The kids array
+%     is replaced on every change, never written into, so the array a
+%     caller holds is a snapshot.
+%   - Errors. When a /shape, /draw or method fails, /paint, /pick and
+%     /pickall put back the graphics state and graphics-state stack they
+%     were called with, close the groups the library opened, and pass the
+%     error on; cv-failed is then the canvas that was being painted or
+%     tested. lib/oop.ps puts the dictionary stack back. The operand stack
+%     is left as the failing code left it, as `stopped` leaves it. What the
+%     library cannot undo: a `save` or a `begingroup` that the failing code
+%     opened itself and did not close.
+%   - A Surface is a root canvas with a tick: /advance runs the procedures
+%     registered under /input, then those under /time; /paint paints the
+%     tree, then runs those under /paint; /tick is both. Ticks are counted
+%     in whole numbers. Tree changes under a Surface run the procedures
+%     under /tree.
+%
+% Limits:
+%   - Each level of nesting is one send inside another (see lib/oop.ps:
+%     Ghostscript's execution stack ends near 300 canvases deep in this
+%     library; pscat goes further) and one gsave.
+%   - A canvas costs about 450 interpreter steps to paint and to test,
+%     before its own drawing; notes/1825-live-canvas.md has the table.
+%   - /pick must not be called from inside a /shape or /hits? that a pick is
+%     running: one pick is in progress at a time.
+
+% The library's working record. /depth is above 0 while a paint or a pick is
+% running; /at is the canvas being painted or tested and /failed the one an
+% error stopped in; /px /py /all /stop /found /trail /tn belong to the pick
+% in progress; /miter keeps the caller's miter limit while the sentinel
+% (cv--mark) sits in its graphics state; /Canvas and /Surface are the
+% classes, kept here so that a program's own /Canvas cannot hide them.
+% Made once: a second load of this file keeps the record and the classes.
+/cv--state where { pop } {
+  /cv--state << /depth 0 /at null /failed null /px 0 /py 0 /all false /stop false
+    /found [ ] /trail 16 array /tn 0 /miter 10 /Canvas null /Surface null >> def
+} ifelse
+
+% The sentinel: a miter limit no program sets by accident. The guard puts it
+% in the caller's graphics state before its own gsave, so the way back after
+% an error is "grestore until the sentinel shows", however many gsaves the
+% failing code left open. gsave copies it into no other level, because the
+% guard's own level sets the caller's value again at once.
+% @internal
+/cv--mark 7919.0625 def
+
+% @internal
+/cv--identity [ 1 0 0 1 0 0 ] def
+
+% @internal
+/cv--phases << /input true /time true /paint true /tree true >> def
+
+% The one dictionary every faded canvas hands to begingroup.
+% @internal
+/cv--fade << /Alpha 1 >> def
+
+% Whether this interpreter has transparency groups (pscat does).
+/begingroup where { pop /cv--groups true def } { /cv--groups false def } ifelse
+
+% ( string -- ) raise `undefined` with the message as the offending command,
+% as lib/oop.ps does.
+% @internal
+/cv--fail { dup length 200 gt { 0 200 getinterval } if cvn cvx exec } bind def
+
+% ( any -- bool )
+% @internal
+/cv--proc? {
+  dup xcheck exch type dup /arraytype eq exch /packedarraytype eq or and
+} bind def
+
+% ( any -- bool ) whether it is a Canvas or an instance of a subclass.
+% @internal
+/cv--canvas? {
+  dup oop-object? {
+    dup oop-class? { pop false } { //cv--state /Canvas get exch /instanceof? exch send } ifelse
+  } { pop false } ifelse
+} bind def
+
+% ( a b -- ab ) two arrays into a new one.
+% @internal
+/cv--join {
+  2 copy length exch length add array
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} bind def
+
+% ( array i -- array' ) a new array without element i.
+% @internal
+/cv--without {
+  2 copy 0 exch getinterval
+  3 1 roll
+  1 add 1 index length 1 index sub getinterval
+  //cv--join exec
+} bind def
+
+% ( array obj i -- array' ) a new array with obj at index i.
+% @internal
+/cv--withat {
+  3 -1 roll
+  dup 0 3 index getinterval
+  4 1 roll
+  dup length 2 index sub
+  3 -1 roll exch getinterval
+  3 1 roll 1 array astore //cv--join exec
+  exch //cv--join exec
+} bind def
+
+% ( x y matrix -- x' y' ) the point through the matrix's inverse.
+% @internal
+/cv--back {
+  dup aload pop pop pop 4 1 roll mul 3 1 roll mul exch sub 0 eq {
+    pop pop pop (canvas: no way back through this placement, a scale of 0 or an xform that flattens) //cv--fail exec
+  } if
+  itransform
+} bind def
+
+% ( obj -- ) onto the trail of the pick in progress.
+% @internal
+/cv--push {
+  //cv--state /trail get //cv--state /tn get
+  2 copy exch length ge {
+    exch dup length 2 mul array dup 0 4 -1 roll putinterval
+    //cv--state /trail 2 index put exch
+  } if
+  3 -1 roll put
+  //cv--state /tn 2 copy get 1 add put
+} bind def
+
+% ( any -- ) print a value for /tree.
+% @internal
+/cv--say { dup type /stringtype eq { print } { 40 string cvs print } ifelse } bind def
+
+% Pop graphics-state levels until the guard's sentinel shows. The count is
+% capped because grestore pops nothing at a `save` or at a transparency
+% group's own level: failing code that left one of those open cannot be
+% unwound from here, and the loop must still end.
+% @internal
+/cv--unwind {
+  2000 { currentmiterlimit //cv--mark eq { exit } if grestore } repeat
+} bind def
+
+% ( proc -- ) run a paint or a pick so that the caller's graphics state and
+% graphics-state stack come back on every exit. Only the outermost call
+% sets the sentinel; one inside it is a plain gsave ... grestore.
+% @internal
+/cv--guard {
+  //cv--state /depth get 0 gt { gsave exec grestore } {
+    //cv--state /depth 1 put
+    //cv--state /failed null put
+    //cv--state /at null put
+    //cv--state /miter currentmiterlimit put
+    //cv--mark setmiterlimit
+    gsave
+    //cv--state /miter get setmiterlimit
+    stopped
+    //cv--unwind exec
+    //cv--state /miter get setmiterlimit
+    //cv--state /depth 0 put
+    { //cv--state /failed //cv--state /at get put stop } if
+  } ifelse
+} bind def
+
+% The procedures from here to the classes are the canvas's private half.
+% They are not messages (so /describe lists only what a program may send),
+% yet each runs as a method: it is called from a method, or sent to another
+% canvas as a block ({ cv--hit } kid send), so the receiver's fields are bare
+% names in it and `self` is the receiver. One that calls itself, or a
+% message, does so by name.
+
+% ( -- ) the receiver's place, onto the current matrix.
+% @internal
+/cv--place {
+  x y translate
+  angle 0 ne { angle rotate } if
+  sx 1 ne sy 1 ne or { sx sy scale } if
+  xform null ne { xform concat } if
+} bind def
+
+% ( -- bool ) whether the receiver has anything to paint or hit: shown, not
+% scaled to nothing, and with an xform that has an inverse.
+% @internal
+/cv--ok {
+  visible { sx 0 ne sy 0 ne and } { false } ifelse {
+    xform null eq { true } {
+      xform aload pop pop pop 4 1 roll mul 3 1 roll mul exch sub 0 ne
+    } ifelse
+  } { false } ifelse
+} bind def
+
+% @internal
+/cv--body {
+  clips { newpath outline clip } if
+  newpath
+  content
+  kids { /paint exch send } forall
+} bind def
+
+% A faded canvas paints into a transparency group. The group is closed on an
+% error too, which also drops any gsave its body left open.
+% @internal
+/cv--paint {
+  //cv--ok exec {
+    //cv--state /at self put
+    gsave
+    //cv--place exec
+    alpha 1 lt {
+      alpha 0 gt {
+        //cv--groups {
+          //cv--fade /Alpha alpha put //cv--fade begingroup
+          //cv--body stopped endgroup { stop } if
+        } //cv--body ifelse
+      } if
+    } //cv--body ifelse
+    grestore
+  } if
+} bind def
+
+% ( -- ) add the hits under the point of the pick in progress to its list,
+% the top one first. The current matrix is the receiver's parent's space,
+% and the point is in device space, so no matrix is inverted by hand.
+% @internal
+/cv--hit {
+  //cv--state /stop get { false } //cv--ok ifelse {
+    //cv--state /at self put
+    self //cv--push exec
+    gsave
+    //cv--place exec
+    //cv--state /px get //cv--state /py get itransform
+    2 copy hits?                                    % lx ly inside
+    dup clips not or {
+      kids length 1 sub -1 0 {
+        //cv--state /stop get { pop exit } if
+        kids exch get { cv--hit } exch send
+      } for
+    } if
+    pickable and //cv--state /stop get not and {
+      4 dict dup /y 4 -1 roll put dup /x 4 -1 roll put dup /canvas self put
+      dup /path //cv--state /trail get 0 //cv--state /tn get getinterval
+      dup length array copy put
+      1 array astore //cv--state /found get exch //cv--join exec
+      //cv--state /found 3 -1 roll put
+      //cv--state /all get not { //cv--state /stop true put } if
+    } { pop pop } ifelse
+    grestore
+    //cv--state /tn 2 copy get 1 sub put
+  } if
+} bind def
+
+% ( px py all? -- hits )
+% @internal
+/cv--picks {
+  //cv--state /all 3 -1 roll put
+  //cv--state /py 3 -1 roll put
+  //cv--state /px 3 -1 roll put
+  //cv--state /stop false put
+  //cv--state /found [ ] put
+  //cv--state /tn 0 put
+  { //cv--identity setmatrix //cv--hit exec } //cv--guard exec
+  //cv--state /found get
+  //cv--state /found [ ] put
+} bind def
+
+% ( canvas -- bool ) whether the receiver is the given canvas or under it.
+% @internal
+/cv--under? {
+  dup self eq { pop true } {
+    parent null eq { pop false } { { cv--under? } parent send } ifelse
+  } ifelse
+} bind def
+
+% ( kid -- index ) -1 if it is not a kid of the receiver.
+% @internal
+/cv--index {
+  -1 0 1 kids length 1 sub {
+    dup kids exch get 3 index eq { exch pop exit } { pop } ifelse
+  } for
+  exch pop
+} bind def
+
+% ( kid index -- ) a kid of the receiver to a new place among its kids.
+% @internal
+/cv--move {
+  exch dup //cv--index exec
+  kids exch //cv--without exec
+  dup length 4 -1 roll 0 max exch min
+  2 index exch //cv--withat exec
+  /kids exch def
+  /reordered /notify root send
+} bind def
+
+% ( -- canvases ) from the root down to the receiver, on the stack.
+% @internal
+/cv--line { parent null ne { { cv--line } parent send } if self } bind def
+
+% ( -- canvases ) the receiver and all under it in paint order, on the stack.
+% @internal
+/cv--gather { self kids { { cv--gather } exch send } forall } bind def
+
+% ( depth -- ) print the receiver's line and its kids' under it.
+% @internal
+/cv--tree {
+  dup { (  ) print } repeat
+  /classname self send //cv--say exec
+  tag null ne { ( ) print tag //cv--say exec } if
+  ( at ) print x //cv--say exec ( ) print y //cv--say exec
+  ( size ) print w //cv--say exec ( ) print h //cv--say exec
+  angle 0 ne { ( angle ) print angle //cv--say exec } if
+  sx 1 ne sy 1 ne or { ( scale ) print sx //cv--say exec ( ) print sy //cv--say exec } if
+  xform null ne { ( xform) print } if
+  visible not { ( hidden) print } if
+  alpha 1 ne { ( alpha ) print alpha //cv--say exec } if
+  clips not { ( unclipped) print } if
+  pickable not { ( unpickable) print } if
+  (\n) print
+  1 add kids { 1 index exch { cv--tree } exch send } forall pop
+} bind def
+
+% ( phase -- ) run a phase's procedures of the receiving surface, each
+% with the surface, in the order they were registered.
+% @internal
+/cv--run {
+  phases null eq { pop } { phases exch get { 1 get self exch exec } forall } ifelse
+} bind def
+
+% The classes are built inside a procedure because build.rs's catalog
+% scanner reads only `/name value def` at the top level, and only on the
+% first load.
+//cv--state /Canvas get null eq {
+/Canvas Object << /x 0 /y 0 /w 100 /h 100 /angle 0 /sx 1 /sy 1 /xform null
+                  /visible true /alpha 1 /clips true /pickable true /tag null
+                  /shape null /draw null /handler null /props null
+                  /kids [ ] /parent null >> classbegin
+
+  /paint (--) (Paint this canvas and everything under it: its content, then its kids from first to last, inside its shape.) oop-doc
+  /outline (--) (Add this canvas's shape to the current path, in its own space; the /shape field if set, else the box 0 0 w h. Override for a class of shapes.) oop-doc
+  /content (--) (Draw this canvas's own picture, under its kids; runs the /draw field. Override in a subclass.) oop-doc
+  /hits? (lx ly -- bool) (Whether a point of this canvas's own space is inside its shape.) oop-doc
+  /pick (px py -- hit|null) (The top canvas at a point of the receiver's parent's space: a dictionary with /canvas, the point there as /x /y, and /path from the receiver down; null for none.) oop-doc
+  /pickall (px py -- hits) (Every canvas at the point, the top one first, each as /pick gives it; an event falls through them in this order.) oop-doc
+  /handle (event -- bool) (Offer an event to this canvas; true if it took it. Runs the /handler field with the event, false without one. Override in a subclass.) oop-doc
+  /adopt (kid --) (Take a canvas as the top kid, out of its old parent if it has one.) oop-doc
+  /insert (kid index --) (Take a canvas as kid number index, 0 at the back; moves it if it is already a kid.) oop-doc
+  /detach (--) (Leave the parent; the canvas keeps its own kids.) oop-doc
+  /tofront (--) (Move above every sibling.) oop-doc
+  /toback (--) (Move below every sibling.) oop-doc
+  /root (-- canvas) (The canvas at the top of this one's tree; itself with no parent.) oop-doc
+  /lineage (-- array) (The canvases from the root down to this one.) oop-doc
+  /canvases (-- array) (This canvas and every one under it, in the order they paint, hidden ones too.) oop-doc
+  /placement (-- matrix) (A new matrix that takes this canvas's space to its parent's.) oop-doc
+  /rootmatrix (-- matrix) (A new matrix that takes this canvas's space to the root's parent's space, the one /pick reads.) oop-doc
+  /toparent (lx ly -- px py) (A point of this canvas's space, in its parent's.) oop-doc
+  /fromparent (px py -- lx ly) (A point of the parent's space, in this canvas's.) oop-doc
+  /toroot (lx ly -- rx ry) (A point of this canvas's space, in the space /pick on the root reads.) oop-doc
+  /fromroot (rx ry -- lx ly) (A point of the space /pick on the root reads, in this canvas's.) oop-doc
+  /prop (key -- value|null) (A value kept on this canvas by /setprop; null if none.) oop-doc
+  /setprop (key value --) (Keep a value on this canvas under a key, for a library or a program that cannot add a field.) oop-doc
+  /notify (canvas what --) (Told when the tree under this root changes: what is /adopted, /detaching or /reordered. Does nothing; a Surface runs its /tree procedures.) oop-doc
+  /tree (--) (Print this canvas and everything under it, one line each, indented.) oop-doc
+
+  % --- shape, picture and events: the three a subclass overrides ----------------
+  /outline {
+    /shape load dup null eq {
+      pop 0 0 moveto w 0 rlineto 0 h rlineto w neg 0 rlineto closepath
+    } { exec } ifelse
+  } def
+  /content { /draw load dup null eq { pop } { exec } ifelse } def
+  /handle { /handler load dup null eq { pop pop false } { exec } ifelse } def
+
+  % --- painting and hit-testing -----------------------------------------------
+  /paint {
+    //cv--state /depth get 0 eq { //cv--paint //cv--guard exec } //cv--paint ifelse
+  } def
+  /hits? { gsave newpath outline infill grestore } def
+  /pick { false //cv--picks exec dup length 0 eq { pop null } { 0 get } ifelse } def
+  /pickall { true //cv--picks exec } def
+
+  % --- conversions ---------------------------------------------------------------
+  /placement {
+    x y matrix translate
+    angle 0 ne { angle matrix rotate exch matrix concatmatrix } if
+    sx 1 ne sy 1 ne or { sx sy matrix scale exch matrix concatmatrix } if
+    xform null ne { xform exch matrix concatmatrix } if
+  } def
+  /rootmatrix {
+    placement parent null ne { /rootmatrix parent send matrix concatmatrix } if
+  } def
+  /toparent { placement transform } def
+  /fromparent { placement //cv--back exec } def
+  /toroot { rootmatrix transform } def
+  /fromroot { rootmatrix //cv--back exec } def
+
+  % --- the tree ----------------------------------------------------------------
+  /insert {
+    dup type /integertype ne {
+      pop pop (canvas: /insert takes a canvas and an index, a whole number) //cv--fail exec
+    } if
+    exch dup //cv--canvas? exec not {
+      pop pop (canvas: /adopt and /insert take a Canvas) //cv--fail exec
+    } if
+    dup //cv--under? exec {
+      pop pop (canvas: a canvas cannot go inside itself or inside a canvas under it) //cv--fail exec
+    } if
+    dup { parent } exch send self eq { exch //cv--move exec } {
+      dup /detach exch send
+      dup self exch { /parent exch def } exch send
+      exch 0 max kids length min
+      kids 2 index 3 -1 roll //cv--withat exec /kids exch def
+      /adopted /notify root send
+    } ifelse
+  } def
+  /adopt { kids length insert } def
+  /detach {
+    parent null ne {
+      self /detaching /notify root send
+      self {
+        //cv--index exec dup 0 lt { pop } { kids exch //cv--without exec /kids exch def } ifelse
+      } parent send
+      /parent null def
+    } if
+  } def
+  /tofront { parent null ne { self 2147483647 /insert parent send } if } def
+  /toback { parent null ne { self 0 /insert parent send } if } def
+  /root { parent null eq { self } { /root parent send } ifelse } def
+  /lineage { [ //cv--line exec ] } def
+  /canvases { [ //cv--gather exec ] } def
+  /notify { pop pop } def
+
+  % --- values kept on a canvas -------------------------------------------------
+  /prop {
+    props null eq { pop null } {
+      props exch 2 copy known { get } { pop pop null } ifelse
+    } ifelse
+  } def
+  /setprop {
+    props null eq { /props 4 dict def } if
+    props 3 1 roll put
+  } def
+
+  /tree { 0 //cv--tree exec } def
+classend def
+//cv--state /Canvas Canvas put
+
+/Surface Canvas << /tickn 0 /rate 30 /phases null >> classbegin
+  /on (phase key proc --) (Register a procedure ( surface -- ) under /input, /time or /paint, or ( surface canvas what -- ) under /tree. A key registered again replaces its procedure and keeps its turn.) oop-doc
+  /off (phase key --) (Take a registered procedure out.) oop-doc
+  /advance (--) (One tick without painting: count it, run the /input procedures in the order registered, then the /time ones.) oop-doc
+  /tick (--) (One whole tick: /advance, then /paint.) oop-doc
+  /ticks (-- n) (How many ticks have been advanced, a whole number.) oop-doc
+  /seconds (-- s) (The ticks advanced, as seconds at the surface's /rate, ticks a second.) oop-doc
+
+  /on {
+    dup //cv--proc? exec
+    2 index dup type /nametype eq exch xcheck not and and
+    3 index //cv--phases exch known and not {
+      pop pop pop
+      (canvas: /on takes a phase, /input /time /paint or /tree, a key name and a procedure) //cv--fail exec
+    } if
+    phases null eq { /phases << /input [ ] /time [ ] /paint [ ] /tree [ ] >> def } if
+    {
+      /cv.proc exch def /cv.key exch def /cv.phase exch def /cv.seen false def
+      phases cv.phase [
+        phases cv.phase get {
+          dup 0 get cv.key eq { pop [ cv.key /cv.proc load ] /cv.seen true def } if
+        } forall
+        cv.seen not { [ cv.key /cv.proc load ] } if
+      ] put
+    } oop-scratch
+  } def
+  /off {
+    dup dup type /nametype eq exch xcheck not and
+    2 index //cv--phases exch known and not {
+      pop pop
+      (canvas: /off takes a phase, /input /time /paint or /tree, and a key name) //cv--fail exec
+    } if
+    phases null eq { pop pop } {
+      {
+        /cv.key exch def /cv.phase exch def
+        phases cv.phase [ phases cv.phase get { dup 0 get cv.key eq { pop } if } forall ] put
+      } oop-scratch
+    } ifelse
+  } def
+  /advance {
+    /tickn tickn 1 add def
+    /input //cv--run exec
+    /time //cv--run exec
+  } def
+  /paint { /paint super send /paint //cv--run exec } def
+  /tick { advance paint } def
+  /ticks { tickn } def
+  /seconds { tickn rate div } def
+  /notify {
+    phases null ne {
+      phases /tree get { 1 get 2 index 2 index self 3 1 roll 4 -1 roll exec } forall
+    } if
+    pop pop
+  } def
+classend def
+//cv--state /Surface Surface put
+} if
+% A program may have its own /Canvas (examples/oop_psanim/desk.ps has): after
+% any load, the two names are the library's classes.
+{ /Canvas //cv--state /Canvas get def /Surface //cv--state /Surface get def } exec
+
+% The catalog entries for the classes just built; a second load of the file
+% binds the names to the same classes again.
+% @kind: Dial
+% @summary: The canvas class: a placed, shaped surface with kids that paints and hit-tests itself. Messages: /paint /pick /pickall /adopt /insert /detach /tofront /toback and the conversions; /describe lists them all.
+% @example: /c << /w 80 /h 50 /draw { 0.2 0.4 0.7 setrgbcolor 0 0 w h rectfill } >> /new Canvas send def /paint c send
+/Canvas Canvas def
+
+% @kind: Dial
+% @summary: A root canvas with a tick: /on registers procedures under /input, /time, /paint and /tree; /advance runs input then time, /paint paints, /tick does both.
+% @example: /s << /w 200 /h 100 >> /new Surface send def /time /count { pop } /on s send /tick s send
+/Surface Surface def
+
+% @kind: Procedure
+% @summary: The canvas that was being painted or hit-tested when the last /paint, /pick or /pickall failed; null if it did not fail: ( -- canvas|null ).
+% @example: cv-failed
+/cv-failed { //cv--state /failed get } bind def
+
+%%SelfTest: canvas-tree-refusals
+% { 5 /adopt << >> /new Canvas send send } (canvas: /adopt and /insert take a Canvas) cvn (a number as a kid) mustguard
+% { << >> /new Object send /adopt << >> /new Canvas send send } (canvas: /adopt and /insert take a Canvas) cvn (another object as a kid) mustguard
+% { Canvas /adopt << >> /new Canvas send send } (canvas: /adopt and /insert take a Canvas) cvn (the class as a kid) mustguard
+% { << >> /new Canvas send dup /adopt exch send } (canvas: a canvas cannot go inside itself or inside a canvas under it) cvn (a canvas in itself) mustguard
+% { /a << >> /new Canvas send def /b << >> /new Canvas send def b /adopt a send a /adopt b send }
+%   (canvas: a canvas cannot go inside itself or inside a canvas under it) cvn (a canvas in its own kid) mustguard
+% { << >> /new Canvas send 1.5 /insert << >> /new Canvas send send }
+%   (canvas: /insert takes a canvas and an index, a whole number) cvn (a real index) mustguard
+% { /a << >> /new Canvas send def /b << >> /new Canvas send def b -3 /insert a send b 99 /insert a send /detach b send /detach b send }
+%   (an index out of range is clamped, and a second detach does nothing) mustpass
+%%EndSelfTest
+
+%%SelfTest: canvas-surface-refusals
+% { /nosuch /k { pop } /on << >> /new Surface send send }
+%   (canvas: /on takes a phase, /input /time /paint or /tree, a key name and a procedure) cvn (an unknown phase) mustguard
+% { /time (k) { pop } /on << >> /new Surface send send }
+%   (canvas: /on takes a phase, /input /time /paint or /tree, a key name and a procedure) cvn (a string as the key) mustguard
+% { /time /k 5 /on << >> /new Surface send send }
+%   (canvas: /on takes a phase, /input /time /paint or /tree, a key name and a procedure) cvn (a number as the procedure) mustguard
+% { /nosuch /k /off << >> /new Surface send send }
+%   (canvas: /off takes a phase, /input /time /paint or /tree, and a key name) cvn (an unknown phase for /off) mustguard
+% { /s << >> /new Surface send def /time /k { pop } /on s send /time /k /off s send /time /gone /off s send /tick s send }
+%   (registering, removing and removing what is not there) mustpass
+%%EndSelfTest
+
+%%SelfTest: canvas-conversions
+% { 1 1 /fromparent << /sx 0 >> /new Canvas send send }
+%   (canvas: no way back through this placement, a scale of 0 or an xform that flattens) cvn (a scale of 0) mustguard
+% { 1 1 /fromroot << /xform [ 1 2 2 4 0 0 ] >> /new Canvas send send }
+%   (canvas: no way back through this placement, a scale of 0 or an xform that flattens) cvn (a flat xform) mustguard
+% 3 4 /toparent << /x 10 /y 20 >> /new Canvas send send 24 eq exch 13 eq and (a point to the parent) mustbe
+%%EndSelfTest

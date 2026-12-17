@@ -1,0 +1,406 @@
+% Checks for lib/canvas.ps (#1825). tests/canvas.rs runs this after lib/oop.ps
+% and lib/canvas.ps (loaded twice, to show a second load changes nothing), on
+% pscat and on Ghostscript, and compares the output. Prints one line per check
+% and a count at the end. It draws, but nothing here reads a pixel: the pixel
+% checks are in tests/canvas.rs.
+
+/passed 0 def /total 0 def
+/check {                                % ( bool label -- )
+  /total total 1 add store
+  exch { /passed passed 1 add store (ok    ) } { (FAIL  ) } ifelse print =
+} def
+/near { sub abs 0.001 lt } def          % ( a b -- bool )
+/near2 { 3 -1 roll near 3 1 roll near and } def   % ( x y ex ey -- bool )  x~ex and y~ey
+% ( proc -- string ) run it; give the offending command of the error it raised, or (none),
+% and drop whatever operands the failed code left behind.
+/failure {
+  count 1 sub /depth0 exch def
+  stopped { $error /command get dup type /stringtype ne { 200 string cvs } if } { (none) } ifelse
+  count depth0 sub 1 sub /extras exch def
+  extras 1 add 1 roll extras { pop } repeat
+} def
+/tidy { countdictstack 3 eq self null eq and } def   % nothing left open, no receiver
+/new-canvas { /new Canvas send } def
+/tagof { dup null eq { pop (null) } { { tag } exch send } ifelse } def     % ( canvas|null -- tag )
+/tags { [ exch { tagof } forall ] } def                                  % ( canvases -- tags )
+/hit-tag { dup null eq { pop (null) } { /canvas get tagof } ifelse } def  % ( hit|null -- tag )
+/same-tags {                            % ( tags [ expected ] -- bool )
+  2 copy length exch length eq {
+    true 0 1 3 index length 1 sub { dup 4 index exch get exch 3 index exch get eq and } for
+    3 1 roll pop pop
+  } { pop pop false } ifelse
+} def
+/circle { w 2 div h 2 div w 2 div 0 360 arc closepath } def     % a shape: the disc in the box
+
+% ---------------------------------------------------------------------------
+% 1. The tree: adopt, order, insert, front and back, detach, reparent, cycles
+% ---------------------------------------------------------------------------
+/rt << /w 400 /h 300 /tag (root) >> new-canvas def
+/a << /x 20 /y 20 /w 100 /h 100 /tag (a) >> new-canvas def
+/b << /x 60 /y 60 /w 100 /h 100 /tag (b) >> new-canvas def
+/c << /x 10 /y 10 /w 30 /h 30 /tag (c) >> new-canvas def
+a /adopt rt send  b /adopt rt send  c /adopt a send
+
+{ kids } rt send tags [ (a) (b) ] same-tags (adopt puts the new kid on top) check
+{ parent } a send rt eq { parent } c send a eq and (a kid knows its parent) check
+/canvases rt send tags [ (root) (a) (c) (b) ] same-tags (canvases are listed in paint order) check
+/lineage c send tags [ (root) (a) (c) ] same-tags (lineage runs from the root down) check
+/root c send rt eq /root rt send rt eq and (root is the top of the tree, itself for a root) check
+
+/tofront a send { kids } rt send tags [ (b) (a) ] same-tags (tofront lifts a kid over its siblings) check
+/toback a send { kids } rt send tags [ (a) (b) ] same-tags (toback puts it under them) check
+/tofront rt send /toback rt send true (tofront and toback on a root do nothing) check
+
+/d << /tag (d) >> new-canvas def
+d 1 /insert rt send { kids } rt send tags [ (a) (d) (b) ] same-tags (insert places a kid at an index) check
+d 0 /insert rt send { kids } rt send tags [ (d) (a) (b) ] same-tags (insert moves a canvas that is already a kid) check
+d 99 /insert rt send { kids } rt send tags [ (a) (b) (d) ] same-tags (an index past the end means the top) check
+d -5 /insert rt send { kids } rt send tags [ (d) (a) (b) ] same-tags (an index below 0 means the back) check
+d /adopt rt send { kids } rt send tags [ (a) (b) (d) ] same-tags (adopting a kid again lifts it) check
+
+/snapshot { kids } rt send def
+/detach d send
+{ kids } rt send tags [ (a) (b) ] same-tags { parent } d send null eq and (detach takes a canvas out) check
+snapshot tags [ (a) (b) (d) ] same-tags (the kids array a caller held is a snapshot) check
+/detach d send true (a second detach does nothing) check
+
+c /adopt b send
+{ kids } a send length 0 eq { kids } b send tags [ (c) ] same-tags and { parent } c send b eq and
+  (adopt moves a canvas out of its old parent) check
+/canvases rt send tags [ (root) (a) (b) (c) ] same-tags (and the paint order follows) check
+
+{ rt /adopt c send } failure (canvas: a canvas cannot go inside itself or inside a canvas under it) eq
+  /canvases rt send length 4 eq and { parent } rt send null eq and (an ancestor is refused as a kid, and nothing changes) check
+{ b /adopt b send } failure (canvas: a canvas cannot go inside itself or inside a canvas under it) eq (a canvas is refused as its own kid) check
+{ 7 /adopt rt send } failure (canvas: /adopt and /insert take a Canvas) eq (a number is refused as a kid) check
+{ d (top) /insert rt send } failure (canvas: /insert takes a canvas and an index, a whole number) eq (a string is refused as an index) check
+count 0 eq tidy and (refusals leave no operand and no dictionary) check
+
+% a detached canvas keeps its kids, and can be adopted elsewhere whole
+/detach b send
+/canvases b send tags [ (b) (c) ] same-tags /root c send b eq and (a detached canvas keeps its kids and is their root) check
+b /adopt rt send c /adopt a send /tofront b send
+
+% ---------------------------------------------------------------------------
+% 2. Conversions, both ways, under nested transforms
+% ---------------------------------------------------------------------------
+/t1 << /x 100 /y 50 /angle 90 /tag (t1) >> new-canvas def
+/t2 << /x 10 /y 0 /sx 2 /sy 3 /tag (t2) >> new-canvas def
+/t3 << /x 1 /y 1 /xform [ 1 0 0.5 1 0 0 ] /tag (t3) >> new-canvas def
+t2 /adopt t1 send  t3 /adopt t2 send
+1 0 /toparent t1 send 100 51 near2 (toparent: rotate, then move) check
+100 51 /fromparent t1 send 1 0 near2 (fromparent undoes it) check
+1 1 /toparent t2 send 12 3 near2 (toparent: scale, then move) check
+0 2 /toparent t3 send 2 3 near2 (toparent: the xform applies first) check
+% t3's (0 2) -> t2 (2 3) -> t1 (14 9) -> outside (100-9 50+14)
+0 2 /toroot t3 send 91 64 near2 (toroot goes through every placement) check
+91 64 /fromroot t3 send 0 2 near2 (fromroot comes back) check
+/rootmatrix t3 send 0 2 3 -1 roll transform 91 64 near2 (rootmatrix is the same map as toroot) check
+/placement t2 send /placement t1 send matrix concatmatrix /rootmatrix t2 send
+  true 0 1 5 { dup 4 index exch get exch 3 index exch get near and } for 3 1 roll pop pop
+  (rootmatrix is the placements multiplied, kid first) check
+/placement t1 send dup /placement t1 send ne exch length 6 eq and (placement is a new matrix each time) check
+{ 0 0 /fromparent << /sy 0 >> new-canvas send } failure
+  (canvas: no way back through this placement, a scale of 0 or an xform that flattens) eq (a scale of 0 has no way back) check
+gsave 3 3 scale 91 64 /fromroot t3 send 0 2 near2 grestore (conversions do not read the current matrix) check
+
+% ---------------------------------------------------------------------------
+% 3. Pick: the top canvas by shape, under transforms and clips
+% ---------------------------------------------------------------------------
+% rt: a (20 20 100x100) holds c (10 10 30x30); b (60 60 100x100) is over a.
+30 30 /pick rt send hit-tag (c) eq (pick finds a kid of a kid) check
+30 30 /pick rt send dup /x get exch /y get 0 0 near2 (the hit carries the point in the target's space) check
+30 30 /pick rt send /path get tags [ (root) (a) (c) ] same-tags (and the path from the receiver down) check
+100 100 /pick rt send hit-tag (b) eq (where siblings overlap, the top one is hit) check
+/toback b send 100 100 /pick rt send hit-tag (a) eq /tofront b send (paint order decides, not creation order) check
+300 250 /pick rt send hit-tag (root) eq (the root itself is hit where no kid is) check
+500 250 /pick rt send null eq (outside the root is null) check
+100 100 /pickall rt send { /canvas get } forall 3 array astore tags [ (b) (a) (root) ] same-tags
+  (pickall lists every canvas at the point, the top first) check
+30 30 /pickall rt send { /canvas get } forall 3 array astore tags [ (c) (a) (root) ] same-tags
+  (a kid comes before its parent) check
+500 250 /pickall rt send length 0 eq (pickall outside is empty) check
+gsave 7 7 scale 45 rotate 30 30 /pick rt send hit-tag (c) eq grestore (pick does not read the current matrix) check
+30 30 /pick a send hit-tag (c) eq 30 30 /pick a send /path get tags [ (a) (c) ] same-tags and
+  (pick on a subtree takes the point in that canvas's parent's space) check
+
+% hidden
+{ /visible false def } b send
+100 100 /pick rt send hit-tag (a) eq (a hidden canvas is not hit) check
+{ /visible true def } b send
+{ /visible false def } a send
+30 30 /pick rt send hit-tag (root) eq (nor is anything under a hidden canvas) check
+{ /visible true def } a send
+
+% pickable false: the canvas steps aside, its kids do not
+{ /pickable false def } a send
+30 30 /pick rt send hit-tag (c) eq 50 100 /pick rt send hit-tag (root) eq and
+  (an unpickable canvas lets the point through and keeps its kids) check
+{ /pickable true def } a send
+
+% a shape, not a box
+/disc << /x 200 /y 20 /w 100 /h 100 /tag (disc) /shape //circle >> new-canvas def
+/dot << /x 0 /y 0 /w 30 /h 30 /tag (dot) >> new-canvas def
+disc /adopt rt send  dot /adopt disc send
+250 70 /pick rt send hit-tag (disc) eq (the middle of a disc is the disc) check
+204 24 /pick rt send hit-tag (root) eq (the corner of its box is not: neither the disc nor its kid there) check
+225 30 /pick rt send hit-tag (dot) eq (a kid is hit only inside its parent's shape) check
+{ /clips false def } disc send
+204 24 /pick rt send hit-tag (dot) eq (with clips false a kid is hit outside the shape too) check
+{ /clips true def } disc send
+
+% transforms: a rotated, scaled kid inside a rotated parent
+/spin << /x 300 /y 200 /w 60 /h 20 /angle 90 /tag (spin) >> new-canvas def
+/chip << /x 40 /y 0 /w 10 /h 10 /sx 2 /sy 1 /angle 0 /tag (chip) >> new-canvas def
+spin /adopt rt send  chip /adopt spin send
+% spin's box runs up from (300 200): local (50 5) is at (295 250), which is in chip (local 5 5)
+295 250 /pick rt send dup hit-tag (chip) eq exch dup /x get exch /y get 5 5 near2 and
+  (a point is carried through a rotation and a scale) check
+310 210 /pick rt send hit-tag (root) eq (the unrotated box is not where the canvas is) check
+295 250 /pick rt send /canvas get 5 5 /toroot 4 -1 roll send 295 250 near2 (toroot of the hit's point is the point picked) check
+{ /sx 0 def } chip send 295 250 /pick rt send hit-tag (spin) eq { /sx 2 def } chip send (a canvas scaled to nothing is not hit) check
+{ /xform [ 1 1 1 1 0 0 ] def } chip send 295 250 /pick rt send hit-tag (spin) eq { /xform null def } chip send
+  (nor is one whose xform has no inverse) check
+{ /alpha 0 def } chip send 295 250 /pick rt send hit-tag (chip) eq { /alpha 1 def } chip send (alpha 0 is still hit) check
+count 0 eq tidy and (picks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 4. Painting runs, in order, and puts everything back
+% ---------------------------------------------------------------------------
+/order [ ] def
+/log { 1 array astore order exch 2 copy length exch length add array dup 0 4 index putinterval
+       dup 3 index length 3 index putinterval 3 1 roll pop pop /order exch store } def   % ( tag -- )
+/canvases rt send { { /draw { tag log } def } exch send } forall
+gsave 10 20 translate matrix currentmatrix
+/paint rt send
+matrix currentmatrix true 0 1 5 { dup 4 index exch get exch 3 index exch get eq and } for 3 1 roll pop pop
+grestore (paint puts the matrix back) check
+order [ (root) (a) (c) (b) (disc) (dot) (spin) (chip) ] same-tags (content first, then the kids from back to front) check
+/order [ ] store { /visible false def } a send /paint rt send { /visible true def } a send
+order [ (root) (b) (disc) (dot) (spin) (chip) ] same-tags (a hidden canvas and its kids are not painted) check
+/order [ ] store { /alpha 0 def } b send /paint rt send { /alpha 1 def } b send
+order [ (root) (a) (c) (disc) (dot) (spin) (chip) ] same-tags (alpha 0 paints nothing) check
+/order [ ] store { /sy 0 def } spin send /paint rt send { /sy 1 def } spin send
+order [ (root) (a) (c) (b) (disc) (dot) ] same-tags (a canvas scaled to nothing paints nothing) check
+/order [ ] store /paint a send order [ (a) (c) ] same-tags (paint on a subtree paints the subtree) check
+% the placement the drawing sees: chip's own origin, in the page
+{ /draw { 0 0 transform /chipy exch store /chipx exch store } def } chip send
+/chipx 0 def /chipy 0 def
+gsave matrix defaultmatrix setmatrix /paint rt send 0 0 /toroot chip send transform grestore
+chipx chipy near2 (the matrix a drawing sees is rootmatrix on the caller's) check
+/canvases rt send { { /draw null def } exch send } forall
+count 0 eq tidy and (painting leaves no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 5. Errors: the graphics state, its stack and the dictionary stack come back
+% ---------------------------------------------------------------------------
+/sameclip {                             % ( [llx lly urx ury] -- bool ) against the current clip
+  gsave clippath pathbbox grestore 4 array astore
+  true 0 1 3 { dup 4 index exch get exch 3 index exch get near and } for 3 1 roll pop pop
+} def
+/clipbox { gsave clippath pathbbox grestore 4 array astore } def
+% One level below holds red; the canvas fails three gsaves deep, inside its
+% own clip and a 5x scale. Afterwards: the level is the one we left (its
+% colour is still green), one grestore gives red, and the clip is the page's.
+{ /draw { gsave 5 5 scale gsave 0 0 1 setrgbcolor gsave 2 dict begin nosuchname } def } c send
+gsave 1 0 0 setrgbcolor gsave 0 1 0 setrgbcolor 4 setmiterlimit
+/clip0 clipbox def /ctm0 matrix currentmatrix def
+{ /paint rt send } failure (nosuchname) eq (an error in a drawing is the error the caller sees) check
+cv-failed tagof (c) eq (cv-failed names the canvas it stopped in) check
+tidy (the dictionary the drawing opened is closed) check
+clip0 sameclip (the clip is the caller's again) check
+matrix currentmatrix true 0 1 5 { dup ctm0 exch get exch 3 index exch get eq and } for exch pop (so is the matrix) check
+currentmiterlimit 4 eq (and the miter limit, which the library borrows) check
+currentrgbcolor 0 eq exch 1 eq and exch 0 eq and (the colour is the one the caller set) check
+grestore currentrgbcolor 0 eq exch 0 eq and exch 1 eq and (the gsaves the drawing left open are gone: one grestore is the caller's) check
+grestore
+{ /draw null def } c send
+{ /paint rt send } failure (none) eq cv-failed null eq and (the next paint works, and cv-failed is null again) check
+
+% an error in a shape, during a pick
+{ /shape { 0 0 moveto gsave gsave nosuchshape } def } dot send
+gsave 1 0 0 setrgbcolor gsave 0 1 0 setrgbcolor
+{ 225 30 /pick rt send } failure (nosuchshape) eq cv-failed tagof (dot) eq and (an error in a shape stops the pick, and is named) check
+matrix currentmatrix true 0 1 5 { dup ctm0 exch get exch 3 index exch get eq and } for exch pop
+  grestore currentrgbcolor 0 eq exch 0 eq and exch 1 eq and and grestore
+  (a failed pick puts the graphics state and its stack back too) check
+{ /shape null def } dot send
+225 30 /pick rt send hit-tag (dot) eq tidy and (and the next pick works) check
+
+% unbalanced without an error: a drawing that leaves a gsave open
+{ /draw { gsave 9 9 scale } def } c send
+gsave 1 0 0 setrgbcolor gsave 0 1 0 setrgbcolor
+/paint rt send
+grestore currentrgbcolor 0 eq exch 0 eq and exch 1 eq and grestore (a drawing that forgets a grestore costs the caller nothing) check
+{ /draw null def } c send
+
+% a paint inside a drawing (a canvas that shows another tree)
+/inner << /w 10 /h 10 /tag (inner) /draw { nosuchinner } >> new-canvas def
+{ /draw { /paint inner send } def } c send
+{ /paint rt send } failure (nosuchinner) eq cv-failed tagof (inner) eq and (a tree painted from a drawing fails through the outer paint) check
+{ /draw null def } c send
+{ /draw { 20 20 /pick inner send pop } def } c send { /draw null def } inner send
+{ /paint rt send } failure (none) eq (a pick from inside a drawing is allowed) check
+{ /draw null def } c send
+count 0 eq tidy and (the error checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 6. Subclasses, fields that hold procedures, values kept on a canvas
+% ---------------------------------------------------------------------------
+/Knob Canvas << /turns 0 >> classbegin
+  /outline { w 2 div h 2 div w 2 div 0 360 arc closepath } def
+  /content { /turns turns 1 add def } def
+  /handle { /Name get /Down eq { /turns 0 def true } { false } ifelse } def
+  /paint { /paint super send /turns turns 100 add def } def
+classend def
+/knob << /x 0 /y 200 /w 40 /h 40 /tag (knob) >> /new Knob send def
+knob /adopt rt send
+20 220 /pick rt send hit-tag (knob) eq 2 202 /pick rt send hit-tag (root) eq and (a subclass's outline is its shape) check
+/paint rt send { turns } knob send 101 eq (a subclass's content and its paint both run when it is painted as a kid) check
+<< /Name /Up >> /handle knob send not << /Name /Down >> /handle knob send and { turns } knob send 0 eq and
+  (a subclass's handle answers for it) check
+Canvas /instanceof? knob send (a subclass instance is a Canvas) check
+/detach knob send
+
+<< /Name /Down >> /handle a send not (handle without a handler is false) check
+{ /handler { /Name get /Down eq } def } a send
+<< /Name /Down >> /handle a send << /Name /Up >> /handle a send not and (the handler field answers with the event) check
+{ /handler { pop /w 123 def true } def } a send << >> /handle a send { w } a send 123 eq and { /w 100 def /handler null def } a send
+  (a handler runs as a method: fields are bare names) check
+/wants /prop a send null eq (a value never kept is null) check
+/wants [ /Down ] /setprop a send /wants /prop a send 0 get /Down eq (setprop keeps a value, prop reads it) check
+/wants /prop b send null eq (each canvas keeps its own) check
+{ << /nosuchfield 1 >> new-canvas } failure (oop: /new given an undeclared field /nosuchfield) eq (a misspelt field is refused by name) check
+/pick /understands? a send /cv--hit /understands? a send not and (the private half is not a message) check
+
+% ---------------------------------------------------------------------------
+% 7. Surface: ordered phases, whole ticks, tree changes
+% ---------------------------------------------------------------------------
+/sf << /w 200 /h 100 /tag (sf) /rate 20 >> /new Surface send def
+/order [ ] store
+/time /clock { pop (time) log } /on sf send
+/input /queue { pop (input) log } /on sf send
+/paint /cursor { pop (paint) log } /on sf send
+/time /later { /ticks exch send 0 gt { (time2) log } if } /on sf send
+{ /draw { (tree) log } def } sf send
+/tick sf send
+order [ (input) (time) (time2) (tree) (paint) ] same-tags (a tick runs input, then time, then paints, then the paint procedures) check
+/ticks sf send 1 eq /seconds sf send 0.05 near and (ticks are counted whole, and seconds follow the rate) check
+/order [ ] store /advance sf send order [ (input) (time) (time2) ] same-tags /ticks sf send 2 eq and (advance is a tick without the paint) check
+/order [ ] store /paint sf send order [ (tree) (paint) ] same-tags /ticks sf send 2 eq and (paint alone counts no tick) check
+/time /clock { pop (TIME) log } /on sf send
+/order [ ] store /advance sf send order [ (input) (TIME) (time2) ] same-tags (a key registered again replaces its procedure and keeps its turn) check
+/time /clock /off sf send
+/order [ ] store /advance sf send order [ (input) (time2) ] same-tags (off takes a procedure out) check
+/time /never /off sf send /input /queue /off sf send /time /later /off sf send /paint /cursor /off sf send
+/order [ ] store /tick sf send order [ (tree) ] same-tags (with nothing registered a tick only paints) check
+{ /bogus /k { pop } /on sf send } failure
+  (canvas: /on takes a phase, /input /time /paint or /tree, a key name and a procedure) eq (an unknown phase is refused) check
+% a procedure that registers another during a tick does not disturb the tick
+/input /grow { /input /grown { pop (grown) log } /on 5 -1 roll send (grow) log } /on sf send
+/order [ ] store /advance sf send /advance sf send order [ (grow) (grow) (grown) ] same-tags
+  (a procedure registered during a tick first runs on the next) check
+/input /grow /off sf send /input /grown /off sf send
+
+% tree changes are told to the surface, with the canvas and what happened
+/told [ ] def
+/tree /watch {                          % ( surface canvas what -- )
+  20 string cvs exch tagof exch 1 index length 1 index length add 1 add string
+  dup 0 4 index putinterval dup 3 index length ( ) putinterval dup 3 index length 1 add 3 index putinterval
+  3 1 roll pop pop exch pop
+  1 array astore told exch 2 copy length exch length add array dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval 3 1 roll pop pop /told exch store
+} /on sf send
+/p << /tag (p) >> new-canvas def /q << /tag (q) >> new-canvas def /r << /tag (r) >> new-canvas def
+p /adopt sf send q /adopt sf send r /adopt p send
+told [ (p adopted) (q adopted) (r adopted) ] same-tags (adopting under a surface is told, at any depth) check
+/told [ ] store /toback q send told [ (q reordered) ] same-tags (so is a change of order) check
+/told [ ] store r /adopt q send told [ (r detaching) (r adopted) ] same-tags (a move is a detaching and an adopted) check
+/seen null def
+/tree /watch { pop { parent } exch send /seen exch store pop } /on sf send
+/detach r send seen q eq { parent } r send null eq and (detaching is told before the cut: the canvas still has its parent) check
+/tree /watch /off sf send
+/s2 << /tag (s2) >> /new Surface send def /told2 0 def
+/tree /count { pop pop pop /told2 told2 1 add store } /on s2 send
+p /adopt s2 send told2 1 eq /root p send s2 eq and (a canvas moved to another surface is told there) check
+count 0 eq tidy and (the surface checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 8. The seam for events (#1826): desk.ps's delivery, rebuilt on the public API
+% ---------------------------------------------------------------------------
+% examples/oop_psanim/desk.ps hands a pointer event to the top canvas under
+% the point that wants its name, asking a kid before its parent and falling
+% through a canvas that does not want it to the sibling underneath; an event
+% with no place goes to every canvas that wants its name. Here that is
+% /pickall, /prop, /handle and /canvases, with no class of its own.
+/wants? {                               % ( name canvas -- bool )
+  /wants /prop 3 -1 roll send dup null eq { pop pop false } {
+    false exch { 2 index eq or } forall exch pop
+  } ifelse
+} def
+/deliver {                              % ( event root -- taken? ) a pointer event
+  1 index /X get 2 index /Y get /pickall 4 -1 roll send     % event hits
+  false exch {
+    exch { pop true } {
+      1 index /Name get 1 index /canvas get wants? {
+        % the handler's copy of the event carries the point in its own space
+        1 index dup length dict copy dup /X 3 index /x get put dup /Y 3 index /y get put
+        exch /canvas get /handle exch send
+      } { pop false } ifelse
+    } ifelse
+  } forall
+  exch pop
+} def
+/announce {                             % ( event root -- ) an event with no place
+  /canvases exch send {
+    1 index /Name get 1 index wants? { 1 index exch /handle exch send pop } { pop } ifelse
+  } forall pop
+} def
+
+/heard [ ] def
+/hear {                                 % ( event -- true ) a handler: note who heard what, and where
+  dup /X known { dup /X get round cvi 10 string cvs exch /Y get round cvi 10 string cvs } { pop () () } ifelse
+  tag 4 string cvs 3 1 roll                                  % tag x y
+  [ 4 1 roll ] heard exch 1 array astore 2 copy length exch length add array dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval 3 1 roll pop pop /heard exch store
+  true
+} def
+/desk << /w 720 /h 450 /tag (desk) /handler //hear >> /new Surface send def
+/winA << /x 40 /y 170 /w 300 /h 230 /tag (winA) /handler //hear >> new-canvas def
+/winB << /x 262 /y 70 /w 300 /h 132 /tag (winB) /handler //hear >> new-canvas def
+/ball << /x 12 /y 50 /w 276 /h 144 /tag (ball) >> new-canvas def                    % wants nothing
+/pause << /x 12 /y 12 /w 124 /h 28 /tag (btn) /handler //hear >> new-canvas def
+/gauge << /x 16 /y 22 /w 268 /h 60 /tag (gage) /handler //hear >> new-canvas def
+/dial << /x 596 /y 318 /w 84 /h 84 /tag (dial) /shape //circle /handler //hear >> new-canvas def
+/glass << /x 0 /y 0 /w 720 /h 450 /tag (glas) /handler //hear >> new-canvas def     % on top, wants only /Key
+[ winA winB pause dial desk ] { /wants [ /Down ] /setprop 4 -1 roll send } forall
+/wants [ /Build ] /setprop gauge send
+/wants [ /Key ] /setprop glass send
+ball /adopt winA send pause /adopt winA send gauge /adopt winB send
+winB /adopt desk send winA /adopt desk send dial /adopt desk send glass /adopt desk send
+/who { heard length 0 eq { (nobody) } { heard heard length 1 sub get 0 get } ifelse } def
+
+<< /Name /Down /X 58 /Y 195 >> desk deliver who (btn) eq and
+  (a press goes to the top canvas under it that wants it, through one above that does not) check
+heard heard length 1 sub get dup 1 get (6) eq exch 2 get (13) eq and (the handler gets the point in its own space) check
+<< /Name /Down /X 200 /Y 300 >> desk deliver who (winA) eq and
+  (a kid that does not want the event passes it to its parent) check
+<< /Name /Down /X 300 /Y 190 >> desk deliver who (winA) eq and (where windows overlap the top one takes it) check
+/tofront winB send /tofront glass send
+<< /Name /Down /X 300 /Y 190 >> desk deliver who (winB) eq and (after a lift the other does) check
+<< /Name /Down /X 300 /Y 150 >> desk deliver who (winB) eq and
+  (a kid that wants only another name is passed over: the gauge wants /Build) check
+<< /Name /Down /X 638 /Y 360 >> desk deliver who (dial) eq and (a round canvas takes a press on it) check
+<< /Name /Down /X 676 /Y 322 >> desk deliver who (desk) eq and (and not one in the corner of its box) check
+/heard [ ] store << /Name /Up /X 58 /Y 195 >> desk deliver not heard length 0 eq and (an event nobody wants is taken by nobody) check
+/heard [ ] store << /Name /Build /Value 0.72 >> desk announce heard length 1 eq who (gage) eq and
+  (an event with no place goes to each canvas that wants its name) check
+/heard [ ] store << /Name /Down >> desk announce [ heard { 0 get } forall ] [ (desk) (winA) (btn) (dial) (winB) ] same-tags
+  (in paint order, a parent before its kids) check
+{ /handler { pop false } def } pause send
+/heard [ ] store << /Name /Down /X 58 /Y 195 >> desk deliver who (winA) eq and heard length 1 eq and
+  (a canvas that wants an event and declines it passes it on, here to its parent) check
+count 0 eq tidy and (the delivery checks leave no operand and no dictionary) check
+
+total passed eq { passed 10 string cvs print ( of ) print total 10 string cvs print ( checks passed) = }
+  { (FAILED: ) print total passed sub 10 string cvs print ( of ) print total 10 string cvs = } ifelse
