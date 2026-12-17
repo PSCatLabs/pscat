@@ -1,0 +1,358 @@
+%!PS-Adobe-3.0
+%%Title: An evening picture frame: a clock, cards and switches as nested canvases (lib/canvas.ps)
+%%BoundingBox: 0 0 960 600
+%%EndComments
+% The specimen for lib/canvas.ps (#1825): one screen of a picture frame, made
+% of canvases inside canvases. Nothing here is a window system; it is a tree
+% that paints itself and can say what is under a point.
+%
+%   pscat --page 960x600 --png canvas_frame.png examples/canvas_frame.ps
+%   gs -dNOSAFER -g960x600 -sDEVICE=png16m -o canvas_frame.png examples/canvas_frame.ps
+% (from the repository root. Ghostscript has no transparency groups, so its
+% card shadows, lamp glow and fading notice are left out or solid.)
+%
+%   /FrameAt 96 def (examples/canvas_frame.ps) run
+%       paints the frame after 96 ticks of its script instead of at the start.
+%
+% What to look for, each a thing the library does:
+%
+%   a shape that is not a box     the clock is a disc: its kids are clipped to
+%                                 it, and a press in the corner of its box
+%                                 misses it.
+%   a turned canvas in a shape    the half-round window in the dial shows a
+%                                 wheel with the moon and the sun. The wheel is
+%                                 a canvas turned by the time of day, clipped
+%                                 by the window, inside the disc.
+%   canvases that reach outside   each hand is a canvas at the dial's centre,
+%                                 turned, with /clips false.
+%   overlap and order             three tilted cards. A press on one brings it
+%                                 to the front (/tofront); the press finds it
+%                                 by its rounded, tilted shape (/pick).
+%   hidden canvases               the doorbell notice, the lamp's glow and the
+%                                 pointer are in the tree all along and are
+%                                 not painted until they are shown.
+%   fading as one picture         the notice and the glow have /alpha below 1.
+%   a tick in three parts         the surface runs /input (the script's
+%                                 presses), then /time (hands, wheel, record,
+%                                 easing), then paints.
+%
+% The script stands for a person and a doorbell: three presses and one event
+% with no place, at fixed ticks, so a run is the same every time. Events and
+% timers proper are the next two libraries (#1826, #1827); here they are a
+% few lines of this file.
+%
+% In psanim the same file is a stateful clip, six seconds at 30 a second
+% (checked with psanim 0.2.0 at a9e8c746 on pscat 0.8.0; that pscat does not
+% carry lib/canvas.ps yet, hence the read root):
+%
+%   psanim check --read-root . examples/canvas_frame.ps
+%   psanim sheet --read-root . examples/canvas_frame.ps -o sheet.png
+
+(lib/oop.ps) run
+(lib/canvas.ps) run
+
+/FrW 960 def  /FrH 600 def
+/FrRate 30 def
+/FrStart 69160 def                      % the time on the clock at tick 0: 19:12:40, in seconds
+
+% --- colours and small helpers -------------------------------------------------
+/FrNight [0.075 0.094 0.204] def
+/FrDusk  [0.286 0.176 0.325] def
+/FrCream [0.961 0.929 0.863] def
+/FrInk   [0.114 0.137 0.243] def
+/FrAmber [0.957 0.682 0.369] def
+/FrCoral [0.902 0.365 0.224] def
+/FrTeal  [0.149 0.541 0.514] def
+/FrMist  [0.741 0.765 0.863] def
+/FrSlate [0.224 0.224 0.384] def
+/FrRGB { aload pop setrgbcolor } def                    % ( [r g b] -- )
+/FrFont { exch findfont exch scalefont setfont } def    % ( /Face size -- )
+/FrRound {                                              % ( x y w h r -- ) a rounded box, as a path
+  5 dict begin /FrR exch def /FrBh exch def /FrBw exch def /FrBy exch def /FrBx exch def
+  FrBx FrR add FrBy moveto
+  FrBx FrBw add FrBy FrBx FrBw add FrBy FrBh add FrR arct
+  FrBx FrBw add FrBy FrBh add FrBx FrBy FrBh add FrR arct
+  FrBx FrBy FrBh add FrBx FrBy FrR arct
+  FrBx FrBy FrBx FrBw add FrBy FrR arct
+  closepath
+  end
+} def
+/FrCentred { dup stringwidth pop -2 div 0 rmoveto show } def      % ( string -- ) about the current point
+/FrCaps { /Helvetica-Bold 10.5 FrFont 1.6 0 3 -1 roll ashow } def  % ( string -- ) a small spaced heading
+% ( alpha -- ) for marks that fade one by one; nothing on an interpreter without it
+/FrAlpha { /setalpha where { pop setalpha } { pop } ifelse } def
+/FrFades /setalpha where { pop true } { false } ifelse def
+/FrDisc { 0 360 arc closepath } def                     % ( x y r -- )
+
+% --- the frame: the root surface ------------------------------------------------
+/FrRoot << /w FrW /h FrH /rate FrRate /tag (frame) /draw {
+  << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ 0 h 0 0 ] /Extend [ true true ]
+     /Function << /FunctionType 2 /Domain [ 0 1 ] /N 1.3 /C0 FrNight /C1 FrDusk >> >> shfill
+  FrFades {                                              % a low glow behind the clock
+    gsave 0.022 FrAlpha FrAmber FrRGB
+    262 -6 208 { newpath 250 286 3 -1 roll FrDisc fill } for
+    0.3 FrAlpha 0.02 0.02 0.07 setrgbcolor newpath 250 276 192 FrDisc fill      % the clock's shadow
+    grestore
+  } if
+  FrCream FrRGB /Helvetica-Bold 30 FrFont 60 538 moveto (Good evening) show
+  FrMist FrRGB /Helvetica 15 FrFont 61 514 moveto (Wednesday 16 December) show
+} >> /new Surface send def
+
+% --- the clock: a disc, with a window, a wheel and three hands -------------------
+/FrDial << /x 60 /y 96 /w 380 /h 380 /tag (clock)
+  /shape { 190 190 190 FrDisc }
+  /draw {
+    FrCream FrRGB 0 0 w h rectfill
+    0.878 0.827 0.722 setrgbcolor 5 setlinewidth newpath 190 190 187.5 FrDisc stroke
+    gsave 190 190 translate
+      FrInk FrRGB
+      0 1 59 {
+        gsave dup -6 mul rotate
+        5 mod 0 eq { 3 setlinewidth 0 152 moveto 0 174 lineto } { 1 setlinewidth 0 166 moveto 0 174 lineto } ifelse
+        stroke grestore
+      } for
+      /Helvetica-Bold 26 FrFont
+      0 122 moveto (12) FrCentred  0 -140 moveto (6) FrCentred
+      128 -9 moveto (3) FrCentred  -128 -9 moveto (9) FrCentred
+      0.455 0.467 0.553 setrgbcolor /Helvetica-Bold 10.5 FrFont
+      0 -74 moveto (HEARTH) dup stringwidth pop 9.6 add -2 div 0 rmoveto 1.6 0 3 -1 roll ashow
+    grestore
+  } >> /new Canvas send def
+
+% The window is half a disc. Its one kid is the wheel, a whole disc turned by
+% the hour: the window clips it, so only the half above the line shows.
+/FrSky << /x 124 /y 226 /w 132 /h 66 /tag (window)
+  /shape { 66 0 66 0 180 arc closepath }
+  /draw { FrNight FrRGB 0 0 w h rectfill } >> /new Canvas send def
+/FrWheel << /x 66 /y 0 /w 132 /h 132 /tag (wheel)
+  /shape { 0 0 66 FrDisc }
+  /draw {
+    FrNight FrRGB newpath 0 0 66 FrDisc fill
+    0.557 0.741 0.886 setrgbcolor newpath 0 0 66 180 360 arc closepath fill      % the day half
+    FrCream FrRGB newpath 0 38 15 FrDisc fill                                    % the moon
+    FrNight FrRGB newpath 7 43 12.5 FrDisc fill
+    FrCream FrRGB
+    [ [-40 22 1.6] [-26 46 1.2] [30 20 1.5] [44 38 1.1] [-8 14 1.0] [20 52 1.3] [-50 44 0.9] ]
+    { aload pop newpath FrDisc fill } forall
+    FrAmber FrRGB newpath 0 -38 13 FrDisc fill                                   % the sun
+    0 45 315 { gsave 0 -38 translate rotate 0 17 moveto 0 23 lineto 2 setlinewidth stroke grestore } for
+  } >> /new Canvas send def
+% the window's rim, drawn over the wheel; it takes no presses
+/FrRim << /w 132 /h 66 /pickable false /tag (rim)
+  /draw { 0.878 0.827 0.722 setrgbcolor 5 setlinewidth newpath 66 0 66 0 180 arc closepath stroke } >> /new Canvas send def
+
+% a hand: a canvas at the dial's centre, turned; its shape is the hand itself
+/Hand Canvas << /tint [0 0 0] >> classbegin
+  /outline { w -2 div -22 moveto w 2 div -22 lineto w 0.225 mul h lineto w -0.225 mul h lineto closepath } def
+  /content { tint FrRGB newpath outline fill } def
+classend def
+/FrHour   << /x 190 /y 190 /w 12 /h 96 /clips false /tint FrInk /tag (hour hand) >> /new Hand send def
+/FrMinute << /x 190 /y 190 /w 9 /h 146 /clips false /tint FrInk /tag (minute hand) >> /new Hand send def
+/FrSecond << /x 190 /y 190 /w 3.2 /h 160 /clips false /tint FrCoral /tag (second hand) >> /new Hand send def
+/FrCap << /x 190 /y 190 /w 20 /h 20 /clips false /tag (cap)
+  /shape { 0 0 10 FrDisc }
+  /draw { FrInk FrRGB newpath 0 0 10 FrDisc fill FrCoral FrRGB newpath 0 0 4 FrDisc fill } >> /new Canvas send def
+/FrDate << /x 268 /y 176 /w 62 /h 28 /tag (date)
+  /shape { 0 0 w h 6 FrRound }
+  /draw { 1 setgray 0 0 w h rectfill FrInk FrRGB /Helvetica-Bold 13 FrFont w 2 div 9 moveto (WED 16) FrCentred } >> /new Canvas send def
+
+FrWheel /adopt FrSky send  FrRim /adopt FrSky send
+[ FrSky FrDate FrHour FrMinute FrSecond FrCap ] { /adopt FrDial send } forall
+
+% --- cards: tilted, overlapping, each with a rounded shape about its own centre ----
+/Card Canvas << /paper [1 1 1] /pen [0 0 0] /soft [0.5 0.5 0.5] /head () /big () /small ()
+                /indent 22 /bigsize 26 /lift 0 >> classbegin
+  /bump (--) (Come to the front, with a small jump that /settle eases away.) oop-doc
+  /settle (--) (One tick of easing back to rest.) oop-doc
+  /outline { w -2 div h -2 div w h 18 FrRound } def
+  /content {
+    FrFades {                                           % a soft shadow, outside the shape
+      gsave 0.075 FrAlpha 0.02 0.02 0.07 setrgbcolor
+      1 1 5 { 0 -2 translate dup 1.2 mul newpath w -2 div 1 index sub h -2 div w 4 index 2 mul add h 18 FrRound fill pop pop } for
+      grestore
+    } if
+    paper FrRGB newpath outline fill
+    gsave newpath outline clip newpath
+      w -2 div indent add h 2 div translate
+      soft FrRGB 0 -28 moveto head FrCaps
+      pen FrRGB /Helvetica-Bold bigsize FrFont 0 -34 bigsize sub moveto big show
+      soft FrRGB /Helvetica 14 FrFont 0 -56 bigsize sub moveto small show
+      /draw load dup null eq { pop } { exec } ifelse    % each card's own extras, from the top-left corner
+    grestore
+  } def
+  /bump { /tofront self send /lift 1 def } def
+  /settle { /lift lift 0.82 mul def /sx lift 0.06 mul 1 add def /sy sx def } def
+  /handle { /Name get /Tap eq { bump true } { false } ifelse } def
+classend def
+
+/FrWeather << /x 682 /y 440 /w 330 /h 150 /angle -5 /clips false /tag (weather)
+  /paper FrTeal /pen FrCream /soft [0.776 0.918 0.898] /head (TONIGHT) /big (18) /small (Clear, low of 9) /bigsize 46
+  /draw {
+    FrCream FrRGB 2.4 setlinewidth newpath 60 -48 5 FrDisc stroke              % the degree sign, drawn
+    FrAmber FrRGB newpath 250 -62 26 FrDisc fill                               % a crescent
+    FrTeal FrRGB newpath 262 -54 22 FrDisc fill
+    0.776 0.918 0.898 setrgbcolor
+    0 1 5 {                                                                    % the next six hours
+      dup [ 0.45 0.6 0.9 0.75 0.5 0.35 ] exch get 30 mul exch 14 mul 196 add -128 3 -1 roll 8 exch rectfill
+    } for
+  } >> /new Card send def
+/FrAgenda << /x 748 /y 300 /w 330 /h 168 /angle 4 /clips false /tag (agenda)
+  /paper FrCream /pen FrInk /soft [0.455 0.467 0.553] /head (NEXT) /big (Dinner with Mina) /small (19:30   Table for two) /bigsize 24
+  /draw {
+    FrCoral FrRGB newpath 5 -108 4 FrDisc fill  FrTeal FrRGB newpath 5 -132 4 FrDisc fill
+    FrInk FrRGB /Helvetica 14 FrFont 18 -113 moveto (21:00   Call Dad) show
+    18 -137 moveto (08:15   School run, tomorrow) show
+  } >> /new Card send def
+/FrMusic << /x 692 /y 142 /w 330 /h 128 /angle -2 /clips false /tag (music)
+  /paper FrSlate /pen FrCream /soft FrMist /head (NOW PLAYING) /big (Blue in Green) /small (Miles Davis) /indent 126 /bigsize 22
+  /draw {
+    0.357 0.357 0.522 setrgbcolor 0 -106 172 4 rectfill FrAmber FrRGB 0 -106 64 4 rectfill
+  } >> /new Card send def
+% the record on the music card: a disc that turns, clipped to its own shape
+/FrRecord << /x -103 /y 0 /w 92 /h 92 /tag (record)
+  /shape { 0 0 46 FrDisc }
+  /draw {
+    0.063 0.063 0.094 setrgbcolor newpath 0 0 46 FrDisc fill
+    0.2 0.2 0.275 setrgbcolor 0.8 setlinewidth [ 40 34 28 22 ] { newpath 0 0 3 -1 roll FrDisc stroke } forall
+    FrCoral FrRGB newpath 0 0 15 FrDisc fill
+    FrCream FrRGB newpath 0 0 2.5 FrDisc fill 1 setlinewidth newpath 0 0 9.5 FrDisc stroke
+    0.29 0.29 0.4 setrgbcolor newpath 0 0 moveto 0 0 44 20 34 arc closepath fill      % a gleam, so the turning shows
+  } >> /new Canvas send def
+FrRecord /adopt FrMusic send
+/FrDeck << /w FrW /h FrH /clips false /pickable false /tag (deck) >> /new Canvas send def
+[ FrWeather FrAgenda FrMusic ] { /adopt FrDeck send } forall
+
+% --- switches: a press flips one -----------------------------------------------------
+/Switch Canvas << /lit false /word () /effect { } >> classbegin
+  /outline { w -2 div h -2 div w h h 2 div FrRound } def
+  /content {
+    lit { FrAmber } { FrSlate } ifelse FrRGB newpath outline fill
+    lit { FrInk } { FrMist } ifelse FrRGB
+    newpath w -2 div 22 add 0 9 FrDisc lit { fill } { 2 setlinewidth stroke } ifelse
+    /Helvetica-Bold 14 FrFont w -2 div 40 add -5 moveto word show
+  } def
+  /handle { /Name get /Tap eq { /lit lit not def effect true } { false } ifelse } def
+classend def
+/FrLamp << /x 118 /y 50 /w 116 /h 40 /word (Lamp) /tag (lamp)
+         /effect { lit { { /visible true def /alpha 0 def } } { { /visible false def } } ifelse FrGlow send } >> /new Switch send def
+/FrHeat << /x 250 /y 50 /w 116 /h 40 /word (Heat 21) /lit true /tag (heat) >> /new Switch send def
+/FrLock << /x 382 /y 50 /w 116 /h 40 /word (Locked) /lit true /tag (lock) >> /new Switch send def
+
+% --- three canvases that start hidden ---------------------------------------------------
+% the lamp's glow: a warm wash over everything under it, faded as one picture
+/FrGlow << /w FrW /h FrH /visible false /alpha 0 /pickable false /tag (glow)
+  /draw { FrAmber FrRGB 0 0 w h rectfill } >> /new Canvas send def
+% the doorbell notice: it wants /Bell, an event with no place
+/FrNotice << /x 748 /y 640 /w 300 /h 50 /visible false /alpha 0 /tag (notice)
+  /props << /left 0 >>
+  /shape { -150 -25 300 50 25 FrRound }
+  /draw {
+    FrCoral FrRGB -150 -25 300 50 rectfill
+    FrCream FrRGB newpath -124 0 8 FrDisc fill
+    /Helvetica-Bold 15 FrFont -104 -5 moveto (Doorbell) show
+    /Helvetica 15 FrFont (   Front door, just now) show
+  }
+  /handler { /Name get /Bell eq { /visible true def /left 48 /setprop self send true } { false } ifelse }
+>> /new Canvas send def
+/FrPointer << /x 560 /y 60 /visible false /pickable false /clips false /tag (pointer)
+  /props << /gx 560 /gy 60 /ring 99 >>
+  /draw {
+    /ring /prop self send dup 14 lt {
+      FrAmber FrRGB 2.5 setlinewidth newpath 0 0 3 -1 roll 2 mul 6 add FrDisc stroke
+    } { pop } ifelse
+    newpath 0 0 moveto 0 -19 lineto 5 -14.5 lineto 9 -22 lineto 12.5 -20.5 lineto 8.5 -13 lineto 14.5 -13 lineto closepath
+    gsave 1 setgray fill grestore 0.06 setgray 1.2 setlinewidth stroke
+  } >> /new Canvas send def
+
+[ FrDial FrDeck FrLamp FrHeat FrLock FrGlow FrNotice FrPointer ] { /adopt FrRoot send } forall
+
+% --- the script, and the three phases of a tick -------------------------------------------
+/FrScript [
+  [  36 << /Name /Tap /X 590 /Y 480 >> ]      % the weather card, where it shows above the agenda
+  [  84 << /Name /Tap /X 118 /Y 50 >> ]       % the lamp
+  [ 112 << /Name /Bell >> ]                   % the doorbell: an event with no place
+  [ 150 << /Name /Tap /X 866 /Y 246 >> ]      % the agenda card, where it shows under the weather
+] def
+
+% ( event -- ) a press goes to the top canvas under it, then up its path until
+% one takes it; an event with no place is offered to every canvas.
+/FrSend {
+  dup /X known {
+    dup /X get 1 index /Y get /pick FrRoot send dup null eq { pop pop } {
+      /path get dup length 1 sub -1 0 {
+        1 index exch get 2 index exch /handle exch send { exit } if
+      } for pop pop
+    } ifelse
+  } {
+    /canvases FrRoot send { 1 index exch /handle exch send pop } forall pop
+  } ifelse
+} def
+
+% /input: the script's events for this tick; the pointer heads for the next press
+/input /script {
+  /ticks exch send
+  FrScript {
+    aload pop exch 2 index eq {
+      dup /X known { { /ring 0 /setprop self send } FrPointer send } if
+      FrSend
+    } { pop } ifelse
+  } forall
+  false FrScript {                              % ticks found? [tick event]
+    exch { pop true } {
+      aload pop dup /X known 2 index 4 index gt and { /ring /prop self send 9 gt } FrPointer send and {
+        dup /X get exch /Y get { /gy exch /setprop self send /gx exch /setprop self send /visible true def } FrPointer send
+        pop true
+      } { pop pop false } ifelse
+    } ifelse
+  } forall pop pop
+} /on FrRoot send
+
+% /time: everything that moves is a function of the tick or eases toward a goal
+/FrMod { 2 copy div floor mul sub } def             % ( a b -- a mod b ) for reals
+/FrClockwork {                                      % ( surface -- )
+  /seconds exch send FrStart add                    % the time of day, in seconds
+  1 dict begin /FrT exch def
+  FrT 60 FrMod -6 mul                { /angle exch def } FrSecond send
+  FrT 60 div 60 FrMod -6 mul         { /angle exch def } FrMinute send
+  FrT 3600 div 12 FrMod -30 mul      { /angle exch def } FrHour send
+  21 FrT 3600 div sub 15 mul         { /angle exch def } FrWheel send     % the moon is at the top at 21:00
+  end
+} def
+/time /clockwork //FrClockwork /on FrRoot send
+/time /easing {
+  pop
+  { /angle angle 2.4 sub def } FrRecord send
+  [ FrWeather FrAgenda FrMusic ] { /settle exch send } forall
+  { visible { /alpha alpha 0.11 sub 0.86 mul 0.11 add def } if } FrGlow send
+  {
+    /left /prop self send dup 0 gt {
+      1 sub /left exch /setprop self send
+      /y y 556 sub 0.8 mul 556 add def  /alpha alpha 1 sub 0.75 mul 1 add def
+    } {
+      pop visible {
+        /y y 640 sub 0.8 mul 640 add def  /alpha alpha 0.75 mul def
+        alpha 0.02 lt { /visible false def /alpha 0 def } if
+      } if
+    } ifelse
+  } FrNotice send
+  {
+    /x x /gx /prop self send sub 0.84 mul /gx /prop self send add def
+    /y y /gy /prop self send sub 0.84 mul /gy /prop self send add def
+    /ring /ring /prop self send 1 add /setprop self send
+  } FrPointer send
+} /on FrRoot send
+FrRoot FrClockwork                                   % the hands at tick 0, before any tick
+
+% --- the hosts ---------------------------------------------------------------------------
+/FrTick { /advance FrRoot send } def
+/FrPaint { /paint FrRoot send } def
+
+/animation where {
+  pop
+  << /Size [FrW FrH] /Duration 6 /FPS FrRate /StepRate FrRate /Background FrNight >> animation
+  /step { FrTick } def
+  /scene { FrPaint } def
+} {
+  /FrameAt where { pop FrameAt } { 0 } ifelse { FrTick } repeat
+  FrPaint showpage
+} ifelse

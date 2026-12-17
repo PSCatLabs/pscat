@@ -459,7 +459,83 @@ fn the_canvas_examples_take_none_of_psanims_words() {
         assert!(it.operand_stack().is_empty(), "{file}: operands left behind");
         assert_eq!(it.gsave_depth(), 0, "{file}: a gsave was left open");
         assert_eq!(it.open_group_count(), 0, "{file}: a group was left open");
+        // Nor does the program itself define one of them: its own name for
+        // a psanim word would hide the word from the rest of the movie.
+        it.capture_stdout();
+        let listed: Vec<String> = psanim_words().iter().map(|w| format!("/{w}")).collect();
+        it.run_str(&format!(
+            "[ {} ] {{ dup userdict exch known {{ = }} {{ pop }} ifelse }} forall",
+            listed.join(" ")
+        ))
+        .expect("scan userdict");
+        assert_eq!(
+            String::from_utf8_lossy(it.captured_stdout()),
+            "",
+            "{file} defines a psanim word"
+        );
     }
+}
+
+// --- The specimen, examples/canvas_frame.ps: a picture frame whose script of
+// three presses and a doorbell plays through the surface's tick.
+
+fn frame_at(ticks: u32) -> Interp {
+    let mut it = Interp::with_page(960, 600).expect("test page");
+    it.capture_stdout();
+    it.run_str(&format!(
+        "/FrameAt {ticks} def (examples/canvas_frame.ps) run"
+    ))
+    .unwrap_or_else(|e| panic!("canvas_frame.ps: {}", it.error_report(&e)));
+    assert_eq!(it.gsave_depth(), 0, "a gsave was left open");
+    assert_eq!(it.open_group_count(), 0, "a group was left open");
+    it
+}
+
+#[test]
+fn the_specimen_plays_its_script_the_same_way_every_time() {
+    const TOP: &str = "{ kids } FrDeck send dup length 1 sub get { tag } exch send =";
+    const SHOWN: &str = "[ FrGlow FrNotice FrPointer ] { { visible } exch send = } forall";
+    // At the start: music is the top card, the lamp is off, and the glow,
+    // the notice and the pointer are in the tree but hidden.
+    let mut it = frame_at(0);
+    assert_eq!(say(&mut it, TOP), "music");
+    assert_eq!(say(&mut it, SHOWN), "false\nfalse\nfalse");
+    assert_eq!(say(&mut it, "/canvases FrRoot send length ="), "21");
+    // The clock is a disc: the corner of its box is the frame, its middle the
+    // cap, a point of the wheel's window the wheel (a turned canvas, clipped
+    // by a half disc, inside the disc).
+    assert_eq!(
+        say(
+            &mut it,
+            "[ 66 102 250 286 250 360 250 440 ] 0 2 6 { 2 copy get 3 1 roll 1 add 1 index exch get
+               3 -1 roll exch /pick FrRoot send /canvas get { tag } exch send = } for pop"
+        ),
+        "frame\ncap\nwheel\nclock"
+    );
+    let start = it.gfx().pixmap.data().to_vec();
+    // After the first press (tick 36) the weather card is on top.
+    let mut it = frame_at(40);
+    assert_eq!(say(&mut it, TOP), "weather");
+    // After the second (tick 84) the lamp is lit and its glow is shown.
+    let mut it = frame_at(90);
+    assert_eq!(say(&mut it, "{ lit } FrLamp send ="), "true");
+    assert_eq!(say(&mut it, SHOWN), "true\nfalse\ntrue");
+    // The doorbell (tick 112) is an event with no place: the notice takes it.
+    let mut it = frame_at(128);
+    assert_eq!(say(&mut it, SHOWN), "true\ntrue\ntrue");
+    let later = it.gfx().pixmap.data().to_vec();
+    assert!(later != start, "128 ticks changed nothing");
+    // After the third press (tick 150) the agenda is on top, and the notice
+    // has gone again.
+    let mut it = frame_at(178);
+    assert_eq!(say(&mut it, TOP), "agenda");
+    assert_eq!(say(&mut it, SHOWN), "true\nfalse\ntrue");
+    // The same ticks give the same pixels, and ticking on from a painted
+    // frame gives what a fresh run to that tick gives.
+    assert!(frame_at(128).gfx().pixmap.data() == &later[..]);
+    let mut it = frame_at(100);
+    say(&mut it, "28 { FrTick } repeat FrPaint");
+    assert!(it.gfx().pixmap.data() == &later[..]);
 }
 
 // --- Cost. Steps are counted through the command line's step limit, as
