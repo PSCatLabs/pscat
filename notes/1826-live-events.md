@@ -199,7 +199,7 @@ per handler (an engine question), timers (#1827), events between surfaces,
 modal capture of keys, a wire form for the log, fall-through to a sibling.
 None is a defect; each has a note on how it would be built on what is here.
 
-For #1828 (the showcases), from looking at the radio: the knob's index mark
+For #1828 (the showcases), from the perceptual review (PASS, round 1): the POWER and VOLUME labels are low in contrast; the foot line does not show moves, so mid-drag it still names the press; the needle hides a station's marker when tuned to it. And from looking at the radio: the knob's index mark
 and the scale's station marks are small at strip size; the foot line could
 name the taker as well as the target; a clip with a live drag needs psanim
 to report presses and releases.
