@@ -83,7 +83,8 @@
 %     running: one pick is in progress at a time.
 
 % The library's working record. /depth is above 0 while a paint or a pick is
-% running; /at is the canvas being painted or tested and /failed the one an
+% running; /ats and /an list the canvases being painted, innermost last, /at
+% is the canvas being tested by a pick, and /failed the one an
 % error stopped in; /px /py /all /stop /found /trail /tn belong to the pick
 % in progress; /miter keeps the caller's miter limit while the sentinel
 % (cv--mark) sits in its graphics state; /Canvas and /Surface are the
@@ -91,8 +92,12 @@
 % Made once: a second load of this file keeps the record and the classes.
 /cv--state where { pop } {
   /cv--state << /depth 0 /at null /failed null /px 0 /py 0 /all false /stop false
-    /found [ ] /trail 16 array /tn 0 /miter 10 /Canvas null /Surface null >> def
+    /found [ ] /trail 16 array /tn 0 /ats 16 array /an 0 /miter 10 /Canvas null /Surface null >> def
 } ifelse
+% Said again at the top level, where the procedure catalog (build.rs) reads
+% definitions; the value is the record made above, on a second load too.
+% @internal
+/cv--state cv--state def
 
 % The sentinel: a miter limit no program sets by accident. The guard puts it
 % in the caller's graphics state before its own gsave, so the way back after
@@ -118,6 +123,8 @@
 
 % Whether this interpreter has transparency groups (pscat does).
 /begingroup where { pop /cv--groups true def } { /cv--groups false def } ifelse
+% @internal
+/cv--groups cv--groups def
 
 % ( string -- ) raise `undefined` with the message as the offending command,
 % as lib/oop.ps does.
@@ -193,6 +200,21 @@
 % @internal
 /cv--say { dup type /stringtype eq { print } { 40 string cvs print } ifelse } bind def
 
+% ( -- ) the receiver onto the list of canvases being painted, the innermost
+% last. A paint started from inside a /draw (a mirror, a thumbnail of another
+% tree) adds to the same list, so when it returns the canvas whose /draw
+% called it is the innermost again, and is the one named if it then fails.
+% @internal
+/cv--enter {
+  //cv--state /ats get //cv--state /an get
+  2 copy exch length ge {
+    exch dup length 2 mul array dup 0 4 -1 roll putinterval
+    //cv--state /ats 2 index put exch
+  } if
+  self put
+  //cv--state /an 2 copy get 1 add put
+} bind def
+
 % Pop graphics-state levels until the guard's sentinel shows. The count is
 % capped because grestore pops nothing at a `save` or at a transparency
 % group's own level: failing code that left one of those open cannot be
@@ -211,6 +233,7 @@
     //cv--state /depth 1 put
     //cv--state /failed null put
     //cv--state /at null put
+    //cv--state /an 0 put
     //cv--state /miter currentmiterlimit put
     //cv--mark setmiterlimit
     gsave
@@ -219,7 +242,14 @@
     //cv--unwind exec
     //cv--state /miter get setmiterlimit
     //cv--state /depth 0 put
-    { //cv--state /failed //cv--state /at get put stop } if
+    {
+      //cv--state /failed
+      //cv--state /an get 0 gt
+        { //cv--state /ats get //cv--state /an get 1 sub get } { //cv--state /at get } ifelse
+      put
+      //cv--state /an 0 put
+      stop
+    } if
   } ifelse
 } bind def
 
@@ -263,7 +293,7 @@
 % @internal
 /cv--paint {
   //cv--ok exec {
-    //cv--state /at self put
+    //cv--enter exec
     gsave
     //cv--place exec
     alpha 1 lt {
@@ -275,6 +305,7 @@
       } if
     } //cv--body ifelse
     grestore
+    //cv--state /an 2 copy get 1 sub put
   } if
 } bind def
 

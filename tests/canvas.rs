@@ -17,7 +17,7 @@ const OOP: &str = include_str!("../lib/oop.ps");
 const CANVAS: &str = include_str!("../lib/canvas.ps");
 const CHECKS: &str = include_str!("data/canvas_checks.ps");
 const PSANIM_WORDS: &str = include_str!("data/psanim_words.txt");
-const ALL_PASSED: &str = "125 of 125 checks passed\n";
+const ALL_PASSED: &str = "126 of 126 checks passed\n";
 
 /// The whole program as one file, as Ghostscript gets it. The library is
 /// there twice: the second load must change nothing.
@@ -473,6 +473,41 @@ fn the_canvas_examples_take_none_of_psanims_words() {
             "{file} defines a psanim word"
         );
     }
+}
+
+// A canvas whose drawing paints a second tree (a mirror, a thumbnail) and
+// picks in it. The caller's miter limit is what every drawing sees, the
+// failed canvas is the innermost one being painted, and once the inner paint
+// has returned that is the mirror again.
+#[test]
+fn a_drawing_may_paint_and_pick_another_tree() {
+    let mut it = loaded(200, 200);
+    let out = say(
+        &mut it,
+        "/inner << /w 50 /h 50 /tag (inner) >> /new Canvas send def
+         /ikid << /w 20 /h 20 /tag (ikid) /draw { currentmiterlimit = } >> /new Canvas send def
+         ikid /adopt inner send
+         /outer << /w 200 /h 200 /tag (outer) >> /new Canvas send def
+         /mirror << /w 100 /h 100 /tag (mirror) /alpha 0.5
+            /draw { currentmiterlimit = /paint //inner send currentmiterlimit =
+                    10 10 /pick //inner send /canvas get { tag } exch send = } >> /new Canvas send def
+         /after << /x 100 /w 50 /h 50 /tag (after) /draw { currentmiterlimit = } >> /new Canvas send def
+         mirror /adopt outer send after /adopt outer send
+         3 setmiterlimit
+         /paint outer send currentmiterlimit = cv-failed ==
+         { /draw { gsave gsave 1 0 div } def } ikid send
+         { /paint outer send } stopped = pop pop cv-failed { tag } exch send = currentmiterlimit =
+         { /draw null def } ikid send
+         { /draw { /paint //inner send gsave 1 0 div } def } mirror send
+         { /paint outer send } stopped = pop pop cv-failed { tag } exch send = currentmiterlimit =
+         { /draw null def } mirror send /paint outer send cv-failed ==",
+    );
+    assert_eq!(
+        out,
+        "3.0\n3.0\n3.0\nikid\n3.0\n3.0\nnull\n3.0\ntrue\nikid\n3.0\ntrue\nmirror\n3.0\n3.0\nnull"
+    );
+    assert_eq!(it.gsave_depth(), 0, "a gsave was left open");
+    assert_eq!(it.open_group_count(), 0, "a group was left open");
 }
 
 // --- The specimen, examples/canvas_frame.ps: a picture frame whose script of

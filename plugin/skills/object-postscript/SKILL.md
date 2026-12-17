@@ -123,7 +123,8 @@ dashboard. A canvas has a place in its parent (`x y angle sx sy`), a shape
 paints back to front with each canvas clipped to its shape, and `/pick`
 finds the top canvas at a point by the same shapes. `/draw`, `/shape` and
 `/handler` are fields holding procedures that run as methods of the canvas.
-The guide is
+Like `lib/oop.ps` it is in builds of `main` made after 0.8.0 and not in a
+release yet. The guide is
 [canvas.md](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/canvas.md).
 
 ```postscript
@@ -180,6 +181,9 @@ true
   psanim: `/advance` in `step`, `/paint` in `scene`.
 - **A class of canvas** overrides `/outline`, `/content` and `/handle`:
   `/Card Canvas << /title () >> classbegin /content { ... } def classend def`.
+- **`def` in a `/draw` sets fields only:** `/draw { /r 5 def ... }` is
+  `oop: undeclared field /r`. Keep values on the stack, or wrap the part
+  that needs names (or calls a `lib/` procedure) in `{ ... } oop-scratch`.
 - **A failed drawing** leaves the graphics state as `/paint` found it and
   passes the error on; `cv-failed` is the canvas that failed.
 

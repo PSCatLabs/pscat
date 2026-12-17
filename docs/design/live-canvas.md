@@ -122,8 +122,9 @@ and `/handle` instead, which is what those three fields are run by.
    group is opened, so an opaque tree costs nothing for the feature and runs
    on Ghostscript, where the group does not exist (a faded canvas paints
    solid there). `alpha 0` paints nothing and is still hit: a hot zone.
-10. **Ticks are whole numbers.** `/advance` adds 1 to a counter; `/seconds`
-    is that over `/rate`. No `dt` is summed, so pscat, Ghostscript and
+10. **Ticks are whole numbers.** `/advance` adds 1 to a counter, before
+    the phase procedures run, so a tick in which one fails is still
+    counted; `/seconds` is that over `/rate`. No `dt` is summed, so pscat, Ghostscript and
     psanim are in the same state after the same number of ticks.
 11. **Phases are ordered lists with keys.** `/on` takes a phase, a key and a
     procedure. A key registered again replaces its procedure in place, so a
@@ -150,8 +151,10 @@ graphics side:
 - A faded canvas runs its body under `stopped` and always reaches its
   `endgroup`. The unwind itself never calls `endgroup` blindly: it cannot
   know whose group is open.
-- The canvas that was being painted or tested is recorded; `cv-failed`
-  gives it. The error is passed on with `stop`, with `$error` untouched, so
+- The canvases being painted are kept as a list, innermost last, so that
+  a drawing which paints another tree (a mirror, a thumbnail) and then
+  fails itself is the one named, not the last canvas of the tree it
+  painted. `cv-failed` gives the innermost one at the failure. The error is passed on with `stop`, with `$error` untouched, so
   an uncaught error is reported as itself (a test checks the report names
   the original error and command).
 
@@ -172,7 +175,7 @@ Classes are closed at `classend`, so the later libraries cannot add to
 | Need | What the canvas library gives |
 |---|---|
 | What is under a point | `/pick` (`px py -- hit\|null`), `/pickall` (`px py -- hits`); a hit is `<< /canvas /x /y /path >>` |
-| Conversions | `/toparent`, `/fromparent`, `/toroot`, `/fromroot` on points; `/placement`, `/rootmatrix` as matrices |
+| Conversions | `/toparent`, `/fromparent`, `/toroot`, `/fromroot` on points; `/placement`, `/rootmatrix` as matrices, and `matrix invertmatrix` of either for the way back (a check holds it equal to `/fromroot`) |
 | Walk order | `/canvases` (paint order, hidden included), `/lineage` (root down to the canvas), `/root`, the `kids` and `parent` fields |
 | A handler on each canvas | `/handle` (`event -- bool`), which runs the `handler` field; a subclass overrides it |
 | State on a canvas it does not own | `/setprop`, `/prop` (interests, a focus flag) |
@@ -236,13 +239,13 @@ library uses nothing newer: it was probed there before it was written
 | Dictionary stack | `lib/oop.ps` opens the receiver for the length of a send, so depth costs one entry a level | inside the depths above |
 | `gsave` and clip nesting | one `gsave` and one `clip` a level | inside the depths above |
 | psanim layers | 16 nested `layer`s | canvases use none; `begingroup` is not counted |
-| The unwind | 2,000 `grestore`s at most | deeper than any tree that paints on Ghostscript |
+| The unwind | 2,000 `grestore`s at most: a drawing that fails with more levels than that open (a tree over about 1,000 deep on pscat, two levels a canvas) leaves the rest open | deeper than any tree that paints on Ghostscript |
 
 Steps on pscat (`--max-steps` bisection, 50 canvases, 7 panels of 6 kids,
-no drawing): paint 24,697; pick, the last kid found, 8,265; pick, a miss,
-4,787; pickall 8,476; `/canvases` 19,154; `/advance` 318. Loading costs
+no drawing): paint 26,150; pick, the last kid found, 8,287; pick, a miss,
+4,809; pickall 8,498; `/canvases` 19,154; `/advance` 317. Loading costs
 about 225,000 steps after `lib/oop.ps`'s 192,500. A test holds each to a
-ceiling about a quarter above the measurement. These are a guard against a
+ceiling a fifth to two fifths above the measurement. These are a guard against a
 regression, not a target: a 20-canvas screen at 960 by 600 spends its time
 in the rasteriser, not in the tree.
 

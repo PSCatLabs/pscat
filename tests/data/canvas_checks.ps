@@ -100,6 +100,8 @@ t2 /adopt t1 send  t3 /adopt t2 send
   true 0 1 5 { dup 4 index exch get exch 3 index exch get near and } for 3 1 roll pop pop
   (rootmatrix is the placements multiplied, kid first) check
 /placement t1 send dup /placement t1 send ne exch length 6 eq and (placement is a new matrix each time) check
+91 64 /rootmatrix t3 send matrix invertmatrix transform 2 copy 91 64 /fromroot t3 send near2 3 1 roll 0 2 near2 and
+  (the way back as a matrix is rootmatrix inverted, the same map as fromroot) check
 { 0 0 /fromparent << /sy 0 >> new-canvas send } failure
   (canvas: no way back through this placement, a scale of 0 or an xform that flattens) eq (a scale of 0 has no way back) check
 gsave 3 3 scale 91 64 /fromroot t3 send 0 2 near2 grestore (conversions do not read the current matrix) check

@@ -81,6 +81,14 @@ Read a field with a block, `{ kids } face send`, and set one the same way,
 `{ /angle 30 def } hand send`. A field name that does not exist is refused by
 name, at `/new` and in a block.
 
+Because a `/draw` runs as a method, `def` in it sets fields only:
+`/draw { /r 5 def ... }` stops with `oop: undeclared field /r defined in a
+method of Canvas`. Keep working values on the stack, or wrap the part that
+needs names in `{ ... } oop-scratch`, which gives it a dictionary of its own
+(a library procedure that uses `def` inside, as most of `lib/` does, needs
+the same wrapper). Do not give a field a new value inside `oop-scratch`: it
+is lost with the dictionary.
+
 ## Places and coordinates
 
 A canvas's shape and drawing are in its own space. Its place in the parent
@@ -115,7 +123,8 @@ chip /adopt card send
 
 `/placement` is the matrix from a canvas to its parent and `/rootmatrix` the
 one from a canvas to the space the root sits in; both are new matrices each
-time. None of these reads the current matrix. A canvas scaled to 0, or with
+time, and the way back is the inverse: `/rootmatrix c send matrix
+invertmatrix` is the map `/fromroot` applies. None of these reads the current matrix. A canvas scaled to 0, or with
 an `xform` that flattens, has no way back, and `/fromparent` and `/fromroot`
 say so by name.
 
@@ -298,7 +307,10 @@ three parts, always in this order:
 `/tick` does all three. The split is what a host needs that calls a `step`
 and a `scene` separately, as psanim does. Ticks are whole numbers
 (`/ticks`); `/seconds` is the ticks divided by the surface's `/rate`, so two
-hosts that tick the same number of times are in the same state.
+hosts that tick the same number of times are in the same state. A tick is
+counted before its procedures run: if one fails, the tick still counts, the
+procedures after it in that tick do not run, and the error goes to the
+caller.
 
 | Message | Stack | What it does |
 |---|---|---|
@@ -423,7 +435,11 @@ broken is hidden
 
 What the library cannot undo: a `save` or a `begingroup` that the failing
 code opened itself and did not close, and whatever the failing code left on
-the operand stack (as with any `stopped`).
+the operand stack (as with any `stopped`). The way back pops at most 2,000
+`gsave` levels, far more than any real tree holds.
+
+A `/draw` may paint or pick another tree (a mirror, a thumbnail): the same
+rules hold, and `cv-failed` is the innermost canvas that was being painted.
 
 ## In psanim
 
@@ -475,7 +491,7 @@ that pscat paints as a still and psanim plays as a clip.
   execution stack ends before 3,000); Ghostscript 10.07 picks through 400
   and paints 480, then stops with `execstackoverflow`. A screen is rarely ten deep.
 - **One pick at a time.** Do not call `/pick` from inside a `/shape` or a
-  `/hits?` that a pick is running. A pick from a `/draw` is fine.
+  `/hits?` that a pick is running. A pick or a paint from a `/draw` is fine.
 - **Nothing is cached.** Every paint runs every visible canvas's drawing.
   There is no off-screen copy of a canvas and no damage tracking.
 - **No encapsulation**, as with any `lib/oop.ps` object: a program can write
@@ -488,7 +504,7 @@ that pscat paints as a still and psanim plays as a clip.
 | Loading `lib/canvas.ps` after `lib/oop.ps` (once) | about 225,000 |
 | Loading it again | about 200 |
 | `/new Canvas` | about 820 |
-| `/paint`, 50 canvases | about 24,700 (495 a canvas) |
+| `/paint`, 50 canvases | about 26,200 (525 a canvas) |
 | `/pick`, the kid found last | about 8,300 |
 | `/pick`, a point that misses every kid | about 4,800 |
 | `/pickall` at a kid | about 8,500 |

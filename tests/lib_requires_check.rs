@@ -43,6 +43,7 @@ const SENTINELS: &[(&str, &str)] = &[
     ("lib/handscript.ps", "hs-write"),
     ("lib/strokeglyphs.ps", "sgpath"),
     ("lib/typewriter_outlines.ps", "TWOutlines"),
+    ("lib/oop.ps", "classbegin"),
 ];
 
 fn sentinel(path: &str) -> &'static str {

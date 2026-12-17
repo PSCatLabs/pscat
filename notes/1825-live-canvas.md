@@ -36,7 +36,7 @@ touch.) Suggested siblings: `lib/events.ps` (#1826), `lib/timeline.ps`
   the painted picture at 27 of 9,439 sampled points, all on shape edges.
   Working at `[16 0 0 16 0 0]` makes it good to 1/16 unit and independent of
   the caller's CTM, which a pick in psanim's `step` needs anyway. Ghostscript
-  tests the exact point; all 125 corpus checks print the same on both.
+  tests the exact point; all 126 corpus checks print the same on both.
 - **The unwind is a marker, not a count.** A miter limit of 7919.0625 is set
   in the caller's graphics state before the first `gsave`; on any exit
   `grestore` runs until it shows. It unwinds `gsave`s the failing drawing
@@ -45,6 +45,13 @@ touch.) Suggested siblings: `lib/events.ps` (#1826), `lib/timeline.ps`
   dash-offset marker was tried first; pscat drops the offset of an empty dash.
   The unwind never calls `endgroup`: a faded canvas closes its own group
   under `stopped`.
+- **The canvases being painted are a list, innermost last** (`/ats`, `/an`
+  in the state). A single "current canvas" slot named the wrong one when a
+  drawing painted a second tree (a mirror, a thumbnail) and then failed
+  itself: the slot still held the last canvas of the inner tree. Found in
+  review, before the PR; a test paints and picks a second tree from a
+  drawing, with the caller at `3 setmiterlimit`, and checks which canvas
+  each failure names. It costs about 29 steps a canvas.
 - **`/detaching` before the cut**, `/adopted` and `/reordered` after: a
   listener cleaning up needs the canvas's parent and root.
 - **Phases are ordered arrays of key and procedure.** A key registered again
@@ -64,7 +71,7 @@ touch.) Suggested siblings: `lib/events.ps` (#1826), `lib/timeline.ps`
 
 ### What the tests hold (`tests/canvas.rs`, `tests/data/canvas_checks.ps`)
 
-- 125 checks in eight sections (tree, conversions, pick, paint order,
+- 126 checks in eight sections (tree, conversions, pick, paint order,
   errors, subclasses and handlers, surface phases and notifications, and
   the seam: desk-style delivery built only on the public messages). Run on
   pscat, on pscat with `true setpacking`, and on Ghostscript when it is
@@ -94,13 +101,13 @@ Steps on pscat by `--max-steps` bisection; 50 canvases (a surface, 7 panels,
 
 | What | Steps | Ceiling in the test |
 |---|---|---|
-| `/paint` | 24,697 | 31,000 |
-| `/pick`, first kid found | 1,946 | |
-| `/pick`, last kid found | 8,265 | 10,500 |
-| `/pick`, a miss | 4,787 | 6,000 |
-| `/pickall` | 8,476 | 10,500 |
+| `/paint` | 26,150 | 31,000 |
+| `/pick`, first kid found | about 1,970 | |
+| `/pick`, last kid found | 8,287 | 10,500 |
+| `/pick`, a miss | 4,809 | 6,000 |
+| `/pickall` | 8,498 | 10,500 |
 | `/canvases` | 19,154 | |
-| `/advance`, nothing registered | 318 | 450 |
+| `/advance`, nothing registered | 317 | 450 |
 | `/new Canvas` | about 818 | |
 | load `lib/oop.ps` | 192,531 | |
 | load `lib/canvas.ps` after it | about 224,750 | |
@@ -136,6 +143,11 @@ Before the library was written, a probe clip checked on that engine the
 three things it leans on: the miter marker across `gsave`, `begingroup`
 twenty deep inside a `scene` (not counted against the 16-layer limit), and
 `setmatrix` with `itransform infill` in `step` and in `scene`.
+
+A second probe clip ran `where`, inside a `scene` and before the library was
+loaded, on every field and message of `Canvas` and `Surface`, the library's
+globals and the examples' fields: no name was already defined by psanim. This
+checks the live vocabulary, not the copied list.
 
 `psanim check` caught one real fault in the specimen: a 6-unit label on the
 record ("type too small to read"), which was removed. The first draft also
