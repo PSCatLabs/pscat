@@ -72,6 +72,10 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
 - [Objects in PostScript](objects.md): classes, messages, traits and
   protocols (`lib/oop.ps`), for shapes and widgets that draw themselves and
   describe themselves to an agent.
+- [Canvases](canvas.md): nested surfaces with their own coordinates, shapes
+  and clips (`lib/canvas.ps`) that paint back to front and answer what is at
+  a point, and a root surface whose tick runs input, time and paint in order;
+  for clocks, cards, dials and dashboards.
 
 ## Charts
 

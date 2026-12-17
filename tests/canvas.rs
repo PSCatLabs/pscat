@@ -175,18 +175,14 @@ fn disagreements(it: &mut Interp) -> (Vec<String>, usize, std::collections::BTre
                 continue;
             };
             // Off an edge: the eight pixels around it are the same ink.
-            let flat = (x - 1..=x + 1)
-                .all(|nx| (y - 1..=y + 1).all(|ny| pixel(it, nx, ny) == px));
+            let flat = (x - 1..=x + 1).all(|nx| (y - 1..=y + 1).all(|ny| pixel(it, nx, ny) == px));
             if !flat {
                 continue;
             }
             compared += 1;
             seen.insert(painted);
             if hits[k] != painted {
-                bad.push(format!(
-                    "({x} {y}): painted {painted}, hit {}",
-                    hits[k]
-                ));
+                bad.push(format!("({x} {y}): painted {painted}, hit {}", hits[k]));
             }
         }
     }
@@ -243,7 +239,10 @@ fn a_faded_canvas_fades_as_one_picture() {
     );
     let (single, overlap, outside) = (pixel(&it, 25, 40), pixel(&it, 60, 40), pixel(&it, 5, 5));
     assert_eq!(single, overlap, "the overlap is darker than one kid");
-    assert!((120..=135).contains(&single[0]), "{single:?} is not mid grey");
+    assert!(
+        (120..=135).contains(&single[0]),
+        "{single:?} is not mid grey"
+    );
     assert_eq!(outside, [255, 255, 255]);
     assert_eq!(it.open_group_count(), 0);
     assert_eq!(it.gsave_depth(), 0);
@@ -334,10 +333,7 @@ fn a_second_load_keeps_the_classes_and_the_canvases_made_before_it() {
     );
     // A program's own /Canvas (desk.ps has one) is put back by a load too.
     assert_eq!(
-        say(
-            &mut it,
-            "/Canvas 5 def (lib/canvas.ps) run Canvas C0 eq ="
-        ),
+        say(&mut it, "/Canvas 5 def (lib/canvas.ps) run Canvas C0 eq ="),
         "true"
     );
 }
@@ -356,10 +352,7 @@ fn loading_the_library_defines_only_its_own_names() {
     )
     .expect("scan userdict");
     let text = String::from_utf8_lossy(it.captured_stdout()).to_string();
-    let mut extra: Vec<&str> = text
-        .lines()
-        .filter(|n| !n.starts_with("cv--"))
-        .collect();
+    let mut extra: Vec<&str> = text.lines().filter(|n| !n.starts_with("cv--")).collect();
     extra.sort_unstable();
     assert_eq!(extra, ["Canvas", "Surface", "cv-failed"]);
 }
@@ -416,7 +409,10 @@ fn desk_frame(file: &str, ticks: u32) -> Vec<u8> {
     it.run_str(&format!("/DeskFrameAt {ticks} def ({file}) run"))
         .unwrap_or_else(|e| panic!("{file}: {}", it.error_report(&e)));
     assert_eq!(it.dict_stack_len(), 3, "{file}: a dictionary was left open");
-    assert!(it.operand_stack().is_empty(), "{file}: operands left behind");
+    assert!(
+        it.operand_stack().is_empty(),
+        "{file}: operands left behind"
+    );
     assert_eq!(it.gsave_depth(), 0, "{file}: a gsave was left open");
     it.gfx().pixmap.data().to_vec()
 }
@@ -456,7 +452,10 @@ fn the_canvas_examples_take_none_of_psanims_words() {
         it.run_str(&src)
             .unwrap_or_else(|e| panic!("{file}: {}", it.error_report(&e)));
         assert_eq!(it.dict_stack_len(), 3, "{file}: a dictionary was left open");
-        assert!(it.operand_stack().is_empty(), "{file}: operands left behind");
+        assert!(
+            it.operand_stack().is_empty(),
+            "{file}: operands left behind"
+        );
         assert_eq!(it.gsave_depth(), 0, "{file}: a gsave was left open");
         assert_eq!(it.open_group_count(), 0, "{file}: a group was left open");
         // Nor does the program itself define one of them: its own name for

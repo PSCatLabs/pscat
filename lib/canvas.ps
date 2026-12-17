@@ -73,11 +73,12 @@
 %     under /tree.
 %
 % Limits:
-%   - Each level of nesting is one send inside another (see lib/oop.ps:
-%     Ghostscript's execution stack ends near 300 canvases deep in this
-%     library; pscat goes further) and one gsave.
-%   - A canvas costs about 450 interpreter steps to paint and to test,
-%     before its own drawing; notes/1825-live-canvas.md has the table.
+%   - Each level of nesting is one send inside another and one gsave.
+%     Measured: Ghostscript 10.07 picks through a chain 400 canvases deep
+%     and paints one 480 deep, then stops with execstackoverflow; pscat
+%     does both at 1,000.
+%   - A canvas costs about 500 interpreter steps to paint and up to 170 to
+%     test, before its own drawing; notes/1825-live-canvas.md has the table.
 %   - /pick must not be called from inside a /shape or /hits? that a pick is
 %     running: one pick is in progress at a time.
 
