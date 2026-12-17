@@ -22,6 +22,11 @@ taken out of the tree), the others move up one after another, the next comes
 in, a number flips, a light blinks, a bar fills. All of it is timers and
 tweens on one timeline that the board's surface ticks.*
 
+![The same board as a short film: a row leaves, the rows move up, a new one arrives, a number flips, a notice slides in and out](../../gallery/specimens/timeline_board.gif)
+
+*The same file played by psanim, one tick a step
+(`psanim render --read-root . examples/timeline_board.ps -o board.gif`).*
+
 `lib/timeline.ps` is not in a release yet: it is in builds of `main` made
 after 0.8.0. On a build without it `(lib/timeline.ps) run` stops with an
 `undefinedfilename` error.

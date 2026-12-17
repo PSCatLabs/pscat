@@ -76,6 +76,9 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
   and clips (`lib/canvas.ps`) that paint back to front and answer what is at
   a point, and a root surface whose tick runs input, time and paint in order;
   for clocks, cards, dials and dashboards.
+- [Timelines](timeline.md): timers, eased tweens, sequences and groups on a
+  clock the host ticks (`lib/timeline.ps`), with cancelling, a fixed order and
+  the same state for the same ticks; for anything that moves or happens later.
 
 ## Charts
 

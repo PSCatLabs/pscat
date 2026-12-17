@@ -1866,6 +1866,23 @@ exempt from the time limit).
 
 ## Gotchas for the next implementer
 
+- **Timelines (#1827, `lib/timeline.ps`, `docs/design/timeline.md`).** Timers and tweens on a clock
+  of whole ticks that only the host moves; pure PostScript on `lib/oop.ps` alone (it reaches a
+  `Surface` by message, through `/time` `/on`, and never loads `lib/canvas.ps`). Five things are easy
+  to break. (1) The public surface is `Timeline`, `tl-ease` and `tl-easings`; `tests/timeline.rs` pins
+  the names a load adds, and no field or message may be a psanim word (`after`, `step`, `now`, `tween`
+  and `sequence` are why the messages are `/later`, `/advance`, `/ticks` and `/play`). (2) A tick works
+  from a snapshot of the queue, which is replaced and never edited: that is what makes "nothing runs
+  on the tick it is set" and "cancel takes effect at the next entry" true, so do not turn the queue
+  into an array that is written in place. (3) The order on a tick is (due tick, serial), and a
+  repeating timer keeps its serial; nothing may depend on dictionary order, which differs between pscat
+  and Ghostscript. (4) A callback runs as a block send, to its owner if that is an object and
+  otherwise to a blank object with the caller's top dictionary begun again, so none of the timeline's
+  names are in scope in it; user values in a step are fetched with `get` and `load`, never by a bare
+  name that would run them. (5) The easing arithmetic is psanim's `ease.rs` and a test holds every
+  curve to a Rust port of it; change both or neither. Errors in a callback are held and counted by
+  default, which hides mistakes: examples and tests that mean to fail loudly make their timeline with
+  `/strict true`.
 - **Canvases (#1825, `lib/canvas.ps`, `docs/design/live-canvas.md`).** A tree of `lib/oop.ps`
   objects that paints and hit-tests itself, pure PostScript, no engine support. Four things are easy
   to break. (1) The public surface is three names, `Canvas`, `Surface` and `cv-failed`; the helpers
