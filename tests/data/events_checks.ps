@@ -1,0 +1,518 @@
+% Checks for lib/events.ps (#1826). tests/events.rs runs this after lib/oop.ps,
+% lib/canvas.ps and lib/events.ps (loaded twice, to show a second load changes
+% nothing), on pscat and on Ghostscript, and compares the output. Prints one
+% line per check and a count at the end. Nothing here reads a pixel.
+
+/passed 0 def /total 0 def
+/check {                                % ( bool label -- )
+  /total total 1 add store
+  exch { /passed passed 1 add store (ok    ) } { (FAIL  ) } ifelse print =
+} def
+/near { sub abs 0.001 lt } def          % ( a b -- bool )
+% ( proc -- string ) run it; give the offending command of the error it raised, or (none),
+% and drop whatever operands the failed code left behind.
+/failure {
+  count 1 sub /depth0 exch def
+  stopped { $error /command get dup type /stringtype ne { 200 string cvs } if } { (none) } ifelse
+  count depth0 sub 1 sub /extras exch def
+  extras 1 add 1 roll extras { pop } repeat
+} def
+/tidy { countdictstack 3 eq self null eq and } def   % nothing left open, no receiver
+/cn { /new Canvas send } def
+/join2 {                                % ( a b -- ab )
+  2 copy length exch length add array dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval 3 1 roll pop pop
+} def
+/cat {                                  % ( s1 s2 -- s1s2 )
+  2 copy length exch length add string dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval 3 1 roll pop pop
+} def
+/num { round cvi 12 string cvs } def    % ( n -- string )
+/same {                                 % ( strings [ expected ] -- bool )
+  2 copy length exch length eq {
+    true 0 1 3 index length 1 sub { dup 4 index exch get exch 3 index exch get eq and } for
+    3 1 roll pop pop
+  } { pop pop false } ifelse
+} def
+% What the handlers heard. They run as methods, where `def` sets fields only,
+% so the list is kept with `store`.
+/heard [ ] def
+/note { 1 array astore heard exch join2 /heard exch store } def     % ( string -- )
+/said { heard /heard [ ] store } def                                % ( -- strings ) and forget them
+/take { pop tag note true } def         % handlers: say who was asked, and take the event
+/pass { pop tag note false } def        % ... or decline it
+/takeat { dup /X get num exch /Y get num ( ) exch cat cat tag ( ) cat exch cat note true } def     % "tag x y"
+/passat { dup /X get num exch /Y get num ( ) exch cat cat tag ( ) cat exch cat note false } def
+/down { 2 dict begin /y exch def /x exch def << /Name /Down /X x /Y y >> end } def   % ( x y -- event )
+
+% ---------------------------------------------------------------------------
+% 1. Interests: templates, keys, replacing and revoking
+% ---------------------------------------------------------------------------
+/sc << /w 400 /h 300 /tag (sc) >> /new Surface send def
+/ev << /surface sc /quiet true >> /new Events send def
+/press { down /deliver ev send } def    % ( x y -- taken? )
+/a << /x 20 /y 20 /w 200 /h 200 /tag (a) >> cn def
+/b << /x 30 /y 30 /w 100 /h 100 /tag (b) >> cn def      % 50..150 on the surface
+/c << /x 10 /y 10 /w 40 /h 40 /tag (c) >> cn def        % 60..100
+c /adopt b send  b /adopt a send  a /adopt sc send
+
+70 70 press not said length 0 eq and (an event nobody wants is taken by nobody) check
+c /p << /Name /Down >> //take ev-on
+70 70 press said [ (c) ] same and (the canvas under the point takes an event it wants) check
+<< /Name /Up /X 70 /Y 70 >> /deliver ev send not said length 0 eq and (a template's /Name must be the event's) check
+c /p << /Name null >> //take ev-on
+<< /Name /Up /X 70 /Y 70 >> /deliver ev send said [ (c) ] same and (null in a template matches anything) check
+c /p << /Name [ /Down /Move ] >> //take ev-on
+<< /Name /Move /X 70 /Y 70 >> /deliver ev send << /Name /Up /X 70 /Y 70 >> /deliver ev send not and said [ (c) ] same and
+  (an array in a template matches any one of its elements) check
+c /p << /Name /Down /Button 2 >> //take ev-on
+70 70 press not << /Name /Down /X 70 /Y 70 /Button 2 >> /deliver ev send and said [ (c) ] same and
+  (every key of the template must be in the event with that value) check
+c /p << /Name /Down /Button null >> //take ev-on
+70 70 press said [ (c) ] same and (a key the template leaves null need not be in the event) check
+c /p << >> //take ev-on
+<< /Name /Anything /X 70 /Y 70 >> /deliver ev send said [ (c) ] same and (an empty template matches every event) check
+c /p << /Name /Down >> //take ev-on
+c /q << /Name /Up >> //take ev-on
+c /p << /Name /Move >> //take ev-on
+c ev-wants dup length 2 eq exch dup 0 get /Key get /p eq exch 1 get /Key get /q eq and and
+  (a key given again replaces its interest and keeps its turn) check
+c ev-wants 0 get dup /Match get /Name get /Move eq exch /First get not and (ev-wants shows the template, and that it is heard after the kids) check
+c /p ev-off c /q ev-off c /nosuch ev-off
+c ev-wants length 0 eq << /Name /Move /X 70 /Y 70 >> /deliver ev send not and said length 0 eq and (ev-off revokes an interest) check
+/tm << /Name /Down >> def
+c /p tm //take ev-on tm /Name /Up put
+70 70 press said [ (c) ] same and (the template is copied: changing the dictionary afterwards changes nothing) check
+c /p ev-off
+count 0 eq tidy and (the interest checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 2. A pointer event: down through the /first interests, back up through the rest
+% ---------------------------------------------------------------------------
+[ sc a b c ] { /p << /Name /Down >> //pass ev-on } forall
+70 70 press not said [ (c) (b) (a) (sc) ] same and (declined, an event goes from the canvas under the point up to the surface) check
+b /p << /Name /Down >> //take ev-on
+70 70 press said [ (c) (b) ] same and (and stops at the first handler that takes it) check
+130 130 press said [ (b) ] same and (a point on a parent, off its kid, starts at the parent) check
+200 200 press not said [ (a) (sc) ] same and (and the path is always the canvases that hold the point) check
+350 250 press not said [ (sc) ] same and (the surface itself is the last asked) check
+a /guard << /Name /Down >> //pass ev-on  a /guard ev-first
+sc /guard << /Name /Down >> //pass ev-on  sc /guard ev-first
+70 70 press said [ (sc) (a) (c) (b) ] same and (the /first interests are heard on the way down, before the kids) check
+a /guard << /Name /Down >> //take ev-on  a /guard ev-first
+70 70 press said [ (sc) (a) ] same and (a /first handler that takes the event keeps it from the canvases under it) check
+a /guard ev-off sc /guard ev-off
+/stages [ ] def
+c /p << /Name /Down >> { /Stage get /stages exch stages exch 1 array astore join2 store false } ev-on
+c /g << /Name /Down >> { /Stage get /stages exch stages exch 1 array astore join2 store false } ev-on  c /g ev-first
+70 70 press pop said pop stages length 2 eq stages 0 get /first eq and stages 1 get /after eq and
+  (the handler's event says which pass it is in: /first, then /after) check
+c /g ev-off
+/got null def
+c /p << /Name /Down >> { /got exch store true } ev-on
+<< /Name /Down /X 70 /Y 72 /Button 1 /Data (hello) >> /deliver ev send pop
+got /X get 10 near got /Y get 12 near and got /RootX get 70 eq and got /RootY get 72 eq and
+  (the handler's point is in its own canvas's space, with the posted point as /RootX /RootY) check
+got /Target get c eq got /Events get ev eq and got /Tick get 1 eq and got /Button get 1 eq and got /Data get (hello) eq and
+  (and its event carries /Target, /Events, /Tick and whatever was posted) check
+b /p << /Name /Down >> { /got exch store true } ev-on  c /p << /Name /Down >> //pass ev-on
+70 72 press pop said pop got /X get 20 near got /Y get 22 near and got /Target get c eq and
+  (a parent gets the point in its own space, and the canvas first picked as /Target) check
+
+% turned and scaled: r is turned a quarter and doubled; k sits inside it
+/r << /x 300 /y 50 /w 40 /h 40 /angle 90 /sx 2 /sy 2 /tag (r) >> cn def
+/k << /x 5 /y 0 /w 10 /h 10 /tag (k) >> cn def
+k /adopt r send  r /adopt sc send
+k /p << /Name /Down >> //passat ev-on  r /p << /Name /Down >> //passat ev-on  sc /p << /Name /Down >> //passat ev-on
+290 70 press pop said [ (k 5 5) (r 10 5) (sc 290 70) ] same (under nested transforms each canvas gets the point in its own space) check
+290 70 /fromroot k send 5 near exch 5 near and (which is what /fromroot gives) check
+% a round canvas takes presses on its disc only
+/disc << /x 300 /y 200 /w 60 /h 60 /tag (disc) /shape { 30 30 30 0 360 arc closepath } >> cn def
+disc /adopt sc send  disc /p << /Name /Down >> //take ev-on
+330 230 press pop said [ (disc) ] same 302 202 press pop said [ (sc 302 202) ] same and (a shaped canvas is hit by its shape, not its box) check
+
+% overlap: the top sibling is the one asked; nothing falls through to the one beneath
+/under << /x 20 /y 230 /w 100 /h 60 /tag (under) >> cn def
+/over << /x 60 /y 240 /w 100 /h 60 /tag (over) >> cn def
+under /adopt sc send  over /adopt sc send
+sc /p << /Name /Down >> //pass ev-on
+under /p << /Name /Down >> //take ev-on
+90 260 press not said [ (sc) ] same and (a canvas on top with no interest still hides the one beneath from the pointer) check
+{ /pickable false def } over send
+90 260 press said [ (under) ] same and (unless it is not pickable: then the pointer passes through it) check
+{ /pickable true def } over send  over /p << /Name /Down >> //take ev-on
+90 260 press pop said [ (over) ] same (where siblings overlap the top one is asked) check
+/tofront under send
+90 260 press pop said [ (under) ] same (and after a lift, the other) check
+{ /visible false def } under send
+90 260 press pop said [ (over) ] same 30 250 press not and said [ (sc) ] same and (a hidden canvas gets no pointer events) check
+{ /visible true def } under send
+count 0 eq tidy and (the pointer checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 3. A broadcast: every interest that matches, in paint order
+% ---------------------------------------------------------------------------
+[ sc a c k over ] { /bell << /Name /Bell >> //take ev-on } forall
+<< /Name /Bell >> /deliver ev send said [ (sc) (a) (c) (k) (over) ] same and
+  (an event with no point goes to every canvas that wants it, in paint order, and true does not stop it) check
+{ /visible false def } a send
+<< /Name /Bell >> /deliver ev send pop said [ (sc) (a) (c) (k) (over) ] same (hidden canvases hear a broadcast) check
+{ /visible true def } a send
+/toback over send
+<< /Name /Bell >> /deliver ev send pop said [ (sc) (over) (a) (c) (k) ] same (the order follows the tree when it changes) check
+/tofront over send
+c /bell2 << /Name /Bell >> //pass ev-on
+<< /Name /Bell >> /deliver ev send pop said [ (sc) (a) (c) (c) (k) (over) ] same (each matching interest of a canvas is one offer, in the order made) check
+c /bell2 ev-off
+<< /Name /Bell /Data 7 >> /deliver ev send pop said length 5 eq
+c /bell << /Name /Bell /Data [ 7 8 ] >> //take ev-on a /bell << /Name /Bell /Data 9 >> //take ev-on
+<< /Name /Bell /Data 8 >> /deliver ev send pop said [ (sc) (c) (k) (over) ] same and (a template can choose by any key) check
+/got null def
+k /bell << /Name /Bell >> { /got exch store true } ev-on
+<< /Name /Bell >> /deliver ev send pop said pop
+got /X known not got /Target known not and got /Stage get /after eq and (a broadcast event has no point and no target) check
+<< /Name /Nobody >> /deliver ev send not said length 0 eq and (a broadcast nobody wants is taken by nobody) check
+[ sc a c k over ] { /bell ev-off } forall
+count 0 eq tidy and (the broadcast checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 4. Keys and the focus
+% ---------------------------------------------------------------------------
+[ sc a b c k ] { /key << /Name /Key >> //pass ev-on } forall
+<< /Name /Key /Key (x) >> /deliver ev send pop said [ (sc) (a) (b) (c) (k) ] same (with no focus a key event is a broadcast) check
+c /focus ev send
+/focused ev send c eq << /Name /Key /Key (x) >> /deliver ev send not and said [ (c) (b) (a) (sc) ] same and
+  (with a focus it goes to that canvas and up from it) check
+b /key << /Name /Key >> //take ev-on
+<< /Name /Key /Key (x) >> /deliver ev send said [ (c) (b) ] same and (until a handler takes it) check
+a /keyf << /Name /Key /Key (q) >> //take ev-on  a /keyf ev-first
+<< /Name /Key /Key (q) >> /deliver ev send said [ (a) ] same and
+<< /Name /Key /Key (x) >> /deliver ev send said [ (c) (b) ] same and and (a /first interest above the focus hears a key first: a shortcut) check
+/got null def
+c /key << /Name /Key >> { /got exch store true } ev-on
+<< /Name /Key /Key (x) >> /deliver ev send pop got /Target get c eq got /X known not and got /Key get (x) eq and
+  (a key event's target is the focus, and it has no point) check
+<< /Name /Bell /Data 1 >> /deliver ev send not (an event without a /Key is not sent to the focus) check
+{ << >> cn /focus ev send } failure (events: /focus and /grab take a canvas under this surface) eq (a canvas outside the tree cannot take the focus) check
+null /focus ev send /focused ev send null eq (null gives the focus up) check
+c /focus ev send /detach c send /focused ev send null eq (a canvas that leaves the tree loses the focus) check
+c /adopt b send c /focus ev send /detach b send /focused ev send null eq (and so does one under a canvas that leaves) check
+b /adopt a send
+c /focus ev send /tofront c send /focused ev send c eq c /adopt a send /focused ev send null eq and (a reorder keeps the focus; a move to another parent is a leaving) check
+c /adopt b send
+[ sc a b c k ] { /key ev-off } forall a /keyf ev-off
+count 0 eq tidy and (the focus checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 5. The grab: one canvas takes every pointer event
+% ---------------------------------------------------------------------------
+[ sc a b c ] { /p ev-off } forall k /p ev-off r /p ev-off
+c /mv << /Name [ /Down /Move /Up ] >> //takeat ev-on
+sc /mv << /Name [ /Down /Move /Up ] >> //takeat ev-on
+<< /Name /Move /X 300 /Y 280 >> /deliver ev send pop said [ (sc 300 280) ] same (without a grab a move goes to whatever is under it) check
+c /grab ev send
+/grabbed ev send c eq << /Name /Move /X 300 /Y 280 >> /deliver ev send and said [ (c 240 220) ] same and
+  (with a grab it goes to the grabbing canvas, the point in that canvas's space, even outside its shape) check
+<< /Name /Move /X -50 /Y 500 >> /deliver ev send pop said [ (c -110 440) ] same (and outside the surface) check
+c /mv << /Name /Move >> //passat ev-on
+<< /Name /Move /X 70 /Y 70 >> /deliver ev send not said [ (c 10 10) ] same and (declined by the grabber, the event goes to nobody else) check
+<< /Name /Bell >> /deliver ev send pop << /Name /Key /Key (x) >> /deliver ev send pop said length 0 eq (a grab does not hold events that have no point) check
+/release ev send /grabbed ev send null eq
+<< /Name /Move /X 300 /Y 280 >> /deliver ev send pop said [ (sc 300 280) ] same and (release ends it) check
+c /grab ev send /detach b send /grabbed ev send null eq (a canvas that leaves the tree loses the grab) check
+b /adopt a send
+% a knob: a press grabs, moves are followed wherever they go, the release lets go
+/turned 0 def
+c /mv << /Name [ /Down /Move /Up ] >> {
+  dup /Name get /Down eq { self 1 index /Events get /grab exch send } if
+  dup /Name get /Move eq { dup /X get /turned exch store } if
+  dup /Name get /Up eq { dup /Events get /release exch send } if
+  pop true
+} ev-on
+70 70 press pop << /Name /Move /X 390 /Y 5 >> /deliver ev send pop << /Name /Up /X 390 /Y 5 >> /deliver ev send pop
+turned 330 near /grabbed ev send null eq and << /Name /Move /X 390 /Y 5 >> /deliver ev send pop said [ (sc 390 5) ] same and
+  (a handler may grab on a press, follow the moves and release: a drag) check
+c /mv ev-off sc /mv ev-off
+count 0 eq tidy and (the grab checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 6. The queue and the tick
+% ---------------------------------------------------------------------------
+/sq << /w 100 /h 100 /tag (sq) >> /new Surface send def
+/eq2 << /surface sq /quiet true >> /new Events send def
+/ticknote { dup /Name get 12 string cvs exch /Tick get num ( ) exch cat cat note true } def    % "Name tick"
+sq /all << >> //ticknote ev-on
+<< /Name /One >> /post eq2 send << /Name /Two >> /post eq2 send
+/pending eq2 send 2 eq said length 0 eq and (a posted event waits) check
+/time /clock { pop (time) note } /on sq send
+/advance sq send said [ (One 1) (Two 1) (time) ] same /pending eq2 send 0 eq and
+  (the tick's input phase delivers the queue in the order posted, before the time phase) check
+/time /clock /off sq send
+sq /chain << /Name /One >> { /Events get << /Name /Echo >> exch /post exch send true } ev-on
+<< /Name /One >> /post eq2 send /advance sq send
+said [ (One 2) ] same /pending eq2 send 1 eq and (an event posted by a handler waits for the next tick) check
+/advance sq send said [ (Echo 3) ] same (and is delivered then) check
+sq /chain ev-off
+<< /Name /Now >> /deliver eq2 send said [ (Now 4) ] same and (an event delivered between ticks is input to the coming tick) check
+<< /Name /A >> /post eq2 send << /Name /B >> /post eq2 send /drain eq2 send 2 eq said [ (A 4) (B 4) ] same and
+  (drain delivers what is waiting without a tick, and says how many) check
+/input /early { pop << /Name /Early >> /post eq2 send } /on sq send
+/advance sq send /advance sq send said [ (Early 5) ] same /pending eq2 send 1 eq and
+  (an input procedure registered after the events posts for the next tick) check
+/input /early /off sq send /drain eq2 send pop said pop
+sq /nest << /Name /Nest >> { /Events get << /Name /Inner >> exch /deliver exch send } ev-on
+<< /Name /Nest >> /deliver eq2 send pop
+/errors eq2 send dup length 1 eq exch 0 get /Command get (events: /deliver during a delivery; a handler posts, and the next tick delivers) eq and
+  (a handler cannot deliver; the refusal is recorded as its error) check
+sq /nest << /Name /Nest >> { pop /tick sq send true } ev-on
+<< /Name /Nest >> /deliver eq2 send pop
+/errors eq2 send 1 get /Command get (events: a tick or a /drain during a delivery; a handler posts, and the next tick delivers) eq
+  (nor tick the surface) check
+sq /nest ev-off said pop
+/small << /surface << /tag (ss) >> /new Surface send /limit 3 /quiet true >> /new Events send def
+3 { << /Name /Fill >> /post small send } repeat
+{ << /Name /Fill >> /post small send } failure (events: the queue is full; tick the surface, or make the Events with a larger /limit) eq
+/pending small send 3 eq and (the queue has a limit, and a post past it is refused) check
+count 0 eq tidy and (the queue checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 7. The tree changes while an event is being delivered
+% ---------------------------------------------------------------------------
+% d1 > d2 > d3, all wanting /Down; the handlers change the tree
+/d1 << /x 0 /y 0 /w 90 /h 90 /tag (d1) >> cn def
+/d2 << /x 0 /y 0 /w 80 /h 80 /tag (d2) >> cn def
+/d3 << /x 0 /y 0 /w 70 /h 70 /tag (d3) >> cn def
+d3 /adopt d2 send d2 /adopt d1 send d1 /adopt sq send
+sq /all ev-off
+/qpress { down /deliver eq2 send } def
+[ sq d1 d2 ] { /p << /Name /Down >> //pass ev-on } forall
+d3 /p << /Name /Down >> { pop tag note /detach d2 send false } ev-on
+10 10 qpress not said [ (d3) (d1) (sq) ] same and
+  (a canvas taken out of the tree by a handler is not offered the event; those still in the tree are) check
+d2 /adopt d1 send
+d3 /p << /Name /Down >> { pop tag note /detach d1 send false } ev-on
+10 10 qpress pop said [ (d3) (sq) ] same (nor is anything under a canvas that was taken out) check
+d1 /adopt sq send
+d3 /p << /Name /Down >> { pop tag note /detach self send false } ev-on
+10 10 qpress pop said [ (d3) (d2) (d1) (sq) ] same (a canvas that removes itself has had its turn; the rest goes on) check
+d3 /adopt d2 send
+d3 /p << /Name /Down >> { pop tag note d2 /p ev-off false } ev-on
+10 10 qpress pop said [ (d3) (d1) (sq) ] same (an interest revoked during a delivery is not offered that event) check
+d2 /p << /Name /Down >> //pass ev-on
+d3 /p << /Name /Down >> { pop tag note d1 /late << /Name /Down >> //pass ev-on false } ev-on
+10 10 qpress pop said [ (d3) (d2) (d1) (sq) ] same (an interest made during a delivery does not hear that event) check
+d3 /p << /Name /Down >> //pass ev-on
+10 10 qpress pop said [ (d3) (d2) (d1) (d1) (sq) ] same (it hears the next) check
+d1 /late ev-off
+d3 /p << /Name /Down >> { pop tag note /tofront d1 send false } ev-on
+10 10 qpress pop said [ (d3) (d2) (d1) (sq) ] same (a reorder during a delivery removes nobody) check
+% a broadcast: the first to hear it removes one of the others and revokes another's interest
+[ sq d1 d2 d3 ] { dup /p ev-off /bell << /Name /Bell >> //pass ev-on } forall
+sq /bell << /Name /Bell >> { pop tag note /detach d2 send false } ev-on
+<< /Name /Bell >> /deliver eq2 send pop said [ (sq) (d1) ] same (a canvas taken out during a broadcast, and those under it, do not hear it) check
+<< /Name /Bell >> /deliver eq2 send pop said [ (sq) (d1) ] same d2 ev-wants length 1 eq and (a canvas out of the tree is offered nothing, and keeps its interests) check
+sq /bell << /Name /Bell >> //pass ev-on
+d2 /adopt sq send
+<< /Name /Bell >> /deliver eq2 send pop said [ (sq) (d1) (d2) (d3) ] same (moved to a new parent, it hears again in its new place) check
+d2 /adopt d1 send
+[ sq d1 d2 d3 ] { /bell ev-off } forall
+count 0 eq tidy and (the tree-change checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 8. Handlers that fail
+% ---------------------------------------------------------------------------
+/before { /errors eq2 send length } def
+/nerr before def
+[ sq d1 d2 ] { /p << /Name /Down >> //pass ev-on } forall
+d3 /p << /Name /Down >> { pop tag note nosuchname true } ev-on
+10 10 qpress not said [ (d3) (d2) (d1) (sq) ] same and (a handler that fails counts as declining: the event goes on up) check
+/errors eq2 send dup length nerr 1 add eq exch nerr get
+dup /Error get /undefined eq 1 index /Command get (nosuchname) eq and 1 index /Canvas get d3 eq and
+1 index /Key get /p eq and 1 index /Event get /Name get /Down eq and exch /Tick get 7 eq and and
+  (the error is on record: the canvas, the interest, the event, the tick, the error and its command) check
+% the operand stack, the dictionary stack and the graphics state come back
+d3 /p << /Name /Down >> { pop 1 2 3 5 dict begin gsave 5 setmiterlimit 4 4 scale gsave 9 9 translate 1 0 div true } ev-on
+1 setlinewidth gsave 9 setlinewidth 3 setmiterlimit 7 7 translate
+/at0 [ 1 1 transform ] def
+/there { 1 1 transform at0 1 get near exch at0 0 get near and } def     % the matrix is the one noted
+(keep) 10 10 qpress pop said pop
+count 1 eq exch (keep) eq and tidy and (a failed handler's operands and dictionaries are cleared away) check
+currentmiterlimit 3 eq there and currentlinewidth 9 eq and
+grestore currentlinewidth 1 eq and (and the graphics state is as it was, whatever gsaves the handler left) check
+d3 /p << /Name /Down >> { pop gsave gsave 2 2 scale 6 setmiterlimit true } ev-on
+gsave 3 setmiterlimit 7 7 translate 10 10 qpress said pop
+currentmiterlimit 3 eq and there and grestore (a handler that does not fail and leaves gsaves open is put right too) check
+d3 /p << /Name /Down >> { pop grestore true } ev-on
+gsave 3 setmiterlimit 10 10 qpress said pop currentmiterlimit 3 eq and grestore (one grestore too many takes the handler's own level and no more) check
+/nerr before def
+d3 /p << /Name /Down >> { pop tag note } ev-on
+10 10 qpress not said [ (d3) (d2) (d1) (sq) ] same and /errors eq2 send nerr get /Error get /noanswer eq and
+  (a handler that leaves no answer is an error, and counts as declining) check
+d3 /p << /Name /Down >> { pop 1 2 (three) } ev-on
+10 10 qpress not count 1 eq and said pop /errors eq2 send nerr 1 add get /Error get /noanswer eq and (so is one that leaves several values) check
+d3 /p << /Name /Down >> { pop (yes) } ev-on
+10 10 qpress not count 1 eq and said pop /errors eq2 send nerr 2 add get /Error get /noanswer eq and (or one value that is not a boolean) check
+d3 /p << /Name /Down >> { pop pop true } ev-on
+(mine) 10 10 qpress not exch true eq and said pop /errors eq2 send nerr 3 add get /Error get /noanswer eq and
+  (a handler that takes an operand that was not its own is caught, though the operand is gone) check
+10 10 qpress pop said length 3 eq (and the delivery after it is sound) check
+d3 /p << /Name /Down >> { pop stop } ev-on
+/nerr before def
+10 10 qpress not said pop /errors eq2 send nerr get /Error get /stop eq and (a handler that stops is recorded as that) check
+% an error outside any handler: the shape of a canvas fails while the point is picked
+d3 /p << /Name /Down >> //take ev-on
+{ /shape { nosuchshape } def } d2 send
+/nerr before def
+10 10 qpress not said length 0 eq and /errors eq2 send nerr get dup /Command get (nosuchshape) eq exch /Canvas get d2 eq and and
+  (a shape that fails in the pick is contained and recorded with its canvas) check
+{ /shape null def } d2 send
+10 10 qpress said [ (d3) ] same and (and the next event is delivered as usual) check
+% a grab on a canvas that cannot be reached through its placement
+d3 /grab eq2 send { /sx 0 def } d3 send
+/nerr before def
+10 10 qpress not /errors eq2 send nerr get /Command get
+(canvas: no way back through this placement, a scale of 0 or an xform that flattens) eq and (a grabbed canvas scaled to nothing: the conversion's error is contained) check
+{ /sx 1 def } d3 send /release eq2 send said pop
+% a queue goes on past an event whose handler fails
+d3 /p ev-off [ sq d1 d2 ] { /p ev-off } forall
+sq /seq << /Name null >> { /Name get dup /Bad eq { nosuchname } if 12 string cvs note true } ev-on
+[ /One /Bad /Two ] { << /Name 3 -1 roll >> /post eq2 send } forall /advance sq send
+said [ (One) (Two) ] same /pending eq2 send 0 eq and (the queue goes on past an event whose handler failed) check
+% the line said for an error, and a strict Events
+/tally eq2 send /Errors get before ge (the tally counts the errors) check
+/loud << /surface << /tag (ls) >> /new Surface send >> /new Events send def
+/lc << /w 50 /h 50 /tag (lc) >> cn def lc /adopt { surface } loud send send
+lc /oops << /Name /Down >> { pop nosuchname true } ev-on
+<< /Name /Down /X 5 /Y 5 >> /deliver loud send not (an Events that is not quiet prints a line for the error; it is the line above this one) check
+{ /strict true def /quiet true def } loud send
+lc /fine << /Name /Fine >> { pop (fine) note true } ev-on
+[ /Fine /Down /Fine ] { << /Name 3 -1 roll /X 5 /Y 5 >> /post loud send } forall
+{ /drain loud send } failure (nosuchname) eq said [ (fine) ] same and /pending loud send 1 eq and
+  (a strict Events passes the error on after cleaning up, and keeps the events not yet delivered) check
+/drain loud send 1 eq said [ (fine) ] same and (and is ready for the next drain) check
+lc /oops << /Name /Down >> { pop } ev-on
+{ << /Name /Down /X 5 /Y 5 >> /deliver loud send } failure (events: a handler must leave one true or false) eq
+<< /Name /Fine /X 5 /Y 5 >> /deliver loud send and said pop (strict: a handler with no answer is an error to the caller) check
+count 0 eq tidy and (the error checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 9. The log, scripted input and exact replay
+% ---------------------------------------------------------------------------
+% A small program whose handlers post events of their own, and whose time
+% phase posts one too: a button that counts and reports its level, a gauge
+% that takes the level, and a beat every third tick.
+/rs null def /re null def /rb null def /rg null def
+/build {
+  /rs << /w 200 /h 100 /tag (rs) >> /new Surface send store
+  /re << /surface rs /quiet true >> /new Events send store
+  /rb << /x 10 /y 10 /w 50 /h 50 /tag (rb) /props << /n 0 >> >> cn store
+  /rg << /x 100 /y 10 /w 50 /h 50 /tag (rg) /props << /v 0 /beats 0 >> >> cn store
+  rb /adopt rs send rg /adopt rs send
+  rb /p << /Name /Down >> {
+    /Events get /n /n /prop self send 1 add /setprop self send
+    << /Name /Level /Data /n /prop self send >> exch /post exch send true
+  } ev-on
+  rg /lv << /Name /Level >> { /Data get /v exch /setprop self send true } ev-on
+  rg /bt << /Name /Beat >> { pop /beats /beats /prop self send 1 add /setprop self send false } ev-on
+  /time /beat { /ticks exch send 3 mod 0 eq { << /Name /Beat >> /post re send } if } /on rs send
+} def
+/state { [ /n /prop rb send /v /prop rg send /beats /prop rg send /ticks rs send ] } def
+/sig {                                  % ( log -- strings ) "tick Name x data taker"
+  [ exch {
+    aload pop                           % tick event taker
+    dup null eq { pop (-) } { { tag } exch send } ifelse
+    exch dup /Name get 12 string cvs ( ) cat
+    1 index /X known { 1 index /X get num cat } { (.) cat } ifelse ( ) cat
+    1 index /Data known { 1 index /Data get num cat } { (.) cat } ifelse ( ) cat
+    exch pop exch cat exch num ( ) cat exch cat
+  } forall ]
+} def
+/sameall { 2 copy length exch length eq { true 0 1 3 index length 1 sub { dup 4 index exch get exch 3 index exch get eq and } for 3 1 roll pop pop } { pop pop false } ifelse } def
+
+build
+[ [ 2 20 20 down ] [ 2 20 20 down ] [ 5 120 20 down ] [ 6 20 20 down ] [ 6 190 90 down ] ] /play re send
+3 { /advance rs send } repeat
+20 20 down /post re send                 % input from outside, between ticks
+/advance rs send
+20 20 down /deliver re send pop          % and one delivered at once
+4 { /advance rs send } repeat
+/log1 /delivered re send def /state1 state def
+log1 sig [ (2 Down 20 . rb) (2 Down 20 . rb) (3 Level . 1 rg) (3 Level . 2 rg) (4 Beat . . -) (4 Down 20 . rb)
+           (5 Down 20 . rb) (5 Level . 3 rg) (5 Level . 4 rg) (5 Down 120 . -) (6 Down 20 . rb) (6 Down 190 . -)
+           (7 Level . 5 rg) (7 Beat . . -) ] sameall
+  (the log has every event delivered: scripted, posted from outside, delivered at once, and posted by the program, each at its tick) check
+state1 aload pop 8 eq exch 2 eq and exch 5 eq and exch 5 eq and (and the program ended where that leads) check
+log1 0 get 1 get /X get 20 eq log1 0 get 2 get rb eq and (a log entry holds the event as posted, and the canvas that took it) check
+/tally re send dup /Delivered get 14 eq exch /Dropped get 0 eq and (the tally counts them) check
+
+build
+log1 /replay re send
+8 { /advance rs send } repeat
+/delivered re send sig log1 sig sameall (replayed on a tree built the same way, the log comes out the same) check
+state state1 sameall (and so does the state) check
+/tally re send /Dropped get 7 eq (the program's own posts for the ticks the log covers are dropped: the log supplies them) check
+<< /Name /Beat >> /post re send /advance rs send
+/delivered re send dup length 15 eq exch 14 get 0 get 9 eq and (past the end of the log, events are delivered as usual) check
+
+% the control: the same ticks without the log are another run
+build 8 { /advance rs send } repeat
+/delivered re send sig log1 sig sameall not (without the replay the same ticks give a different log) check
+% a replay ignores input that arrives for a tick the log covers
+build log1 /replay re send
+20 20 down /post re send 20 20 down /deliver re send not
+8 { /advance rs send } repeat
+/delivered re send sig log1 sig sameall and state state1 sameall and (input that arrives during a replay, for a tick the log covers, is dropped) check
+% the log replays again from its own replay, and a script is the same shape
+build /delivered re send length 0 eq
+[ [ 1 << /Name /Level /Data 9 >> ] [ 1 << /Name /Level /Data 4 >> ] [ 3 << /Name /Level /Data 6 >> /extra ] ] /play re send
+/advance rs send /v /prop rg send 4 eq and /advance rs send /advance rs send /v /prop rg send 6 eq and
+  (a script's entries are delivered at their ticks, in the order written) check
+{ [ [ 2 << /Name /Late >> ] ] /play re send } failure
+(events: a script entry's tick has gone by; ticks count from 1, and the next is one more than /ticks) eq
+{ log1 /replay re send } failure
+(events: a script entry's tick has gone by; ticks count from 1, and the next is one more than /ticks) eq and
+/delivered re send length 3 eq and (a script or a log for ticks that have gone by is refused, and nothing of it is taken) check
+{ [ [ 4 << /Name /Level /Data 1 >> ] [ 4 << /Name (bad) >> ] ] /play re send } failure (events: an event needs a /Name that is a name, as /Down) eq
+/advance rs send /v /prop rg send 6 eq and (a script with a bad entry is refused whole) check
+% the log has a limit
+/capped << /surface << /tag (cs) >> /new Surface send /keep 2 /quiet true >> /new Events send def
+3 { << /Name /Fill >> /deliver capped send pop } repeat
+/delivered capped send length 2 eq /tally capped send /Lost get 1 eq and (the log keeps /keep entries and counts the rest as lost) check
+{ /logging false def } capped send << /Name /Fill >> /deliver capped send pop /tally capped send /Lost get 1 eq (with /logging false nothing is logged or lost) check
+count 0 eq tidy and (the log checks leave no operand and no dictionary) check
+
+% ---------------------------------------------------------------------------
+% 10. /handle, classes of canvas, and the Events of a surface
+% ---------------------------------------------------------------------------
+/hs << /w 200 /h 100 /tag (hs) >> /new Surface send def
+/he << /surface hs /quiet true >> /new Events send def
+/hf << /x 10 /y 10 /w 50 /h 50 /tag (hf) /handler { /Name get 12 string cvs note true } >> cn def
+hf /adopt hs send
+hf /p << /Name [ /Down /Up ] >> ev-want
+<< /Name /Down /X 20 /Y 20 >> /deliver he send << /Name /Up /X 20 /Y 20 >> /deliver he send and said [ (Down) (Up) ] same and
+  (ev-want offers through /handle: the canvas's /handler field takes each event) check
+<< /Name /Move /X 20 /Y 20 >> /deliver he send not said length 0 eq and (and only the events it wants) check
+% a class of button: it asks for presses when it is made, and counts them
+/Knob Canvas << /presses 0 >> classbegin
+  /init { self /press << /Name /Down >> ev-want } def
+  /handle { pop /presses presses 1 add def true } def
+classend def
+/kn << /x 100 /y 10 /w 50 /h 50 /tag (kn) >> /new Knob send def
+kn ev-wants length 1 eq (a class can make its interests in /init, before the canvas is in any tree) check
+<< /Name /Down /X 120 /Y 20 >> /deliver he send not (out of the tree it is offered nothing) check
+kn /adopt hs send
+<< /Name /Down /X 120 /Y 20 >> /deliver he send << /Name /Down /X 120 /Y 20 >> /deliver he send and { presses } kn send 2 eq and
+  (adopted, it takes its presses through its own /handle) check
+/ev-events /prop hs send he eq (the Events of a surface is its /ev-events prop) check
+% one Events to a surface
+/he2 << /surface hs /quiet true >> /new Events send def
+/ev-events /prop hs send he2 eq
+{ << /Name /Down >> /post he send } failure (events: this Events was closed; make another for the surface) eq and
+<< /Name /Down /X 120 /Y 20 >> /post he2 send /tick hs send { presses } kn send 3 eq and
+  (a second Events for a surface takes the place of the first, which is closed) check
+kn /focus he2 send /close he2 send
+/ev-events /prop hs send null eq /focused he2 send null eq and /tick hs send { presses } kn send 3 eq and (a closed Events has left the surface) check
+count 0 eq tidy and (the last checks leave no operand and no dictionary) check
+
+total passed eq { passed 10 string cvs print ( of ) print total 10 string cvs print ( checks passed) = }
+  { (FAILED: ) print total passed sub 10 string cvs print ( of ) print total 10 string cvs = } ifelse
