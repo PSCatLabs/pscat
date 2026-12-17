@@ -52,9 +52,10 @@
 %     canvas when it moves; a canvas outside the tree is offered nothing.
 %   - A pointer event goes to /pick's canvas and the canvases above it: each
 %     /first interest from the surface down, then the others from the canvas
-%     back up, until a handler answers true. With a grab, only the canvas
-%     that holds it is asked. A canvas the pointer should pass through is
-%     /pickable false; nothing falls through to a sibling underneath.
+%     back up, until a handler answers true. With a grab, the canvas that
+%     holds it stands in for /pick's, wherever the point is. A canvas the
+%     pointer should pass through is /pickable false; nothing falls through
+%     to a sibling underneath.
 %   - A key event goes the same way along the line from the surface to the
 %     canvas with the focus. With no focus it is a broadcast.
 %   - Any other event is a broadcast: every interest that matches, in paint
@@ -440,9 +441,10 @@
   st /target null put  st /pts null put
   st /e get /X known {
     st /gc get null ne {
+      st /path /lineage st /gc get send put  st /target st /gc get put
       st /e get /X get st /e get /Y get /fromroot st /gc get send 2 array astore
-      1 array astore st /pts 3 -1 roll put
-      st /path [ st /gc get ] put  st /target st /gc get put
+      st /path get length array dup dup length 1 sub 4 -1 roll put
+      st /pts 3 -1 roll put
       //ev--walk exec
     } {
       st /e get /X get st /e get /Y get /pick surface send
@@ -613,6 +615,14 @@
   st /scr null put
 } bind def
 
+% The methods reach the larger private procedures through this dictionary.
+% lib/oop.ps compiles a method by copying its body, nested procedures and
+% all, and a `//ev--drain` written in a method would be copied whole into
+% it, with everything that procedure holds in turn (loading the library
+% took 1.66 million steps that way, and takes 104,000 this way).
+% @internal
+/ev--do << /one //ev--one /drain //ev--drain /pump //ev--pump /tree //ev--tree /plan //ev--plan >> def
+
 % The class is built inside a procedure because build.rs's catalog scanner
 % reads only `/name value def` at the top level, and only on the first load.
 //ev--state /Events get null eq {
@@ -630,7 +640,7 @@
   /errors (-- records) (What went wrong in handlers: a dictionary each with /Canvas /Key /Event /Tick /Error /Command; the first 100.) oop-doc
   /focus (canvas|null --) (Send key events, those with a /Key and no point, to this canvas and the canvases above it; null for no focus.) oop-doc
   /focused (-- canvas|null) (The canvas with the focus.) oop-doc
-  /grab (canvas --) (Send every pointer event to this canvas alone, wherever the point is, until /release.) oop-doc
+  /grab (canvas --) (Send every pointer event to this canvas and the canvases above it, wherever the point is, until /release.) oop-doc
   /release (--) (End a grab.) oop-doc
   /grabbed (-- canvas|null) (The canvas that holds the grab.) oop-doc
   /close (--) (Leave the surface: nothing more is delivered, and what was waiting is dropped.) oop-doc
@@ -652,8 +662,8 @@
     /ev-events /prop surface send dup null eq { pop } {
       dup oop-object? { /close exch send } { pop } ifelse
     } ifelse
-    /input /ev-events [ /pop cvx self { //ev--pump exec } /exch cvx /send cvx ] cvx /on surface send
-    /tree /ev-events [ self { //ev--tree exec } /exch cvx /send cvx ] cvx /on surface send
+    /input /ev-events [ /pop cvx self { //ev--do /pump get exec } /exch cvx /send cvx ] cvx /on surface send
+    /tree /ev-events [ self { //ev--do /tree get exec } /exch cvx /send cvx ] cvx /on surface send
     /ev-events self /setprop surface send
   } def
 
@@ -677,7 +687,7 @@
     st /until get //ev--due exec ge { pop st /dropped 2 copy get 1 add put false } {
       st /e 3 -1 roll put  st /tick //ev--due exec put
       st /busy true put
-      //ev--one stopped
+      //ev--do /one get stopped
       st /busy false put
       st /taken get exch
       //ev--tidy exec
@@ -686,11 +696,11 @@
     } ifelse
   } def
 
-  /drain { //ev--due exec //ev--drain exec } def
+  /drain { //ev--due exec //ev--do /drain get exec } def
   /pending { st /queue get length } def
 
-  /play { false //ev--plan exec } def
-  /replay { true //ev--plan exec } def
+  /play { false //ev--do /plan get exec } def
+  /replay { true //ev--do /plan get exec } def
   /delivered { st /rec get 0 st /nrec get getinterval dup length array copy } def
   /errors { st /faults get dup length array copy } def
   /tally {

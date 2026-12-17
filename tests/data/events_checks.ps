@@ -204,7 +204,7 @@ c /adopt b send
 count 0 eq tidy and (the focus checks leave no operand and no dictionary) check
 
 % ---------------------------------------------------------------------------
-% 5. The grab: one canvas takes every pointer event
+% 5. The grab: one canvas stands in for whatever is under the point
 % ---------------------------------------------------------------------------
 [ sc a b c ] { /p ev-off } forall k /p ev-off r /p ev-off
 c /mv << /Name [ /Down /Move /Up ] >> //takeat ev-on
@@ -215,7 +215,12 @@ c /grab ev send
   (with a grab it goes to the grabbing canvas, the point in that canvas's space, even outside its shape) check
 << /Name /Move /X -50 /Y 500 >> /deliver ev send pop said [ (c -110 440) ] same (and outside the surface) check
 c /mv << /Name /Move >> //passat ev-on
-<< /Name /Move /X 70 /Y 70 >> /deliver ev send not said [ (c 10 10) ] same and (declined by the grabber, the event goes to nobody else) check
+<< /Name /Move /X 300 /Y 280 >> /deliver ev send said [ (c 240 220) (sc 300 280) ] same and
+  (declined by the grabber, the event goes up from it, as it would from a canvas that was hit) check
+b /seen << /Name /Move >> //passat ev-on b /seen ev-first
+<< /Name /Move /X 300 /Y 280 >> /deliver ev send pop said [ (b 250 230) (c 240 220) (sc 300 280) ] same
+  (and a /first interest above the grabber hears it on the way down) check
+b /seen ev-off
 << /Name /Bell >> /deliver ev send pop << /Name /Key /Key (x) >> /deliver ev send pop said length 0 eq (a grab does not hold events that have no point) check
 /release ev send /grabbed ev send null eq
 << /Name /Move /X 300 /Y 280 >> /deliver ev send pop said [ (sc 300 280) ] same and (release ends it) check

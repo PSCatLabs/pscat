@@ -1,0 +1,475 @@
+%!PS-Adobe-3.0
+%%Title: A table radio whose keys, knob and slider take events (lib/events.ps)
+%%BoundingBox: 0 0 1180 1226
+%%EndComments
+% The specimen for lib/events.ps (#1826): a radio faceplate made of canvases,
+% worked by a script of events. Nothing calls a handler by hand. Each press,
+% move, key and message is a small dictionary posted to the surface's Events,
+% which finds who it is for and offers it.
+%
+%   pscat --page 1180x1226 --png events_radio.png examples/events_radio.ps
+%       six moments of one run, each with what happened under it
+%   /RadioAt 150 def (examples/events_radio.ps) run        (on a 960 by 600 page)
+%       the radio alone, after 150 ticks of the script
+%
+% What to look for, each a thing the library does:
+%
+%   hit-tested delivery        a press goes to the canvas under it, found by
+%                              its shape: the round power button, the keys,
+%                              the knob's disc.
+%   an interest heard first    while the set is off, the faceplate hears every
+%                              press before its kids and keeps it, unless the
+%                              press is for the power button (ev-first).
+%   a grab                     a key grabs on the press, so it gets the
+%                              release wherever the pointer went. The knob
+%                              grabs too: the drag turns it from anywhere.
+%   an event of the program's  a key does not tune the set. It posts /Tune
+%                              with a frequency; the scale wants /Tune, and
+%                              gets it on the next tick.
+%   the focus and keys         a press on the volume slider gives it the
+%                              focus; the arrow keys that follow have no
+%                              point and go to it.
+%   a broadcast                the title of the tune arrives as an event with
+%                              no point; the display wants it.
+%   a watcher                  the surface hears every pointer and key event
+%                              first, for the pointer drawn on top and the
+%                              line at the foot, and takes none of them.
+%   a log that replays         /RadioReplay true def before running: the run
+%                              is made once to get its log, the radio is
+%                              built again, and the log is played back in
+%                              place of the script. The pictures are the same.
+%
+% In psanim the same file is a stateful clip, six seconds at 30 a second, and
+% a click of psanim's own pointer is posted as a press and a release (checked
+% with psanim 0.2.0 at a9e8c746 on pscat 0.8.0; that pscat does not carry
+% these libraries yet, hence the read root):
+%
+%   psanim check --read-root . examples/events_radio.ps
+%   psanim sheet --read-root . examples/events_radio.ps -o sheet.png
+
+(lib/oop.ps) run
+(lib/canvas.ps) run
+(lib/events.ps) run
+
+/RdW 960 def  /RdH 600 def
+/RdRate 30 def
+
+% --- colours and small helpers -------------------------------------------------
+/RdNight [0.075 0.094 0.204] def
+/RdDusk  [0.286 0.176 0.325] def
+/RdCream [0.961 0.929 0.863] def
+/RdSand  [0.859 0.804 0.706] def
+/RdInk   [0.114 0.137 0.243] def
+/RdPanel [0.145 0.165 0.286] def
+/RdAmber [0.957 0.682 0.369] def
+/RdCoral [0.902 0.365 0.224] def
+/RdTeal  [0.149 0.541 0.514] def
+/RdDeep  [0.098 0.427 0.408] def
+/RdMist  [0.741 0.765 0.863] def
+/RdSlate [0.290 0.306 0.459] def
+/RdRGB { aload pop setrgbcolor } def                    % ( [r g b] -- )
+/RdMix {                                                % ( [a] [b] t -- ) the colour t of the way from a to b
+  3 dict begin /RdT exch def /RdB exch def /RdA exch def
+  0 1 2 { dup RdA exch get exch RdB exch get 1 index sub RdT mul add } for setrgbcolor
+  end
+} def
+/RdFont { exch findfont exch scalefont setfont } def    % ( /Face size -- )
+/RdRound {                                              % ( x y w h r -- ) a rounded box, as a path
+  5 dict begin /RdR exch def /RdBh exch def /RdBw exch def /RdBy exch def /RdBx exch def
+  RdBx RdR add RdBy moveto
+  RdBx RdBw add RdBy RdBx RdBw add RdBy RdBh add RdR arct
+  RdBx RdBw add RdBy RdBh add RdBx RdBy RdBh add RdR arct
+  RdBx RdBy RdBh add RdBx RdBy RdR arct
+  RdBx RdBy RdBx RdBw add RdBy RdR arct
+  closepath
+  end
+} def
+/RdDisc { 0 360 arc closepath } def                     % ( x y r -- )
+/RdCentred { dup stringwidth pop -2 div 0 rmoveto show } def
+/RdRight { dup stringwidth pop neg 0 rmoveto show } def
+/RdSpaced { 0 3 -1 roll ashow } def                     % ( string gap -- ) letterspaced
+/RdCat {                                                % ( s1 s2 -- s1s2 ) a new string
+  2 copy length exch length add string
+  dup 0 4 index putinterval dup 3 index length 3 index putinterval 3 1 roll pop pop
+} def
+/RdTenths {                                             % ( n -- string ) 98.7
+  10 mul round cvi dup 10 idiv 6 string cvs (.) RdCat exch 10 mod 2 string cvs RdCat
+} def
+/RdFades /begingroup where { pop true } { false } ifelse def
+
+% --- the set: what the handlers change and the drawings read ---------------------
+% One dictionary, so that a handler (a method, where `def` sets fields only)
+% changes it with `put`. Numbers, names and whole strings; nothing is written
+% into a string, so psanim can keep it between steps.
+/RdStations [ [ 90.3 (Low Tide) ] [ 94.1 (KDSK Dusk) ] [ 98.7 (Night Jazz) ] [ 103.5 (Hearth FM) ] ] def
+/RdNew {
+  /RdSet << /on false /mhz 94.1 /goal 94.1 /vol 0.3 /title () /glow 0 /said (nothing has happened yet) /saidat 0 >> def
+} def
+/RdStation {                                            % ( mhz -- string ) the station there, or ()
+  () exch RdStations { aload pop exch 2 index sub abs 0.12 lt { 3 -1 roll pop exch } { pop } ifelse } forall pop
+} def
+/RdScaleX { 88 sub 20 div 330 mul 20 add } def          % ( mhz -- x ) on the scale's glass
+
+% --- a key: a class of canvas. It asks for presses when it is made, grabs on
+% the press and, if the release is still on it, posts /Tune. It tunes nothing.
+/RdKey Canvas << /mhz 98.7 /held false >> classbegin
+  /init { self /press << /Name [ /Down /Up ] >> ev-want } def
+  /outline { 0 0 w h 9 RdRound } def
+  /content {
+    held { RdSand RdRGB 0 0 w h 9 RdRound fill } {
+      RdSand RdRGB 0 0 w h 9 RdRound fill
+      RdCream RdRGB 0 5 w h 5 sub 9 RdRound fill
+    } ifelse
+    RdInk RdRGB /Helvetica-Bold 19 RdFont w 2 div held { 13 } { 17 } ifelse moveto mhz RdTenths RdCentred
+    RdSet /on get RdSet /goal get mhz sub abs 0.05 lt and { RdCoral } { RdSand } ifelse RdRGB
+    newpath w 2 div held { 36 } { 40 } ifelse 3.5 RdDisc fill
+  } def
+  /handle {
+    dup /Name get /Down eq {
+      /held true def
+      dup /Events get self exch /grab exch send
+    } {
+      held {
+        /held false def
+        dup /Events get /release exch send
+        dup /X get 1 index /Y get hits? {
+          dup /Events get << /Name /Tune /Data mhz >> exch /post exch send
+        } if
+      } if
+    } ifelse
+    pop true
+  } def
+classend def
+
+% --- the tree ---------------------------------------------------------------------
+/RdBuild {
+RdNew
+
+/RdRoot << /w RdW /h RdH /rate RdRate /tag (room) /draw {
+  << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ 0 h 0 0 ] /Extend [ true true ]
+     /Function << /FunctionType 2 /Domain [ 0 1 ] /N 1.3 /C0 RdNight /C1 RdDusk >> >> shfill
+  RdMist RdRGB                                                    % a few stars, and the moon
+  [ [64 548 1.4] [152 566 1] [236 540 1.2] [338 572 0.9] [452 552 1.3] [548 578 1] [642 546 1.4] [724 572 0.9]
+    [72 420 1] [44 300 1.2] [906 418 1] [924 290 1.3] ] { aload pop newpath RdDisc fill } forall
+  RdAmber RdRGB newpath 846 540 24 RdDisc fill
+  [0.082 0.098 0.208] RdRGB newpath 856 548 21 RdDisc fill
+  0.165 0.106 0.196 setrgbcolor 0 0 w 86 rectfill                 % the shelf
+  0.345 0.224 0.365 setrgbcolor 0 86 w 3 rectfill
+  0.11 0.07 0.14 setrgbcolor
+  gsave 480 84 translate 1 0.045 scale newpath 0 0 380 RdDisc fill grestore   % the set's shadow
+  RdSand RdRGB 170 84 60 12 5 RdRound fill  730 84 60 12 5 RdRound fill       % its feet
+  % the line at the foot: the last event the surface heard
+  RdAmber RdRGB /Helvetica-Bold 17 RdFont 110 34 moveto
+  (tick ) show RdSet /saidat get 6 string cvs show
+  RdMist RdRGB /Helvetica 17 RdFont 196 34 moveto RdSet /said get show
+} >> /new Surface send def
+
+/RdCase << /x 110 /y 94 /w 740 /h 420 /tag (case)
+  /shape { 0 0 w h 44 RdRound }
+  /draw {
+    RdSand RdRGB 0 0 w h rectfill
+    RdCream RdRGB 0 8 w h 8 sub 44 RdRound fill
+  } >> /new Canvas send def
+
+/RdGrille << /x 30 /y 34 /w 250 /h 356 /tag (grille)
+  /shape { 0 0 w h 26 RdRound }
+  /draw {
+    RdTeal RdRGB 0 0 w h rectfill
+    RdDeep RdRGB
+    0 1 27 { dup 2 mod 6.5 mul 8 add 13 w { 1 index 13 mul 9 add 2.7 RdDisc fill newpath } for pop } for
+    % the cone, and a ring for each quarter of the volume while the set is on
+    RdTeal RdRGB newpath 125 196 34 RdDisc fill
+    RdDeep RdRGB 3 setlinewidth newpath 125 196 34 RdDisc stroke
+    RdTeal RdDeep 0.5 RdMix newpath 125 196 12 RdDisc fill
+    RdSet /on get {
+      RdCream RdRGB 3.5 setlinewidth
+      1 1 RdSet /vol get 4 mul 0.01 sub ceiling cvi 1 max {
+        newpath 125 196 3 -1 roll 17 mul 35 add 0 360 arc stroke
+      } for
+    } if
+    RdCream RdRGB /Helvetica-Bold 13 RdFont 26 22 moveto (HEARTH) 3 RdSpaced
+  } >> /new Canvas send def
+
+/RdFace << /x 300 /y 34 /w 410 /h 356 /tag (face)
+  /shape { 0 0 w h 26 RdRound }
+  /draw {
+    RdPanel RdRGB 0 0 w h rectfill
+    RdSlate RdRGB /Helvetica-Bold 11 RdFont
+    50 96 moveto (POWER) dup stringwidth pop 5 add -2 div 0 rmoveto 1 RdSpaced
+    118 96 moveto (VOLUME) 1 RdSpaced
+    RdAmber RdRGB newpath 330 116 moveto 325 124 lineto 335 124 lineto closepath fill   % the knob's index
+  } >> /new Canvas send def
+
+% the tuning scale: glass that lights when the set is on; the needle is its kid
+/RdScale << /x 20 /y 238 /w 370 /h 100 /tag (scale)
+  /shape { 0 0 w h 14 RdRound }
+  /draw {
+    [0.19 0.21 0.34] [0.992 0.851 0.565] RdSet /glow get RdMix 0 0 w h rectfill
+    [0.22 0.24 0.38] [1 0.91 0.70] RdSet /glow get RdMix 0 h 2 div w h 2 div rectfill
+    [0.36 0.38 0.53] RdInk RdSet /glow get RdMix
+    88 0.5 108 {
+      dup RdScaleX exch dup 2 div dup round sub abs 0.01 lt { pop 24 2.2 } {
+        dup round sub abs 0.01 lt { 15 1.4 } { 9 1 } ifelse } ifelse
+      setlinewidth exch 34 moveto 0 exch rlineto stroke
+    } for
+    /Helvetica-Bold 15 RdFont
+    88 4 108 { dup RdScaleX 12 moveto cvi 4 string cvs RdCentred } for
+    /Helvetica-Bold 11 RdFont 18 80 moveto (FM) 2 RdSpaced  w 18 sub 80 moveto (MHz) RdRight
+    % a mark above the scale for each station with a key
+    [0.30 0.32 0.47] RdTeal RdSet /glow get RdMix
+    RdStations { 0 get RdScaleX newpath dup 66 moveto dup 4 sub 74 lineto 4 add 74 lineto closepath fill } forall
+  }
+  /handler { /Data get 88 max 108 min RdSet exch /goal exch put true }         % wants /Tune
+>> /new Canvas send def
+/RdNeedle << /x 94.1 RdScaleX /y 30 /w 5 /h 64 /clips false /pickable false /tag (needle)
+  /draw {
+    [0.45 0.30 0.36] RdCoral RdSet /glow get RdMix -1.5 0 3 h rectfill
+    newpath 0 h 2 sub 4 RdDisc fill
+  } >> /new Canvas send def
+
+% the display: the frequency, and the station or the title that came for it
+/RdDisplay << /x 20 /y 196 /w 370 /h 30 /tag (display)
+  /draw {
+    RdSet /on get {
+      RdCream RdRGB /Helvetica-Bold 21 RdFont 2 6 moveto RdSet /goal get RdTenths show
+      RdMist RdRGB /Helvetica 13 RdFont 6 0 rmoveto (MHz) show
+      RdAmber RdRGB /Helvetica-Bold 16 RdFont w 2 sub 7 moveto
+      RdSet /title get length 0 gt { RdSet /title get } { RdSet /goal get RdStation } ifelse RdRight
+    } {
+      RdSlate RdRGB /Helvetica-Bold 13 RdFont 2 8 moveto (OFF) 2 RdSpaced
+    } ifelse
+  } >> /new Canvas send def
+
+/RdKeys [
+  0 1 3 {
+    << /y 132 /w 82 /h 50 >>
+    dup /x 3 index 96 mul 20 add put
+    dup /mhz RdStations 4 index get 0 get put
+    dup /tag (key ) 4 index 1 add 1 string cvs RdCat put
+    exch pop /new RdKey send
+  } for
+] def
+
+/RdPower << /x 22 /y 28 /w 56 /h 56 /tag (power)
+  /shape { 28 28 28 RdDisc }
+  /draw {
+    RdSand RdRGB 0 0 w h rectfill
+    RdCream RdRGB newpath 28 30 25 RdDisc fill
+    RdSet /on get { RdCoral } { RdSlate } ifelse RdRGB 3.4 setlinewidth 1 setlinecap
+    newpath 28 30 10.5 125 415 arc stroke  newpath 28 31 moveto 28 44 lineto stroke
+  } >> /new Canvas send def
+
+/RdVolume << /x 104 /y 32 /w 150 /h 50 /tag (volume)
+  /shape { 0 0 w h 14 RdRound }
+  /draw {
+    /focused RdEv send self eq { RdAmber RdRGB 2.5 setlinewidth 1.5 1.5 w 3 sub h 3 sub 12.5 RdRound stroke } if
+    RdSlate RdRGB 14 21 122 8 4 RdRound fill
+    RdAmber RdRGB 14 21 RdSet /vol get 122 mul 8 max 8 4 RdRound fill
+    RdCream RdRGB newpath RdSet /vol get 114 mul 18 add 25 11 RdDisc fill
+    RdSand RdRGB newpath RdSet /vol get 114 mul 18 add 25 4 RdDisc fill
+  } >> /new Canvas send def
+
+% the knob: a disc about its own origin, turned by /angle as the set is tuned
+/RdKnob << /x 330 /y 62 /w 92 /h 92 /tag (knob)
+  /shape { 0 0 46 RdDisc }
+  /draw {
+    RdSand RdRGB -46 -46 92 92 rectfill
+    RdInk RdRGB 1.6 setlinewidth
+    0 15 345 { gsave rotate newpath 0 39 moveto 0 45 lineto stroke grestore } for
+    RdCream RdRGB newpath 0 0 36 RdDisc fill
+    RdCoral RdRGB newpath 0 25 5.5 RdDisc fill
+  } >> /new Canvas send def
+
+/RdPointer << /x 700 /y 60 /visible false /pickable false /clips false /tag (pointer)
+  /props << /gx 700 /gy 60 /ring 99 >>
+  /draw {
+    /ring /prop self send dup 14 lt {
+      RdAmber RdRGB 2.5 setlinewidth newpath 0 0 3 -1 roll 2 mul 6 add RdDisc stroke
+    } { pop } ifelse
+    newpath 0 0 moveto 0 -19 lineto 5 -14.5 lineto 9 -22 lineto 12.5 -20.5 lineto 8.5 -13 lineto 14.5 -13 lineto closepath
+    gsave 1 setgray fill grestore 0.06 setgray 1.2 setlinewidth stroke
+  } >> /new Canvas send def
+
+RdNeedle /adopt RdScale send
+[ RdPower RdVolume RdKnob RdDisplay RdScale ] { /adopt RdFace send } forall
+RdKeys { /adopt RdFace send } forall
+RdGrille /adopt RdCase send  RdFace /adopt RdCase send
+RdCase /adopt RdRoot send  RdPointer /adopt RdRoot send
+
+% --- the events ---------------------------------------------------------------------
+/RdEv << /surface RdRoot >> /new Events send def
+
+% The scale wants /Tune, through its /handler. A key posts it; so could a host.
+RdScale /tune << /Name /Tune >> ev-want
+% The display wants the title that comes for a tune, and forgets it on a retune.
+RdDisplay /title << /Name /Title >> { /Data get RdSet exch /title exch put true } ev-on
+RdDisplay /tune << /Name /Tune >> { pop RdSet /title () put false } ev-on
+
+% The power button: a press flips the set.
+RdPower /press << /Name /Down >> { pop RdSet /on RdSet /on get not put true } ev-on
+
+% While the set is off the faceplate hears every pointer event first and
+% keeps it, unless it is for the power button.
+RdFace /asleep << /Name [ /Down /Up /Move ] >> {
+  /Target get RdPower eq RdSet /on get or not
+} ev-on
+RdFace /asleep ev-first
+
+% The volume slider: a press sets the level from where it landed, in the
+% slider's own space, and takes the focus; the arrow keys then come to it.
+RdVolume /press << /Name /Down >> {
+  dup /Events get self exch /focus exch send
+  /X get 18 sub 114 div 0 max 1 min RdSet exch /vol exch put true
+} ev-on
+RdVolume /keys << /Name /Key /Key [ /Up /Right /Down /Left ] >> {
+  /Key get dup /Up eq exch /Right eq or { 0.15 } { -0.15 } ifelse
+  RdSet /vol get add 0 max 1 min RdSet exch /vol exch put true
+} ev-on
+
+% The knob: a press grabs, so the moves reach it wherever they go. It turns
+% by how far the pointer has gone across the surface (/RootX: its own space
+% turns with it), a twentieth of a megahertz a unit.
+RdKnob /drag << /Name [ /Down /Move /Up ] >> {
+  dup /Name get /Down eq {
+    dup /Events get self exch /grab exch send
+    /from 1 index /RootX get /setprop self send  /was RdSet /goal get /setprop self send
+  } if
+  dup /Name get /Move eq /from /prop self send null ne and {
+    dup /RootX get /from /prop self send sub 0.05 mul /was /prop self send add 88 max 108 min
+    RdSet exch /goal exch put  RdSet /mhz RdSet /goal get put  RdSet /title () put
+  } if
+  dup /Name get /Up eq {
+    dup /Events get /release exch send  /from null /setprop self send
+  } if
+  pop true
+} ev-on
+
+% The surface hears every pointer and key event first and takes none: the
+% pointer drawn on top follows them, and the line at the foot says the last.
+RdRoot /watch << /Name [ /Down /Up /Move ] >> {
+  dup /X get 1 index /Y get
+  { /gy exch /setprop self send /gx exch /setprop self send /visible true def } RdPointer send
+  dup /Name get /Move ne {
+    dup /Name get /Down eq { { /ring 0 /setprop self send } RdPointer send } if
+    RdSet /saidat 2 index /Tick get put
+    RdSet /said
+      (/) 3 index /Name get 8 string cvs RdCat ( at ) RdCat 3 index /X get round cvi 5 string cvs RdCat
+      (, ) RdCat 3 index /Y get round cvi 5 string cvs RdCat (: for the ) RdCat
+      3 index /Target get { tag } exch send RdCat
+    put
+  } if
+  pop false
+} ev-on
+RdRoot /watch ev-first
+RdRoot /watchkeys << /Name /Key >> {
+  RdSet /saidat 2 index /Tick get put
+  RdSet /said (/Key ) 3 index /Key get 8 string cvs RdCat (: for the ) RdCat 3 index /Target get { tag } exch send RdCat
+    (, which has the focus) RdCat put
+  pop false
+} ev-on
+RdRoot /watchkeys ev-first
+RdRoot /watchtitle << /Name /Title >> {
+  RdSet /saidat 2 index /Tick get put
+  RdSet /said (/Title, an event with no point: to every canvas that wants it) put
+  pop false
+} ev-on
+
+% --- time: everything that moves eases toward what the handlers set ------------------
+/time /ease {
+  pop
+  RdSet /mhz RdSet /goal get RdSet /mhz get sub 0.25 mul RdSet /mhz get add put
+  RdSet /glow RdSet /on get { 1 } { 0 } ifelse RdSet /glow get sub 0.22 mul RdSet /glow get add put
+  RdSet /mhz get RdScaleX { /x exch def } RdNeedle send
+  RdSet /mhz get 98 sub -13.5 mul { /angle exch def } RdKnob send
+  {
+    /x x /gx /prop self send sub 0.72 mul /gx /prop self send add def
+    /y y /gy /prop self send sub 0.72 mul /gy /prop self send add def
+    /ring /ring /prop self send 1 add /setprop self send
+  } RdPointer send
+} /on RdRoot send
+RdSet /mhz get 98 sub -13.5 mul { /angle exch def } RdKnob send
+} def
+
+% --- the script: a person at the set, and a host that knows the tune ----------------
+/RdPress {                                              % ( tick x y -- entries ) a press, and its release 5 ticks on
+  3 dict begin /RdY exch def /RdX exch def /RdT exch def
+  [ RdT << /Name /Down /X RdX /Y RdY >> ] [ RdT 5 add << /Name /Up /X RdX /Y RdY >> ]
+  end
+} def
+/RdAt {                                                 % ( tick name x y -- entry )
+  4 dict begin /RdY exch def /RdX exch def /RdN exch def /RdT exch def
+  [ RdT << /Name RdN /X RdX /Y RdY >> ]
+  end
+} def
+/RdScript [
+    4 782 272 RdPress                         % a key, while the set is off: the faceplate keeps it
+   18 460 186 RdPress                         % the power button
+   40 686 272 RdPress                         % the third key: it posts /Tune 98.7
+   78 /Down 752 206 RdAt                      % the knob: a press, a drag to the right ...
+  82 4 106 { dup /Move exch 82 sub 4 mul 752 add 206 RdAt } for
+  110 /Up 848 214 RdAt                        % ... and a release off the knob, over the case
+  124 596 183 RdPress                         % the volume slider: the level, and the focus
+  [ 136 << /Name /Key /Key /Up >> ] [ 142 << /Name /Key /Key /Up >> ] [ 148 << /Name /Key /Key /Up >> ]
+  156 494 272 RdPress                         % the first key
+  [ 168 << /Name /Title /Data (Sea Fog, side two) >> ]               % the host: what is playing
+] def
+
+/RdStart {                                    % build the radio and give it the script, or a log to replay
+  RdBuild
+  /RdReplay where { pop RdReplay } { false } ifelse {
+    RdScript /play RdEv send
+    180 { /advance RdRoot send } repeat
+    /delivered RdEv send
+    RdBuild
+    /replay RdEv send
+  } { RdScript /play RdEv send } ifelse
+} def
+RdStart
+
+/RdTick { /advance RdRoot send } def
+/RdPaint { /paint RdRoot send } def
+
+% --- the hosts -------------------------------------------------------------------------
+/RdMoments [                                  % the strip: a tick, and what happened by then
+  [  10 (Off. A press on a key gets no further than the faceplate, which hears it first.) ]
+  [  34 (The power button is under the press, and takes it. The scale lights.) ]
+  [  58 (A key took its press and release, and posted /Tune 98.7. The scale wanted it.) ]
+  [  96 (The knob grabbed on the press: the moves reach it from anywhere, and it turns.) ]
+  [ 152 (The slider took the focus with a press. Three /Key events came to it.) ]
+  [ 176 (A /Title event with no point went to the display. The log replays all of it.) ]
+] def
+
+/animation where {
+  pop
+  /RdSeen 0 def
+  << /Size [RdW RdH] /Duration 6 /FPS RdRate /StepRate RdRate /Background RdNight >> animation
+  /step {
+    % psanim's own pointer: a click is a press where the pointer was at that
+    % moment, and a release four ticks later, both through /play
+    /click eventcount dup RdSeen gt {
+      /mousex now /click sinceevent sub signalat  /mousey now /click sinceevent sub signalat
+      /ticks RdRoot send 1 add 3 1 roll RdPress 2 array astore /play RdEv send
+    } if
+    /RdSeen exch store
+    RdTick
+  } def
+  /scene { RdPaint } def
+} {
+  /RadioAt where {
+    pop RadioAt { RdTick } repeat RdPaint showpage
+  } {
+    1 setgray 0 0 1180 1226 rectfill
+    /RdDone 0 def
+    0 1 5 {
+      dup RdMoments exch get aload pop                      % i tick caption
+      exch dup RdDone sub { RdTick } repeat /RdDone exch def
+      1 index 2 mod 580 mul 20 add  2 index 2 idiv 2 exch sub 402 mul 20 add    % i caption x y
+      gsave translate
+        RdInk RdRGB /Helvetica 13.5 RdFont 2 10 moveto show
+        gsave 0 34 translate newpath 0 0 560 350 rectclip 560 RdW div dup scale RdPaint grestore
+      grestore
+      pop
+    } for
+    showpage
+  } ifelse
+} ifelse
