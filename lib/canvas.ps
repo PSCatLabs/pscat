@@ -46,6 +46,8 @@
 %     is not hit, and neither is anything under it. alpha below 1 fades the
 %     canvas and its kids as one picture (pscat's begingroup; Ghostscript
 %     has none and paints it solid). alpha 0 paints nothing but is still hit.
+%     What a canvas's drawing does to the graphics state (matrix, clip,
+%     colour) ends with the drawing: its kids are placed by its fields alone.
 %   - Hit-testing follows what is painted: a point outside a clipping
 %     canvas's shape reaches none of its kids, kids are asked before their
 %     parent and the top kid first, and each is tested by its shape
@@ -79,7 +81,7 @@
 %     Measured: Ghostscript 10.07 picks through a chain 400 canvases deep
 %     and paints one 480 deep, then stops with execstackoverflow; pscat
 %     does both at 1,000.
-%   - A canvas costs about 610 interpreter steps to paint and up to 200 to
+%   - A canvas costs about 700 interpreter steps to paint and up to 200 to
 %     test, before its own drawing; notes/1825-live-canvas.md has the table.
 %   - /pick must not be called from inside a /shape or /hits? that a pick is
 %     running: one pick is in progress at a time.
@@ -109,6 +111,8 @@
 % shows", however many gsaves a drawing left open, with or without an error.
 % @internal
 /cv--mark 7919.0625 def
+% @internal
+/cv--mark2 7919.125 def
 
 % The matrix a pick works under, in place of the caller's. infill answers
 % for the device pixel the point is in, so a plain identity would hit-test
@@ -232,6 +236,10 @@
   //cv--mark setmiterlimit gsave setmiterlimit
 } bind def
 
+% ( -- limit ) the miter limit the innermost open canvas was opened under.
+% @internal
+/cv--limit { //cv--state /ms get //cv--state /an get 1 sub get } bind def
+
 % ( -- ) close the innermost open canvas: back to the level it was opened
 % from, however many gsaves its drawing left open, with that level's miter
 % limit put back.
@@ -325,11 +333,25 @@
   } { false } ifelse
 } bind def
 
+% The drawing has a level of its own, closed before the kids are painted:
+% what it does to the matrix, the clip or the colour, and any gsave it
+% leaves open, ends with it. The kids are placed by the canvas's fields
+% alone, which is what /pick and /rootmatrix go by; a shape that moves the
+% matrix while it builds its path has the matrix put back for the same
+% reason, here and in /hits?. The level has a sentinel
+% of its own (cv--mark2), so that the way out of a canvas, which looks for
+% cv--mark, passes over it when an error leaves it open.
 % @internal
 /cv--body {
-  clips { newpath outline clip } if
+  clips { newpath matrix currentmatrix outline setmatrix clip } if
   newpath
+  //cv--mark2 setmiterlimit gsave //cv--limit exec setmiterlimit
   content
+  //cv--state /ats get //cv--state /an get 1 sub get self ne //cv--trim if
+  grestore currentmiterlimit //cv--mark2 ne {
+    2000 { currentmiterlimit //cv--mark2 eq { exit } if grestore } repeat
+  } if
+  //cv--limit exec setmiterlimit
   kids { /paint exch send } forall
 } bind def
 
@@ -514,7 +536,7 @@
   /paint {
     //cv--state /depth get 0 eq { //cv--paint //cv--guard exec } //cv--paint ifelse
   } def
-  /hits? { gsave newpath outline infill grestore } def
+  /hits? { gsave newpath matrix currentmatrix outline setmatrix infill grestore } def
   /pick { false //cv--picks exec dup length 0 eq { pop null } { 0 get } ifelse } def
   /pickall { true //cv--picks exec } def
 

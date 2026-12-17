@@ -52,7 +52,17 @@ touch.) Suggested siblings: `lib/events.ps` (#1826), `lib/timeline.ps`
   The per-canvas level costs about 110 steps a canvas (paint went from
   26,150 to 30,577 for 50) and was kept: a misplaced sibling is wrong
   output, and the cost is a fifth of a send-heavy walk that is not the
-  bottleneck. Capped at 2,000 because `grestore` at a `save` level or a
+  bottleneck.
+- **A drawing's graphics state ends with the drawing.** Codex's second
+  round: a parent's `/draw { 40 0 translate }` moved its kids on the page
+  (the kid at x 10 painted at 50) while `/pick` and `/toroot` kept it at
+  10. The content now runs in a level of its own with a second sentinel
+  (7919.125), closed before the kids are painted, and the matrix is put
+  back after a shape builds its path, in the paint and in `/hits?`. Paint
+  for 50 canvases went from 30,577 to 34,827 steps. The kids inherit the
+  shape's clip and nothing else from their parent's drawing, which a
+  program that relied on a colour or a matrix set by the parent's drawing
+  would notice; no example did (the desk port is still pixel-identical). Capped at 2,000 because `grestore` at a `save` level or a
   group's own level restores without popping (true in main and in 0.8.0). A
   dash-offset marker was tried first; pscat drops the offset of an empty dash.
   The unwind never calls `endgroup`: a faded canvas closes its own group
@@ -113,11 +123,11 @@ Steps on pscat by `--max-steps` bisection; 50 canvases (a surface, 7 panels,
 
 | What | Steps | Ceiling in the test |
 |---|---|---|
-| `/paint` | 30,577 | 38,000 |
-| `/pick`, first kid found | 2,346 | |
-| `/pick`, last kid found | 9,952 | 12,500 |
-| `/pick`, a miss | 5,772 | 7,200 |
-| `/pickall` | 10,163 | 12,700 |
+| `/paint` | 34,827 | 42,000 |
+| `/pick`, first kid found | 2,355 | |
+| `/pick`, last kid found | 9,994 | 12,500 |
+| `/pick`, a miss | 5,796 | 7,200 |
+| `/pickall` | 10,205 | 12,700 |
 | `/canvases` | 19,153 | |
 | `/advance`, nothing registered | 317 | 450 |
 | `/new Canvas` | about 800 | |

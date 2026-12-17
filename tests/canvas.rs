@@ -542,6 +542,37 @@ fn a_drawing_that_forgets_its_grestore_does_not_move_its_siblings() {
     assert_eq!(it.open_group_count(), 0, "a group was left open");
 }
 
+// What a drawing does to the matrix, the clip and the colour ends with the
+// drawing: the kids are placed by the canvas's own fields, which is what
+// /pick, /toroot and /rootmatrix go by. A shape that moves the matrix while
+// it builds its path does not move the drawing, the kids or the hit test.
+#[test]
+fn a_drawing_does_not_move_or_clip_the_kids_painted_after_it() {
+    let mut it = loaded(200, 100);
+    let out = say(
+        &mut it,
+        "/root << /w 200 /h 100
+            /shape { 3 0 translate 0 0 moveto 150 0 lineto 150 100 lineto 0 100 lineto closepath }
+            /draw { 40 0 translate 2 2 scale gsave 0 0 5 5 rectclip 1 0 0 setrgbcolor 4 setmiterlimit }
+          >> /new Canvas send def
+         /k << /x 10 /w 20 /h 20 /tag (k)
+               /draw { 0 0 transform pop round cvi = 1 0 transform pop round cvi =
+                       currentrgbcolor pop pop = currentmiterlimit =
+                       clippath pathbbox pop exch pop exch pop round cvi = } >> /new Canvas send def
+         k /adopt root send
+         /paint root send 0 0 /toroot k send pop =
+         12 5 /pick root send /canvas get k eq =
+         1 5 /pick root send null eq =
+         151 5 /pick root send /canvas get root eq =
+         154 5 /pick root send null eq =",
+    );
+    // The kid's origin is at 10 and its unit is 1, its colour and miter limit
+    // are the caller's, and it is clipped by its own box (20 wide), inside the
+    // parent's shape, which starts at 3: a point at 1 misses it, 151 hits.
+    assert_eq!(out, "10\n11\n0.0\n10.0\n20\n10.0\ntrue\ntrue\ntrue\ntrue");
+    assert_eq!(it.gsave_depth(), 0, "a gsave was left open");
+}
+
 // --- The specimen, examples/canvas_frame.ps: a picture frame whose script of
 // three presses and a doorbell plays through the surface's tick.
 
@@ -652,14 +683,14 @@ fn fewest_steps(body: &str, times: u64) -> u64 {
 fn painting_and_picking_fifty_canvases_stay_within_their_recorded_bounds() {
     // Measured for #1825 (notes/1825-live-canvas.md) on a surface with 7
     // panels of 6 slightly turned kids, 50 canvases, none drawing anything:
-    // a paint 30,600 steps (about 610 a canvas); a pick of the kid found
+    // a paint 34,800 steps (about 700 a canvas); a pick of the kid found
     // last 9,950; a pick that misses every kid 5,770; pickall at a kid
     // 10,160; one tick's /advance with nothing registered 320. The ceilings
     // leave about a quarter of room.
     const TIMES: u64 = 10;
     let base = fewest_steps("", 0);
     for (body, ceiling) in [
-        ("/paint root send", 38_000),
+        ("/paint root send", 42_000),
         ("45 40 /pick root send pop", 12_500),
         ("690 415 /pick root send pop", 7_200),
         ("645 380 /pickall root send pop", 12_700),

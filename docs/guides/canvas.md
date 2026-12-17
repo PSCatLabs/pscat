@@ -81,6 +81,12 @@ Read a field with a block, `{ kids } face send`, and set one the same way,
 `{ /angle 30 def } hand send`. A field name that does not exist is refused by
 name, at `/new` and in a block.
 
+What a `/draw` does to the matrix, the clip, the colour or any other part
+of the graphics state ends with it, as if it were wrapped in `gsave` and
+`grestore`: the kids are placed by the canvas's fields and nothing else, so
+they are painted where `/pick` and `/toroot` say they are. To move the kids,
+set `x`, `y`, `angle`, `sx`, `sy` or `xform`.
+
 Because a `/draw` runs as a method, `def` in it sets fields only:
 `/draw { /r 5 def ... }` stops with `oop: undeclared field /r defined in a
 method of Canvas`. Keep working values on the stack, or wrap the part that
@@ -506,7 +512,7 @@ that pscat paints as a still and psanim plays as a clip.
 | Loading `lib/canvas.ps` after `lib/oop.ps` (once) | about 303,000 |
 | Loading it again | about 230 |
 | `/new Canvas` | about 800 |
-| `/paint`, 50 canvases | about 30,600 (610 a canvas) |
+| `/paint`, 50 canvases | about 34,800 (700 a canvas) |
 | `/pick`, the kid found last | about 10,000 |
 | `/pick`, a point that misses every kid | about 5,800 |
 | `/pickall` at a kid | about 10,200 |

@@ -184,6 +184,8 @@ true
 - **`def` in a `/draw` sets fields only:** `/draw { /r 5 def ... }` is
   `oop: undeclared field /r`. Keep values on the stack, or wrap the part
   that needs names (or calls a `lib/` procedure) in `{ ... } oop-scratch`.
+- **A `/draw` cannot move the kids:** its matrix, clip and colour end with
+  it. Place a kid with its own `x y angle sx sy`.
 - **A failed drawing** leaves the graphics state as `/paint` found it and
   passes the error on; `cv-failed` is the canvas that failed.
 

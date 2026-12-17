@@ -130,7 +130,14 @@ and `/handle` instead, which is what those three fields are run by.
     procedure. A key registered again replaces its procedure in place, so a
     second load of a library that registers itself does not run it twice and
     does not change the order.
-12. **`/detaching` is told before the cut.** A listener that must clean up
+12. **A drawing's graphics state ends with the drawing.** The content runs
+    in a level of its own, closed before the kids are painted, and a shape
+    that moves the matrix has it put back. Otherwise a `/draw` that does
+    `40 0 translate` would move the kids on the page while `/pick`,
+    `/toroot` and `/rootmatrix`, which never run the drawing, leave them
+    where the fields put them (Codex's second round). The kids inherit
+    the clip of the shape and nothing else.
+13. **`/detaching` is told before the cut.** A listener that must clean up
     (drop a focus, cancel a timer) needs the canvas while it still has a
     parent and a root.
 
@@ -250,16 +257,17 @@ library uses nothing newer: it was probed there before it was written
 | The unwind | 2,000 `grestore`s at most for one canvas: a drawing that leaves more than that open is not fully unwound | far more than a drawing leaves |
 
 Steps on pscat (`--max-steps` bisection, 50 canvases, 7 panels of 6 kids,
-no drawing): paint 30,577; pick, the last kid found, 9,952; pick, a miss,
-5,772; pickall 10,163; `/canvases` 19,153; `/advance` 317. Loading costs
+no drawing): paint 34,827; pick, the last kid found, 9,994; pick, a miss,
+5,796; pickall 10,205; `/canvases` 19,153; `/advance` 317. Loading costs
 about 303,000 steps after `lib/oop.ps`'s 192,500. A test holds each to a
 ceiling a fifth to two fifths above the measurement. These are a guard against a
 regression, not a target: a 20-canvas screen at 960 by 600 spends its time
 in the rasteriser, not in the tree.
 
 Performance was not tuned further, and no engine change is proposed. The
-cost of a paint is one send, one clip and one guarded level a canvas (about
-610 steps, of which the send is about 300 and the level about 110). If a later showcase measures the tree as the
+cost of a paint is one send, one clip and one guarded level a canvas and two guarded
+levels, the canvas's and its drawing's (about 700 steps, of which the send
+is about 300 and the levels about 200). If a later showcase measures the tree as the
 bottleneck, the first step is in the library (skip a subtree whose bounds
 miss the clip), and `send` in the engine stays where
 [`news-on-pscat.md`](news-on-pscat.md) item 4.4 left it: only on a measured
