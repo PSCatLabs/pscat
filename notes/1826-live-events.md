@@ -60,7 +60,7 @@ and what was measured.
   copying its body and every nested procedure, and the methods held
   `//ev--drain` and the like, each a nested procedure holding the rest of
   the delivery code. The methods now fetch five procedures from the
-  dictionary `ev--do`; the load is 104,333 steps, and a ceiling with a
+  dictionary `ev--do`; the load is 104,054 steps, and a ceiling with a
   negative control guards it. Worth knowing for any library on `lib/oop.ps`.
 - **A handler that takes a value from below its own** left the count of
   what it had left, a negative number, on the stack. The answer check now
@@ -78,7 +78,7 @@ and what was measured.
 
 `tests/events.rs`, 14 tests, class `postscript`:
 
-- `tests/data/events_checks.ps`, 132 checks in ten sections, printed
+- `tests/data/events_checks.ps`, 134 checks in ten sections, printed
   identically by pscat, pscat with packed procedures, Ghostscript 10.07.1
   and Ghostscript packed: templates; a pointer event's two passes with local
   coordinates under turned and scaled parents, overlap, hidden and
@@ -103,6 +103,9 @@ and what was measured.
   and the same pixels at three moments, with a negative control (half the
   log is another radio).
 - Step ceilings (below), with negative controls.
+- From Codex's review: a replay also drops what an earlier `/play` holds
+  for the ticks its log covers, and an `Events` closed by a handler offers
+  the event in hand to nobody else. Both were real, and each has a check.
 
 Two `%%SelfTest` blocks in the library cover the refusals. The guide's nine
 blocks and the skill's recipe run under the strict lint and print their
@@ -116,20 +119,20 @@ Steps on pscat by `--max-steps` bisection, on the 50-canvas tree of
 
 | What | Steps | Ceiling in the test |
 |---|---|---|
-| a press, taken by the kid found last | 13,615 | 17,000 |
-| the same, declined by the kid, its panel and the surface | 15,603 | 19,500 |
+| a press, taken by the kid found last | 13,624 | 17,000 |
+| the same, declined by the kid, its panel and the surface | 15,621 | 19,500 |
 | a pointer event nobody has an interest in | 13,445 | 16,800 |
-| a press that misses every kid | 8,593 | |
+| a press that misses every kid | 8,602 | |
 | `/pick` alone, last kid found | 9,995 | |
-| a broadcast all 50 canvases hear | 41,322 | 51,500 |
+| a broadcast all 50 canvases hear | 41,772 | 51,500 |
 | a broadcast nobody wants | 11,972 | 15,000 |
-| a broadcast after a `/tofront` | 81,980 (the `/tofront` is 2,494) | |
-| `/post`, then `/advance` | 14,464 | 18,000 |
+| a broadcast after a `/tofront` | 82,430 (the `/tofront` is 2,494) | |
+| `/post`, then `/advance` | 14,473 | 18,000 |
 | `/advance`, nothing waiting | 1,225 | 1,550 |
 | `ev-on`, replacing an interest | 1,255 | |
 | `/new Events` | 5,432 | |
-| load `lib/events.ps` after oop and canvas | 104,333 | 135,000 |
-| load it again | 254 | |
+| load `lib/events.ps` after oop and canvas | 104,054 | 135,000 |
+| load it again | 255 | |
 
 A press that is taken costs less than the pick alone plus the offers
 because the pick is the same pick: delivery adds about 3,600 steps to it.

@@ -517,6 +517,27 @@ kn /adopt hs send
   (a second Events for a surface takes the place of the first, which is closed) check
 kn /focus he2 send /close he2 send
 /ev-events /prop hs send null eq /focused he2 send null eq and /tick hs send { presses } kn send 3 eq and (a closed Events has left the surface) check
+% a replay drops what an earlier script holds for the ticks its log covers (Codex, round 1)
+/rs << /w 50 /h 50 >> /new Surface send def
+/re << /surface rs /quiet true >> /new Events send def
+/heard [ ] store
+rs /all << >> { /Name get 12 string cvs note false } ev-on
+[ [ 1 << /Name /Extra >> ] [ 2 << /Name /Extra2 >> ] [ 3 << /Name /Later >> ] ] /play re send
+[ [ 1 << /Name /Wanted >> ] [ 2 << /Name /Wanted2 >> ] ] /replay re send
+3 { /advance rs send } repeat
+heard [ (Wanted) (Wanted2) (Later) ] same /tally re send /Dropped get 2 eq and
+  (a replay takes the place of scripted input for the ticks it covers, and not for later ticks) check
+% closing an Events from a handler ends the delivery of the event in hand (Codex, round 1)
+/cs << /w 50 /h 50 >> /new Surface send def
+/ck << /w 20 /h 20 >> cn def ck /adopt cs send
+/ce << /surface cs /quiet true >> /new Events send def
+/heard [ ] store
+cs /shut << /Name /Bell >> { /Events get /close exch send (shut) note false } ev-on
+cs /next << /Name /Bell >> { pop (next) note false } ev-on
+ck /bell << /Name /Bell >> { pop (kid) note false } ev-on
+<< /Name /Bell >> /post ce send << /Name /Bell >> /post ce send /tick cs send
+heard [ (shut) ] same /errors ce send length 0 eq and
+  (an Events closed by a handler offers that event to nobody else, and delivers no more) check
 count 0 eq tidy and (the last checks leave no operand and no dictionary) check
 
 total passed eq { passed 10 string cvs print ( of ) print total 10 string cvs print ( checks passed) = }

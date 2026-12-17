@@ -271,7 +271,7 @@ Steps on pscat by `--max-steps` bisection, on the 50-canvas tree of
 | a pointer event nobody has an interest in | 13,450 | 16,800 |
 | a press that misses every kid | 8,600 | |
 | (`/pick` alone at that point) | 10,000 | |
-| a broadcast all 50 canvases hear | 41,300 | 51,500 |
+| a broadcast all 50 canvases hear | 41,800 | 51,500 |
 | a broadcast nobody wants | 12,000 | 15,000 |
 | the first broadcast after a tree change | about 38,000 more | |
 | post, then a tick that delivers it | 14,500 | 18,000 |

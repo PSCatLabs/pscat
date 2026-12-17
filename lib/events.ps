@@ -308,7 +308,7 @@
 /ev--offer {
   st /orec 3 -1 roll put  st /ocan 3 -1 roll put
   st /treev get st /tv0 get ne { /root st /ocan get send surface ne } { false } ifelse
-  st /orec get /Live get not or not {
+  st /orec get /Live get not or st /open get not or not {
     st /e get dup length 8 add dict copy
     dup /Tick st /tick get put
     dup /Stage st /stage get put
@@ -608,7 +608,16 @@
   } forall
   st /plan get null eq { st /plan 16 dict put } if
   st /px get {
+    % exact: what is waiting, and what an earlier script holds for the ticks
+    % this log covers, is dropped
     st /dropped st /dropped get st /queue get length add put  st /queue [ ] put
+    st /scr get { 0 get dup st /until get gt { st /until 3 -1 roll put } { pop } ifelse } forall
+    [ st /plan get { pop } forall ] {
+      dup st /until get le {
+        st /dropped st /dropped get st /plan get 4 index get length add put
+        st /plan get exch undef
+      } { pop } ifelse
+    } forall
   } if
   st /scr get {
     dup 0 get st /px get { dup st /until get gt { st /until 3 -1 roll put } { pop } ifelse } { pop } ifelse
