@@ -505,6 +505,15 @@ true [ /quad-inout /cubic-inout /quart-inout /quint-inout /sine-inout /expo-inou
 { 2 /pose T send } failure length 0 gt
 /cancelall T send << /of d /field /x /from 0 /to 8 /ticks 4 >> /play T send pop 2 /pose T send d /x get 4 near and
 (nor pose it again; and the timeline can be posed after the refusal) check
+/T new-tl def /d << /x 0 >> def
+<< /of d /field /x /to 8 /ticks 4 /delay 2 >> /play T send pop
+d /x undef
+{ 4 go } failure (none) eq /failures T send 1 eq and /failed T send /what get /tween eq and /pending T send 0 eq and
+(a field taken away before its tween starts ends the tween as a held failure) check
+/T new-tl def /d << /x 0 >> def
+<< /via { pop /cancelall T send } /from 0 /to 1 /ticks 4 >> /play T send pop
+<< /of d /field /x /to 8 /ticks 4 >> /play T send pop
+2 /pose T send d /x get 0 eq /pending T send 0 eq and (what a posed /via cancels is not posed after it) check
 tidy (section 11 leaves nothing open) check
 
 passed 20 string cvs print ( of ) print total 20 string cvs print ( checks passed) =

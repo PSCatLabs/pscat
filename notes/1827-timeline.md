@@ -49,7 +49,10 @@ and what was measured.
   on the tween's last tick still got its `/done`; and a `/via` run by `/pose`
   could advance or pose the same timeline, because only a tick closed the
   clock. Both fixed, each with a check that fails on the library before the
-  fix.
+  fix. Round 2: a field removed with `undef` before its delayed tween started
+  raised outside the containment on every tick (now a held failure that ends
+  the tween), and a `/via` that cancelled during `/pose` did not stop the
+  tweens posed after it (now it does).
 
 ### Measured (pscat, `--max-steps` bisection)
 
@@ -77,7 +80,7 @@ the cost of `/catchup`. Ghostscript was not timed.
 
 ### Checks
 
-- `tests/data/timeline_checks.ps`: 134 checks in 11 sections (the clock,
+- `tests/data/timeline_checks.ps`: 136 checks in 11 sections (the clock,
   irregular steps, timers and order, tweens, sequences and groups,
   cancelling including from a callback, catch-up, errors and strict, scope,
   pose, easing values). The same text on pscat, pscat with packed

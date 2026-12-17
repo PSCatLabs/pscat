@@ -428,7 +428,7 @@
 /tl--tween {
   /doing load /live get not {
     /doing load /from get dup null eq {
-      pop /doing load /of get /doing load /field get get
+      pop /doing load /of get /doing load /field get 2 copy known { get } { pop pop null } ifelse
     } if
     dup /doing load /to get //tl--like? exec {
       /doing load exch /lo exch put
@@ -731,7 +731,7 @@
 % @internal
 /tl--posetween {
   /doing load /from get dup null eq {
-    pop /doing load /of get /doing load /field get get
+    pop /doing load /of get /doing load /field get 2 copy known { get } { pop pop null } ifelse
   } if
   /doing load /to get
   2 copy //tl--like? exec not {
@@ -882,13 +882,15 @@
     /ticking true def
     {
       queue {
-        dup /kind get /tween eq { dup /at get posed le } { false } ifelse {
+        dup /kind get /tween eq { dup /at get posed le } { false } ifelse
+        { dup /dead get not } { false } ifelse {
           /doing exch def //tl--posetween exec
         } { pop } ifelse
       } forall
     } stopped
     /ticking false def
     /doing null def
+    dirty //tl--sweep if
     { stop } if
   } def
 
