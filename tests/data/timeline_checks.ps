@@ -1,0 +1,493 @@
+% Checks for lib/timeline.ps (#1827). tests/timeline.rs runs this after
+% lib/oop.ps and lib/timeline.ps (loaded twice, to show a second load changes
+% nothing; lib/canvas.ps is not loaded), on pscat and on Ghostscript, and
+% compares the output. Prints one line per check and a count at the end. No
+% real number is printed: the two interpreters round differently.
+
+/passed 0 def /total 0 def
+/check {                                % ( bool label -- )
+  /total total 1 add store
+  exch { /passed passed 1 add store (ok    ) } { (FAIL  ) } ifelse print =
+} def
+/near { sub abs 0.0001 lt } def         % ( a b -- bool )
+% ( proc -- string ) run it; give the offending command of the error it raised, or (none),
+% and drop whatever operands the failed code left behind.
+/failure {
+  count 1 sub /depth0 exch def
+  stopped { $error /command get dup type /stringtype ne { 200 string cvs } if } { (none) } ifelse
+  count depth0 sub 1 sub /extras exch def
+  extras 1 add 1 roll extras { pop } repeat
+} def
+/tidy { count 0 eq countdictstack 3 eq and self null eq and } def   % nothing left open or behind
+/new-tl { << >> /new Timeline send } def
+/go { { /advance T send } repeat } def  % ( n -- ) n single ticks of T
+% a log of what ran, as one string: `(a) say` adds a letter
+/said () def
+/say { said exch 2 copy length exch length add string dup 0 4 index putinterval
+       dup 3 index length 3 index putinterval 3 1 roll pop pop /said exch store } def
+/hush { /said () store } def
+/same-nums {                            % ( array [ expected ] -- bool )
+  2 copy length exch length eq {
+    true 0 1 3 index length 1 sub { dup 4 index exch get exch 3 index exch get near and } for
+    3 1 roll pop pop
+  } { pop pop false } ifelse
+} def
+
+% ---------------------------------------------------------------------------
+% 1. Tweens: every tick from start to end, landing on /to
+% ---------------------------------------------------------------------------
+/T new-tl def
+/d << /x 0 /y 10 /c [ 0 0 0 ] /k 5 >> def
+<< /of d /field /x /to 200 /ticks 4 >> /play T send /id1 exch def
+id1 1 eq (the first play's id is 1) check
+d /x get 0 eq (playing changes nothing) check
+[ 4 { 1 go d /x get } repeat ] [ 50 100 150 200 ] same-nums (a tween of 4 ticks sets its field on each and ends on /to) check
+d /x get type /integertype eq (the last value is /to itself, a whole number) check
+/pending T send 0 eq (a finished tween is no longer waiting) check
+1 go d /x get 200 eq (nothing more happens after the end) check
+
+<< /of d /field /y /from 100 /to 0 /ticks 2 >> /play T send pop
+d /y get 10 eq (a /from is not set when the tween is played) check
+1 go d /y get 50 near 1 go d /y get 0 eq and (a tween from a given value) check
+
+<< /of d /field /c /to [ 1 0.5 0 ] /ticks 2 >> /play T send pop
+/c0 d /c get def
+1 go d /c get [ 0.5 0.25 0 ] same-nums (an array is moved number by number) check
+c0 [ 0 0 0 ] same-nums d /c get c0 ne and (the array the field held is not written into) check
+1 go d /c get [ 1 0.5 0 ] same-nums (an array lands on /to) check
+
+/got [ ] def
+<< /via { [ exch ] got exch 2 copy length exch length add array dup 0 4 index putinterval
+          dup 3 index length 3 index putinterval 3 1 roll pop pop /got exch store }
+   /from 0 /to 8 /ticks 4 >> /play T send pop
+4 go got [ 2 4 6 8 ] same-nums (a tween may hand its value to /via) check
+
+/d << /x 7 >> def
+<< /of d /field /x /to 1 /ticks 0 >> /play T send pop
+d /x get 7 eq 1 go d /x get 1 eq and (a tween of no ticks lands on the next tick) check
+
+/d << /x 0 >> def
+<< /of d /field /x /to 10 /ticks 2 /delay 3 >> /play T send pop
+3 go d /x get 0 eq 1 go d /x get 5 near and 1 go d /x get 10 eq and (a delay comes before the first tick of a tween) check
+
+/d << /x 0 >> def
+<< /of d /field /x /to 10 /ticks 4 /delay 2 >> /play T send pop
+1 go d /x 100 put 1 go d /x get 100 eq
+1 go d /x get 77.5 near and (a tween without /from starts from what the field holds at its first tick) check
+3 go d /x get 10 eq (and still lands on /to) check
+
+/d << /x 0 >> def
+<< /of d /field /x /to 100 /ticks 10 /ease /cubic-out >> /play T send pop
+5 go d /x get 87.5 near (a tween takes an easing by name) check
+5 go
+tidy (section 1 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 2. Timers: once, repeating, and the order of things due on one tick
+% ---------------------------------------------------------------------------
+/T new-tl def hush
+3 { (a) say } /later T send pop
+2 go said () eq 1 go said (a) eq and 5 go said (a) eq and (a timer runs once, on its tick) check
+hush
+2 { (r) say } /every T send /rep exch def
+7 go said (rrr) eq (a repeating timer runs every period, first after one) check
+rep /cancel T send 6 go said (rrr) eq (and stops when it is cancelled) check
+
+/T new-tl def hush
+2 { (a) say } /later T send pop
+2 { (b) say } /later T send pop
+1 { (c) say } /later T send pop
+2 { (d) say } /later T send pop
+2 go said (cabd) eq (timers due on one tick run in the order they were set) check
+
+/T new-tl def hush
+3 { (r) say } /every T send pop
+3 { (a) say } /later T send pop
+6 { (b) say } /later T send pop
+6 go said (rarb) eq (a repeating timer keeps the place it was set in) check
+
+/T new-tl def hush
+0 { (a) say  0 { (b) say } /later T send pop } /later T send pop
+1 go said (a) eq 1 go said (ab) eq and (what a callback sets for now runs on the next tick, not in this one) check
+
+/T new-tl def hush
+/again { (x) say 0 /again load /later T send pop } def
+0 /again load /later T send pop
+5 go said (xxxxx) eq (a callback that sets itself again runs once a tick) check
+
+/T new-tl def hush
+/d << /x 0 >> def
+<< /of d /field /x /to 10 /ticks 2 >> /play T send pop
+2 { d /x get 10 eq { (t) } { (f) } ifelse say } /later T send pop
+2 go said (t) eq (a tween played before a timer has set its field when the timer runs) check
+/T new-tl def hush
+/d << /x 0 >> def
+2 { d /x get 10 eq { (t) } { (f) } ifelse say } /later T send pop
+<< /of d /field /x /to 10 /ticks 2 >> /play T send pop
+2 go said (t) eq (and one due from an earlier tick runs before a timer due now) check
+tidy (section 2 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 3. Sequences and groups
+% ---------------------------------------------------------------------------
+/T new-tl def hush
+/d << /x 0 /y 0 >> def
+[ << /of d /field /x /to 10 /ticks 2 /done { (x) say } >>
+  3
+  { (c) say }
+  << /of d /field /y /to 4 /ticks 4 >>
+  { (e) say }
+] /play T send /seq1 exch def
+/endtick T send 9 eq (a sequence is as long as its steps: 2, 3, 0, 4, 0) check
+2 go said (x) eq d /x get 10 eq and (the first step ends, and its /done runs) check
+3 go said (xc) eq d /y get 0 eq and (the call runs after the pause, as the next tween starts) check
+1 go d /y get 1 near (the next tween's first move is one tick later) check
+3 go said (xce) eq d /y get 4 eq and (the last call runs on the tick the tween before it ends) check
+/pending T send 0 eq seq1 /busy? T send not and (nothing is left of the sequence) check
+
+/T new-tl def hush
+/d << /x 0 /y 0 /z 0 >> def
+<< /together [
+     << /of d /field /x /to 6 /ticks 6 >>
+     << /of d /field /y /to 2 /ticks 2 >>
+     [ 1 << /of d /field /z /to 3 /ticks 3 >> ]
+   ] /done { (g) say } >> /play T send pop
+/endtick T send 6 eq (a group is as long as its longest step) check
+2 go d /x get 2 near d /y get 2 eq and d /z get 1 near and (the steps of a group run side by side) check
+3 go said () eq 1 go said (g) eq and (a group's /done runs when its longest step ends) check
+
+/T new-tl def hush
+/d << /x 0 /y 0 >> def
+[ << /of d /field /x /to 4 /ticks 2 >> << /of d /field /x /to 0 /ticks 2 >> ] /play T send pop
+[ 4 { 1 go d /x get } repeat ] [ 2 4 2 0 ] same-nums (a later step of one field starts where the earlier left it) check
+
+/T new-tl def hush
+<< /chain [ { (a) say } 2 { (b) say } ] /delay 2 /done { (z) say } >> /play T send pop
+1 go said () eq 1 go said (a) eq and 1 go said (a) eq and 1 go said (abz) eq and (a /delay on a sequence moves all of it) check
+
+/T new-tl def hush
+[ << /call { (r) say } /every 2 >> 3 { (c) say } ] /play T send /seq2 exch def
+6 go said (rcrr) eq (a repeating call in a sequence takes no ticks and starts at its place) check
+seq2 /cancel T send 4 go said (rcrr) eq (and belongs to the play that made it) check
+tidy (section 3 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 4. Cancelling: by id, by group, by owner, and from inside a callback
+% ---------------------------------------------------------------------------
+/T new-tl def hush
+/d << /x 0 >> def /e << /x 0 >> def
+<< /of d /field /x /to 10 /ticks 10 /done { (d) say } >> /play T send /idd exch def
+<< /of e /field /x /to 10 /ticks 10 /done { (e) say } >> /play T send pop
+4 go idd /busy? T send
+idd /cancel T send
+idd /busy? T send not and /pending T send 1 eq and (cancelling an id takes its things out of the list) check
+10 go d /x get 4 near e /x get 10 eq and said (e) eq and (a cancelled tween stays where it was and runs no /done) check
+
+/T new-tl def hush
+/d << /x 0 /y 0 >> def /e << /x 0 >> def
+<< /of d /field /x /to 10 /ticks 10 >> /play T send pop
+<< /of d /field /y /to 10 /ticks 10 /group /keep >> /play T send pop
+<< /of e /field /x /to 10 /ticks 10 >> /play T send pop
+5 { (o) say } /later T send pop
+d /busy? T send e /busy? T send and /keep /busy? T send and
+d /cancel T send
+d /busy? T send not and e /busy? T send and (a tween's target is its owner, and an owner cancels its tweens) check
+/keep /busy? T send not (the group's tween went with its owner) check
+10 go d /x get 0 eq e /x get 10 eq and said (o) eq and (the rest goes on) check
+
+/T new-tl def hush
+/d << /x 0 >> def /boss << >> def
+<< /owner boss /group /intro /chain [
+     << /of d /field /x /to 10 /ticks 4 >>
+     { (a) say }
+     << /group /other /call { (b) say } >>
+   ] >> /play T send pop
+boss /busy? T send d /busy? T send not and (the steps inside take the owner of the step around them) check
+/pending T send 3 eq /intro /cancel T send /pending T send 1 eq and (a group name cancels what took it, and not a step that named another) check
+/other /busy? T send boss /cancel T send /other /busy? T send not and (an owner cancels them all) check
+5 go said () eq (and nothing of it runs) check
+
+/T new-tl def hush
+2 { (a) say /later-b /cancel T send } /later T send pop
+<< /call { (b) say } /delay 2 /group /later-b >> /play T send pop
+2 { (c) say } /later T send pop
+2 go said (ac) eq (a callback cancels one due later on the same tick) check
+/pending T send 0 eq (and the list is clean after the tick) check
+
+/T new-tl def hush /n 0 def
+<< /call { (r) say /n n 1 add store n 3 eq { /me /cancel T send } if } /every 1 /group /me >> /play T send pop
+8 go said (rrr) eq /pending T send 0 eq and (a repeating timer that cancels itself is not set again) check
+
+/T new-tl def hush
+/d << /x 0 >> def
+<< /of d /field /x /to 10 /ticks 4 /done { (d) say } >> /play T send pop
+2 { d /cancel T send } /later T send pop
+5 go d /x get 5 near said () eq and (a tween cancelled on a tick has made that tick's move and no more) check
+
+/T new-tl def hush
+3 { (a) say } /later T send pop 2 { (r) say } /every T send pop
+/cancelall T send /pending T send 0 eq 5 go said () eq and (/cancelall drops everything) check
+999 /cancel T send /nobody /cancel T send << >> /cancel T send
+999 /busy? T send not (cancelling what is not there does nothing) check
+tidy (section 4 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 5. Irregular steps: any way of reaching a tick gives the same state
+% ---------------------------------------------------------------------------
+% ( proc -- string x ) a scripted timeline, driven by proc; what ran and where x got to
+/scripted {
+  /T new-tl def hush
+  /d << /x 0 /y 0 >> def
+  [ << /of d /field /x /to 30 /ticks 6 /ease /quad-out >> { (a) say } << /of d /field /x /to 0 /ticks 5 >> { (b) say } ] /play T send pop
+  4 { (r) say } /every T send pop
+  5 { (p) say << /of d /field /y /to 9 /ticks 3 /done { (q) say } >> /play T send pop } /later T send pop
+  exec
+  said d /x get d /y get
+} def
+{ 20 go } scripted /y1 exch def /x1 exch def /s1 exch def
+{ 20 /advanceby T send } scripted /y2 exch def /x2 exch def /s2 exch def
+s1 s2 eq x1 x2 near and y1 y2 near and (twenty ticks at once are twenty single ticks) check
+{ 3 /advanceby T send 0 /advanceby T send 1 go 7 /advanceby T send 2 go 13 /advanceto T send 20 /advanceto T send 20 /advanceto T send 5 /advanceto T send } scripted
+/y3 exch def /x3 exch def /s3 exch def
+s1 s3 eq x1 x3 near and y1 y3 near and (and so are uneven steps to the same tick) check
+s1 (rpaqrbrrr) eq (the script ran in the order the rules give) check
+{ 9 /advanceby T send } scripted pop /x4 exch def pop
+{ 9 go } scripted pop /x5 exch def pop
+x4 x5 near x4 0 gt and (a tick in the middle of a tween is the same either way) check
+/T new-tl def
+/advance T send 4 /advanceby T send /ticks T send 5 eq 12 /advanceto T send /ticks T send 12 eq and
+3 /advanceto T send /ticks T send 12 eq and (the clock counts whole ticks and never goes back) check
+/T << /rate 30 >> /new Timeline send def
+0.5 /ticksof T send 15 eq 1 /ticksof T send 30 eq and 0.016 /ticksof T send 0 eq and 0.017 /ticksof T send 1 eq and
+-3 /ticksof T send 0 eq and (seconds are turned into the nearest whole tick) check
+45 /advanceby T send /seconds T send 1.5 near (the clock in seconds) check
+/T << /rate 12.5 >> /new Timeline send def
+2 /ticksof T send 25 eq (at any rate) check
+tidy (section 5 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 6. A long step: the clock keeps up, the work is bounded
+% ---------------------------------------------------------------------------
+/T << /catchup 10 >> /new Timeline send def hush
+/d << /x 0 /y 0 /z 0 >> def
+2 { (r) say } /every T send pop
+7 { (b) say } /later T send pop
+3 { (a) say } /later T send pop
+<< /of d /field /x /to 10 /ticks 40 >> /play T send pop
+<< /of d /field /y /to 5 /ticks 5 /delay 2 /done { (y) say } >> /play T send pop
+94 { (z) say } /later T send pop
+100 /advanceby T send
+/ticks T send 100 eq (a step longer than /catchup still moves the clock all the way) check
+/skipped T send 90 eq (and says how many ticks it passed over) check
+said (ryabrzrrr) eq (what was due in the part passed over runs once, in the order it was due, a tween's /done in the tween's turn, then the last ticks one by one) check
+d /x get 10 eq d /y get 5 eq and (tweens are where they would be) check
+/pending T send 1 eq (only the repeating timer is left) check
+/T << /catchup 10 >> /new Timeline send def hush
+/d << /x 0 >> def
+<< /of d /field /x /to 100 /ticks 50 >> /play T send pop
+30 /advanceby T send d /x get 60 near /skipped T send 20 eq and (a tween in flight is put where the clock is) check
+10 /advanceby T send /skipped T send 20 eq (a step of /catchup ticks passes over none) check
+tidy (section 6 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 7. A callback that fails
+% ---------------------------------------------------------------------------
+/T new-tl def hush
+1 { (a) say } /later T send pop
+1 { (b) say 1 2 3 1 0 div } /later T send /bad exch def
+1 { (c) say } /later T send pop
+(under) { 1 go } failure
+(none) eq exch (under) eq and (a failing callback does not stop the tick, and leaves the operand stack as it was) check
+said (abc) eq (the callbacks after it on the tick still run) check
+/failures T send 1 eq /failed T send /id get bad eq and /failed T send /tick get 1 eq and
+/failed T send /error get /undefinedresult eq and /failed T send /what get /call eq and
+/failed T send /command get (div) eq and (the failure is recorded: which, when and what) check
+tidy (and nothing is left open) check
+
+/T new-tl def hush
+2 { (r) say nosuchword } /every T send pop
+7 go said (rrr) eq /failures T send 3 eq and (a repeating timer that fails keeps its period) check
+/failed T send /command get (nosuchword) eq (the last failure is the one kept) check
+
+/T new-tl def hush
+/d << /x 0 >> def
+<< /of d /field /x /to 4 /ticks 2 /done { (d) say 5 begin } >> /play T send pop
+[ { (a) say } ] /play T send pop
+2 go d /x get 4 eq said (ad) eq and /failures T send 1 eq and /failed T send /what get /done eq and (a failing /done is held too, after the tween has landed) check
+
+/T new-tl def hush
+1 { (a) say 9 dict begin 8 dict begin stop } /later T send pop
+1 { (b) say exit } /later T send pop
+1 { (c) say pop pop pop } /later T send pop
+1 { (e) say 1 2 3 } /later T send pop
+1 { (f) say } /later T send pop
+1 go count 0 eq said (abcef) eq and countdictstack 3 eq and
+(a stop, an exit, a callback that takes too much and one that leaves too much are all held) check
+/failures T send 3 eq /failed T send /error get /stackunderflow eq and (the first three are failures; values left behind are dropped) check
+/T new-tl def hush
+1 { stop } /later T send pop 1 go
+/failed T send /error get /stop eq /failed T send /command get (stop) eq and (a bare stop is recorded as one) check
+
+/T new-tl def
+/d << /x 0 >> def
+<< /of d /field /x /to 4 /ticks 4 /delay 2 >> /play T send pop
+d /x (text) put 3 go
+/failures T send 1 eq /failed T send /what get /tween eq and /pending T send 0 eq and d /x get (text) eq and
+(a field that holds no number when its tween starts ends the tween as a failure) check
+
+/T new-tl def hush
+/d << /x 0 >> def
+<< /via { 0 div } /from 0 /to 4 /ticks 3 /done { (d) say } >> /play T send pop
+3 go /failures T send 3 eq said (d) eq and (a /via that fails is held on every tick, and the tween still ends) check
+
+% /strict: the error comes out, and the clock is still good
+/T << /strict true >> /new Timeline send def hush
+1 { (a) say } /later T send pop
+1 { (b) say nosuchword } /later T send pop
+1 { (c) say } /later T send pop
+2 { (r) say nosuchword } /every T send pop
+{ 1 go } failure (nosuchword) eq (with /strict the error is passed on) check
+said (ab) eq /ticks T send 1 eq and /failures T send 1 eq and (the tick stops at the failure, counted) check
+{ 1 go } failure (nosuchword) eq said (abcr) eq and /ticks T send 2 eq and
+(the rest of the tick runs with the next, and the timeline can be advanced again) check
+1 go { 1 go } failure (nosuchword) eq said (abcrr) eq and /ticks T send 4 eq and (a strict repeating timer is still set again) check
+tidy (section 7 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 8. Where a callback runs
+% ---------------------------------------------------------------------------
+% Stand-ins for a host's words and a program's own: every field and message
+% name of Timeline as a global. A callback with no owner must see these.
+/rate (my rate) def /queue (my queue) def /tickn (my tickn) def /play (my play) def
+/cancel (my cancel) def /pending (my pending) def /catchup (my catchup) def /doing (my doing) def
+/T new-tl def
+/seen null def
+1 { /seen [ rate queue tickn play cancel pending catchup doing ] def /fresh 41 def /fresh fresh 1 add def } /later T send pop
+1 go
+seen [ (my rate) (my queue) (my tickn) (my play) (my cancel) (my pending) (my catchup) (my doing) ]
+true 0 1 7 { dup 4 index exch get exch 3 index exch get eq and } for 3 1 roll pop pop
+(a callback with no owner sees the program's names, not the timeline's fields or messages) check
+fresh 42 eq (and what it defines is defined where the program's code would define it) check
+{ rate } T send 30 eq (the timeline's own fields are untouched) check
+[ /rate /queue /tickn /play /cancel /pending /catchup /doing ] { userdict exch undef } forall
+
+/T new-tl def
+/mine 3 dict def
+mine begin
+  /local 1 def
+  1 { /local local 1 add def } /later T send pop
+  1 go
+end
+mine /local get 2 eq userdict /local known not and (a callback defines into the dictionary that was open where the tick was sent) check
+
+/Lamp Object << /lit false /level 0 /presses 0 >> classbegin
+  /light { << /of self /field /level /to 1 /ticks 4 /done { /lit true def } >> /play T send pop } def
+  /count3 { 1 { /presses presses 1 add def } /every T send } def
+  /ownedtimer { << /call { /presses presses 10 add def } /delay 1 /owner self >> /play T send pop } def
+classend def
+/T new-tl def
+/lamp << >> /new Lamp send def
+/light lamp send
+2 go { level } lamp send 0.5 near { lit } lamp send not and
+2 go { level } lamp send 1 eq and { lit } lamp send and (a tween moves an object's field, and its /done runs as a method of the object) check
+/ownedtimer lamp send 1 go { presses } lamp send 10 eq (a call with an owner runs as a method of the owner) check
+lamp /busy? T send not (and is cancelled by it) check
+/T new-tl def
+/boxed << /x 0 >> def /hits 0 def
+<< /of boxed /field /x /to 2 /ticks 2 /done { /hits hits 1 add def } >> /play T send pop
+2 go hits 1 eq boxed /hits known not and (the callbacks of a plain dictionary run as plain code) check
+tidy (section 8 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 9. /pose: a timeline as a function of the tick
+% ---------------------------------------------------------------------------
+% ( timeline dict -- ) the same plan onto a timeline: two tweens of x one after
+% the other, a late tween of y from a value, a group, a colour, and calls
+/plan {
+  /pd exch def /pt exch def
+  [ << /of pd /field /x /to 30 /ticks 6 /ease /back-out >> 2 << /of pd /field /x /to 5 /ticks 4 /ease /sine-inout >> ] /play pt send pop
+  << /of pd /field /y /from -4 /to 4 /ticks 5 /delay 3 /ease /bounce-out >> /play pt send pop
+  << /together [ << /of pd /field /c /to [ 1 0 0.5 ] /ticks 7 >> << /of pd /field /z /to 9 /ticks 0 /delay 4 >> ] >> /play pt send pop
+  3 { (never) say } /later pt send pop
+} def
+/fields { [ exch dup /x get exch dup /y get exch dup /z get exch /c get aload pop ] } def   % ( dict -- nums )
+/A new-tl def /da << /x 1 /y 2 /z 3 /c [ 0 0 0 ] >> def A da plan
+/B new-tl def /db << /x 1 /y 2 /z 3 /c [ 0 0 0 ] >> def B db plan
+hush
+true 0 1 14 {
+  dup /pose A send
+  dup 0 gt { /advance B send } if pop
+  da fields db fields same-nums and
+} for
+(posing at tick k gives the fields k single ticks give, for every k) check
+hush 14 /pose A send said () eq /ticks A send 0 eq and /pending A send 6 eq and (posing runs no call and changes neither the clock nor the list) check
+9 /pose A send /at9 da fields def 2 /pose A send 9 /pose A send da fields at9 same-nums
+(the same tick gives the same fields, whatever was posed before) check
+-5 /pose A send da fields [ 1 2 3 0 0 0 ] same-nums (before the start every field is as it was when the tweens were played) check
+1000 /pose A send da fields [ 5 4 9 1 0 0.5 ] same-nums (after the end every tween is on its /to) check
+1.5 /pose A send /mid da /x get def 1 /pose A send /lo1 da /x get def 2 /pose A send
+mid lo1 gt mid da /x get lt and (a tick between two whole ticks gives a value between theirs) check
+/got null def /A new-tl def
+<< /via { /got exch def } /from 10 /to 20 /ticks 4 >> /play A send pop
+1 /pose A send got 12.5 near (posing hands /via its value) check
+/A new-tl def << /of << /x 0 >> /field /x /to 1 /ticks 2 >> /play A send pop /advance A send
+{ 1 /pose A send } failure
+(timeline: /pose is for a timeline that has not been advanced; make another one for /advance) eq
+(a timeline that has been advanced is not posed) check
+tidy (section 9 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 10. Two timelines, room, and the same run twice
+% ---------------------------------------------------------------------------
+/A new-tl def /B new-tl def hush
+1 { (a) say } /later A send pop 1 { (b) say } /later B send /idb exch def
+idb 1 eq /pending A send 1 eq and /advance B send said (b) eq and /ticks A send 0 eq and /pending A send 1 eq and
+(two timelines share nothing) check
+/A new-tl def hush
+1 { (a) say 3 /advanceby B send } /later A send pop
+/B new-tl def 2 { (b) say } /later B send pop
+/advance A send said (ab) eq /ticks B send 3 eq and (a callback may advance another timeline) check
+
+/A << /capacity 3 >> /new Timeline send def
+1 { } /later A send pop 1 { } /later A send pop
+{ [ { } { } ] /play A send } failure
+(timeline: more than /capacity things would be waiting; cancel some, or make the timeline with a larger /capacity) eq
+/pending A send 2 eq and (a play that would pass /capacity is refused whole) check
+1 { } /later A send pop /advance A send 1 { } /later A send pop /pending A send 1 eq (room comes back as things finish) check
+
+{ 20 go } scripted /yb exch def /xb exch def /sb exch def
+{ 20 go } scripted /ya exch def /xa exch def /sa exch def
+sa sb eq xa xb eq and ya yb eq and sa s1 eq and (the same run twice gives the same state, to the last bit) check
+
+/Slow Timeline << >> classbegin
+  /advance { /advance super send /advance super send } def
+classend def
+/S << >> /new Slow send def hush
+2 { (s) say } /later S send pop /advance S send said (s) eq (a subclass of Timeline is a timeline) check
+tidy (section 10 leaves nothing open) check
+
+% ---------------------------------------------------------------------------
+% 11. Easing: psanim's names, ends, and values at a few points
+% ---------------------------------------------------------------------------
+tl-easings length 35 eq (thirty-five curves) check
+true tl-easings { /nm exch def 1 nm tl-ease 1 near and nm /hold ne { 0 nm tl-ease 0 near and } if } forall
+(every curve starts at 0 and ends at 1) check
+true tl-easings { /nm exch def -3 nm tl-ease 0 nm tl-ease near and 7 nm tl-ease 1 nm tl-ease near and } forall
+(the input is held to 0..1) check
+true [ /quad-inout /cubic-inout /quart-inout /quint-inout /sine-inout /expo-inout /circ-inout /back-inout /elastic-inout /bounce-inout ] {
+  /nm exch def [ 0.1 0.25 0.4 0.5 ] { dup nm tl-ease exch 1 exch sub nm tl-ease add 1 near and } forall
+} forall
+(the -inout curves are symmetric about the middle) check
+0.25 /linear tl-ease 0.25 near 0.25 /smooth tl-ease 0.15625 near and 0.25 /smoother tl-ease 0.103515625 near and (linear, smooth, smoother) check
+0.25 /quad-in tl-ease 0.0625 near 0.25 /cubic-out tl-ease 0.578125 near and 0.25 /quart-inout tl-ease 0.03125 near and
+0.75 /quint-inout tl-ease 0.984375 near and (the powers) check
+0.25 /sine-in tl-ease 0.0761205 near 0.25 /sine-out tl-ease 0.3826834 near and 0.25 /sine-inout tl-ease 0.1464466 near and (the sines) check
+0.25 /expo-in tl-ease 0.0055243 near 0.25 /expo-out tl-ease 0.8232233 near and 0.75 /expo-inout tl-ease 0.984375 near and (the exponentials) check
+0.25 /circ-in tl-ease 0.0317542 near 0.25 /circ-out tl-ease 0.6614378 near and 0.25 /circ-inout tl-ease 0.0669873 near and (the circles) check
+0.25 /back-in tl-ease -0.0641366 near 0.25 /back-out tl-ease 0.8174098 near and 0.25 /back-inout tl-ease -0.0996818 near and (back overshoots) check
+0.25 /elastic-in tl-ease -0.0055243 near 0.25 /elastic-out tl-ease 0.9116117 near and 0.25 /elastic-inout tl-ease 0.0119694 near and (elastic) check
+0.25 /bounce-in tl-ease 0.0273438 near 0.25 /bounce-out tl-ease 0.4726563 near and 0.75 /bounce-inout tl-ease 0.8828125 near and (bounce) check
+0.25 /spring tl-ease 1.1366 0.001 sub gt 0.99 /hold tl-ease 0 eq and 1 /hold tl-ease 1 eq and (spring and hold) check
+tidy (section 11 leaves nothing open) check
+
+passed 20 string cvs print ( of ) print total 20 string cvs print ( checks passed) =
