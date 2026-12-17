@@ -1,6 +1,6 @@
 ---
 name: object-postscript
-description: Write pscat PostScript with classes and messages using lib/oop.ps (classbegin, classend, send, self, super, traits, protocols, oop-sender, oop-bound, oop-advise, oop-trace), nested canvases that paint and hit-test themselves with lib/canvas.ps (Canvas, Surface, adopt, pick, tick), and events for them with lib/events.ps (Events, ev-on, post, play, replay). Use when several kinds of thing answer one request differently (shapes that draw themselves, widgets, invoice lines), when a thing keeps state between requests, when a screen is made of overlapping, turned or pressed parts (a clock, cards, a dashboard, a control panel that takes presses and keys), or when a class must describe itself. Lists of plain records use functional-postscript; plain rendering uses the pscat skill.
+description: Write pscat PostScript with classes and messages using lib/oop.ps (classbegin, classend, send, self, super, traits, protocols, oop-sender, oop-bound, oop-advise, oop-trace), nested canvases that paint and hit-test themselves with lib/canvas.ps (Canvas, Surface, adopt, pick, tick), events for them with lib/events.ps (Events, ev-on, post, play, replay), and timers and eased tweens on a clock the host ticks with lib/timeline.ps (Timeline, play, later, every, cancel, advance). Use when several kinds of thing answer one request differently (shapes that draw themselves, widgets, invoice lines), when a thing keeps state between requests, when a screen is made of overlapping, turned or pressed parts (a clock, cards, a dashboard, a control panel that takes presses and keys), when a field must move over time or something must happen after a delay, or when a class must describe itself. Lists of plain records use functional-postscript; plain rendering uses the pscat skill.
 ---
 <!-- Contributors: tests/skill_blocks.rs runs every postscript code fence under plugin/skills on a bare install and fails on any error. A fragment that cannot run alone is fenced as "postscript partial". -->
 
@@ -265,6 +265,82 @@ showpage
   same way delivers the same events at the same ticks.
 - `ev-want` (no procedure) sends the event to the canvas's `/handle`: use it
   in a class's `/init`, and override `/handle`.
+
+## Timelines: timers and tweens on a clock you tick
+
+`lib/timeline.ps` (load it after `lib/oop.ps`; it needs nothing else) moves
+fields over time and runs procedures at given ticks. Time is a count of whole
+ticks that only the host moves, so the same ticks give the same state on
+pscat, on Ghostscript and in psanim. A tween's target is any dictionary or
+object: a canvas, a widget, a plain record. The full guide is
+[timeline.md](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/timeline.md).
+
+```postscript
+(lib/oop.ps) run
+(lib/timeline.ps) run
+/clock << /rate 30 /strict true >> /new Timeline send def   % strict while you write: errors reach you
+
+/Card Object << /y 0 /fade 0 /shown false >> classbegin
+  /reveal {                               % a sequence: rise, wait, then fade in; /done is a method of the card
+    [ << /of self /field /y /to 100 /ticks 12 /ease /back-out >>
+      6
+      << /of self /field /fade /to 1 /ticks 9 /done { /shown true def } >>
+    ] /play clock send pop
+  } def
+  /draw { 1 fade sub setgray 40 y 120 60 rectfill } def
+classend def
+/card << >> /new Card send def
+/reveal card send
+
+/beats 0 def
+10 { /beats beats 1 add def } /every clock send /pulse exch def   % every 10 ticks, until cancelled
+15 { (half way) = } /later clock send pop                         % once, 15 ticks on
+
+27 { /advance clock send } repeat         % the host: one tick each
+{ y } card send =  { shown } card send =  beats =
+card /busy? clock send =                  % nothing of the card's is left
+pulse /cancel clock send                  % by id; also by owner (card /cancel) or group name
+/draw card send showpage
+```
+
+```output
+half way
+100
+true
+2
+false
+```
+
+- **A step** for `/play`: a tween `<< /of obj /field /x /to v /ticks n >>`
+  (optional `/from /ease /delay /done /owner /group`; `/via proc` with `/from`
+  in place of `/of` and `/field`), a procedure (a call), a whole number (a
+  pause), an array (one after another), `<< /together [ ... ] >>` (side by
+  side). `/to` is a number or an array of numbers. An unknown key is refused.
+- **Timers:** `ticks proc /later`, `ticks proc /every`; both answer an id.
+- **The clock:** `/advance` (one tick), `n /advanceby`, `tick /advanceto`,
+  `/ticks`, `/seconds`, `seconds /ticksof`. From a host's own time:
+  `t /ticksof clock send /advanceto clock send`.
+- **Cancel** by id, group name or owner: `x /cancel`; `/cancelall`;
+  `x /busy?`; `/pending`; `/endtick`. A cancelled tween stays where it is
+  and runs no `/done`.
+- **Order:** on one tick, by the tick each thing was due and then the order
+  it was set. Nothing runs on the tick it is set, so a timer for 0 ticks runs
+  on the next.
+- **Callbacks** with an object as owner run as its method (fields bare,
+  `def` sets them); a tween's owner is its target. With no owner they run as
+  plain code. An error is held, counted (`/failures`, `/failed`) and the tick
+  goes on, unless the timeline is `/strict true`.
+- **Easing** is psanim's thirty-five names: `/linear /smooth /spring /hold`
+  and `/quad /cubic /quart /quint /sine /expo /circ /back /elastic /bounce`
+  with `-in`, `-out`, `-inout`. `x /cubic-out tl-ease` gives a value.
+- **With a surface:** `screen /attach clock send`, and each tick of the
+  surface is a tick of the clock, between its input and its paint.
+- **In psanim:** `/step { /advance clock send } def` in a stateful movie; in
+  a pure one never advance, and start `scene` with
+  `globaltime 30 mul /pose clock send`. Call the timeline `MyClock`, not
+  `clock`, there: `clock` is psanim's word.
+- **A long step** (`100000 /advanceby`) runs only the last `/catchup` (240)
+  ticks one by one; a repeating timer fires once for the gap.
 
 ## Mistakes to avoid
 

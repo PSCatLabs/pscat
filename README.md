@@ -138,6 +138,7 @@ Everything else is in [`docs/guides/`](docs/guides/README.md):
 - [Objects in PostScript](docs/guides/objects.md): classes, messages, traits and protocols (`lib/oop.ps`), for shapes and widgets that draw themselves
 - [Canvases](docs/guides/canvas.md): nested surfaces that paint and hit-test themselves (`lib/canvas.ps`), for clocks, cards, dials and dashboards
 - [Events](docs/guides/events.md): presses, keys and messages for a tree of canvases (`lib/events.ps`), delivered in a fixed order with a log that replays
+- [Timelines](docs/guides/timeline.md): timers and eased tweens on a clock the host ticks (`lib/timeline.ps`), for anything that moves or happens later
 
 ## For AI agents
 
