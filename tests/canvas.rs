@@ -407,6 +407,61 @@ fn the_library_takes_none_of_psanims_words() {
     }
 }
 
+// --- The desk again. examples/canvas_desk.ps is examples/oop_psanim/desk.ps
+// rebuilt on the library: its Canvas class, its delivery down the tree and
+// its tick are gone from the program. It must paint what desk.ps paints.
+
+fn desk_frame(file: &str, ticks: u32) -> Vec<u8> {
+    let mut it = Interp::with_page(720, 450).expect("test page");
+    it.run_str(&format!("/DeskFrameAt {ticks} def ({file}) run"))
+        .unwrap_or_else(|e| panic!("{file}: {}", it.error_report(&e)));
+    assert_eq!(it.dict_stack_len(), 3, "{file}: a dictionary was left open");
+    assert!(it.operand_stack().is_empty(), "{file}: operands left behind");
+    assert_eq!(it.gsave_depth(), 0, "{file}: a gsave was left open");
+    it.gfx().pixmap.data().to_vec()
+}
+
+#[test]
+fn the_desk_on_the_library_paints_what_desk_ps_paints() {
+    // The moments of desk.ps's film strip: before anything, after the Pause
+    // press, the Build event, the lift, the dial press, and at the end.
+    let mut frames = Vec::new();
+    for ticks in [0, 30, 70, 84, 97, 140] {
+        let new = desk_frame("examples/canvas_desk.ps", ticks);
+        let old = desk_frame("examples/oop_psanim/desk.ps", ticks);
+        assert!(new == old, "the frame after {ticks} ticks differs");
+        frames.push(new);
+    }
+    // Negative control: the moments are different pictures, so the
+    // comparison is not of six copies of one frame.
+    for pair in frames.windows(2) {
+        assert!(pair[0] != pair[1], "two moments are the same picture");
+    }
+}
+
+#[test]
+fn the_canvas_examples_take_none_of_psanims_words() {
+    for (file, w, h) in [
+        ("examples/canvas_desk.ps", 1110, 1074),
+        ("examples/canvas_frame.ps", 960, 600),
+    ] {
+        let src = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(src.contains("(lib/oop.ps) run"), "{file}: loads lib/oop.ps");
+        let src = src.replacen(
+            "(lib/oop.ps) run",
+            &format!("(lib/oop.ps) run {}", reserve_psanim_words()),
+            1,
+        );
+        let mut it = Interp::with_page(w, h).expect("test page");
+        it.run_str(&src)
+            .unwrap_or_else(|e| panic!("{file}: {}", it.error_report(&e)));
+        assert_eq!(it.dict_stack_len(), 3, "{file}: a dictionary was left open");
+        assert!(it.operand_stack().is_empty(), "{file}: operands left behind");
+        assert_eq!(it.gsave_depth(), 0, "{file}: a gsave was left open");
+        assert_eq!(it.open_group_count(), 0, "{file}: a group was left open");
+    }
+}
+
 // --- Cost. Steps are counted through the command line's step limit, as
 // tests/oop.rs counts a send: the fewest steps that let the program finish.
 
