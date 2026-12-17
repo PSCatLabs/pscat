@@ -1,8 +1,9 @@
 # Live surfaces: canvases, and what events and timelines build on
 
-Status: phase 1.1 (#1825) is built, `lib/canvas.ps`. Phases 1.2 (events,
-#1826) and 1.3 (timelines, #1827) are written against the interface in
-section 6. This page records what the canvas library is, why each rule is
+Status: phase 1.1 (#1825) is built, `lib/canvas.ps`. Phase 1.2 (events,
+#1826) is built on the interface in section 6, `lib/events.ps`
+([`live-events.md`](live-events.md)); phase 1.3 (timelines, #1827) is
+written against the same section. This page records what the canvas library is, why each rule is
 the way it is, what it reuses, its limits, and what is deliberately left
 out. The page for a user is [`docs/guides/canvas.md`](../guides/canvas.md).
 
@@ -211,6 +212,11 @@ with an interest) using only the messages above, and
 `examples/canvas_desk.ps` is the whole desk done that way. Neither reaches
 into a `cv--` name.
 
+`lib/events.ps` (#1826) was then built on this section without a change to
+`lib/canvas.ps`. It delivers a pointer event along the pick's path and does
+not fall through to the canvas beneath; the reasons are in
+[`live-events.md`](live-events.md), section 3, rule 5.
+
 What the seam does not give, on purpose: a way to add a method to every
 canvas. An events library that wants `/press` on a canvas provides a
 subclass or a procedure that takes the canvas.
@@ -277,7 +283,7 @@ need.
 
 | Not built | Why | Where it would go |
 |---|---|---|
-| Events: queue, interests, focus, replay log | phase 1.2 | #1826, on section 6 |
+| Events: queue, interests, focus, replay log | built since, as `lib/events.ps` | [`live-events.md`](live-events.md) |
 | Timers, easing, sequences | phase 1.3 | #1827 |
 | Widgets, layout, themes | need events first | roadmap 1.4 |
 | A tree that describes itself as data | needs interests to be worth reading | roadmap 1.5; `/tree` prints a text outline today |
