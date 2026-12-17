@@ -1,6 +1,6 @@
 ---
 name: object-postscript
-description: Write pscat PostScript with classes and messages using lib/oop.ps (classbegin, classend, send, self, super, traits, protocols, oop-sender, oop-bound, oop-advise, oop-trace). Use when several kinds of thing answer one request differently (shapes that draw themselves, widgets, invoice lines), when a thing keeps state between requests, or when a class must describe itself. Lists of plain records use functional-postscript; plain rendering uses the pscat skill.
+description: Write pscat PostScript with classes and messages using lib/oop.ps (classbegin, classend, send, self, super, traits, protocols, oop-sender, oop-bound, oop-advise, oop-trace), and nested canvases that paint and hit-test themselves with lib/canvas.ps (Canvas, Surface, adopt, pick, tick). Use when several kinds of thing answer one request differently (shapes that draw themselves, widgets, invoice lines), when a thing keeps state between requests, when a screen is made of overlapping, turned or pressed parts (a clock, cards, a dashboard), or when a class must describe itself. Lists of plain records use functional-postscript; plain rendering uses the pscat skill.
 ---
 <!-- Contributors: tests/skill_blocks.rs runs every postscript code fence under plugin/skills on a bare install and fails on any error. A fragment that cannot run alone is fenced as "postscript partial". -->
 
@@ -113,6 +113,81 @@ actors work:
   state from tick zero): keep `/step` deterministic, with a fixed `dt`, `rand`
   seeded by `srand`, no wall clock (`realtime`, `usertime`), and no change made
   in `/draw`.
+
+## Canvases: nested parts that are painted and pressed
+
+`lib/canvas.ps` (load it after `lib/oop.ps`) is for a screen whose parts
+overlap, turn, clip each other or are pressed: a clock, cards, dials, a
+dashboard. A canvas has a place in its parent (`x y angle sx sy`), a shape
+(any path, the box `0 0 w h` by default), a drawing and kids; the tree
+paints back to front with each canvas clipped to its shape, and `/pick`
+finds the top canvas at a point by the same shapes. `/draw`, `/shape` and
+`/handler` are fields holding procedures that run as methods of the canvas.
+Like `lib/oop.ps` it is in builds of `main` made after 0.8.0 and not in a
+release yet. The guide is
+[canvas.md](https://github.com/PSCatLabs/pscat/blob/main/docs/guides/canvas.md).
+
+```postscript
+(lib/oop.ps) run
+(lib/canvas.ps) run
+
+/screen << /w 400 /h 240 /rate 30
+           /draw { 0.1 0.12 0.22 setrgbcolor 0 0 w h rectfill } >> /new Surface send def
+/dial << /x 120 /y 120 /w 160 /h 160 /tag (dial)
+         /shape { 0 0 80 0 360 arc closepath }               % a disc about the origin
+         /draw  { 0.95 0.92 0.85 setrgbcolor -80 -80 160 160 rectfill } >> /new Canvas send def
+/hand << /w 6 /h 70 /clips false /tag (hand)
+         /draw { 0.9 0.4 0.25 setrgbcolor -3 0 6 70 rectfill } >> /new Canvas send def
+/chip << /x 300 /y 120 /w 120 /h 44 /angle 8 /tag (chip) /props << /lit false >>
+         /shape { -60 -22 moveto 120 0 rlineto 0 44 rlineto -120 0 rlineto closepath }
+         /draw  { /lit /prop self send { 0.96 0.68 0.37 } { 0.3 0.3 0.5 } ifelse setrgbcolor -60 -22 120 44 rectfill }
+         /handler { pop /lit /lit /prop self send not /setprop self send true }
+      >> /new Canvas send def
+hand /adopt dial send   dial /adopt screen send   chip /adopt screen send
+
+/time /sweep { pop { /angle angle 6 sub def } hand send } /on screen send   % runs every tick
+/press {                                  % ( x y -- ) offer a press to the top canvas, then its parents
+  /pick screen send dup null eq { pop } {
+    /path get dup length 1 sub -1 0 { 1 index exch get << /Name /Down >> exch /handle exch send { exit } if } for pop
+  } ifelse
+} def
+
+10 { /advance screen send } repeat        % input, then time: ten ticks, no painting
+300 120 press                             % the chip takes it
+/paint screen send                        % the tree, back to front
+146 135 /pick screen send /canvas get { tag } exch send =   % a point on the turned hand
+{ angle } hand send =   /lit /prop chip send =
+showpage
+```
+
+```output
+hand
+-60
+true
+```
+
+- **Tree:** `kid /adopt parent send`, `kid index /insert parent send`,
+  `/detach`, `/tofront`, `/toback`; `/canvases` lists a tree in paint order,
+  `/tree` prints it. A canvas cannot go inside itself.
+- **Fields to set:** `visible`, `alpha` (below 1 fades the canvas and its
+  kids as one picture), `clips false` (draw outside the shape), `pickable
+  false`, `tag`, `xform` (a matrix).
+- **Points:** `/toparent`, `/fromparent`, `/toroot`, `/fromroot`; `/pick`
+  answers `<< /canvas /x /y /path >>` or null, `/pickall` every canvas at the
+  point, top first.
+- **Surface:** `phase key proc /on surface send` with `/input`, `/time` or
+  `/paint` (each proc takes the surface) or `/tree` (`surface canvas what`).
+  `/advance` runs input then time; `/paint` paints; `/tick` does both. In
+  psanim: `/advance` in `step`, `/paint` in `scene`.
+- **A class of canvas** overrides `/outline`, `/content` and `/handle`:
+  `/Card Canvas << /title () >> classbegin /content { ... } def classend def`.
+- **`def` in a `/draw` sets fields only:** `/draw { /r 5 def ... }` is
+  `oop: undeclared field /r`. Keep values on the stack, or wrap the part
+  that needs names (or calls a `lib/` procedure) in `{ ... } oop-scratch`.
+- **A `/draw` cannot move the kids:** its matrix, clip and colour end with
+  it. Place a kid with its own `x y angle sx sy`.
+- **A failed drawing** leaves the graphics state as `/paint` found it and
+  passes the error on; `cv-failed` is the canvas that failed.
 
 ## Mistakes to avoid
 

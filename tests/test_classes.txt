@@ -48,6 +48,7 @@ interpreter  bbox_ignored_note.rs
 interpreter  bbox_page.rs
 interpreter  binobj.rs
 postscript   call_flag_1564.rs
+postscript   canvas.rs
 postscript   capabilities.rs
 postscript   capi.rs
 interpreter  catalog.rs

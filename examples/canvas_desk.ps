@@ -1,0 +1,275 @@
+%!PS-Adobe-3.0
+%%Title: The desk of canvases again, on lib/canvas.ps
+%%BoundingBox: 0 0 1110 1074
+%%EndComments
+% examples/oop_psanim/desk.ps, the sketch that came before lib/canvas.ps
+% (#1811), rebuilt on the library (#1825). It paints the same pixels, frame
+% for frame (tests/canvas.rs compares them), with these parts gone from
+% the program because the library has them:
+%
+%   desk.ps wrote itself            here it is
+%   -----------------------------   ------------------------------------------
+%   Canvas: box, /outline, kids,    lib/canvas.ps's Canvas. Window, Button,
+%   /adopt, /lift, /paint, /hits?   Bouncer, Gauge and Dial are subclasses of it.
+%   /deliver, down the tree         /pickall: the canvases under the point, top
+%                                   first; the first that wants the event's
+%                                   name gets it, with the point in its own
+%                                   space (DeskDeliver).
+%   /announce                       /canvases: the tree in paint order.
+%   /wants, a field                 /setprop and /prop: a value kept on a
+%                                   canvas, since a class is closed.
+%   Desk /tick: queue, then procs   a Surface's tick: the queue is registered
+%                                   under /input, the round of "processes"
+%                                   under /time, and the status bar and the
+%                                   pointer under /paint.
+%
+% What is still the program's own is what #1826 (events) and #1827 (timers)
+% are for: the queue, the interests and the delivery rule, and the stepping.
+%
+%   pscat --page 1110x1074 --png canvas_desk.png examples/canvas_desk.ps
+%
+%   /DeskFrameAt 80 def (examples/canvas_desk.ps) run
+%       paints one 720 by 450 frame, the desk after 80 ticks.
+%
+% In psanim it is a stateful clip, as desk.ps is (checked with psanim 0.2.0 at
+% a9e8c746 on pscat 0.8.0; lib/canvas.ps is not in that pscat, hence the read root):
+%
+%   psanim sheet --read-root . examples/canvas_desk.ps -o sheet.png
+
+(lib/functional.ps) run
+(lib/oop.ps) run
+(lib/canvas.ps) run
+
+/DeskW 720 def  /DeskH 450 def
+/DeskRate 30 def
+/DeskDt 1 DeskRate div def
+
+% --- plain helpers ---------------------------------------------------------------
+/DeskJoin {                                   % ( a b -- ab ) two arrays into one
+  2 copy length exch length add array
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} def
+/DeskBox { 4 2 roll moveto 1 index 0 rlineto 0 exch rlineto neg 0 rlineto closepath } def  % ( x y w h -- )
+/DeskFace { /Helvetica findfont exch scalefont setfont } def                              % ( size -- )
+/DeskBold { /Helvetica-Bold findfont exch scalefont setfont } def
+/DeskNum { round cvi 12 string cvs } def      % ( n -- string )
+/DeskCat {                                    % ( s1 s2 -- s1s2 )
+  2 copy length exch length add string
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} def
+/DeskWants? {                                 % ( name canvas -- bool ) is the name among its interests?
+  /wants /prop 3 -1 roll send dup null eq { pop pop false } {
+    false exch { 2 index eq or } forall exch pop
+  } ifelse
+} def
+/DeskWant { /wants 3 1 roll exch /setprop exch send } def     % ( canvas [ names ] -- )
+
+% --- Window: a frame with a title bar; a press on it lifts it ---------------------
+
+/Window Canvas << /title () /tint [0.24 0.3 0.45] >> classbegin
+  /content {
+    0.99 0.98 0.96 setrgbcolor 0 0 w h DeskBox fill
+    tint aload pop setrgbcolor 0 h 24 sub w 24 DeskBox fill
+    1 setgray 16 DeskBold 10 h 18 sub moveto title show
+    0.2 0.22 0.3 setrgbcolor 1.5 setlinewidth 0.75 0.75 w 1.5 sub h 1.5 sub DeskBox stroke
+  } def
+  /handle { pop  /tofront self send  (lifted the ") title DeskCat (" window) DeskCat /say desk send  true } def
+classend def
+
+% --- Button: a press flips it and runs its action ---------------------------------
+
+/Button Canvas << /caption (Pause) /other (Resume) /pressed false /action { } >> classbegin
+  /outline { newpath 6 0 moveto w 0 w h 6 arct w h 0 h 6 arct 0 h 0 0 6 arct 0 0 w 0 6 arct closepath } def
+  /content {
+    pressed { 0.84 0.42 0.26 } { 0.2 0.5 0.46 } ifelse setrgbcolor outline fill
+    1 setgray 15 DeskBold pressed { other } { caption } ifelse
+    dup stringwidth pop w exch sub 2 div h 2 div 5 sub moveto show
+  } def
+  /handle { pop /pressed pressed not def  action  true } def   % the field holds a procedure, so its name runs it
+classend def
+
+% --- Bouncer: a canvas that is also a "process" (the desk sends it /move) ---------
+
+/Bouncer Canvas << /bx 40 /by 60 /vx 130 /vy 95 /running true >> classbegin
+  /content {
+    0.93 0.94 0.97 setrgbcolor 0 0 w h DeskBox fill
+    0.8 0.82 0.88 setrgbcolor 0.5 setlinewidth
+    20 20 w { 0 moveto 0 h rlineto stroke } for
+    running { 0.2 0.35 0.75 } { 0.55 0.57 0.62 } ifelse setrgbcolor
+    newpath bx by 11 0 360 arc fill
+  } def
+  /move {                                      % ( seconds -- )
+    running {
+      dup vx mul bx add /bx exch def  vy mul by add /by exch def
+      bx 11 lt { /bx 11 def /vx vx abs def } if
+      bx w 11 sub gt { /bx w 11 sub def /vx vx abs neg def } if
+      by 11 lt { /by 11 def /vy vy abs def } if
+      by h 11 sub gt { /by h 11 sub def /vy vy abs neg def } if
+    } { pop } ifelse
+  } def
+  /toggle { /running running not def
+            running { (the button resumed the ball) } { (the button paused the ball) } ifelse /say desk send } def
+classend def
+
+% --- Gauge: wants /Build events, which carry a number; eases toward it ------------
+
+/Gauge Canvas << /shown 0.18 /goal 0.18 >> classbegin
+  /content {
+    0.88 0.89 0.92 setrgbcolor 0 0 w 18 DeskBox fill
+    0.2 0.5 0.46 setrgbcolor 0 0 w shown mul 18 DeskBox fill
+    0.2 0.22 0.3 setrgbcolor 24 DeskBold 0 30 moveto shown 100 mul DeskNum show (%) show
+    14 DeskFace 0.36 0.38 0.46 setrgbcolor 76 32 moveto (of the build, as last sent) show
+  } def
+  /handle { /Value get /goal exch def
+            (the gauge took /Build ) goal 100 mul DeskNum DeskCat (%) DeskCat /say desk send  true } def
+  /move { 4 mul goal shown sub mul shown add /shown exch def } def     % ( seconds -- ) ease toward the goal
+classend def
+
+% --- Dial: a round canvas. Its shape is a circle, so its corners are not it -------
+
+/Dial Canvas << /turn 0 >> classbegin
+  /outline { newpath w 2 div h 2 div w 2 div 0 360 arc closepath } def
+  /content {
+    0.99 0.98 0.96 setrgbcolor outline fill
+    0.2 0.22 0.3 setrgbcolor 3 setlinewidth newpath w 2 div h 2 div w 2 div 1.5 sub 0 360 arc stroke
+    gsave w 2 div h 2 div translate
+      0 30 330 { gsave rotate 0 w 2 div 9 sub moveto 0 5 rlineto 1 setlinewidth stroke grestore } for
+      turn neg rotate 0.84 0.42 0.26 setrgbcolor 2.5 setlinewidth 0 0 moveto 0 w 2 div 14 sub lineto stroke
+    grestore
+  } def
+  /move { 72 mul turn add /turn exch def } def                         % ( seconds -- ) one turn in 5 s
+  /handle { pop /turn 0 def (the dial went back to twelve) /say desk send  true } def
+classend def
+
+% --- Desk: the root surface, with the event queue and the round of processes -------
+
+/Desk Surface << /procs [ ] /queue [ ] /deskNote (the classes are loaded; nothing has happened yet)
+                 /px -40 /py -40 /ring 99 /seen 0 >> classbegin
+  /spawn { 1 array astore procs exch DeskJoin /procs exch def } def    % ( object -- ) it will get /move
+  /post { 1 array astore queue exch DeskJoin /queue exch def } def     % ( event -- )
+  /say { /deskNote exch def } def                                      % ( string -- )
+  /handle { pop (nothing wanted that press but the desk) say  true } def
+  /content {
+    0.83 0.8 0.74 setrgbcolor 0 0 w h DeskBox fill
+    0.79 0.76 0.7 setrgbcolor 36 36 w { 40 moveto 0 h rlineto 0.6 setlinewidth stroke } for
+  } def
+  /deliver {                                   % ( event -- ) to the top canvas under it that wants it
+    dup /X get /px exch def  dup /Y get /py exch def  /ring 0 def
+    px py /pickall self send {                 % event hit
+      1 index /Name get 1 index /canvas get DeskWants? {
+        % the handler's copy of the event carries the point in its own space
+        1 index dup length dict copy dup /X 3 index /x get put dup /Y 3 index /y get put
+        exch /canvas get /handle exch send { exit } if
+      } { pop } ifelse
+    } forall
+    pop
+  } def
+  /announce {                                  % ( event -- ) to every canvas that wants its name
+    /canvases self send {
+      1 index /Name get 1 index DeskWants? { 1 index exch /handle exch send pop } { pop } ifelse
+    } forall
+    pop
+  } def
+  /pump {                                      % the /input phase: take the queue; handlers may post more
+    /ring ring 1 add def
+    queue /queue [ ] def
+    { dup /X known { deliver } { announce } ifelse } forall
+  } def
+  /turnall { procs { DeskDt exch /move exch send } forall } def          % the /time phase
+  /bar {                                       % the /paint phase: what the desk paints over its kids
+    0.16 0.17 0.22 setrgbcolor 0 0 w 40 DeskBox fill
+    0.75 0.74 0.72 setrgbcolor 17 DeskFace 14 13 moveto
+    (tick ) show tickn 12 string cvs show
+    0.98 0.96 0.9 setrgbcolor 17 DeskBold 110 13 moveto deskNote show
+    ring 12 lt {                               % a ring where the last press landed
+      0.84 0.42 0.26 setrgbcolor 2 setlinewidth newpath px py ring 2 mul 4 add 0 360 arc stroke
+    } if
+    px 0 ge {                                  % and the pointer
+      gsave px py translate
+      newpath 0 0 moveto 0 -17 lineto 4.5 -13 lineto 8 -20 lineto 11 -18.5 lineto 7.5 -12 lineto 13 -12 lineto closepath
+      gsave 1 setgray fill grestore 0 setgray 1 setlinewidth stroke
+      grestore
+    } if
+  } def
+classend def
+
+% --- build the desk once -----------------------------------------------------------
+
+/desk << /w DeskW /h DeskH /rate DeskRate >> /new Desk send def
+/input /queue { /pump exch send } /on desk send
+/time /procs { /turnall exch send } /on desk send
+/paint /bar { /bar exch send } /on desk send
+
+/DeskBuild {
+  12 dict begin
+  /ball   << /x 12 /y 50 /w 276 /h 144 >> /new Bouncer send def
+  /pause  << /x 12 /y 12 /w 124 /h 28 /action /toggle ball oop-bound >> /new Button send def
+  /winA   << /x 40 /y 170 /w 300 /h 230 /title (Ball) >> /new Window send def
+  /gauge  << /x 16 /y 22 /w 268 /h 60 >> /new Gauge send def
+  /winB   << /x 262 /y 70 /w 300 /h 132 /title (Build) /tint [0.42 0.26 0.36] >> /new Window send def
+  /dial   << /x 596 /y 318 /w 84 /h 84 >> /new Dial send def
+  [ winA winB pause dial desk ] { [ /Down ] DeskWant } forall
+  gauge [ /Build ] DeskWant
+  ball /adopt winA send  pause /adopt winA send  gauge /adopt winB send
+  winB /adopt desk send  winA /adopt desk send  dial /adopt desk send     % winA starts on top
+  ball /spawn desk send  gauge /spawn desk send  dial /spawn desk send
+  end
+} def
+DeskBuild
+% --- the agent's side: small dictionaries, sent after the program ------------------
+
+/DeskScript [
+  [  20 << /Name /Down /X 58 /Y 195 >> ]            % press Pause, in the Ball window (its left end, so the pointer leaves the label clear)
+  [  35 << /Name /Build /Value 0.72 >> ]            % data: the build is at 72%
+  [  70 << /Name /Down /X 470 /Y 190 >> ]           % press the Build window's title bar
+  [  95 << /Name /Down /X 638 /Y 360 >> ]           % press the dial
+  [ 118 << /Name /Down /X 58 /Y 195 >> ]            % press Resume
+  [ 135 << /Name /Down /X 676 /Y 322 >> ]           % the dial's box, but outside its circle
+] def
+
+/DeskTick {                                   % post what the script holds for this tick, then turn
+  /ticks desk send
+  DeskScript { aload pop exch 2 index eq { /post desk send } { pop } ifelse } forall
+  pop
+  /advance desk send
+} def
+/DeskPaint { /paint desk send } def
+
+% --- the two hosts -------------------------------------------------------------------
+
+/animation where {
+  pop
+  << /Size [DeskW DeskH] /Duration 5 /FPS DeskRate /StepRate DeskRate
+     /Background [0.83 0.8 0.74] >> animation
+  /step {
+    % psanim's own pointer, when there is one: a new click is a /Down.
+    /click eventcount dup { seen } desk send gt {
+      << /Name /Down /X /mousex signal /Y /mousey signal >> /post desk send
+    } if
+    { /seen exch def } desk send
+    DeskTick
+  } def
+  /scene { DeskPaint } def
+} {
+  /DeskFrameAt where {
+    pop DeskFrameAt { DeskTick } repeat DeskPaint showpage
+  } {
+    % the film strip: six moments of one run, each at three quarters size in its own cell
+    1 setgray 0 0 1110 1074 rectfill
+    /DeskDone 0 def
+    0 1 5 {
+      dup [ 0 30 70 84 97 140 ] exch get
+      dup DeskDone sub { DeskTick } repeat /DeskDone exch def
+      gsave
+        dup 2 mod 550 mul 10 add  1 index 2 idiv 2 exch sub 353 mul 15 add  translate
+        newpath 0 0 540 337.5 rectclip 0.75 0.75 scale DeskPaint
+      grestore
+      pop
+    } for
+    showpage
+  } ifelse
+} ifelse

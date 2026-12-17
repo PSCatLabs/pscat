@@ -30,7 +30,7 @@ git history at the commit the links here name.
 8. [What the prototype showed](#8-what-the-prototype-showed)
 9. [Use cases](#9-use-cases)
 10. [Phases 2 and 3, revised](#10-phases-2-and-3-revised)
-11. [Open questions](#11-open-questions)
+11. [Questions phase 2 settled](#11-questions-phase-2-settled)
 12. [References](#12-references)
 
 ## 1. Sources, and how far each was checked
@@ -727,29 +727,33 @@ and psanim have for each today, an architecture, and a roadmap.
   Ghostscript record shows (Ormandy 2018-19). The engine gaps in section 5
   are the first, small steps; isolation is the real work.
 
-## 11. Open questions
+## 11. Questions phase 2 settled
 
-For phase 2 to settle; none blocks it. Phase 2a (#1780) settled 1, 2 and
-4 to 8, with the reasons in [`notes/1780-oop-core.md`](../../notes/1780-oop-core.md):
-generated error names stay; operator names are refused for fields and
-methods against a fixed list; block sends are not compiled; the record of
-the current receiver stays in the library's state, and each send's frame
-carries what its exit needs, so a `restore` of an earlier save in a method
-is refused by name; the library's keys are `oop--` names; packed bodies
-compile to ordinary arrays. Phase 2b (#1781) settled 3: the 7.6 spellings
-stand, with `oop-doc`, `oop-conforms?` and `oop-checked` beside them
-([`notes/1781-oop-traits-protocols.md`](../../notes/1781-oop-traits-protocols.md)).
+None of these is open. They were the prototype's open questions, kept here
+with the answer beside each so the record shows what was asked. The reasons
+are in [`notes/1780-oop-core.md`](../../notes/1780-oop-core.md) (1, 2 and 4
+to 8, phase 2a, #1780) and
+[`notes/1781-oop-traits-protocols.md`](../../notes/1781-oop-traits-protocols.md)
+(3, phase 2b, #1781). What is still to come in this line of work (events,
+timelines) is not a question about the object system and is tracked in
+[`live-canvas.md`](live-canvas.md).
 
 1. Error form: generated names as in the prototype, or fixed guard names
-   plus a printed detail line as in `lib/functional.ps`?
+   plus a printed detail line as in `lib/functional.ps`? **Settled:**
+   generated names stay.
 2. Should a method be allowed to take an operator's name if it is only
    reached by `send`? The prototype refuses both fields and methods. The
    refusal cost two renames in three sketches (`/where`, `/mark`).
-3. Spellings for traits and protocols (7.6).
+   **Settled:** refused for fields and methods, against a fixed list.
+3. Spellings for traits and protocols (7.6). **Settled:** the 7.6
+   spellings stand, with `oop-doc`, `oop-conforms?` and `oop-checked`
+   beside them.
 4. Whether `{...} obj send` should run its block through the `super`
-   rewrite. NeWS needed `/doit` for that.
+   rewrite. NeWS needed `/doit` for that. **Settled:** block sends are
+   not compiled.
 5. What to do with an undeclared name when a method ends in an error.
    The prototype removes it and lets the method's own error travel on.
+   **Settled:** as the prototype does.
 6. Where the record of the current receiver lives. The prototype keeps it
    in a dictionary, which `restore` can roll back to a send that has
    ended; before trusting the record it checks that the receiver is still
@@ -758,13 +762,18 @@ stand, with `oop-doc`, `oop-conforms?` and `oop-checked` beside them
    open or not. NeWS 1.1 found the receiver by searching the dictionary
    stack (section 2.4), which no `restore` can disturb; phase 2 should
    weigh that against its cost. `restore` inside a method of an earlier
-   `save` stays unsupported either way (7.8).
+   `save` stays unsupported either way (7.8). **Settled:** the record
+   stays in the library's state and each send's frame carries what its
+   exit needs, so a `restore` of an earlier save in a method is refused by
+   name.
 7. Reserved names. The prototype refuses nine as fields or methods:
    `isa`, `Table`, `Fields`, `Super`, `ClassName`, `Own`, `self`, `send`,
    `super`. Phase 2 should move its own keys out of the user's namespace
    (one hidden key, say) so the list shrinks to the vocabulary.
+   **Settled:** the library's keys are `oop--` names.
 8. Packed arrays. The prototype compiles and binds a packed method body
    (so `true setpacking` is safe); the result is an ordinary array.
+   **Settled:** packed bodies compile to ordinary arrays.
 
 ## 12. References
 

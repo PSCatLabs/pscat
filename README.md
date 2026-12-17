@@ -136,6 +136,7 @@ Everything else is in [`docs/guides/`](docs/guides/README.md):
 - [QR codes](docs/guides/qr-codes.md): encode a URL or other text as a QR symbol, drawn as vector geometry
 - [Functional PostScript](docs/guides/functional.md): map, filter, fold and composed procedures for art built from lists of records
 - [Objects in PostScript](docs/guides/objects.md): classes, messages, traits and protocols (`lib/oop.ps`), for shapes and widgets that draw themselves
+- [Canvases](docs/guides/canvas.md): nested surfaces that paint and hit-test themselves (`lib/canvas.ps`), for clocks, cards, dials and dashboards
 
 ## For AI agents
 

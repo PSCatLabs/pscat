@@ -1866,6 +1866,19 @@ exempt from the time limit).
 
 ## Gotchas for the next implementer
 
+- **Canvases (#1825, `lib/canvas.ps`, `docs/design/live-canvas.md`).** A tree of `lib/oop.ps`
+  objects that paints and hit-tests itself, pure PostScript, no engine support. Four things are easy
+  to break. (1) The public surface is three names, `Canvas`, `Surface` and `cv-failed`; the helpers
+  are global `cv--` procedures and not methods, so `/describe` shows only the interface, and
+  `tests/canvas.rs` pins the names a load adds. (2) `/pick` never reads the CTM: it works under its own
+  matrix `[16 0 0 16 0 0]` because pscat's `infill` answers for the device pixel; "what is painted at a
+  point is what is hit there" is a test. (3) An error in a paint is unwound by a miter-limit marker
+  set before the first `gsave` (`grestore` until it shows, capped), and a faded canvas always reaches
+  its `endgroup`; the test reads `Interp::gsave_depth` and `open_group_count`. (4) It must keep
+  running on psanim's pinned pscat (0.8.0 today), load twice without rebuilding its classes, and take
+  none of psanim's words (`tests/data/psanim_words.txt`, a copy to refresh when psanim's pin moves).
+  The events (#1826) and timeline (#1827) libraries build only on the interface in the design
+  document's section 6. `notes/1825-live-canvas.md` has the measurements.
 - **Virtual files and host rasters (#1407, `src/virtual_files.rs`, `Interp::draw_page`,
   `Gfx::plan_raster`/`place_raster`).** `read_resource` (`run`, `file`, `readreals`) and
   `status_fields` ask `Interp::virtual_file` first; it is one `HashMap` lookup, skipped when nothing is
