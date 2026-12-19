@@ -493,17 +493,42 @@ fn the_radio_plays_its_script_the_same_way_every_time() {
         ),
         "face"
     );
+    // The line at the foot says so: the last move, for the knob.
+    assert_eq!(
+        say(&mut it, "RdSet /saidat get = RdSet /said get ="),
+        "94\n/Move at 800, 206: for the knob, which has the grab"
+    );
     // The slider took the focus with its press, and three keys came to it.
     let mut it = radio_at(152, "");
     assert_eq!(say(&mut it, STATE), "true\n1035\n100\n\nvolume\n-\n21\n0");
     let loud = it.gfx().pixmap.data().to_vec();
     assert!(loud != off, "152 ticks changed nothing");
+    // /RdClean leaves out the line at the foot and nothing else: the two
+    // pictures differ, and only in the band of the page the line is in
+    // (rows 540 to 580 of 600, from the top).
+    let clean = radio_at(152, "/RdClean true def");
+    let clean = clean.gfx().pixmap.data();
+    let row = |data: &[u8], y: usize| data[y * 960 * 4..(y + 1) * 960 * 4].to_vec();
+    let differing: Vec<usize> = (0..600)
+        .filter(|&y| row(clean, y) != row(&loud, y))
+        .collect();
+    assert!(!differing.is_empty(), "/RdClean changed nothing");
+    assert!(
+        differing.iter().all(|y| (540..580).contains(y)),
+        "/RdClean changed rows {differing:?}"
+    );
     // The first key, and the title that came with no point.
     let mut it = radio_at(176, "");
     assert_eq!(
         say(&mut it, STATE),
         "true\n903\n100\nSea Fog, side two\nvolume\n-\n25\n0"
     );
+    // The psanim clip is seven seconds, so that its last frame (tick 209) is
+    // at rest: the needle eases toward the key's 90.3 after the script's
+    // last event, and is still a tenth of a megahertz short at tick 178.
+    const SHORT: &str = "RdSet /goal get RdSet /mhz get sub abs 0.001 lt =";
+    assert_eq!(say(&mut radio_at(178, ""), SHORT), "false");
+    assert_eq!(say(&mut radio_at(209, ""), SHORT), "true");
     // The same ticks give the same pixels, and ticking on from a painted
     // frame gives what a fresh run to that tick gives.
     assert!(radio_at(152, "").gfx().pixmap.data() == &loud[..]);

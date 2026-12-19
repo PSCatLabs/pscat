@@ -1,0 +1,392 @@
+%!PS-Adobe-3.0
+%%Title: Three diagrams of a live surface, drawn from the running morning frame (lib/canvas.ps, lib/events.ps, lib/timeline.ps)
+%%BoundingBox: 0 0 960 560
+%%EndComments
+% The diagrams on site/live-surfaces.html. None of them is a drawing of the
+% frame: each one loads examples/live_frame.ps, builds a frame, runs it, and
+% then asks the running frame about itself. The tree is read from /canvases,
+% the part under the tap is found with /pick, the parts that asked for an
+% update are found with ev-wants, and the values in the tick diagram are read
+% from the frame between the steps of one real tick.
+%
+% Choose one with a name defined before the run (the tree if none is):
+%
+%   pscat --page 960x560 --dpi 144 --png live_tree.png   -e '/LdWhich /tree def   (examples/live_diagrams.ps) run'
+%   pscat --page 960x560 --dpi 144 --png live_events.png -e '/LdWhich /events def (examples/live_diagrams.ps) run'
+%   pscat --page 960x560 --dpi 144 --png live_tick.png   -e '/LdWhich /tick def   (examples/live_diagrams.ps) run'
+% (from the repository root; each page is 960 by 560.)
+%
+%   tree     the frame at tick 150 of its recorded morning, and every part of
+%            it as a row: painted by its own /paint, so with whatever is
+%            inside it, beside what the part says of itself (its turn,
+%            whether it is hidden, what it listens for). Under the frame the clock is taken apart: a disc, the
+%            half-round window in it, and the whole wheel the window shows
+%            half of.
+%   events   a tap and a line of news, on the same frame. The tap has a
+%            place, so /pick finds the parts under it. The news has none, so
+%            it goes to every part that asked for it.
+%   tick     one tick, the 121st of a frame that starts at 07:42:26, opened
+%            into its three steps, with the card as it was painted on the
+%            ticks around it.
+%
+% The frame's own file loads the four libraries. They are not loaded again
+% here: a second load of lib/oop.ps while objects are alive breaks them.
+
+/LiveEmbed true def
+(examples/live_frame.ps) run
+
+/LdW 960 def  /LdH 560 def
+/LdPaper [0.984 0.976 0.957] def
+/LdGrey  [0.455 0.467 0.553] def
+/LdLine  [0.800 0.780 0.730] def
+/LdSwatch [0.435 0.482 0.596] def       % behind a part painted alone: dark hands and pale rain both show on it
+
+% Helvetica with the Latin-1 names, for the degree sign and the arrow's dash
+/LdLatin {                                               % ( /New /Old -- )
+  findfont dup length dict begin
+    { 1 index /FID ne { def } { pop pop } ifelse } forall
+    /Encoding ISOLatin1Encoding def
+    currentdict
+  end definefont pop
+} def
+/LdSans /Helvetica LdLatin
+/LdSansBold /Helvetica-Bold LdLatin
+/LdType { exch findfont exch scalefont setfont } def     % ( /Face size -- )
+/LdSay {                                                 % ( x y string /Face size [rgb] -- )
+  LfRGB LdType 3 1 roll moveto show
+} def
+/LdCode {                                                % ( x y string -- x' ) a line of PostScript on a dark tab
+  3 dict begin /LdS exch def /LdY exch def /LdX exch def
+  /Courier-Bold 12 LdType
+  LfInk LfRGB LdX LdY 8 sub LdS stringwidth pop 20 add 24 6 LfRound fill
+  LfCream LfRGB LdX 10 add LdY moveto LdS show
+  LdX LdS stringwidth pop add 20 add
+  end
+} def
+/LdNumber {                                              % ( x y n [rgb] -- ) a numbered disc
+  LfRGB 3 1 roll 2 copy newpath 11 LfDisc fill
+  LfCream LfRGB /LdSansBold 13 LdType moveto
+  2 string cvs dup stringwidth pop -2 div -4.6 rmoveto show
+} def
+/LdField { cvx 1 array astore cvx exch send } def        % ( canvas /field -- value )
+/LdTag { /tag LdField } def                              % ( canvas -- string )
+/LdOrigin {                                              % ( canvas -- x y ) its own 0 0, in the frame
+  /rootmatrix exch send dup 4 get exch 5 get
+} def
+/LdCat3 { LfCat LfCat } def                              % ( a b c -- abc )
+/LdJoin {                                                % ( [strings] (sep) -- string )
+  2 dict begin /LdSep exch def /LdOut () def
+  { LdOut length 0 gt { /LdOut LdOut LdSep LfCat def } if /LdOut exch LdOut exch LfCat def } forall
+  LdOut end
+} def
+
+% ( model x y scale -- ) the whole frame, as the frame paints itself, in a thin bezel
+/LdFrame {
+  5 dict begin /LdS exch def /LdY exch def /LdX exch def /LdMod exch def
+  gsave LdX LdY translate LdS LdS scale
+    gsave newpath 0 0 LfW LfH 14 LfRound clip newpath LdMod LfPaint grestore
+    LfInk LfRGB 1.2 LdS div setlinewidth newpath 0 0 LfW LfH 14 LfRound stroke
+  grestore
+  end
+} def
+% ( canvas -- ) add its own outline to the path, in the frame's space
+/LdOutline {
+  matrix currentmatrix exch
+  dup /rootmatrix exch send concat /outline exch send
+  setmatrix
+} def
+% ( canvas x y w h vx vy vw -- ) the part painted alone, by its own /paint: the
+% piece of the frame from vx vy, vw wide, is fitted to the box
+/LdAlone {
+  9 dict begin /LdVw exch def /LdVy exch def /LdVx exch def
+  /LdBh exch def /LdBw exch def /LdBy exch def /LdBx exch def /LdC exch def
+  gsave
+    LdSwatch LfRGB LdBx LdBy LdBw LdBh LdBh 0.16 mul 2 max LfRound fill
+    newpath LdBx LdBy LdBw LdBh LdBh 0.16 mul 2 max LfRound clip newpath
+    LdBx LdBy translate LdBw LdVw div dup scale LdVx neg LdVy neg translate
+    LdC /parent LdField dup null eq { pop } { /rootmatrix exch send concat } ifelse
+    /paint LdC send
+  grestore
+  end
+} def
+
+% ===== the tree ===================================================================
+% what to show of a small part painted alone: [ dx dy width ] from its own 0 0
+% in the frame. A part that is not here is shown in the whole frame.
+/LdViews <<
+  (sun) [-55 -34 110]  (moon) [-45 -28 90]  (cloud) [-45 -62 250]  (rain cloud) [-70 -78 330]
+  (house) [-34 -6 124]  (stop) [-50 -4 100]  (bus) [-48 -20 96]
+  (greeting) [-8 -36 150]  (weather) [-12 -66 140]  (figures) [-12 -15 92]
+  (clock) [-50 -1 248]  (window) [-16 -13 84]  (wheel) [-48 -30 96]  (rim) [-16 -13 84]
+  (hour hand) [-104 -65 208]  (minute hand) [-104 -65 208]  (second hand) [-104 -65 208]
+  (cap) [-19 -12 38]  (reminder) [-160 -100 320]  (advice) [-24 -84 448]
+>> def
+% what a shape is, in a word: the one thing a part cannot say of itself
+/LdShapes <<
+  (far hills) (a hill's outline)  (near hill) (a hill's outline)
+  (clock) (round)  (window) (half-round)  (wheel) (round)  (cap) (round)
+  (figures) (a rounded tab)  (reminder) (rounded)  (advice) (a rounded card)
+  (hour hand) (a hand's outline)  (minute hand) (a hand's outline)  (second hand) (a hand's outline)
+>> def
+% ( canvas -- string ) what the part says of itself, read from it as it runs
+/LdNotes {
+  4 dict begin /LdC exch def
+  [
+    LdShapes LdC LdTag known { LdShapes LdC LdTag get } if
+    LdC /angle LdField 180 add 360 LfMod 180 sub abs round cvi dup 0 gt {
+      dup 15 lt { (tilted ) } { (turned ) } ifelse exch 4 string cvs (\260) LdCat3
+    } { pop } ifelse
+    LdC /visible LdField not { (hidden now) } if
+    LdC ev-wants dup length 0 gt {
+      [ exch { /Key get 12 string cvs } forall ] (, ) LdJoin (listens: ) exch LfCat
+    } { pop } ifelse
+  ] (, ) LdJoin
+  end
+} def
+
+/LdDrawTree {
+  20 dict begin
+  /LdM << /pace 660 480 div >> LfBuild def
+  LdM LfMorning LfPlay
+  150 { LdM LfTick } repeat
+  /LdRoot LdM /Root get def
+  /LdAll /canvases LdRoot send def
+
+  32 524 (The frame is a tree of ) LdAll length 3 string cvs ( parts) LdCat3 /LdSansBold 20 LfInk LdSay
+  32 504 (Read from the running frame. Each row is one part, painted by its own code.) /LdSans 12 LdGrey LdSay
+
+  % the frame itself
+  LdM 32 222 0.4375 LdFrame
+  32 204 (The frame at ) LdM /secs get LfHM ( of its morning: all of its parts, painted back to front.) LdCat3 /LdSans 11.5 LdGrey LdSay
+
+  % the clock, taken apart
+  32 172 (One part inside another: the clock) /LdSansBold 13 LfInk LdSay
+  /LdP LdM /Parts get def
+  /LdDial LdP /dial get def  /LdWheel LdP /wheel get def  /LdWin LdWheel /parent LdField def
+  LdDial  32 58 100 100  LdDial LdOrigin exch 10 sub exch 10 sub 168 LdAlone
+  LdWin  182 58 100 100  LdWheel LdOrigin exch 36 sub exch 23 sub 72 LdAlone
+  LdWheel 332 58 100 100 LdWheel LdOrigin exch 36 sub exch 36 sub 72 LdAlone
+  LfInk LfRGB 2 setlinewidth 1 setlinecap 1 setlinejoin
+  [ 157 307 ] { newpath dup 5 sub 116 moveto dup 5 add 108 lineto 5 sub 100 lineto stroke } forall
+  32 42 (clock) /LdSansBold 11.5 LfInk LdSay
+  32 28 (a disc, with what it holds) /LdSans 11 LdGrey LdSay
+  182 42 (window) /LdSansBold 11.5 LfInk LdSay
+  182 28 (half-round: it cuts off) /LdSans 11 LdGrey LdSay
+  182 15 (whatever is inside it) /LdSans 11 LdGrey LdSay
+  332 42 (wheel) /LdSansBold 11.5 LfInk LdSay
+  332 28 (a whole disc, turned ) LdWheel /angle LdField 180 add 360 LfMod 180 sub abs round cvi 4 string cvs (\260) LdCat3 /LdSans 11 LdGrey LdSay
+  332 15 (by the hour) /LdSans 11 LdGrey LdSay
+
+  % the rows: one for each part, and one for a run of siblings with the same name
+  /LdRows [
+    /LdLast null def
+    LdAll {
+      /LdC exch def
+      /LdD /lineage LdC send length def
+      LdLast null ne {
+        LdLast 0 get LdTag LdC LdTag eq LdLast 1 get LdD eq and
+      } { false } ifelse
+      { LdLast 2 LdLast 2 get 1 add put }
+      { /LdLast [ LdC LdD 1 ] def LdLast } ifelse
+    } forall
+  ] def
+  /LdX0 492 def  /LdStep 17.4 def  /LdTop 508 def
+  /LdAt 8 array def                                      % the row number of the last part at each depth
+  0 1 LdRows length 1 sub {
+    /LdI exch def
+    LdRows LdI get aload pop /LdN exch def /LdD exch def /LdC exch def
+    /LdY LdTop LdI LdStep mul sub def
+    /LdX LdX0 LdD 1 sub 20 mul add def
+    LdAt LdD LdI put
+    % the branch from its parent
+    LdD 1 gt {
+      LdLine LfRGB 1.2 setlinewidth newpath
+      LdX 10 sub LdTop LdAt LdD 1 sub get LdStep mul sub 3 sub moveto
+      LdX 10 sub LdY 7 add lineto LdX 2 sub LdY 7 add lineto stroke
+    } if
+    % the part alone
+    LdC LdX LdY 26 15
+    LdViews LdC LdTag known {
+      LdViews LdC LdTag get aload pop 3 1 roll LdC LdOrigin 3 -1 roll add 3 1 roll add exch 3 -1 roll
+    } { 0 0 LfW } ifelse LdAlone
+    % its name, and how many
+    LdX 33 add LdY 3.5 add
+    LdC LdTag LdN 1 gt { ( \327 ) LfCat LdN 2 string cvs LfCat } if
+    LdC /kids LdField length 0 gt { /LdSansBold } { /LdSans } ifelse 11.5 LfInk LdSay
+    LdX0 206 add LdY 3.5 add LdC LdNotes /LdSans 11 LdGrey LdSay
+  } for
+  end
+} def
+
+% ===== the events ===================================================================
+/LdWeatherLine (<< /Name /Weather /Sky /Rain /Temp 11 >>) def
+% ( x y string -- ) a small label on the frame
+/LdChip {
+  3 dict begin /LdS exch def /LdY exch def /LdX exch def
+  /LdSansBold 24 LdType
+  newpath LfCream LfRGB LdX 12 sub LdY 11 sub LdS stringwidth pop 24 add 40 20 LfRound fill
+  LfTeal LfRGB LdX LdY moveto LdS show
+  end
+} def
+/LdDrawEvents {
+  20 dict begin
+  /LdM << /pace 660 480 div >> LfBuild def
+  LdM LfMorning LfPlay
+  /LdRoot LdM /Root get def
+  /LdP LdM /Parts get def
+  /LdS 0.4375 def
+  % the update on the page is the update in the frame's own list
+  LdWeatherLine cvx exec dup /Sky get exch /Temp get
+  LfMorning 0 get 1 get dup /Sky get exch /Temp get
+  3 -1 roll eq 3 1 roll eq and not { (live_diagrams: LdWeatherLine is not the first update of LfMorning) = stop } if
+
+  32 524 (Two kinds of update, and where each one goes) /LdSansBold 20 LfInk LdSay
+
+  % --- right: a line of news, after it has landed -------------------------------
+  150 { LdM LfTick } repeat
+  /LdRx 508 def
+  LdRx 486 2 LfTeal LdNumber
+  LdRx 22 add 481 (News has no place) /LdSansBold 15 LfInk LdSay
+  LdRx 11 sub 444 LdWeatherLine LdCode
+  8 add 444 LdWeatherLine length 3 string cvs ( bytes) LfCat /LdSans 12 LdGrey LdSay
+  LdM LdRx 11 sub 156 LdS LdFrame
+  % the parts that asked for it, found by their interests
+  /LdHeard [ /canvases LdRoot send {
+    dup ev-wants false exch { /Match get dup /Name known { /Name get /Weather eq or } { pop } ifelse } forall
+    not { pop } if
+  } forall ] def
+  gsave LdRx 11 sub 156 translate LdS LdS scale
+    LdHeard { newpath LdOutline } forall
+    gsave clip newpath 0 0 LfW LfH 14 LfRound clip newpath LfTeal LfRGB 14 setlinewidth LdHeard { newpath LdOutline stroke } forall grestore newpath
+    % what looks different afterwards, where it is
+    LdP /weather get LdOrigin exch 96 add exch 30 sub (the label) LdChip
+    LdP /clouds get 1 get LdOrigin exch 10 add 150 max 720 min exch 62 sub (the clouds) LdChip
+    430 330 (the rain) LdChip
+    LdP /reminder get LdOrigin exch 96 sub exch 58 add (the reminder) LdChip
+  grestore
+  LdRx 11 sub 132 (It is offered to every part that asked for it. On this frame one did:)  /LdSans 11.5 LfInk LdSay
+  LdRx 11 sub 116 [ LdHeard { LdTag } forall ] (, ) LdJoin /LdSansBold 11.5 LfTeal LdSay
+  /LdSans 11.5 LdType LfInk LfRGB (, the part at the back \(outlined\). It writes the rain and the 11\260) show
+  LdRx 11 sub 100 (into the notes the whole frame shares. The other parts read those) /LdSans 11.5 LfInk LdSay
+  LdRx 11 sub 84 (notes on every tick, so the label, the clouds, the rain and the reminder change.) /LdSans 11.5 LfInk LdSay
+
+  % --- left: a tap, as its card opens ---------------------------------------------
+  /LdTap LfMorning 2 get 1 get def
+  /LdTx LdTap /X get def  /LdTy LdTap /Y get def
+  22 { LdM LfTick } repeat
+  /LdLx 43 def
+  LdLx 486 1 LfCoral LdNumber
+  LdLx 22 add 481 (A tap has a place) /LdSansBold 15 LfInk LdSay
+  LdLx 11 sub 444
+  (<< /Name /Down /X ) LdTx 4 string cvs ( /Y ) LdCat3 LdTy 4 string cvs ( >>) LdCat3 LdCode pop
+  LdM LdLx 11 sub 156 LdS LdFrame
+  /LdHit LdTx LdTy /pick LdRoot send def
+  /LdUnder [ LdTx LdTy /pickall LdRoot send { /canvas get LdTag } forall ] def
+  gsave LdLx 11 sub 156 translate LdS LdS scale
+    LfCoral LfRGB 7 setlinewidth newpath LdHit /canvas get LdOutline stroke
+    % the finger
+    LfFades { gsave 0.35 LfAlpha LfCoral LfRGB newpath LdTx LdTy 30 LfDisc fill grestore } if
+    LfCream LfRGB newpath LdTx LdTy 13 LfDisc fill
+    LfCoral LfRGB 6 setlinewidth newpath LdTx LdTy 13 LfDisc stroke
+  grestore
+  LdLx 11 sub 132 (The frame asks which parts are under that point, top first:) /LdSans 11.5 LfInk LdSay
+  LdLx 11 sub 116 [ LdUnder { } forall ] (, then ) LdJoin /LdSansBold 11.5 LfCoral LdSay
+  /LdSans 11.5 LdType LfInk LfRGB (. The top one that asked for a press takes it:) show
+  LdLx 11 sub 100 LdHit /canvas get LdTag (, the card \(outlined\), and it opens. The test is the card's own) LfCat /LdSans 11.5 LfInk LdSay
+  LdLx 11 sub 84 (rounded shape, so a tap just outside its corner misses it.) /LdSans 11.5 LfInk LdSay
+
+  % between the two
+  LdLine LfRGB 1.2 setlinewidth newpath 480 70 moveto 480 498 lineto stroke
+  32 40 (Both are small dictionaries. Both wait in one queue and are handed out at the start of the next tick, in the order they came.) /LdSans 11.5 LdGrey LdSay
+  end
+} def
+
+% ===== the tick =====================================================================
+% the bus update, as text: written out from the one in the frame's own list
+/LdBusLine [ (<< /Name /Bus /Line \() LfMorning 1 get 1 get /Line get (\) /At \() LfMorning 1 get 1 get /At get (\) >>) ] () LdJoin def
+/LdSeen 6 dict def                       % what the frame held between the steps of the tick
+/LdDrawTick {
+  24 dict begin
+  % a frame at the pace of life: one tick is a thirtieth of a second of its day
+  /LdM << /secs 27746 /sky /Rain /temp 11 >> LfBuild def
+  /LdRoot LdM /Root get def
+  /LdCard LdM /Parts get /advice get def
+  /LdAll /canvases LdRoot send length def
+  /LdNow 0 def
+  /LdGo { dup LdNow sub { LdM LfTick } repeat /LdNow exch def } def      % ( tick -- ) run on to it
+  % ( row -- ) the card as the frame paints it now, in the strip at the left
+  /LdCrop {
+    2 dict begin /LdY exch 71 mul 432 exch sub def
+    32 LdY 20 add (tick ) LdNow 4 string cvs LfCat
+    LdNow 121 eq { /LdSansBold } { /LdSans } ifelse 11.5 LdNow 121 eq { LfCoral } { LdGrey } ifelse LdSay
+    gsave newpath 92 LdY 216 62 8 LfRound clip newpath
+      92 LdY translate 0.5 dup scale -24 -26 translate LdM LfPaint
+    grestore
+    LdNow 121 eq { LfCoral LfRGB 2.4 } { LdLine LfRGB 1.2 } ifelse setlinewidth newpath 92 LdY 216 62 8 LfRound stroke
+    end
+  } def
+
+  32 524 (One tick: three steps, always in this order) /LdSansBold 20 LfInk LdSay
+  32 504 (The frame is given thirty ticks a second. Here are six of them, and the 121st opened up.) /LdSans 12 LdGrey LdSay
+
+  120 LdGo  0 LdCrop
+  % the tick that takes the update: look at the frame between its steps
+  LdSeen /bus0 LdM /busat get LfHM put
+  LdSeen /say0 LdCard /want LdField put
+  LdBusLine cvx exec /post LdM /Events get send
+  /input /LdLook { pop LdSeen /bus1 LdM /busat get LfHM put } /on LdRoot send
+  /time /LdLook { pop
+    LdSeen /say1 LdM /Parts get /advice get { want } exch send put
+    LdSeen /turn /endtick LdM /Timeline get send /ticks LdM /Timeline get send sub 1 add put
+  } /on LdRoot send
+  121 LdGo  1 LdCrop
+  /input /LdLook /off LdRoot send  /time /LdLook /off LdRoot send
+  % the whole frame as tick 121 painted it, for step 3
+  LdM 736 62 0.2 LdFrame
+  123 LdGo  2 LdCrop
+  125 LdGo  3 LdCrop
+  128 LdGo  4 LdCrop
+  134 LdGo  5 LdCrop
+  32 60 (Ticks 120 and 121 are a thirtieth of a second apart.) /LdSans 11 LdGrey LdSay
+
+  % the opened tick: a bracket from its row to the three steps
+  LfCoral LfRGB 1.6 setlinewidth newpath 308 392 moveto 352 392 lineto 352 470 lineto 372 470 lineto
+  352 392 moveto 352 76 lineto 372 76 lineto stroke
+  /LdSx 384 def
+  % 1
+  LdSx 12 add 452 1 LfCoral LdNumber
+  LdSx 32 add 447 (Take the updates) /LdSansBold 15 LfInk LdSay
+  LdSx 172 add 447 (whatever arrived since the last tick) /LdSans 11.5 LdGrey LdSay
+  LdSx 412 LdBusLine LdCode
+  8 add 412 LdBusLine length 3 string cvs ( bytes) LfCat /LdSans 12 LdGrey LdSay
+  LdSx 384 (The part that asked for it takes it, and the bus's time in the frame's notes) /LdSans 11.5 LfInk LdSay
+  LdSx 368 (goes from ) LdSeen /bus0 get ( to ) LdCat3 LdSeen /bus1 get (. Nothing on the screen has moved yet.) LdCat3 /LdSans 11.5 LfInk LdSay
+  % 2
+  LdSx 12 add 322 2 LfCoral LdNumber
+  LdSx 32 add 317 (Move time on) /LdSansBold 15 LfInk LdSay
+  LdSx 292 (The frame's clock goes on by a thirtieth of a second. The advice is worked) /LdSans 11.5 LfInk LdSay
+  LdSx 276 (out again from the bus, the walk and the clock:) /LdSans 11.5 LfInk LdSay
+  LdSx 252 moveto /LdSansBold 14 LdType LfInk LfRGB (") LdSeen /say0 get (") LdCat3 show
+  ( ) show LfCoral LfRGB gsave currentpoint translate 1.8 setlinewidth 1 setlinecap 1 setlinejoin
+    newpath 4 5 moveto 26 5 lineto 21 9 moveto 26 5 lineto 21 1 lineto stroke grestore 34 0 rmoveto
+  LfInk LfRGB (") LdSeen /say1 get (") LdCat3 show
+  LdSx 230 (It is new, so the card begins to turn over: shut, change, open, ) LdSeen /turn get 3 string cvs ( ticks) LdCat3 /LdSans 11.5 LfInk LdSay
+  LdSx 214 (in all. Every timer and every movement in progress goes on one tick too.) /LdSans 11.5 LfInk LdSay
+  % 3
+  LdSx 12 add 168 3 LfCoral LdNumber
+  LdSx 32 add 163 (Paint) /LdSansBold 15 LfInk LdSay
+  LdSx 138 (The whole screen is painted, all ) LdAll 3 string cvs ( parts, back) LdCat3 /LdSans 11.5 LfInk LdSay
+  LdSx 122 (to front, each inside its own shape. At the) /LdSans 11.5 LfInk LdSay
+  LdSx 106 (right is what tick 121 painted: the heading) /LdSans 11.5 LfInk LdSay
+  LdSx 90 (already says the bus is late, and the card) /LdSans 11.5 LfInk LdSay
+  LdSx 74 (has started to close.) /LdSans 11.5 LfInk LdSay
+  end
+} def
+
+% ===== which one ====================================================================
+LdPaper LfRGB 0 0 LdW LdH rectfill
+/LdWhich where { pop LdWhich } { /tree } ifelse
+dup /events eq { pop LdDrawEvents } {
+  /tick eq { LdDrawTick } { LdDrawTree } ifelse
+} ifelse
+showpage

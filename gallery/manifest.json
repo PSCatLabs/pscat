@@ -1328,6 +1328,12 @@
    "blurb": "Programs built from classes and messages with lib/oop.ps, an object system in the style of NeWS that ships in 0.9.0: a picture frame that repaints from data, an invoice put together from swappable parts, font effects written as classes, and two sketches of objects that move: a cast of actors and a small desk of windows. Still Water, one of the gallery pieces, is its scene-graph showcase."
   },
   {
+   "id": "live",
+   "title": "Live surfaces",
+   "guide": "docs/guides/canvas.md",
+   "blurb": "Screens that are programs: a tree of shaped parts that paint themselves (lib/canvas.ps), take presses and short updates (lib/events.ps) and move on a clock counted in ticks (lib/timeline.ps). The morning frame keeps time, rains when told it is raining and says when to leave for the bus; the board and the radio are built from the same parts."
+  },
+  {
    "id": "hybrid",
    "title": "pscat with an image model",
    "guide": "docs/guides/pscat-with-image-models.md",
@@ -1756,6 +1762,69 @@
    "blurb": "NeWS in miniature on lib/oop.ps: canvases in a tree, events as dictionaries handed to the top canvas that wants them, objects stepped in turn, and a script of small messages standing in for an agent.",
    "source": "examples/oop_psanim/desk.ps",
    "render": "gallery/specimens/oop_desk.png"
+  },
+  {
+   "id": "live_frame",
+   "group": "live",
+   "title": "A morning frame",
+   "alt": "A picture frame showing a hillside in flat colour under a grey sky, with rain falling across the whole picture: a road winding down past a bus stop marked 7, a small house, a little red bus at the far bend, a round clock reading 07:42, the words Good morning, 11 degrees, Rain, a card saying Leave now, and a tilted coral note saying Take the umbrella",
+   "blurb": "A screen for a kitchen wall that says when to leave for the school bus, two minutes into its morning. Every part is a canvas in a tree, and the frame keeps time, takes updates and answers a tap by itself.",
+   "source": "examples/live_frame.ps",
+   "render": "gallery/specimens/live_frame.png"
+  },
+  {
+   "id": "live_frame_strip",
+   "group": "live",
+   "title": "A morning frame, four moments",
+   "alt": "Four pictures of the same picture frame. At 07:40 a sunny hillside with a card saying Leave in 2 min. At 07:42 rain falls across the picture, the card says Leave now and a coral note says Take the umbrella. At 07:43 the card is headed Bus 7 is late, says Leave in 3 min and has opened to show four lines of sums. At 21:10 the same scene at night with a moon, stars and a lit window",
+   "blurb": "The same program at three moments of one morning and once in the evening. Between the first three it was given two short updates and one tap, and nothing redrew it from outside.",
+   "source": "examples/live_frame.ps",
+   "render": "gallery/specimens/live_frame_strip.png"
+  },
+  {
+   "id": "live_tree",
+   "group": "live",
+   "title": "The frame as a tree of parts",
+   "alt": "On the left the morning frame in the rain and, below it, its clock taken apart into the whole clock, the half-round window in its dial and the full round wheel the window shows half of. On the right the frame's thirty parts as an indented list with a small picture of each and what it says of itself, such as round, half-round, turned 116 degrees or hidden now",
+   "blurb": "A diagram drawn from the running frame: it asks the frame for its canvases, paints each with the part's own code, and reads each part's turn, visibility and interests.",
+   "source": "examples/live_diagrams.ps",
+   "render": "gallery/specimens/live_tree.png"
+  },
+  {
+   "id": "live_events",
+   "group": "live",
+   "title": "Where a tap and an update go",
+   "alt": "Two copies of the morning frame. On the left a press at 240, 90 with a ring where the finger is and the card outlined and open. On the right the 40-byte weather update, the whole frame outlined because the sky asked for it, and labels on the label, the clouds, the rain and the reminder, which changed",
+   "blurb": "A diagram drawn from the running frame: the part under the tap is the frame's own answer from /pick, and the part that hears the weather is found by asking every canvas what it listens for.",
+   "source": "examples/live_diagrams.ps",
+   "render": "gallery/specimens/live_events.png"
+  },
+  {
+   "id": "live_tick",
+   "group": "live",
+   "title": "One tick, in three steps",
+   "alt": "Six pictures of the frame's card at ticks 120 to 134 as it turns over from Leave now to Leave in 4 min, with tick 121 opened into three numbered steps: take the updates, where the 38-byte bus update arrives; move time on, where the advice is worked out again; and paint, where all 30 parts are painted",
+   "blurb": "A diagram drawn from the running frame: one tick of a surface, input then time then paint, with values read from the frame between the steps.",
+   "source": "examples/live_diagrams.ps",
+   "render": "gallery/specimens/live_tick.png"
+  },
+  {
+   "id": "timeline_board_strip",
+   "group": "live",
+   "title": "A departures board, six moments",
+   "alt": "Six moments of a station departures board: at rest with its top row boarding; that row sliding out to the left and fading; the rows below moving up one after another; the new top row saying Boarding, Now, with a new row in at the bottom; the second row Delayed at 11 minutes with a notice at the foot; and, a minute on, every waiting number one less",
+   "blurb": "Rows that leave, move up, flip and blink: timers and eased tweens on one timeline that the board's surface ticks, so a run is the same every time.",
+   "source": "examples/timeline_board.ps",
+   "render": "gallery/specimens/timeline_board_strip.png"
+  },
+  {
+   "id": "events_radio",
+   "group": "live",
+   "title": "A table radio that takes events",
+   "alt": "Six moments of a table radio being worked, each with a line under it saying what happened: off and ignoring a key, switched on, tuned by a key, tuned by dragging its knob, its volume raised with the keyboard, and showing a title",
+   "blurb": "A radio faceplate made of canvases and worked by a script of events: presses found by shape, a knob that grabs the pointer, a slider with the keyboard focus, and a broadcast every listener hears.",
+   "source": "examples/events_radio.ps",
+   "render": "gallery/specimens/events_radio.png"
   },
   {
    "id": "compare_sky_talk",

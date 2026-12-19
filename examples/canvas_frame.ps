@@ -347,6 +347,10 @@ FrRoot FrClockwork                                   % the hands at tick 0, befo
 /FrTick { /advance FrRoot send } def
 /FrPaint { /paint FrRoot send } def
 
+% A film or a page that wants the parts and not the picture defines /LiveEmbed
+% before running this file: nothing below runs then, and the host is the caller's
+% (examples/live_film/ does it).
+/LiveEmbed where { pop } {
 /animation where {
   pop
   << /Size [FrW FrH] /Duration 6 /FPS FrRate /StepRate FrRate /Background FrNight >> animation
@@ -355,4 +359,5 @@ FrRoot FrClockwork                                   % the hands at tick 0, befo
 } {
   /FrameAt where { pop FrameAt } { 0 } ifelse { FrTick } repeat
   FrPaint showpage
+} ifelse
 } ifelse

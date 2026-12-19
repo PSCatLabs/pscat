@@ -12,10 +12,17 @@
 % (from the repository root. Ghostscript has no transparency groups, so a
 % fading row is solid until it is gone.)
 %
-%   /BoardAt 96 def (examples/timeline_board.ps) run
-%       paints the board after 96 ticks instead of at the start.
-%   /BoardStrip [ 0 76 84 100 126 164 ] def (examples/timeline_board.ps) run
+%   /BoardAt 132 def (examples/timeline_board.ps) run
+%       paints the board after 132 ticks instead of at the start.
+%   /BoardStrip [ 0 76 84 108 132 176 ] def (examples/timeline_board.ps) run
 %       paints those six moments on one 1000 by 480 page.
+%
+% Ticks to stop at. Something is on its way somewhere for most of the run. The
+% board is at rest, with every row in its slot, every number open and the
+% boarding light full, at ticks 0, 108, 132 and 176 (and a tick or two either
+% side of each) and from 238 to the end; the clock and the bar go on
+% throughout. 76 is the first row on its way out and 84 the rows moving up,
+% each a motion meant to be seen.
 %
 % What to look for, each a thing the library does:
 %
@@ -29,7 +36,9 @@
 %                                 once (/together), and is taken out of the
 %                                 tree when both are done (/done). A number
 %                                 flips: shut, change, open (/chain with a
-%                                 call in the middle).
+%                                 call in the middle). What the row says of
+%                                 itself changes in that call too, so "Now"
+%                                 and "Boarding" arrive on the same tick.
 %   steps laid out with delays    the rows below move up one after another,
 %                                 each /delay three ticks more than the last.
 %   cancelling by owner           the boarding row's blink belongs to the
@@ -44,9 +53,10 @@
 % The script is a handful of timers set before the first tick: two
 % departures, one delay, one minute going by.
 %
-% In psanim the same file is a stateful clip, eight seconds at 30 a second
-% (checked with psanim 0.2.0 at a9e8c746 on pscat 0.8.0; that pscat does not
-% carry the libraries yet, hence the read root):
+% In psanim the same file is a stateful clip, eight seconds at 30 a second:
+% frame k is the board after k ticks, so the last frame is tick 239, which is
+% one of the ticks at rest (checked with psanim 0.2.0 at a9e8c746 on pscat
+% 0.8.0; that pscat does not carry the libraries yet, hence the read root):
 %
 %   psanim check --read-root . examples/timeline_board.ps
 %   psanim render --read-root . examples/timeline_board.ps -o board.gif
@@ -57,7 +67,8 @@
 
 /TbW 960 def  /TbH 600 def
 /TbRate 30 def
-/TbStart 31270 def                      % the time on the board at tick 0: 08:41:10, in seconds
+% the time on the board at tick 0, in seconds: 08:41:10, or /BoardStart if the host sets one
+/TbStart /BoardStart where { pop BoardStart } { 31270 } ifelse def
 
 % --- colours and small helpers -------------------------------------------------
 /TbNight [0.075 0.094 0.204] def
@@ -201,37 +212,40 @@ classend def
 
 % --- the notice at the foot ---------------------------------------------------------
 /TbNotice << /x -600 /y 30 /w 480 /h 44 /alpha 0 /tag (notice) /pickable false
+  /props << /line (Line 12) /words (Signal fault at Quay Road, about 5 minutes late) >>
   /shape { 0 0 w h 22 TbRound }
   /draw {
     TbCoral TbRGB 0 0 w h rectfill
     TbCream TbRGB newpath 26 22 8 0 360 arc fill
-    /Helvetica-Bold 15 TbFont 46 17 moveto (Line 12) show
-    /Helvetica 15 TbFont 114 17 moveto (Signal fault at Quay Road, about 5 minutes late) show
+    /Helvetica-Bold 15 TbFont 46 17 moveto /line /prop self send show
+    /Helvetica 15 TbFont currentpoint pop 14 add 114 max 17 moveto /words /prop self send show
   } >> /new Canvas send def
 TbNotice /adopt TbBoard send
 
 % --- what moves ----------------------------------------------------------------------
+% ( row (label) (unit) mode delay -- ) flip the row's number to a new one: shut,
+% change, open. A mode that is not null becomes the row's in the same call that
+% changes the number: a row never says "Now" beside "On time", or "Delayed"
+% beside the minutes it had before.
+/TbFlip {
+  5 dict begin /TbD exch def /TbMd exch def /TbU exch def /TbL exch def /TbC exch { due } exch send def
+  << /owner TbC /delay TbD /chain [
+       << /of TbC /field /sy /to 0 /ticks 4 /ease /quad-in >>
+       [ TbL TbU /TbSetLabel cvx
+         TbMd null ne { [ /mode TbMd /def cvx ] cvx /parent cvx /send cvx } if ] cvx
+       << /of TbC /field /sy /to 1 /ticks 9 /ease /back-out >>
+     ] >> /play TbTime send pop
+  end
+} def
 % ( row -- ) the row at the top is boarding: it warms, says so, and its light blinks
 /TbBoards {
   1 dict begin /TbR exch def
-  << /owner TbR /chain [
-       << /of TbR /field /lift /to 1 /ticks 16 /ease /cubic-out >>
-       { /mode /boarding def }
-     ] >> /play TbTime send pop
+  << /of TbR /field /lift /to 1 /ticks 16 /ease /cubic-out /owner TbR >> /play TbTime send pop
+  TbR (Now) () /boarding 4 TbFlip
   << /owner TbR /call {
        [ << /of self /field /blink /to 0.2 /ticks 9 /ease /sine-inout >>
          << /of self /field /blink /to 1 /ticks 9 /ease /sine-inout >> ] /play TbTime send pop
      } /every 22 >> /play TbTime send pop
-  end
-} def
-% ( row (label) (unit) delay -- ) flip the row's number to a new one: shut, change, open
-/TbFlip {
-  4 dict begin /TbD exch def /TbU exch def /TbL exch def /TbC exch { due } exch send def
-  << /owner TbC /delay TbD /chain [
-       << /of TbC /field /sy /to 0 /ticks 4 /ease /quad-in >>
-       [ TbL TbU /TbSetLabel cvx ] cvx
-       << /of TbC /field /sy /to 1 /ticks 9 /ease /back-out >>
-     ] >> /play TbTime send pop
   end
 } def
 % ( ticks -- ) the bar empties with a bounce and fills again over that many ticks
@@ -260,8 +274,10 @@ TbNotice /adopt TbBoard send
     << /of TbShown TbI get /field /y /to TbI TbSlot /ticks 16 /ease /back-out /delay TbI 3 mul 8 add >> /play TbTime send pop
   } for
   << /of TbNext /field /alpha /to 1 /ticks 12 /delay 20 >> /play TbTime send pop
-  TbShown 0 get (Now) () 14 TbFlip
-  << /call { TbShown 0 get TbBoards } /delay 16 >> /play TbTime send pop
+  % The new top row starts boarding once it has arrived. The delay also sets
+  % the beat of its light, which blinks for 18 ticks in every 22: the ticks
+  % to stop at are in its rests.
+  << /call { TbShown 0 get TbBoards } /delay 20 >> /play TbTime send pop
   end
 } def
 % ( -- ) a minute goes by: every number but the top one flips to one less, one row after another
@@ -269,12 +285,14 @@ TbNotice /adopt TbBoard send
   1 1 TbShown length 1 sub {
     dup TbShown exch get exch                    % row i
     1 index { due } exch send { label } exch send cvi 1 sub 4 string cvs
-    exch 3 mul (min) exch TbFlip
+    exch 3 mul (min) null 3 -1 roll TbFlip
   } for
 } def
 % ( -- ) the second row is late: its number flips, its light turns, and the notice comes in
-/TbLate {
-  TbShown 1 get dup { /mode /late def } exch send (11) (min) 0 TbFlip
+/TbLate { 1 (11) TbLateRow } def
+% ( i (minutes) -- ) row i is late: the same, for any row and any number
+/TbLateRow {
+  exch TbShown exch get exch (min) /late 0 TbFlip
   << /together [ << /of TbNotice /field /x /to 60 /ticks 18 /ease /cubic-out >>
                  << /of TbNotice /field /alpha /to 1 /ticks 10 >> ] >> /play TbTime send pop
 } def
@@ -288,15 +306,23 @@ TbNotice /adopt TbBoard send
      [ << /of self /field /blink /to 0.2 /ticks 9 /ease /sine-inout >>
        << /of self /field /blink /to 1 /ticks 9 /ease /sine-inout >> ] /play TbTime send pop
    } /every 22 >> /play TbTime send pop
-70  { TbDepart 96 TbRefill } /later TbTime send pop
-118 { TbLate } /later TbTime send pop
-150 { TbMinute } /later TbTime send pop
-180 { TbDepart 200 TbRefill } /later TbTime send pop
+% A host with happenings of its own defines /BoardQuiet: the four below are
+% left out, and it calls TbDepart, TbLateRow and TbMinute when it likes.
+/BoardQuiet where { pop } {
+  70  { TbDepart 94 TbRefill } /later TbTime send pop
+  112 { TbLate } /later TbTime send pop
+  148 { TbMinute } /later TbTime send pop
+  178 { TbDepart 200 TbRefill } /later TbTime send pop
+} ifelse
 
 % --- the hosts ---------------------------------------------------------------------------
 /TbTick { /advance TbBoard send } def
 /TbPaint { /paint TbBoard send } def
 
+% A film or a page that wants the parts and not the picture defines /LiveEmbed
+% before running this file: nothing below runs then, and the host is the caller's
+% (examples/live_film/ does it).
+/LiveEmbed where { pop } {
 /animation where {
   pop
   << /Size [TbW TbH] /Duration 8 /FPS TbRate /StepRate TbRate /Background TbNight >> animation
@@ -323,4 +349,5 @@ TbNotice /adopt TbBoard send
     /BoardAt where { pop BoardAt } { 0 } ifelse { TbTick } repeat
     TbPaint showpage
   } ifelse
+} ifelse
 } ifelse

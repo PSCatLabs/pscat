@@ -121,7 +121,7 @@ From the repository root, with a build of this tree:
 
 ```sh
 pscat --page 960x600 --dpi 144 --png gallery/specimens/timeline_board.png examples/timeline_board.ps
-(echo "/BoardStrip [ 0 76 84 100 126 164 ] def"; cat examples/timeline_board.ps) > strip.ps
+(echo "/BoardStrip [ 0 76 84 108 132 176 ] def"; cat examples/timeline_board.ps) > strip.ps
 pscat --page 1000x480 --dpi 144 --png gallery/specimens/timeline_board_strip.png strip.ps
 psanim render --read-root . examples/timeline_board.ps --width 640 --fps 20 --gif-colors 64 \
   -o gallery/specimens/timeline_board.gif

@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<!--@head-->
+<title>pscat — a picture of a clock, or a clock that works: live surfaces</title>
+<meta name="description" content="Ask an AI for a morning frame that says when to leave for the school bus. As a picture it is wrong in three minutes. As a small PostScript program, sent once, it keeps time, rains when told it is raining, works out the advice and opens when tapped. The film, the program, three diagrams drawn from the running frame, and the three pscat libraries it is made of.">
+<style>
+.shot { margin: 18px 0 6px; }
+.shot img { width:100%; height:auto; border:1px solid var(--edge); border-radius:6px; background:#fff; }
+.shot figcaption, .film figcaption { color:var(--dim); font-size:13px; margin-top:6px; max-width:72ch; }
+.film { margin: 22px 0 8px; }
+.film video { display:block; width:100%; height:auto; aspect-ratio:16/9; border:1px solid var(--edge); border-radius:6px; background:#14161c; }
+.film.loop video { aspect-ratio:8/5; }
+.status { border-left:3px solid var(--accent); padding:2px 0 2px 14px; color:var(--dim); }
+.ask { border-left:3px solid var(--accent2); margin:18px 0; padding:4px 0 4px 16px; font-size:19px; max-width:60ch; }
+.sent { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; margin:14px 0 4px; }
+.sent code { font-size:15px; padding:6px 10px; white-space:nowrap; max-width:100%; overflow-x:auto; }
+.sent span { color:var(--dim); font-size:14px; }
+.parts { display:grid; grid-template-columns:repeat(auto-fit, minmax(230px, 1fr)); gap:12px; margin:16px 0 6px; }
+.parts div { border:1px solid var(--edge); border-radius:6px; padding:10px 14px; background:var(--panel); }
+.parts b { display:block; margin-bottom:4px; }
+.parts p { font-size:14px; color:var(--dim); margin:0; }
+td.none { color:var(--dim); }
+@media (min-width: 720px) { .names td:first-child code { white-space:nowrap; } }
+.shot > a { display:block; }
+</style>
+</head>
+<body>
+<!--@header guides-->
+<main>
+  <h1>A picture of a clock, or a clock that works</h1>
+  <p class="sub">Somebody asks an AI: "Make us a morning frame. Tell us
+  when to leave for the school bus." The AI can draw a good one. The
+  trouble starts a minute later, when the screen ought to have changed.
+  This page is about letting the AI hand over a screen that changes by
+  itself: what that looks like, what it is made of, and how much of it
+  exists today.</p>
+
+  <figure class="film">
+    <video controls playsinline preload="metadata" width="1280" height="720"
+      poster="assets/video/live-surfaces.png"
+      aria-label="The frame that keeps up: a silent film of one morning, played twice, first with a picture in the frame and then with a program">
+      <source src="assets/video/live-surfaces.mp4" type="video/mp4">
+      <a href="assets/video/live-surfaces.mp4">Download the film (MP4)</a>
+    </video>
+    <figcaption>The whole story as a film, 1 min 18 s, no sound. One
+    morning in a kitchen, played twice: first with a picture in the frame,
+    then with a program. Every screen in it is the real program running,
+    not a drawing of one, and the film says on the wall that the morning
+    is a recorded one.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/live_film/film.ps">Source</a>.</figcaption>
+  </figure>
+
+  <h2>One request, two answers</h2>
+  <p>The request again:</p>
+  <p class="ask">Make us a morning frame. Tell us when to leave for the
+  school bus.</p>
+  <p>The AI knows the household: bus 7 comes at 07:46 and the stop is a
+  four-minute walk away. It can answer in two ways.</p>
+  <p><b>It can make a picture.</b> The picture is lovely. It shows a
+  hillside, a clock at 07:40, sunshine, and a card that says "Leave in
+  2 min". Three minutes later the clock in the picture still says 07:40.
+  It has started to rain outside, and the picture is sunny. The bus is
+  running late, and the card still says "Leave in 2 min". Somebody taps
+  the card to see why, and nothing happens, because it is a picture.</p>
+  <p><b>Or it can make a small program, and send that instead.</b> The
+  program draws the same hillside. But it also holds the bus's time, the
+  length of the walk and a clock of its own, so it can count down. It
+  knows what to do with a line of news that says it is raining. And it
+  knows which of its parts was tapped. The AI writes it once. After that
+  the frame looks after itself.</p>
+
+  <figure class="shot">
+    <img src="assets/renders/live_frame.png" width="1920" height="1200" loading="lazy"
+      alt="A picture frame showing a hillside in flat colour under a grey sky, with rain falling across the whole picture: a road winding down past a bus stop marked 7, a small house, a little red bus at the far bend, a round clock reading 07:42, the words Good morning, 11 degrees, Rain, a card saying Leave now, bus 7 at 07:46, a 4 min walk, and a tilted coral note saying Take the umbrella.">
+    <figcaption>The program two minutes into its morning. One line of
+    weather has reached it. The time, the countdown to "Leave now" and
+    the reminder it did alone.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/live_frame.ps">Source</a>.</figcaption>
+  </figure>
+
+  <p>The comparison here is between two things an AI can hand over, a
+  picture or a program. It is not a claim that a screen needs an AI to
+  keep it fresh: an app that somebody has built keeps time perfectly well.
+  The point is that nobody built an app for this household. The frame was
+  asked for in a sentence.</p>
+  <p>That includes the one on this page. The program,
+  <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/live_frame.ps"><code>examples/live_frame.ps</code></a>,
+  was written by an AI, Claude, working in pscat's repository, from that
+  one-sentence request. It is built on the three libraries described
+  below.</p>
+
+  <h2>What the frame is sent</h2>
+  <p>The frame gets the program once. Here is one morning of it, and one
+  evening.</p>
+  <figure class="shot">
+    <img src="assets/renders/live_frame_strip.png" width="1960" height="1300" loading="lazy"
+      alt="Four pictures of the same picture frame. At 07:40 a sunny hillside with a road, a bus stop, a round clock and a card saying Leave in 2 min. At 07:42 the sky is grey, rain falls across the picture, the card says Leave now and a coral note says Take the umbrella. At 07:43 the card is headed Bus 7 is late, says Leave in 3 min, and has opened to show four lines of sums. At 21:10 the same scene at night, with a moon, stars, a lit window in the house and a card saying Bus 7 at 07:46, tomorrow.">
+    <figcaption>Drawn by pscat: the program at four moments. Nothing
+    redrew it from outside between the first three. In the fourth the same
+    program was started in the evening: the sky, the stars, the lit window
+    and the greeting all follow from the hour.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/live_frame.ps">Source</a>.</figcaption>
+  </figure>
+  <p>This is everything that reaches the frame in that morning, and what
+  it does with nothing at all.</p>
+  <table>
+    <tr><th>When</th><th>What the frame is given</th><th>What it does</th></tr>
+    <tr><td>07:40</td><td>the program</td>
+      <td>Draws itself. The card says "Leave in 2 min".</td></tr>
+    <tr><td>07:40 to 07:41</td><td class="none">nothing</td>
+      <td>The hands move and the sun climbs. As 07:41 passes the card
+      counts down to "Leave in 1 min".</td></tr>
+    <tr><td>07:41</td><td>a line of weather</td>
+      <td>Clouds close over the sun, the light cools, it rains in the
+      picture, and "Sunny, 14°" turns over to "Rain, 11°". A note slides
+      in: "Take the umbrella".</td></tr>
+    <tr><td>07:42</td><td class="none">nothing</td>
+      <td>The card turns over to "Leave now". Nobody told it to. 07:46
+      less a four-minute walk is 07:42, and its own clock got there.</td></tr>
+    <tr><td>07:43</td><td>a line about the bus</td>
+      <td>The card's heading becomes "Bus 7 is late" and its advice
+      "Leave in 3 min". In the picture the little bus waits at the far
+      bend with a lamp blinking.</td></tr>
+    <tr><td>07:43:30</td><td>a tap on the card</td>
+      <td>The card opens and shows its sums: when the bus leaves, the
+      walk, when to leave the house, and the bus after.</td></tr>
+    <tr><td>07:46</td><td class="none">nothing</td>
+      <td>"Leave now", again by itself.</td></tr>
+    <tr><td>07:47</td><td>a second tap</td>
+      <td>The card folds shut. From here it counts the bus in: "Bus 7 in
+      3 min".</td></tr>
+    <tr><td>07:48:30</td><td class="none">nothing</td>
+      <td>In the picture the bus sets off down the road. It reaches the
+      stop at 07:50.</td></tr>
+  </table>
+  <p>The two lines of news are short. This is the whole of each, exactly
+  as the program takes it:</p>
+  <p class="sent"><code>&lt;&lt; /Name /Weather /Sky /Rain /Temp 11 &gt;&gt;</code> <span>40 bytes</span></p>
+  <p class="sent"><code>&lt;&lt; /Name /Bus /Line (7) /At (07:50) &gt;&gt;</code> <span>38 bytes</span></p>
+  <p>Each is a PostScript dictionary: a few names, each with a value. The
+  first says the sky is rain and it is 11 degrees. The second says bus 7
+  will now come at 07:50. Neither says what to draw. The frame already
+  knows how to rain and how to work out when to leave; it only needed the
+  fact.</p>
+
+  <figure class="film loop">
+    <video controls autoplay muted loop playsinline preload="metadata" width="960" height="600"
+      poster="assets/video/live-frame.png"
+      aria-label="The morning frame running: the clock's hands sweep, the sun climbs, rain closes in, the card turns over and opens">
+      <source src="assets/video/live-frame.mp4" type="video/mp4">
+      <a href="assets/video/live-frame.mp4">Download the clip (MP4)</a>
+    </video>
+    <figcaption>The frame alone, running through its recorded morning
+    much faster than life. No sound.</figcaption>
+  </figure>
+
+  <p class="status">What is real today, December 2026. The frame and
+  everything on this page run now, on pscat and inside
+  <a href="https://github.com/PSCatLabs/psanim">psanim</a>, the animation
+  program built on pscat. The morning's updates come from a list written
+  inside the program, which pscat and psanim play back at the right
+  moments. A host that keeps a frame running and feeds it updates from
+  outside is planned and is not built yet
+  (<a href="https://github.com/PSCatLabs/pscat/issues/1813">issue #1813</a>,
+  phase 2). The frame does not read a real clock either: it counts the
+  ticks its host gives it. The libraries are on pscat's development
+  branch, <code>main</code>, and are not in a released version.</p>
+
+  <h2>What is inside</h2>
+  <p>The frame is not one drawing. It is thirty small parts, each with
+  its own place, its own shape and its own few lines of drawing code:
+  the sky, a cloud, the bus, a hand of the clock, the card. A part can
+  sit inside another part, the way the clock's hands sit inside the
+  clock. So the parts form a tree, with the sky at the root.</p>
+
+  <figure class="shot">
+    <a href="assets/renders/live_tree.png"><img src="assets/renders/live_tree.png" width="1920" height="1120" loading="lazy"
+      alt="On the left the frame in the rain at 07:43 and, below it, its clock taken apart into three pieces: the whole clock, the half-round window in its dial, and the full round wheel that the window shows half of. On the right the frame's thirty parts as an indented list with a small picture of each: sky, then heavens with sun, moon, overcast, clouds and rain clouds; far hills; near hill; village with house, stop and bus; rain; greeting; weather; figures; clock with window, wheel, rim, three hands and a cap; reminder; advice. Beside each is what it says of itself, such as round, half-round, turned 116 degrees, hidden now, or listens: press."></a>
+    <figcaption>Drawn by pscat from the running frame. The list on the
+    right was not typed in: the diagram asks the frame for its parts and
+    paints each one by itself, with the part's own code and whatever is
+    inside it. "Turned 116°" and
+    "hidden now" are read from the parts at that moment. Select a
+    diagram to open it at full size.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/live_diagrams.ps">Source</a>.</figcaption>
+  </figure>
+
+  <p>Look at the clock, bottom left. The clock is a disc. Inside it is a
+  window shaped like half a disc. Inside the window is a wheel, a whole
+  disc with the sun painted on one side and the moon on the other, which
+  turns once a day. The window cuts off whatever is inside it, so only
+  the top half of the wheel shows: the sun by day, the moon by night.
+  Nobody draws "the sun in the window". It falls out of three parts and
+  their shapes.</p>
+  <p>The same tree answers a second question: what is under this point?
+  That matters as soon as somebody touches the screen.</p>
+
+  <figure class="shot">
+    <a href="assets/renders/live_events.png"><img src="assets/renders/live_events.png" width="1920" height="1120" loading="lazy"
+      alt="Two copies of the frame side by side. On the left, headed A tap has a place, the text of a press at x 240, y 90, a ring where the finger is, and the card outlined in coral and open. On the right, headed News has no place, the 40-byte weather line, the whole frame outlined in teal because the sky at the back asked for it, and labels on the four things that changed: the label, the clouds, the rain and the reminder."></a>
+    <figcaption>Drawn by pscat from the running frame. The outlined part
+    on the left is the frame's own answer to "what is at 240, 90?". The
+    outlined part on the right was found by asking every part what it
+    listens for.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/live_diagrams.ps">Source</a>.</figcaption>
+  </figure>
+
+  <p>Everything that reaches the frame is a small dictionary like the
+  two above. There are two kinds, and they find their way differently.</p>
+  <p>A <b>tap has a place</b>. The frame looks for the parts under that
+  point, the top one first, and offers the tap to the first that said it
+  wants one. Here that is the card, which opens. The test uses each
+  part's real shape, turned and scaled as it is drawn, so a tap in the
+  corner of the clock's square, outside its circle, does not hit the
+  clock.</p>
+  <p><b>News has no place</b>. The weather line is offered to every part
+  that asked for weather. On this frame exactly one part asked: the sky.
+  It writes "rain, 11°" into a set of notes that the whole frame shares.
+  The clouds, the rain, the label and the reminder never hear the news
+  themselves. They read the notes on every tick, and so they change.
+  A frame could be built the other way, with each part listening for
+  itself; the radio further down works like that.</p>
+  <p>The last piece is time. The frame has no thread and no alarm clock.
+  Whatever is running it (pscat, psanim, in time a device) gives it a
+  <b>tick</b>, thirty times a second, and on each tick it does three
+  things in a fixed order.</p>
+
+  <figure class="shot">
+    <a href="assets/renders/live_tick.png"><img src="assets/renders/live_tick.png" width="1920" height="1120" loading="lazy"
+      alt="On the left six pictures of the frame's card at ticks 120, 121, 123, 125, 128 and 134: it says Leave now, its heading changes to Bus 7 is late, it squashes shut, and it opens again saying Leave in 4 min. Tick 121 is outlined and opened into three numbered steps on the right. One, take the updates: the 38-byte bus line arrives and the bus's time in the frame's notes goes from 07:46 to 07:50. Two, move time on: the clock goes on a thirtieth of a second, the advice is worked out again and changes from Leave now to Leave in 4 min, and the card begins a 14-tick turn. Three, paint: the whole screen is painted, all 30 parts, back to front, with a small picture of what tick 121 painted."></a>
+    <figcaption>Drawn by pscat from the running frame: a frame started at
+    07:42:26, and its 121st tick. The times and the two pieces of advice
+    in the diagram were read from the frame between the steps of that
+    tick. Here the bus line arrives at 07:42:30, half a minute earlier
+    than in the morning above, so the advice becomes "Leave in 4 min".
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/live_diagrams.ps">Source</a>.</figcaption>
+  </figure>
+
+  <p>First it takes the updates that have arrived. Then it moves time
+  on: the clock advances, the advice is worked out again, and anything
+  in the middle of a movement moves a little further. Then it paints.
+  The whole screen is painted on every tick, all thirty parts, back to
+  front. What an update changes is not how much is painted but which
+  parts look different afterwards.</p>
+  <p>The fixed order is what makes the frame predictable. An update
+  never lands halfway through a movement or halfway through a paint.
+  Give two copies of the frame the same updates on the same ticks and
+  they show the same pixels. That is how the film at the top can run the
+  real program and come out the same every time.</p>
+
+  <h3>Three libraries</h3>
+  <p>The frame is written in PostScript, the language pscat runs, on
+  three libraries that are themselves plain PostScript. Each does one of
+  the jobs above.</p>
+  <div class="parts">
+    <div><b>Canvases</b><p><code>lib/canvas.ps</code>. A <em>canvas</em>
+    is one part: a place, a shape, a drawing, and the parts inside it.
+    The tree paints itself back to front and can say what is under a
+    point.</p></div>
+    <div><b>Events</b><p><code>lib/events.ps</code>. An <em>event</em> is
+    one small dictionary: a tap, a key, a line of news. A part says which
+    events it wants, and each event is delivered by place, to the part
+    that has the keyboard, or to everyone who asked.</p></div>
+    <div><b>Timelines</b><p><code>lib/timeline.ps</code>. A
+    <em>timeline</em> is a clock counted in ticks, with a list of things
+    to do on it: run this in 30 ticks, or take this value to there over
+    12 ticks, gently.</p></div>
+  </div>
+
+  <p>Here is how little the frame's own code has to say. This is the
+  nesting of the clock, in full: the wheel and a rim go into the window,
+  and the window and the hands go into the dial.</p>
+<pre><code>LfWheel /adopt LfSkyWin send  LfRim /adopt LfSkyWin send
+[ LfSkyWin LfHour LfMinute LfSecond LfCap ] { /adopt LfDial send } forall</code></pre>
+  <p>This is everything the frame does when the weather line arrives. It
+  copies the sky and the temperature into the shared notes (the program
+  calls them <code>model</code>), and starts one movement: over 60 ticks,
+  two seconds, a number called <code>wet</code> goes from 0 to 1. The
+  clouds, the rain and the light all read <code>wet</code> when they
+  paint.</p>
+<pre><code>LfRoot /weather &lt;&lt; /Name /Weather &gt;&gt; {
+  dup /Sky known { dup /Sky get model /sky 3 -1 roll put } if
+  dup /Temp known { dup /Temp get model /temp 3 -1 roll put } if
+  pop
+  &lt;&lt; /of model /field /wet /to model /sky get /Rain eq { 1 } { 0 } ifelse /ticks 60 /ease /sine-inout &gt;&gt;
+  /play model /Timeline get send pop
+  false
+} ev-on</code></pre>
+  <p>And this is a label that turns over, used by the card and by the
+  weather label. It is told what it should say on every tick. Only when
+  that is new does it start a movement in three steps: squash shut in 5
+  ticks, change the words, spring open in 9.</p>
+<pre><code>/turnto {
+  /want exch def
+  turning not said want ne and {
+    /turning true def
+    &lt;&lt; /owner self /chain [
+         &lt;&lt; /of self /field /sy /to 0.02 /ticks 5 /ease /quad-in &gt;&gt;
+         { /swap self send }
+         &lt;&lt; /of self /field /sy /to 1 /ticks 9 /ease /back-out &gt;&gt;
+       ] /done { /turning false def } &gt;&gt; /play model /Timeline get send pop
+  } if
+} def</code></pre>
+
+  <h2>The same parts, other screens</h2>
+  <p>Nothing in the three libraries knows about buses or weather. Two
+  more screens are built on them.</p>
+  <p><b>A departures board.</b> Rows leave, the rows below move up one
+  after another, a number flips, a light blinks, a bar fills. All of it
+  is timers and movements on one timeline. In the film it is the board
+  at the bus stop. The board has no events of its own, so the film reads
+  the same line about bus 7 and sets the board's row from it.</p>
+  <figure class="film loop">
+    <video controls autoplay muted loop playsinline preload="metadata" width="960" height="600"
+      poster="assets/video/live-board.png"
+      aria-label="A station departures board running: a row slides out, the others move up, a new row arrives, and a row turns amber as it is delayed">
+      <source src="assets/video/live-board.mp4" type="video/mp4">
+      <a href="assets/video/live-board.mp4">Download the clip (MP4)</a>
+    </video>
+    <figcaption>The board running. No sound.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/timeline_board.ps">Source</a>.</figcaption>
+  </figure>
+  <figure class="shot">
+    <img src="assets/renders/timeline_board_strip.png" width="2000" height="960" loading="lazy"
+      alt="Six moments of a station departures board: at rest with its top row boarding; that row sliding out to the left and fading; the rows below moving up one after another; the new top row saying Boarding, Now, with a new row in at the bottom; the second row Delayed at 11 minutes with a notice at the foot; and, a minute on, every waiting number one less.">
+    <figcaption>Drawn by pscat: six moments of one run of the board, at
+    ticks 0, 76, 84, 108, 132 and 176.</figcaption>
+  </figure>
+
+  <p><b>A table radio.</b> This one is all touch. The round power button,
+  the station keys, a knob that is dragged and a volume slider that
+  takes the arrow keys are each a part that says what it wants. A key
+  does not reach into the tuner: it sends a small event of its own,
+  "tune to 98.7", and whatever wants it hears it.</p>
+  <figure class="film loop">
+    <video controls autoplay muted loop playsinline preload="metadata" width="960" height="600"
+      poster="assets/video/live-radio.png"
+      aria-label="A table radio being worked by a pointer: switched on, a station key pressed, the knob dragged and the needle following, the volume raised">
+      <source src="assets/video/live-radio.mp4" type="video/mp4">
+      <a href="assets/video/live-radio.mp4">Download the clip (MP4)</a>
+    </video>
+    <figcaption>The radio, worked by a recorded list of presses, drags
+    and keys. No sound.
+    <a href="https://github.com/PSCatLabs/pscat/blob/main/examples/events_radio.ps">Source</a>.</figcaption>
+  </figure>
+  <figure class="shot">
+    <img src="assets/renders/events_radio.png" width="2360" height="2452" loading="lazy"
+      alt="Six moments of a table radio being worked, each with a line under it saying what happened: off and ignoring a key, switched on, tuned by a key, tuned by dragging its knob, its volume raised with the keyboard, and showing a title.">
+    <figcaption>Drawn by pscat: six moments of one run of the radio. The
+    line under each says which event arrived and which part took it.</figcaption>
+  </figure>
+
+  <h2>The names, at a glance</h2>
+  <p>A dozen names from each library are enough to read the three
+  programs above. PostScript puts the verb last:
+  <code>kid /adopt parent send</code> sends the message
+  <code>/adopt</code> to <code>parent</code>, with <code>kid</code> as
+  what it is given. The guides have the rest, with runnable examples.</p>
+
+  <h3>Canvases</h3>
+  <table class="names">
+    <tr><th>Name</th><th>What it does</th></tr>
+    <tr><td><code>&lt;&lt; /x /y /w /h … &gt;&gt; /new Canvas send</code></td><td>make a part: a place and a size, and if wanted an <code>/angle</code>, a <code>/shape</code> (any path) and a <code>/draw</code> procedure</td></tr>
+    <tr><td><code>/new Surface send</code></td><td>make the root of a tree: a canvas with a tick</td></tr>
+    <tr><td><code>kid /adopt parent send</code></td><td>put one part inside another, on top of what is there</td></tr>
+    <tr><td><code>/tofront</code> <code>/toback</code> <code>/detach</code></td><td>move a part above or below its siblings, or take it out of the tree</td></tr>
+    <tr><td><code>/paint</code></td><td>paint a part and everything in it, back to front, each inside its shape</td></tr>
+    <tr><td><code>x y /pick root send</code></td><td>the top part at a point, or null; <code>/pickall</code> gives every part there</td></tr>
+    <tr><td><code>/canvases</code> <code>/lineage</code></td><td>a part and all inside it, in paint order; the parts from the root down to this one</td></tr>
+    <tr><td><code>/toroot</code> <code>/fromroot</code></td><td>a point of a part's own space in the root's space, and back</td></tr>
+    <tr><td><code>phase key proc /on surface send</code></td><td>run a procedure in one step of every tick: <code>/input</code>, <code>/time</code> or <code>/paint</code></td></tr>
+    <tr><td><code>/advance</code></td><td>one tick without painting: take input, move time on</td></tr>
+    <tr><td><code>/tick</code></td><td><code>/advance</code>, then <code>/paint</code></td></tr>
+    <tr><td><code>/ticks</code> <code>/seconds</code></td><td>how many ticks have gone; the same in seconds</td></tr>
+  </table>
+  <p>Guide: <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/guides/canvas.md">Canvases</a>.</p>
+
+  <h3>Events</h3>
+  <table class="names">
+    <tr><th>Name</th><th>What it does</th></tr>
+    <tr><td><code>&lt;&lt; /Name /Down /X 240 /Y 90 &gt;&gt;</code></td><td>an event: a dictionary with a <code>/Name</code>. With a point it goes by place; with a <code>/Key</code> to the part that has the keyboard; with neither to everyone who asked</td></tr>
+    <tr><td><code>&lt;&lt; /surface s &gt;&gt; /new Events send</code></td><td>the queue and the delivery for one tree</td></tr>
+    <tr><td><code>canvas key template proc ev-on</code></td><td>"this part wants events that match this template": run this procedure for them</td></tr>
+    <tr><td><code>canvas key template ev-want</code></td><td>the same, answered by the part's own <code>/handle</code> method</td></tr>
+    <tr><td><code>canvas key ev-off</code></td><td>stop wanting them</td></tr>
+    <tr><td><code>canvas key ev-first</code></td><td>hear them before the parts inside it do</td></tr>
+    <tr><td><code>event /post ev send</code></td><td>queue an event; it is delivered at the start of the next tick</td></tr>
+    <tr><td><code>event /deliver ev send</code></td><td>deliver it now and say whether it was taken, for a host with no queue and for tests</td></tr>
+    <tr><td><code>script /play ev send</code></td><td>recorded input: a list of <code>[ tick event ]</code>, each delivered on its tick</td></tr>
+    <tr><td><code>/focus</code> <code>/focused</code></td><td>give a part the keyboard; ask who has it</td></tr>
+    <tr><td><code>/grab</code> <code>/release</code></td><td>send every pointer event to one part until it lets go, for a drag</td></tr>
+    <tr><td><code>/delivered</code> <code>/replay</code></td><td>the log of what was delivered; play a log back exactly</td></tr>
+  </table>
+  <p>Guide: <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/guides/events.md">Events</a>.</p>
+
+  <h3>Timelines</h3>
+  <table class="names">
+    <tr><th>Name</th><th>What it does</th></tr>
+    <tr><td><code>&lt;&lt; /rate 30 &gt;&gt; /new Timeline send</code></td><td>a clock counted in whole ticks, 30 to a second</td></tr>
+    <tr><td><code>&lt;&lt; /of x /field /f /to v /ticks n &gt;&gt; /play</code></td><td>a <em>tween</em>: take one value of one thing to <code>v</code> over <code>n</code> ticks</td></tr>
+    <tr><td><code>/ease</code></td><td>the curve a tween follows, by name: <code>/linear</code>, <code>/cubic-out</code>, <code>/back-out</code> and thirty-two more</td></tr>
+    <tr><td><code>/delay</code> <code>/done</code></td><td>ticks to wait first; a procedure to run when the tween lands</td></tr>
+    <tr><td><code>&lt;&lt; /chain [ … ] &gt;&gt; /play</code></td><td>steps one after another; <code>/together</code> runs them side by side</td></tr>
+    <tr><td><code>ticks proc /later</code></td><td>run a procedure once, that many ticks on</td></tr>
+    <tr><td><code>ticks proc /every</code></td><td>run it every that many ticks until cancelled</td></tr>
+    <tr><td><code>x /cancel</code></td><td>cancel by the id <code>/play</code> gave, by owner or by group</td></tr>
+    <tr><td><code>x /busy?</code></td><td>whether anything of that id, owner or group is still to come</td></tr>
+    <tr><td><code>/advance</code></td><td>one tick: do what is due</td></tr>
+    <tr><td><code>seconds /ticksof</code>, <code>tick /advanceto</code></td><td>for a host that knows the time and not the tick: seconds as ticks, and go on to that tick</td></tr>
+    <tr><td><code>surface /attach clock send</code></td><td>let a surface's tick drive the timeline, after its input and before its paint</td></tr>
+  </table>
+  <p>Guide: <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/guides/timeline.md">Timelines</a>.</p>
+
+  <h2>Run it yourself</h2>
+  <p>You need a checkout of
+  <a href="https://github.com/PSCatLabs/pscat">pscat</a> at
+  <code>main</code>, built with <code>cargo build --release</code>. Run
+  these from the top of the checkout.</p>
+<pre><code># the frame at 07:40, before anything has happened
+pscat --page 960x600 --png live_frame.png examples/live_frame.ps
+
+# after 150 ticks of its recorded morning: rain, a late bus, the reminder
+pscat --page 960x600 --png later.png -e '/LfAt 150 def (examples/live_frame.ps) run'
+
+# the four moments on one sheet
+pscat --page 1960x1300 --png strip.png -e '/LfStrip true def (examples/live_frame.ps) run'
+
+# the three diagrams on this page
+pscat --page 960x560 --dpi 144 --png tree.png   -e '/LdWhich /tree def   (examples/live_diagrams.ps) run'
+pscat --page 960x560 --dpi 144 --png events.png -e '/LdWhich /events def (examples/live_diagrams.ps) run'
+pscat --page 960x560 --dpi 144 --png tick.png   -e '/LdWhich /tick def   (examples/live_diagrams.ps) run'
+
+# with psanim 0.2.0: the frame as a sixteen-second clip
+psanim check  --read-root . examples/live_frame.ps
+psanim render --read-root . examples/live_frame.ps -o live_frame.mp4
+
+# one frame of the film at the top, on pscat alone: here, its tick 1000
+pscat --page 1280x720 --png frame.png -e '/LmAt 1000 def (examples/live_film/film.ps) run'</code></pre>
+  <p><code>--read-root .</code> lets psanim 0.2.0 find the three
+  libraries in the checkout. It was built on pscat 0.8.0, which does not
+  carry them.</p>
+  <p>To change the morning, edit the list near the end of
+  <code>examples/live_frame.ps</code>. It is called
+  <code>LfMorning</code>, and each entry is a time of day and the update
+  that arrives then.</p>
+
+  <h2>What is built, and what is next</h2>
+  <p>Built, and on <code>main</code>: the three libraries, their guides,
+  the frame, the board, the radio and the film. They are plain
+  PostScript, and pscat itself was not changed to run them. The frame
+  and the board also run on Ghostscript, with solid colour where pscat
+  fades.</p>
+  <p>Not built: the outside. Today each run starts from nothing and
+  plays a list. The next phase of
+  <a href="https://github.com/PSCatLabs/pscat/issues/1813">issue #1813</a>
+  is a host that keeps a program running and hands it an update when one
+  arrives, from a timer, a sensor or an AI. Until that exists, "the
+  frame is sent a line of weather" means "the frame's own list has a
+  line of weather in it at 07:41".</p>
+  <p>Not settled: the name. "Live surfaces" is a working title, and the
+  libraries' names and where they live may change before a release.</p>
+  <p>Where might it go? A picture frame, a hall mirror and a wall
+  dashboard are the same kind of thing as the frame above, with other
+  parts. So is the screen of a device like Muse. A face that talks is a larger project of its own, but
+  it would stand on the same three jobs: parts, events and time. None of
+  these is promised here. What exists is the frame, the board and the
+  radio.</p>
+
+  <h2>Where this comes from</h2>
+  <p>The idea is forty years old. NeWS, a window system made at Sun in
+  1986, did not send the display a stream of drawing commands. It sent
+  the display a PostScript program, and the program stayed there, drew
+  its own windows and answered its own mouse. An AI that writes a screen
+  once and then sends it a line of news now and then wants the same
+  arrangement.</p>
+  <ul>
+    <li><a href="news-on-pscat.html">NeWS for the age of agents</a>: what
+      NeWS was, and the plan this work is the first phase of.</li>
+    <li><a href="oop-postscript.html">Objects in PostScript, after NeWS</a>:
+      the classes and messages every canvas is built on.</li>
+    <li>The designs, with the decisions and the reasons:
+      <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/live-canvas.md">canvases</a>,
+      <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/live-events.md">events</a> and
+      <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/timeline.md">timelines</a>.</li>
+    <li>The <a href="https://github.com/PSCatLabs/pscat/blob/main/docs/design/live-surfaces-storyboard.md">storyboard</a>
+      for the film, including what an outside review threw out of the
+      first draft.</li>
+  </ul>
+</main>
+<!--@footer-->
+<script>
+/* a reader who has asked for less motion starts the loops with the play button */
+if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  for (const v of document.querySelectorAll("video[autoplay]")) { v.removeAttribute("autoplay"); v.pause(); }
+}
+</script>
+</body>
+</html>
