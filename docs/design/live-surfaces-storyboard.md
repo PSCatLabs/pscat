@@ -44,8 +44,8 @@ your own frame, in one go."
 3. **One morning, played twice, exactly.** The same list of happenings at the same
    times, against the picture and against the program. In the second half the picture
    stays on the wall beside the program, so the two can be compared at a glance.
-4. **No meter and no invented numbers.** One number appears: the length in bytes of
-   the weather update, counted by the film from the text it sends, which is on screen.
+4. **No meter and no invented numbers.** One kind of number appears: the length in bytes of
+   an update, counted by the film from the text it sends, which is on screen.
    No time or price is given for anything.
 5. **It says it is a demonstration.** From the moment the program runs, a small label
    on the wall reads "Demo: a recorded morning". Updates are not said to come from a
@@ -149,7 +149,7 @@ no tick counter and no log line, each ending on a settled picture:
 
 - That a screen needs an AI to refresh it. The comparison is picture against program,
   both from the AI.
-- Any time, price or count of anything except the length of one update.
+- Any time, price or count of anything except the length of an update.
 - That updates come from a live service today. The morning is a list inside the
   program, which pscat and psanim play; the wall says "recorded" throughout, and the
   last card says live connections are planned (#1813, phase 2).
@@ -166,7 +166,8 @@ paints frame `k` on plain pscat. It loads `examples/live_frame.ps`,
 `examples/timeline_board.ps` and `examples/events_radio.ps` and runs their real
 surfaces; it does not redraw them. The "picture" is the same program built once and
 never ticked, so the two frames differ in one thing only: whether the screen can run.
-The morning is one list of updates kept as text, so the text on screen and the bytes
+The film's morning is one list of updates kept as text (the frame's own clip has
+its own list, with the same two lines of news), so the text on screen and the bytes
 counted are the update that is sent. A probe before the review put three real
 surfaces, scaled and clipped into bezels and faded as a group, through psanim 0.2.0
 and pscat: 0 pixels differed.

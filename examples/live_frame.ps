@@ -157,7 +157,7 @@
 } def
 % ( hour -- dark ) 0 by day, 1 at night: how much the land and the type give way
 /LfDarkAt {
-  dup 6 lt { 6.75 exch sub 1.5 div LfClamp }
+  dup 6.75 lt { 6.75 exch sub 1.5 div LfClamp }
            { 18 sub 2.5 div LfClamp } ifelse
 } def
 
@@ -215,9 +215,21 @@ classend def
     newpath 104 -4 20 LfDisc fill -18 -26 140 26 13 LfRound fill
   } def
 classend def
-% the weather's label: the degrees change when the word turns over
+% the weather's label: the degrees change when the label turns over, and it
+% turns over for new degrees as for a new word
 /LfChip LfTurner << /deg 14 >> classbegin
   /swap { /said want def /deg model /temp get def } def
+  /turnto {
+    /turnto super send
+    turning not deg model /temp get ne and {
+      /turning true def
+      << /owner self /chain [
+           << /of self /field /sy /to 0.02 /ticks 5 /ease /quad-in >>
+           { /swap self send }
+           << /of self /field /sy /to 1 /ticks 9 /ease /back-out >>
+         ] /done { /turning false def } >> /play model /Timeline get send pop
+    } if
+  } def
   /content {
     LfInk LfCream model /secs get 3600 div 24 LfMod LfDarkAt LfMix LfRGB /Helvetica-Bold 44 LfFont 0 -22 moveto deg 4 string cvs show
     currentpoint newpath exch 9 add exch 26 add 5.5 LfDisc 3 setlinewidth stroke
@@ -518,7 +530,11 @@ classend def
   } ev-on
   % the bus update: a new time for the bus, as (hh:mm)
   LfRoot /bus << /Name /Bus >> {
-    dup /At known { dup /At get LfSeconds model /busat 3 -1 roll put model /late true put } if
+    dup /Line known { dup /Line get model /line 3 -1 roll put } if
+    dup /At known {
+      dup /At get LfSeconds dup model /busat get gt { model /late true put } if
+      model /busat 3 -1 roll put
+    } if
     pop false
   } ev-on
   LfAdvice /press << /Name /Down >> ev-want

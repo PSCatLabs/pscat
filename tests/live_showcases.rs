@@ -99,7 +99,8 @@ fn the_frame_runs_clean_and_a_run_is_repeatable() {
 }
 
 /// The frame works its advice out from the bus's time, the walk and its own
-/// clock: nothing is sent between the first of these and the last.
+/// clock: "Leave now" comes with no update for it (the one update on the
+/// way is the weather's).
 #[test]
 fn the_frame_counts_down_to_leaving_by_itself() {
     let mut it = frame(0);
@@ -123,8 +124,8 @@ fn the_frame_counts_down_to_leaving_by_itself() {
 }
 
 /// A weather update changes the sky, the rain and the weather label. The
-/// clock is a part that did not ask for it: with the frame's own clock
-/// stopped, not one pixel of the dial changes.
+/// clock reads none of it and paints over the rain: with the frame's own
+/// clock stopped, not one pixel of the dial changes.
 #[test]
 fn a_weather_update_leaves_the_clock_alone() {
     let mut it = Interp::with_page(960, 600).expect("test page");
@@ -222,7 +223,7 @@ fn an_update_is_the_text_on_screen() {
 
 #[test]
 fn the_picture_stays_as_it_was_and_the_program_keeps_up() {
-    // tick 914: 07:41:10 on the wall; no update has been sent yet
+    // tick 914: 07:41:12 on the wall; no update has been sent yet
     let mut it = film(914, 1280, 720, "");
     assert_eq!(say(&mut it, FILM_ADVICE), "Leave in 1 min");
     assert_eq!(say(&mut it, "LmLive /sky get ="), "Sun");
@@ -257,7 +258,8 @@ fn the_picture_stays_as_it_was_and_the_program_keeps_up() {
 }
 
 /// The board and the radio in the film are the showcases themselves, running:
-/// the board takes the late bus as its own row 7 and starts at the film's time.
+/// the board starts at the film's time, and the film sets its row and notice
+/// for bus 7 from the same line of text the frame was sent.
 #[test]
 fn the_board_in_the_film_is_the_board_running() {
     let mut it = film(1661, 1280, 720, "");
@@ -332,7 +334,7 @@ fn frames_match_the_ones_psanim_rendered() {
 }
 
 /// A showcase loaded by a host leaves its own page and its own film out, and
-/// none of the film's top-level names is a word psanim owns.
+/// no line of the film or the frame starts by defining a word psanim owns.
 #[test]
 fn a_showcase_loaded_by_a_host_draws_nothing_and_takes_no_psanim_word() {
     for file in [
@@ -390,4 +392,47 @@ fn the_three_diagrams_draw() {
         let inked = (0..page.len() / 4).filter(|p| page[p * 4] < 200).count();
         assert!(inked > 60_000, "{which}: only {inked} pixels drawn");
     }
+}
+
+/// Updates the recorded morning does not send: new degrees under the same
+/// sky reach the label, a bus update can name another line and is late only
+/// when its time is later, and dawn has no jump at six.
+#[test]
+fn the_frame_takes_updates_its_own_morning_does_not_send() {
+    let mut it = Interp::with_page(960, 600).expect("test page");
+    it.capture_stdout();
+    say(
+        &mut it,
+        "/LiveEmbed true def (examples/live_frame.ps) run /Fr << >> LfBuild def \
+         5 { Fr LfTick } repeat",
+    );
+    let label = "{ deg } Fr /Parts get /weather get send =";
+    assert_eq!(number(&mut it, label), 14.0);
+    say(
+        &mut it,
+        "<< /Name /Weather /Temp 3 >> /post Fr /Events get send 30 { Fr LfTick } repeat",
+    );
+    assert_eq!(
+        number(&mut it, label),
+        3.0,
+        "the label kept the old degrees"
+    );
+    say(
+        &mut it,
+        "<< /Name /Bus /Line (9) /At (07:46) >> /post Fr /Events get send 2 { Fr LfTick } repeat",
+    );
+    assert_eq!(say(&mut it, "Fr /line get ="), "9");
+    assert_eq!(
+        say(&mut it, "Fr /late get ="),
+        "false",
+        "the same time is not late"
+    );
+    say(
+        &mut it,
+        "<< /Name /Bus /At (07:50) >> /post Fr /Events get send 2 { Fr LfTick } repeat",
+    );
+    assert_eq!(say(&mut it, "Fr /late get ="), "true");
+    let jump = number(&mut it, "5.999 LfDarkAt 6 LfDarkAt sub abs =");
+    assert!(jump < 0.01, "the light jumps by {jump} at six");
+    assert_eq!(number(&mut it, "7.6 LfDarkAt ="), 0.0);
 }

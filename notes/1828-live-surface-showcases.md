@@ -18,7 +18,7 @@ engine change.
 | `site/live-surfaces.html` | The page |
 | `site/video/live-*.mp4`, `.png` | The film and three loops (frame, board, radio), with posters |
 | `docs/design/live-surfaces-storyboard.md` | The storyboard, as reviewed |
-| `tests/live_showcases.rs` | Twelve checks of what the film and the page say |
+| `tests/live_showcases.rs` | Thirteen checks of what the film and the page say |
 
 ### Decisions
 
@@ -61,7 +61,7 @@ engine change.
   catalogue of widgets; the morning frame replaces it as the showcase. It
   keeps its place in the guide.
 - **Gallery.** A new group, "Live surfaces", with the morning frame (still
-  and strip), the board and the radio.
+  and strip), the page's three diagrams, the board and the radio.
 
 ### Deviations
 
@@ -86,7 +86,7 @@ engine change.
 
 ### How it was checked
 
-- `cargo test --profile ci --test live_showcases`: 12 passed. The claims it
+- `cargo test --profile ci --test live_showcases`: 13 passed. The claims it
   holds: the picture's model never changes while the program's clock stays
   on the wall's; "Leave now" arrives with nothing sent; each update is the
   text on screen and has the stated length; a tap opens the card; a weather

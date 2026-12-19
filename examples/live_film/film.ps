@@ -367,12 +367,16 @@ currentdict /run undef
     LmSent { aload pop exch LmN eq { cvx exec /post LmLive /Events get send } { pop } ifelse } forall
     LmLive LfTick
   } if
-  % shot 10: the board takes the same update, for its own row of bus 7
+  % shot 10: the board has no events of its own, so the film reads the same line of
+  % text for it: the line's number goes on the notice, and its time, less the board's
+  % clock, is the minutes the row flips to
   LmN 1620 gt LmN 1772 le and {
     LmN 1662 eq {
-      /line (Line 7) /setprop TbNotice send
+      LmBusLine cvx exec
+      dup /Line get (Line ) exch LfCat /line exch /setprop TbNotice send
       /words (Held at Lime Street, about 4 minutes late) /setprop TbNotice send
-      1 (7) TbLateRow
+      /At get LfSeconds TbStart /ticks TbTime send TbRate idiv add sub 60 idiv 2 string cvs
+      1 exch TbLateRow
     } if
     TbTick
   } if
