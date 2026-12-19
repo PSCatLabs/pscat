@@ -41,12 +41,11 @@
 //!   ([`BodyLines::begin_program`]): its line 1 is not the next one's, so a
 //!   line would be a wrong answer, and none is the right one.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::{Rc, Weak};
 
-use crate::object::{Object, PsArray};
+use crate::object::PsArray;
 use crate::{PsError, Value};
 
 /// Most held entries and runs in one table (named or unnamed). A program
@@ -180,7 +179,7 @@ const MAX_SOURCES: usize = 256;
 /// runs of lines are in the table's `runs`, not behind a pointer of their
 /// own, which saves an allocation per multi-line body.
 struct BodyEntry {
-    _storage: Weak<RefCell<Vec<Object>>>,
+    _storage: Weak<crate::object::ArrayStore>,
     first: u32,
     /// An index into [`BodyLines::sources`], or [`NO_SOURCE`].
     source: u32,
@@ -689,6 +688,7 @@ fn body_tail(body: &PsArray) -> Tail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::object::Object;
     use std::cell::Cell;
 
     /// A body of `n` elements, element `i` on line `first + i * step`.

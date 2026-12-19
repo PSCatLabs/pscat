@@ -40,10 +40,73 @@ pub struct Operator {
     pub func: OpFn,
 }
 
+/// The VM epoch: one more for every `save` any interpreter takes (#1762).
+/// Each array store and dictionary records the epoch it was made in
+/// ([`ArrayStore::born`], [`Dict::born`]), and each save the epoch it opened,
+/// so the save/restore journal can tell a container made after the innermost
+/// save from one that existed when it was taken: a `restore` of that save
+/// leaves the first unreachable (or, in global VM, unrestored), so its changes
+/// need no copy. One process-wide counter, never reset, so the order holds
+/// across interpreters; an atomic rather than a thread-local because the read
+/// sits on every array and dictionary made, and only its own thread's order
+/// matters (a relaxed load sees that thread's own earlier `fetch_add`).
+static VM_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The current VM epoch, which a container made now is stamped with.
+#[inline(always)]
+pub(crate) fn vm_epoch() -> u64 {
+    VM_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Open a new VM epoch for a `save`; returns it. Every container made from
+/// now on is stamped with it or a later one, every container made before with
+/// an earlier one.
+pub(crate) fn next_vm_epoch() -> u64 {
+    VM_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+/// An array's backing store: its elements (behind the `RefCell` every view
+/// shares, which `Deref` hands out) and the VM epoch it was made in. The stamp
+/// sits outside the cell so replacing the elements wholesale (a `restore`)
+/// cannot change it.
+pub(crate) struct ArrayStore {
+    born: u64,
+    items: RefCell<Vec<Object>>,
+}
+
+impl ArrayStore {
+    #[inline]
+    fn new(items: Vec<Object>) -> Self {
+        ArrayStore {
+            born: vm_epoch(),
+            items: RefCell::new(items),
+        }
+    }
+
+    /// The VM epoch the store was made in.
+    #[inline]
+    pub(crate) fn born(&self) -> u64 {
+        self.born
+    }
+
+    fn into_inner(self) -> Vec<Object> {
+        self.items.into_inner()
+    }
+}
+
+impl std::ops::Deref for ArrayStore {
+    type Target = RefCell<Vec<Object>>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Self::Target {
+        &self.items
+    }
+}
+
 /// A view into shared array storage.
 #[derive(Clone)]
 pub struct PsArray {
-    data: Rc<RefCell<Vec<Object>>>,
+    data: Rc<ArrayStore>,
     off: usize,
     len: usize,
 }
@@ -52,7 +115,7 @@ impl PsArray {
     pub fn from_vec(items: Vec<Object>) -> Self {
         let len = items.len();
         PsArray {
-            data: Rc::new(RefCell::new(items)),
+            data: Rc::new(ArrayStore::new(items)),
             off: 0,
             len,
         }
@@ -75,7 +138,7 @@ impl PsArray {
 
     /// A weak handle on the storage: held by that table so the address in
     /// its key is never reused while the entry exists.
-    pub(crate) fn storage_weak(&self) -> std::rc::Weak<RefCell<Vec<Object>>> {
+    pub(crate) fn storage_weak(&self) -> std::rc::Weak<ArrayStore> {
         Rc::downgrade(&self.data)
     }
 
@@ -163,7 +226,7 @@ impl PsArray {
         self.data.try_borrow().map_or(self.len, |d| d.len())
     }
 
-    pub(crate) fn data_rc(&self) -> &Rc<RefCell<Vec<Object>>> {
+    pub(crate) fn data_rc(&self) -> &Rc<ArrayStore> {
         &self.data
     }
 }
@@ -734,7 +797,10 @@ thread_local! {
     /// Shared placeholder storage for the teardown swap below. Its
     /// refcount is always ≥ 1 (this handle), so it can never be
     /// try_unwrapped and never recurses.
-    static EMPTY_STORE: Rc<RefCell<Vec<Object>>> = Rc::new(RefCell::new(Vec::new()));
+    static EMPTY_STORE: Rc<ArrayStore> = Rc::new(ArrayStore {
+        born: 0,
+        items: RefCell::new(Vec::new()),
+    });
 }
 
 /// The placeholder the teardown swaps in. A thread's local destructors run
@@ -748,10 +814,10 @@ thread_local! {
 /// next placeholder is again a plain `Rc` that the field's drop glue frees,
 /// so the recursion is one level deep, never a loop.
 #[inline(always)]
-fn empty_store() -> Rc<RefCell<Vec<Object>>> {
+fn empty_store() -> Rc<ArrayStore> {
     EMPTY_STORE
         .try_with(Rc::clone)
-        .unwrap_or_else(|_| Rc::new(RefCell::new(Vec::new())))
+        .unwrap_or_else(|_| Rc::new(ArrayStore::new(Vec::new())))
 }
 
 /// Deeply nested arrays (10k levels of `[`) would drop recursively — one
@@ -1069,7 +1135,7 @@ fn classify_key(key: &Object) -> Result<KeyClass, PsError> {
 
 /// A PostScript dictionary. `Clone` is shallow (values are `Rc`
 /// handles) — it's what the save/restore journal snapshots.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Dict {
     /// Name-keyed entries, keyed by interned id — the hot path. One
     /// u32 multiply per probe instead of hashing the name's text.
@@ -1090,6 +1156,24 @@ pub struct Dict {
     /// just grown, and the next `undef` reads it then, so this is its size
     /// without asking the allocator. See [`name_overhead`](Self::name_overhead).
     peak_slots: [usize; 2],
+    /// The VM epoch the dictionary was made in ([`vm_epoch`], #1762): the
+    /// journal makes no copy of a dictionary made after the innermost save.
+    /// A clone keeps it, so the clone the journal takes, put back by
+    /// `restore`, leaves it as it was; [`restore_contents`](Self::restore_contents)
+    /// keeps it whatever it is handed.
+    born: u64,
+}
+
+impl Default for Dict {
+    fn default() -> Self {
+        Dict {
+            names: HashMap::default(),
+            exotic: HashMap::new(),
+            next_seq: 0,
+            peak_slots: [0; 2],
+            born: vm_epoch(),
+        }
+    }
 }
 
 /// One non-name dictionary entry: insertion sequence, key object, value.
@@ -1103,6 +1187,30 @@ struct ExoticEntry {
 impl Dict {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A dictionary the interpreter itself holds (a resource category's
+    /// instance table, made on first use), which `restore` must roll back
+    /// whenever it is made: it outlives every save, so it is stamped as if
+    /// made before all of them (#1762).
+    pub(crate) fn new_held() -> Self {
+        let mut d = Self::default();
+        d.born = 0;
+        d
+    }
+
+    /// The VM epoch the dictionary was made in.
+    #[inline]
+    pub(crate) fn born(&self) -> u64 {
+        self.born
+    }
+
+    /// Put back contents the journal took (`restore`), keeping this
+    /// dictionary's own epoch stamp.
+    pub(crate) fn restore_contents(&mut self, old: Dict) {
+        let born = self.born;
+        *self = old;
+        self.born = born;
     }
 
     /// String-keyed convenience lookup. Uses the interner's read-only

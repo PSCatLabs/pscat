@@ -100,6 +100,22 @@ pub(crate) fn restore_with_mode(it: &mut Interp, s: &Object) -> Result<(), PsErr
     Ok(())
 }
 
+/// Release the save object `s` without restoring it (#1762), as if it had
+/// never been taken: its entry in the allocation-mode side stack goes too, and
+/// the newer ones move down a level with their saves, so a later restore
+/// combines the same modes a run without the save would.
+pub(crate) fn release_with_mode(it: &mut Interp, s: &Object) -> Result<(), PsError> {
+    let level = it.do_release(s)? + 1;
+    let mode = &mut it.vm_mode;
+    mode.saved.retain(|&(l, _)| l != level);
+    for (l, _) in &mut mode.saved {
+        if *l > level {
+            *l -= 1;
+        }
+    }
+    Ok(())
+}
+
 /// `- currentglobal bool`: the VM allocation mode, `false` (local) until
 /// `setglobal` says otherwise.
 fn currentglobal(it: &mut Interp) -> Result<(), PsError> {
