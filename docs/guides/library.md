@@ -378,8 +378,9 @@ let json = interp.shown_text_json()?;               // what `pscat --text-json` 
 Each `ShownText` has its characters, font name, size, direction (`angle`, degrees
 counterclockwise), line box and exact ink box (`ink`, `None` for spaces and Type 3
 text) in device pixels (y down, the space `hit_regions_at` takes). Text the clip
-hides, or that is off the page, is not listed. `shown_text_count` and
-`clear_shown_text` go with it; the text belongs to the page, and each `redraw`
+hides, or that is off the page, is not listed. `shown_text_count`,
+`shown_text_generation` (a counter that changes on every clear, to store beside an index
+into the list, #1779) and `clear_shown_text` go with it; the text belongs to the page, and each `redraw`
 call starts with none ([Interactive programs](interactive-programs.md), "Shown
 text").
 

@@ -211,7 +211,11 @@
 //! box of its ink ([`ShownText::ink`]) beside its line box; and
 //! [`Interp::shown_text_pages`] keeps the text of each page a multi-page
 //! program emitted. [`Interp::shown_text_json`] and `pscat --text-json FILE`
-//! write it all as JSON.
+//! write it all as JSON. A host that keeps an index or range into the list
+//! reads [`Interp::shown_text_generation`] with it (#1779): the counter
+//! changes whenever the record is cleared, including by a `grestore` or
+//! `restore` that puts back another page device, which no PostScript
+//! wrapper sees.
 //!
 //! # Panics
 //!
@@ -250,7 +254,8 @@
 //!   [`hit_region_count`](Interp::hit_region_count) and
 //!   [`clear_hit_regions`](Interp::clear_hit_regions), and the shown-text
 //!   calls [`set_text_recording`](Interp::set_text_recording),
-//!   [`shown_text`](Interp::shown_text), [`shown_text_count`](Interp::shown_text_count)
+//!   [`shown_text`](Interp::shown_text), [`shown_text_count`](Interp::shown_text_count),
+//!   [`shown_text_generation`](Interp::shown_text_generation)
 //!   and [`clear_shown_text`](Interp::clear_shown_text)) and the
 //!   value methods here run no PostScript and are not wrapped: a panic in
 //!   one unwinds into the host as usual. A host that must never unwind
@@ -2547,11 +2552,16 @@ impl Interp {
     /// The page's text is cleared as its hit regions are: by `erasepage`, by
     /// the erase `showpage` arms (done when the next page starts, so the text
     /// of the page a program ended with stays, as its picture does), by a new
-    /// page device and at the start of each [`redraw`](Self::redraw) call;
-    /// `restore` and `grestore` leave it. What it clears is the page in
+    /// page device (`setpagedevice`, or a `grestore`, `restore` or `setgstate`
+    /// that puts back a graphics state made under another one) and at the
+    /// start of each [`redraw`](Self::redraw) call; a `restore` or `grestore`
+    /// to the same page device leaves it. What it clears is the page in
     /// progress's: the text of pages already emitted stays, for
     /// [`shown_text_pages`](Self::shown_text_pages). A host that draws again without
-    /// erasing calls [`clear_shown_text`](Self::clear_shown_text).
+    /// erasing calls [`clear_shown_text`](Self::clear_shown_text). A host that
+    /// remembers a place in this list (an index, a range) pairs it with
+    /// [`shown_text_generation`](Self::shown_text_generation), which says
+    /// whether the list was cleared since.
     /// [`swap_canvas`](crate::Interp::swap_canvas) leaves it alone.
     ///
     /// A pure read: it runs no PostScript and the step and time limits do
@@ -2663,6 +2673,40 @@ impl Interp {
         }
         out.push_str("]}");
         Ok(out)
+    }
+
+    /// How many times the page's text record has been cleared (#1779): a
+    /// counter a host stores beside any index or range into
+    /// [`shown_text`](Self::shown_text), to tell a record that was cleared and
+    /// regrown from the one it indexed. It is bumped by every clear listed
+    /// there (`erasepage`, the erase `showpage` arms, a new page device
+    /// whether `setpagedevice` or a `grestore` or `restore` that brings back
+    /// another one, [`redraw`](Self::redraw)'s start, and
+    /// [`clear_shown_text`](Self::clear_shown_text)), and by turning recording
+    /// off, which drops the record. It does not change when a string is added,
+    /// when a `restore` or `grestore` leaves the page device alone, or when
+    /// `swap_canvas` runs.
+    ///
+    /// Only equality means anything: a value is never repeated while the
+    /// interpreter lives, but one clear can advance it by more than one (a
+    /// `redraw` clears twice), a clear of an empty record or with recording
+    /// off bumps it too, and it starts at 0 in each new interpreter, so a host
+    /// that makes a new one forgets its stored values. A pure read: no
+    /// PostScript runs and nothing is allocated. Not contained (see "Panics").
+    ///
+    /// ```
+    /// let mut interp = pscat::Interp::with_page(100, 50).expect("valid page size");
+    /// interp.set_text_recording(true);
+    /// interp.run_str("/Helvetica 12 selectfont 5 30 moveto (one) show")?;
+    /// let seen = interp.shown_text_generation();
+    /// interp.run_str("(more) show")?;
+    /// assert_eq!(interp.shown_text_generation(), seen); // adding text keeps it
+    /// interp.run_str("erasepage")?;
+    /// assert_ne!(interp.shown_text_generation(), seen); // a clear changes it
+    /// # Ok::<(), pscat::PsError>(())
+    /// ```
+    pub fn shown_text_generation(&self) -> u64 {
+        self.gfx().shown_text_generation()
     }
 
     /// How many strings the page's text holds. See [`shown_text`](Self::shown_text).
