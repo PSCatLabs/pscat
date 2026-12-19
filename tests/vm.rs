@@ -122,12 +122,22 @@ fn self_referential_array_restores_safely() {
 
 #[test]
 fn bind_rolls_back() {
-    // bind mutates the procedure's VM contents, so restore un-binds.
-    // (Not observable in gs: its invalidrestore stack scan fires on
-    // the post-save proc before the rollback could be inspected.)
-    let mut it = run("save {add} dup bind pop dup 0 get type 3 1 roll exch restore 0 get type");
+    // bind mutates the procedure's VM contents, so restore un-binds. gs
+    // 10.07.1 prints `operatortype` then `nametype` for this program.
+    let mut it = run("/p {add} def save /p load bind pop /p load 0 get type \
+         exch restore /p load 0 get type");
     assert_eq!(top_repr(&mut it), "nametype", "unbound after restore");
     assert_eq!(top_repr(&mut it), "operatortype", "bound inside save");
+}
+
+#[test]
+fn a_procedure_made_after_the_save_stays_bound() {
+    // Made after the save, the procedure is not copied into the journal
+    // (#1762): in gs a restore leaves it unreachable (here its invalidrestore
+    // stack scan fires on it), so the change is kept. pscat has no stack scan
+    // (a deviation, docs/dev/VM.md), so the procedure survives, bound.
+    let mut it = run("save {add} dup bind pop exch restore 0 get type");
+    assert_eq!(top_repr(&mut it), "operatortype");
 }
 
 #[test]

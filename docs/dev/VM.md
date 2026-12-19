@@ -90,6 +90,17 @@ Both helpers are a no-op when `save_stack` is empty. Interpreter-
 internal writes to `$error` are journaled too (they're VM dicts);
 `errordict` likewise.
 
+**Containers made after the save (#1762).** Each array store and dict
+carries the VM epoch it was made in (`born`, from a process-wide counter
+that every `save` bumps), and each `SaveRecord` the epoch it opened. A
+container born at or after the innermost save's epoch is not journaled at
+all: a restore of that save leaves it unreachable in gs (or global, and so
+never rolled back), so a copy of it only cost memory. Interpreter-held
+tables made on first use (the local resource-category tables) are made with
+`Dict::new_held()`, stamped 0, because they outlive every save. Pinned:
+`true setglobal save globaldict /g [1 2 3] put g 0 99 put restore g ==` →
+`[99 2 3]` in gs and now in pscat.
+
 Nested saves: only the **top** record's `seen` gates logging — an
 object mutated at an outer level and again after an inner save gets
 one entry per level, each holding that level's pre-state. Inner
@@ -124,6 +135,20 @@ state, as gs does (its job server wraps every program in an implicit
 save whose boundary is that state); before #505 pscat stopped at the
 oldest `gsave`'s copy. `grestore` with nothing to pop does the same
 (see `notes/505-grestore-bottom-currentgray.md`).
+
+### Releasing a save from the host (#1762)
+
+`Interp::host_release(&save)` drops a save level without restoring it,
+defined as "as if that save had never been taken". The level's journal
+entries merge into the level below: an entry is kept (and its storage
+pointer added to the lower `seen`) only if the lower level has no copy of
+that container yet and the container existed when the lower save was taken;
+with no level below, the entries are freed. Newer levels keep their entries,
+their `journal_mark`s shifted down. The record's graphics boundary goes with
+it, so `grestore`/`grestoreall` stop at the save below; the `VmMode` side
+stack drops the level's entry and renumbers the ones above. gs has no such
+operator, so the pin is against gs running the program without the save
+(`tests/host_release_1762.rs`).
 
 ### vmstatus
 
@@ -172,6 +197,10 @@ but for `statusdict`'s device-query entries (#1596) and `serverdict`'s `exitserv
   the font dict's own contents (the FID write *is* journaled).
 - **`grestore` at a save boundary** stops there since #505, as the
   PLRM and gs say: it brings back the save's state without popping.
+- **A post-save container that survives its restore** (reachable only
+  through the operand stack, since there is no stack scan) keeps its
+  changes since #1762: it is not journaled. gs raises `invalidrestore`
+  there, so there is nothing to match.
 - **Strings are exempt by spec**, not deviation — noted here because
   it surprises people (pinned: gs leaves `(Xbc)` mutated).
 - save/restore inside an image data procedure is untested territory.
@@ -193,6 +222,7 @@ save 3 dict begin restore                        % invalidrestore (we deviate)
 save dup type ==                                 % savetype
 save save restore restore                        % ok (LIFO)
 vmstatus                                         % level used max (3 ints)
+true setglobal save globaldict /g [1 2 3] put g 0 99 put restore g == % [99 2 3]
 true setglobal save false setglobal restore currentglobal == % false (restore only lowers)
 true setglobal save true setglobal restore currentglobal ==  % true
 ```
