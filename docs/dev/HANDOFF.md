@@ -2285,7 +2285,11 @@ exempt from the time limit).
     `slice_budget - slice_left` equal to the steps that really ran. The count
     costs the hot loop nothing (one store per slice). `DecodeBudget` still
     holds the figure from the slice's start; the end-of-slice check reports
-    what that leaves. `notes/1213-step-limit-slice-overrun.md`.
+    what that leaves. `notes/1213-step-limit-slice-overrun.md`. The public
+    `Interp::steps_used()` returns that same running count (plus the host
+    copies not yet charged) while a limit is set, so a host operator that
+    reads it before and after some work gets the work's cost wherever the
+    slices end (#1772, `notes/1772-steps-used-in-a-host-operator.md`).
   - A test that sweeps `--max-time` budgets ("a ladder of clocks") has three
     outcomes, not two (#1550): finished; stopped with everything as it was;
     and stopped *after* the last operator returned, because `after_slice`
