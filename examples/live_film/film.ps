@@ -69,16 +69,16 @@ currentdict /run undef
   [ 2110 (<< /Name /Down /X 240 /Y 90 >>) ]  [ 2113 (<< /Name /Up /X 240 /Y 90 >>) ]
 ] def
 /LmSaid [
-  [  300  386 (Three minutes later, it is wrong three times.) ]
-  [  440  508 (And a tap does nothing. It is a picture.) ]
-  [  585  688 (What if the AI made a frame that works?) ]
+  [  272  384 (Three minutes later, it is wrong three times.) ]
+  [  396  508 (A tap does nothing. It is a picture.) ]
+  [  566  688 (What if the AI made a frame that works?) ]
   [  720  896 (It keeps time by itself.) ]
-  [  925 1010 (One short update: it is raining.) ]
-  [ 1016 1106 (The picture rains. And it thinks of the umbrella.) ]
-  [ 1190 1258 (No update this time. It counted down by itself.) ]
-  [ 1300 1406 (The bus is late. So the advice changes.) ]
+  [  918 1010 (One short update: it is raining.) ]
+  [ 1014 1134 (The picture rains. And it thinks of the umbrella.) ]
+  [ 1138 1258 (Nothing is sent now. It counts down by itself.) ]
+  [ 1294 1406 (The bus is late. So the advice changes.) ]
   [ 1480 1604 (Inside, it is made of small working parts.) ]
-  [ 1640 1764 (The same update, at the bus stop. The same parts run the board.) ]
+  [ 1634 1766 (The same update, at the bus stop. The same parts.) ]
   [ 1790 1914 (And a radio you can turn.) ]
   [ 1960 2400 (The AI designed it once. The frame takes it from there.) ]
 ] def
@@ -256,7 +256,7 @@ currentdict /run undef
   LmN 520 lt {
     /LmFade 1 505 519 LmRamp sub def
     gsave LfCoral LfRGB 3 setlinewidth 1 setlinecap
-      236 250 LmRamp LmFade mul dup 0 gt {
+      240 254 LmRamp LmFade mul dup 0 gt {
         gsave LfAlpha newpath 841 476 moveto 887 476 lineto stroke grestore
       } { pop } ifelse
       262 276 LmRamp LmFade mul dup 0 gt {
@@ -266,7 +266,7 @@ currentdict /run undef
         gsave LfAlpha newpath 343 264 moveto 494 264 lineto stroke grestore
       } { pop } ifelse
     grestore
-    (now ) 27600 LmN LmDayAt add LfHM LfCat 748 484 13 236 250 LmRamp LmFade mul LmNote
+    (now ) 27600 LmN LmDayAt add LfHM LfCat 748 484 13 240 254 LmRamp LmFade mul LmNote
     (it is raining) 514 494 13 262 276 LmRamp LmFade mul LmNote
     (should say: Leave now) 508 266 13 302 316 LmRamp LmFade mul LmNote
   } if

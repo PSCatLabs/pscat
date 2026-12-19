@@ -175,6 +175,10 @@ moves to a pscat that carries the libraries.
 
 ### The specimen
 
+(Since #1828 the clip is 7 s, 210 frames, at rest from tick 194, and
+`/RdClean` leaves the foot line out; the figures above are as measured
+then.)
+
 `examples/events_radio.ps`: a table radio at dusk, 960 by 600, 14 canvases
 on a surface (case, grille, faceplate, a lit tuning scale with a needle, a
 display, four keys of a class `RdKey`, a round power button, a volume

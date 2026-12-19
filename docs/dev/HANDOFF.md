@@ -1883,6 +1883,16 @@ exempt from the time limit).
   curve to a Rust port of it; change both or neither. Errors in a callback are held and counted by
   default, which hides mistakes: examples and tests that mean to fail loudly make their timeline with
   `/strict true`.
+- **Live-surface showcases (#1828).** `examples/live_frame.ps` (the morning frame, on all three
+  libraries), `examples/live_film/film.ps` (the explainer film, which runs two instances of the
+  frame, the board and the radio), `site/live-surfaces.html`. Three things to know. (1) The four
+  showcase files leave their own page and film out when `/LiveEmbed` is defined; a host that loads
+  several must load `lib/oop.ps` once and skip their own loads of it, because a second load breaks
+  timelines attached to a surface (the film shows how). (2) `tests/live_showcases.rs` holds the
+  film's words to what the programs do and compares four frames with psanim's; a change to the
+  frame, board, radio or film means rendering the films and those frames again
+  (`site/video/README.md`, `notes/1828-live-surface-showcases.md`). (3) The film says only what is
+  true today: the morning is a recorded list of events, not a live feed.
 - **Canvases (#1825, `lib/canvas.ps`, `docs/design/live-canvas.md`).** A tree of `lib/oop.ps`
   objects that paints and hit-tests itself, pure PostScript, no engine support. Four things are easy
   to break. (1) The public surface is three names, `Canvas`, `Surface` and `cv-failed`; the helpers

@@ -699,6 +699,10 @@ Names starting `ev--` are its own and may change.
 
 ## Where next
 
+- [`examples/live_frame.ps`](../../examples/live_frame.ps): a morning frame
+  on all three libraries (canvases, events, a timeline), and
+  [the page about it](https://pscatlabs.github.io/pscat/live-surfaces.html),
+  with a film.
 - [Canvases](canvas.md): the tree the events are delivered to, `/pick`, the
   surface and its tick.
 - [Objects in PostScript](objects.md): classes, `send`, and why a handler's

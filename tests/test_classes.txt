@@ -194,6 +194,7 @@ postscript   library_api.rs
 postscript   limits.rs
 interpreter  limits_memory.rs
 postscript   lint_library_name_clash.rs
+postscript   live_showcases.rs
 postscript   mathkit.rs
 postscript   mcp.rs
 interpreter  mesh_shading.rs

@@ -84,6 +84,10 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
 - [Timelines](timeline.md): timers, eased tweens, sequences and groups on a
   clock the host ticks (`lib/timeline.ps`), with cancelling, a fixed order and
   the same state for the same ticks; for anything that moves or happens later.
+  The three together are in [`examples/live_frame.ps`](../../examples/live_frame.ps),
+  a morning frame that keeps time, takes weather and bus updates and opens
+  when tapped; [its page](https://pscatlabs.github.io/pscat/live-surfaces.html)
+  has a film.
 
 ## Charts
 

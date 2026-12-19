@@ -209,4 +209,5 @@ frames); `LmDay`, `LmSent` and `LmSaid` at the top of `examples/live_film/film.p
 the exact times, updates and captions. Differences from draft 3, each small: the bus is
 held until 07:49, not 07:50, so that the card reads "Leave in 3 min" as the storyboard
 says; no hand is drawn, the umbrella and the bag move by themselves; the pointer on the
-radio is the radio's own.
+radio is the radio's own; and a few captions were reworded or held longer, so that
+each is on screen for a second plus a third of a second a word (a test holds that).

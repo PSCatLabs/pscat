@@ -656,6 +656,10 @@ the messages. Names starting `tl--` are the library's own and may change.
 
 ## Where next
 
+- [`examples/live_frame.ps`](../../examples/live_frame.ps): a morning frame
+  on all three libraries (canvases, events, a timeline), and
+  [the page about it](https://pscatlabs.github.io/pscat/live-surfaces.html),
+  with a film.
 - [Objects in PostScript](objects.md): classes, `send` and blocks, which a
   timeline and its owners are built on.
 - [Canvases](canvas.md): the surface whose tick a timeline is attached to,
