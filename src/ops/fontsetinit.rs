@@ -58,6 +58,13 @@ fn start_data(it: &mut Interp) -> Result<(), PsError> {
     let Some(file) = it.current_file() else {
         return Err(PsError::Io);
     };
+    // A file whose data comes from a procedure (#1697) has the bytes ready
+    // before any is taken, so the call that retries after the procedure ran
+    // starts again with nothing lost; counting down by hand would not
+    // survive the retry, which finds the original operands.
+    if n > 0 {
+        super::file::ready(it, &file, usize::try_from(n).unwrap_or(usize::MAX))?;
+    }
     it.pop()?;
     it.pop()?;
     super::file::discard_input(it, &file, n.max(0) as u64)?;

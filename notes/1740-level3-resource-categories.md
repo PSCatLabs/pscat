@@ -73,6 +73,8 @@ issue number.
 
 ### Limits
 
+A `currentfile` that is a filter fed by a procedure (#1697) can run dry part way: `StartData` first has its `nbytes` ready (`ops::file::ready`, as `readstring` does) before it takes any, so the retry after the procedure ran finds the same operands and the same bytes (Codex round 1: a 20000-byte payload in 1000-character chunks used to eat the text after it; pinned in `tests/fontsetinit.rs`, mutation-checked).
+
 `file::discard_input` (the loop `flushfile` had, now shared) polls the clock and the step limit every 64 KiB and
 once at the end, a step per KiB for a raw file; nothing is allocated. The operands are taken after their types are
 checked, so a refused call leaves them (the ledger puts them back after the stop).

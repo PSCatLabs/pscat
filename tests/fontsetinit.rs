@@ -219,6 +219,58 @@ fn start_data_under_a_cap_that_fits_reads_on_to_invalidfont() {
     assert!(it.steps_used() >= 64, "a step per KiB of the 64 read");
 }
 
+/// A program run through an `ASCIIHexDecode` filter whose data comes from a
+/// procedure, in 1000-character pieces: `StartData` for 20000 bytes runs dry
+/// many times, and each retry must carry on where the last stopped. What the
+/// scanner finds next is `RESUMED` (Codex's round 1 finding on PR #1834).
+fn chunked_filter_program() -> String {
+    let mut text = b"/FontSetInit /ProcSet findresource begin (MySet) 20000 StartData ".to_vec();
+    text.extend((0..20000u32).map(|i| (i % 251) as u8));
+    text.extend_from_slice(b"RESUMED");
+    let hex: String = text.iter().map(|b| format!("{b:02x}")).collect();
+    let chunks: Vec<String> = hex
+        .as_bytes()
+        .chunks(1000)
+        .map(|c| format!("({})", std::str::from_utf8(c).unwrap()))
+        .collect();
+    format!(
+        "/chunks [ {} ] def /i 0 def \
+         /F {{ i chunks length lt {{ chunks i get /i i 1 add def }} {{ () }} ifelse }} \
+         /ASCIIHexDecode filter def \
+         countdictstack /d0 exch def \
+         {{ F cvx exec }} stopped {{ $error /errorname get = }} {{ (ran) = }} ifelse clear \
+         {{ countdictstack d0 le {{ exit }} if end }} loop \
+         F 7 string readstring pop =\n",
+        chunks.join(" ")
+    )
+}
+
+#[test]
+fn start_data_through_a_procedure_filter_keeps_its_count_across_retries() {
+    let prog = chunked_filter_program();
+    let mut it = Interp::new();
+    it.capture_stdout();
+    it.run_str(&prog)
+        .unwrap_or_else(|e| panic!("{}", it.error_report(&e)));
+    let out = String::from_utf8_lossy(it.captured_stdout()).into_owned();
+    assert_eq!(out, "invalidfont\nRESUMED\n");
+    if common::gs_available() {
+        let dir = common::scratch_dir("fontsetinit_chunked");
+        let main = dir.join("main.ps");
+        std::fs::write(&main, &prog).expect("write the program");
+        let g = Command::new("gs")
+            .args(["-q", "-dNOSAFER", "-dNODISPLAY", "-dBATCH"])
+            .arg(&main)
+            .output_deadline()
+            .expect("run gs");
+        let _ = std::fs::remove_dir_all(&dir);
+        // gs says `rangecheck` for bytes that are not a CFF (the deviations
+        // table in the notes); where the scanner resumes is the same.
+        let g = String::from_utf8_lossy(&g.stdout).into_owned();
+        assert_eq!(g, "rangecheck\nRESUMED\n", "gs");
+    }
+}
+
 #[test]
 fn the_empty_categories_are_empty_here() {
     // gs 10.07.1 lists 354 `OutputDevice` instances (one per device it was

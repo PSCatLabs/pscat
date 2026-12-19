@@ -471,7 +471,7 @@ fn read(it: &mut Interp) -> Result<(), PsError> {
 /// that cannot be ready yet is [`PsError::NeedInput`], with nothing taken;
 /// the interpreter runs the procedure and the operator again, and the bytes
 /// already decoded are where they were. Any other file is read as before.
-fn ready(it: &mut Interp, f: &FileHandle, want: usize) -> Result<(), PsError> {
+pub(crate) fn ready(it: &mut Interp, f: &FileHandle, want: usize) -> Result<(), PsError> {
     if !f.borrow().starves() {
         return Ok(());
     }
