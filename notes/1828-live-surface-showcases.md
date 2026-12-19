@@ -18,7 +18,7 @@ engine change.
 | `site/live-surfaces.html` | The page |
 | `site/video/live-*.mp4`, `.png` | The film and three loops (frame, board, radio), with posters |
 | `docs/design/live-surfaces-storyboard.md` | The storyboard, as reviewed |
-| `tests/live_showcases.rs` | Eleven checks of what the film and the page say |
+| `tests/live_showcases.rs` | Twelve checks of what the film and the page say |
 
 ### Decisions
 
@@ -69,7 +69,7 @@ engine change.
 | --- | --- | --- |
 | Issue: "a composable picture-frame dashboard whose widgets update from data dictionaries" | One frame whose picture is the data (sky, rain, bus on the road) and one card, fed by event dictionaries | The review of the first storyboard: a grid of widgets reads as a catalogue, and #1785 already ships that dashboard. The parts are still composed objects fed by dictionaries |
 | Issue: "nested components with transforms and non-rectangular clipping" as its own piece | Shown inside the frame: the clock is a disc holding a half-round window holding a turning wheel, the hills are shaped canvases, the reminder is tilted; the film's look inside spreads the layers | One strong example over four thin ones |
-| Storyboard draft 3: bus held until 07:50 | 07:49 in the film | So the card reads "Leave in 3 min" at the moment the update lands, as the caption says |
+| Storyboard draft 3: the card reads "Leave in 3 min" after the bus update | "Leave in 4 min" in the film | The update lands at 07:42 and the bus is held until 07:50, as in the frame's own run; the frame works the number out |
 | Storyboard: a hand takes the umbrella | The umbrella and the bag move by themselves | A drawn hand looked worse than none |
 | Lane: examples, site, gallery, docs | Also `tests/live_showcases.rs`, `tests/test_classes.txt`, `tests/site.rs`, `tests/timeline.rs`, `tests/events.rs`, reference frames in `tests/data/live_film/` | New examples need tests; the board's and radio's polish (below) moved pinned ticks |
 | Polish notes from the perceptual reviews of #1829, #1830 and #1831 | Done here: the board never shows "Now" beside another status, its rows flip in step, the radio's labels have contrast, its needle is not hidden by a preset mark, its log line can be switched off | They were carried to this issue as `polish:` lines |
@@ -86,7 +86,7 @@ engine change.
 
 ### How it was checked
 
-- `cargo test --profile ci --test live_showcases`: 11 passed. The claims it
+- `cargo test --profile ci --test live_showcases`: 12 passed. The claims it
   holds: the picture's model never changes while the program's clock stays
   on the wall's; "Leave now" arrives with nothing sent; each update is the
   text on screen and has the stated length; a tap opens the card; a weather

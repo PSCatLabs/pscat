@@ -51,7 +51,7 @@ currentdict /run undef
 % --- the plan: when the day is where, what is sent, what is said ------------------
 % [ tick, seconds after 07:40 ]: the time on the wall, straight lines between
 /LmDay [ [0 0] [180 6] [390 205] [510 209] [560 0] [690 0] [900 70] [1110 110] [1260 125]
-         [1410 165] [1620 172] [1920 290] [2100 310] [2340 550] ] def
+         [1410 165] [1620 172] [1920 340] [2100 370] [2340 610] ] def
 /LmDayAt {                              % ( tick -- seconds after 07:40 )
   2 dict begin /LmT exch def /LmK 0 def
   1 1 LmDay length 2 sub { dup LmDay exch get 0 get LmT le { /LmK exch def } { pop } ifelse } for
@@ -61,7 +61,7 @@ currentdict /run undef
 } def
 % what the program is sent, each line as text: the film executes the line to make the event
 /LmWeatherLine (<< /Name /Weather /Sky /Rain /Temp 11 >>) def
-/LmBusLine (<< /Name /Bus /Line (7) /At (07:49) >>) def
+/LmBusLine (<< /Name /Bus /Line (7) /At (07:50) >>) def
 /LmSent [
   [  915 LmWeatherLine ]
   [ 1290 LmBusLine ]
@@ -80,7 +80,8 @@ currentdict /run undef
   [ 1480 1604 (Inside, it is made of small working parts.) ]
   [ 1634 1766 (The same update, at the bus stop. The same parts.) ]
   [ 1790 1914 (And a radio you can turn.) ]
-  [ 1960 2400 (The AI designed it once. The frame takes it from there.) ]
+  [ 1960 2120 (The AI designed it once. The frame takes it from there.) ]
+  [ 2140 2400 (Its own clock and a few small updates keep it right.) ]
 ] def
 
 % --- small helpers ---------------------------------------------------------------
@@ -294,7 +295,7 @@ currentdict /run undef
     grestore
   } if
   % an update, under the frame: in plain words, then as sent, with its size
-  [ [ 903 1104 (Rain, 11 degrees) LmWeatherLine ] [ 1278 1404 (Bus 7 is late: 07:49) LmBusLine ] ] {
+  [ [ 903 1104 (Rain, 11 degrees) LmWeatherLine ] [ 1278 1404 (Bus 7 is late: 07:50) LmBusLine ] ] {
     aload pop 4 dict begin /LmLine exch def /LmPlain exch def /LmT1 exch def /LmT0 exch def
     LmN LmT0 ge LmN LmT1 lt and {
       gsave LmT0 dup 8 add LmRamp 1 LmT1 10 sub LmT1 LmRamp sub mul LfAlpha
@@ -370,8 +371,8 @@ currentdict /run undef
   LmN 1620 gt LmN 1772 le and {
     LmN 1662 eq {
       /line (Line 7) /setprop TbNotice send
-      /words (Held at Lime Street, about 3 minutes late) /setprop TbNotice send
-      1 (7) TbLateRow
+      /words (Held at Lime Street, about 4 minutes late) /setprop TbNotice send
+      1 (8) TbLateRow
     } if
     TbTick
   } if

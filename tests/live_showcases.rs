@@ -160,10 +160,10 @@ fn the_film_runs_clean_and_its_plan_covers_the_running_time() {
         number(&mut it, "LmDay dup length 1 sub get 0 get ="),
         2340.0
     );
-    // the day is 07:40 at the start, back at 07:40 for the second telling, 07:49:10 at the end
+    // the day is 07:40 at the start, back at 07:40 for the second telling, 07:50:10 at the end
     assert_eq!(number(&mut it, "0 LmDayAt ="), 0.0);
     assert_eq!(number(&mut it, "690 LmDayAt ="), 0.0);
-    assert_eq!(number(&mut it, "2340 LmDayAt ="), 550.0);
+    assert_eq!(number(&mut it, "2340 LmDayAt ="), 610.0);
 }
 
 /// The captions are the narration (the film has no sound), so each must stay
@@ -192,7 +192,7 @@ fn every_caption_stays_long_enough_to_read() {
         last_end = t1;
         captions += 1;
     }
-    assert_eq!(captions, 12);
+    assert_eq!(captions, 13);
 }
 
 /// What the film shows as "all the frame is sent" is the text it executes to
@@ -207,7 +207,7 @@ fn an_update_is_the_text_on_screen() {
     assert_eq!(number(&mut it, "LmWeatherLine length ="), 40.0);
     assert_eq!(
         say(&mut it, "LmBusLine ="),
-        "<< /Name /Bus /Line (7) /At (07:49) >>"
+        "<< /Name /Bus /Line (7) /At (07:50) >>"
     );
     assert_eq!(number(&mut it, "LmBusLine length ="), 38.0);
     // nothing is sent but the two updates and two taps
@@ -239,11 +239,11 @@ fn the_picture_stays_as_it_was_and_the_program_keeps_up() {
         (wall - own).abs() < 0.01,
         "the frame's clock ({own}) left the wall's ({wall})"
     );
-    // the bus update moves the bus to 07:49, and the advice with it
+    // the bus update moves the bus to 07:50, and the advice with it
     say(&mut it, "40 { LmStep } repeat");
-    assert_eq!(number(&mut it, "LmLive /busat get ="), 28140.0);
+    assert_eq!(number(&mut it, "LmLive /busat get ="), 28200.0);
     assert_eq!(say(&mut it, "LmLive /late get ="), "true");
-    assert_eq!(say(&mut it, FILM_ADVICE), "Leave in 3 min");
+    assert_eq!(say(&mut it, FILM_ADVICE), "Leave in 4 min");
     // the tap at tick 1470 opens the card
     let open = "{ open } LmLive /Parts get /advice get send =";
     say(&mut it, "179 { LmStep } repeat");
@@ -268,7 +268,7 @@ fn the_board_in_the_film_is_the_board_running() {
     say(&mut it, "LmStep");
     assert_eq!(
         say(&mut it, "/words /prop TbNotice send ="),
-        "Held at Lime Street, about 3 minutes late"
+        "Held at Lime Street, about 4 minutes late"
     );
     assert_eq!(number(&mut it, "TbStart ="), 27728.0);
     // the radio is not ticked before its shot, and is once it starts
@@ -372,5 +372,22 @@ fn a_showcase_loaded_by_a_host_draws_nothing_and_takes_no_psanim_word() {
                 "{file} defines /{name}, a word psanim owns"
             );
         }
+    }
+}
+
+/// The page's three diagrams are drawn from a running frame: each runs clean
+/// and fills its page.
+#[test]
+fn the_three_diagrams_draw() {
+    for which in ["tree", "events", "tick"] {
+        let mut it = Interp::with_page(960, 560).expect("test page");
+        it.capture_stdout();
+        say(
+            &mut it,
+            &format!("/LdWhich /{which} def (examples/live_diagrams.ps) run"),
+        );
+        let page = it.gfx().pixmap.data();
+        let inked = (0..page.len() / 4).filter(|p| page[p * 4] < 200).count();
+        assert!(inked > 60_000, "{which}: only {inked} pixels drawn");
     }
 }

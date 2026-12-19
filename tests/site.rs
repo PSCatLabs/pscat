@@ -51,6 +51,7 @@ fn build_site_assembles_everything() {
         "hybrid.html",
         "oop-postscript.html",
         "news-on-pscat.html",
+        "live-surfaces.html",
         "guides.html",
         "contribute.html",
         "learn.html",
@@ -65,6 +66,15 @@ fn build_site_assembles_everything() {
         "assets/video/news-explainer.png",
         "assets/video/news-product.mp4",
         "assets/video/news-product.png",
+        // the film and the three loops on live-surfaces.html (#1828)
+        "assets/video/live-surfaces.mp4",
+        "assets/video/live-surfaces.png",
+        "assets/video/live-frame.mp4",
+        "assets/video/live-frame.png",
+        "assets/video/live-board.mp4",
+        "assets/video/live-board.png",
+        "assets/video/live-radio.mp4",
+        "assets/video/live-radio.png",
     ] {
         assert!(out.join(page).exists(), "missing {page}");
     }
