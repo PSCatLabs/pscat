@@ -1923,7 +1923,9 @@ impl Interp {
     /// `grestoreall` stop at the save below it, as in a run without it. Any
     /// save can be released, the oldest, the newest or one in between; with
     /// none below it, the copies it kept are simply freed. Released, the save
-    /// is spent like a restored one.
+    /// is spent like a restored one. "Never taken" is about the state from
+    /// the release on: what the program already did against the save's
+    /// boundary while it existed (a `grestore` that stopped there) stands.
     ///
     /// Host bookkeeping, like [`host_save`](Self::host_save): exempt from
     /// the step and time caps and the interrupt flag, it looks up no name, and

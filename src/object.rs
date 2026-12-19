@@ -68,9 +68,9 @@ pub(crate) fn next_vm_epoch() -> u64 {
 /// An array's backing store: its elements (behind the `RefCell` every view
 /// shares, which `Deref` hands out) and the VM epoch it was made in. The stamp
 /// sits outside the cell so replacing the elements wholesale (a `restore`)
-/// cannot change it.
+/// cannot change it; only [`hold`] lowers it.
 pub(crate) struct ArrayStore {
-    born: u64,
+    born: Cell<u64>,
     items: RefCell<Vec<Object>>,
 }
 
@@ -78,7 +78,7 @@ impl ArrayStore {
     #[inline]
     fn new(items: Vec<Object>) -> Self {
         ArrayStore {
-            born: vm_epoch(),
+            born: Cell::new(vm_epoch()),
             items: RefCell::new(items),
         }
     }
@@ -86,7 +86,7 @@ impl ArrayStore {
     /// The VM epoch the store was made in.
     #[inline]
     pub(crate) fn born(&self) -> u64 {
-        self.born
+        self.born.get()
     }
 
     fn into_inner(self) -> Vec<Object> {
@@ -100,6 +100,46 @@ impl std::ops::Deref for ArrayStore {
     #[inline(always)]
     fn deref(&self) -> &Self::Target {
         &self.items
+    }
+}
+
+/// Stamp every array and dictionary reachable from `obj` as older than every
+/// save (#1762), so the journal copies them like any container that existed
+/// when a save was taken. For what the interpreter itself holds and makes on
+/// first use (a built-in resource layer, the default colour rendering
+/// dictionary): it outlives every save, so a program's change to it must roll
+/// back even when the first use came after the save. The walk visits each
+/// container once; these structures are fixed tables, made by the operator
+/// that already paid for building them. A container borrowed for writing is
+/// left as it is (none is, at the call sites).
+pub(crate) fn hold(obj: &Object) {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo = vec![obj.clone()];
+    while let Some(o) = todo.pop() {
+        match &o.value {
+            Value::Array(a) => {
+                let store = a.data_rc();
+                if seen.insert(Rc::as_ptr(store) as usize) {
+                    store.born.set(0);
+                    if let Ok(items) = store.try_borrow() {
+                        todo.extend(items.iter().filter(|el| is_container(el)).cloned());
+                    }
+                }
+            }
+            Value::Dict(d) => {
+                if seen.insert(Rc::as_ptr(d) as usize)
+                    && let Ok(mut d) = d.try_borrow_mut()
+                {
+                    d.born = 0;
+                    for (_, v) in d.pairs() {
+                        if is_container(&v) {
+                            todo.push(v);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -798,7 +838,7 @@ thread_local! {
     /// refcount is always ≥ 1 (this handle), so it can never be
     /// try_unwrapped and never recurses.
     static EMPTY_STORE: Rc<ArrayStore> = Rc::new(ArrayStore {
-        born: 0,
+        born: Cell::new(0),
         items: RefCell::new(Vec::new()),
     });
 }

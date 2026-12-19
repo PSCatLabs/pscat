@@ -8,8 +8,8 @@
 //! `cargo test --profile ci --test save_release_memory_1762 -- --nocapture`
 //! prints the measurements.
 
-use pscat::Interp;
 use pscat::host::Value;
+use pscat::{Interp, Limits, PsError};
 
 #[global_allocator]
 static ALLOC: pscat::TrackingAllocator = pscat::TrackingAllocator;
@@ -30,6 +30,7 @@ const SETUP: &str = "/rlq-board 400 array def 0 1 399 { rlq-board exch 0 put } f
     /rlq-tick { \
       /rlq-n rlq-n 1 add def \
       /rlq-fresh 64 array def 0 1 63 { rlq-fresh exch rlq-n put } for \
+      /rlq-fdict 40 dict def 0 1 39 { rlq-fdict exch rlq-n put } for \
       rlq-board rlq-n 400 mod rlq-n put \
       rlq-stats /rlq-last rlq-n put \
     } def";
@@ -63,8 +64,10 @@ fn checkpoint_ring(thin: bool) -> (usize, usize) {
     let mut ring: std::collections::VecDeque<Value> = Default::default();
     let mut at = [0; 2];
     for checkpoint in 0..550 {
-        ticks(&mut it, 10);
+        // The checkpoint comes first, so the setup level itself changes
+        // nothing: whatever a released checkpoint copied moves down to it.
         ring.push_back(it.host_save().expect("checkpoint"));
+        ticks(&mut it, 10);
         if thin && ring.len() > 4 {
             let old = ring.pop_front().expect("ring");
             it.host_release(&old).expect("release");
@@ -117,4 +120,25 @@ fn memory_under_live_saves_stays_bounded() {
         grew(kept) > 10 * SLACK,
         "the control did not grow: {kept:?}"
     );
+
+    // The memory cap: the journal's copy of a million-slot array that existed
+    // at the save is refused under a 4 MB cap; one made after it is not copied.
+    for before_save in [true, false] {
+        let mut it = Interp::new();
+        let setup = "/rlq-big 1000000 array def";
+        let prog = if before_save {
+            format!("{setup} save pop")
+        } else {
+            format!("save pop {setup}")
+        };
+        it.run_str(&prog).expect("setup");
+        it.set_limits(Limits::none().with_max_memory(4 << 20))
+            .expect("the allocator is installed");
+        let got = it.run_str("rlq-big 0 [] putinterval");
+        if before_save {
+            assert_eq!(got, Err(PsError::MemoryExceeded), "the copy is refused");
+        } else {
+            assert_eq!(got, Ok(()), "no copy, nothing to refuse");
+        }
+    }
 }

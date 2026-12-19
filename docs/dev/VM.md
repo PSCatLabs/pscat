@@ -96,8 +96,10 @@ that every `save` bumps), and each `SaveRecord` the epoch it opened. A
 container born at or after the innermost save's epoch is not journaled at
 all: a restore of that save leaves it unreachable in gs (or global, and so
 never rolled back), so a copy of it only cost memory. Interpreter-held
-tables made on first use (the local resource-category tables) are made with
-`Dict::new_held()`, stamped 0, because they outlive every save. Pinned:
+tables made on first use outlive every save, so they are stamped 0: the
+local resource-category tables are made with `Dict::new_held()`, and the
+built-in resource layers and the default CRD are passed through
+`object::hold` when made. Pinned:
 `true setglobal save globaldict /g [1 2 3] put g 0 99 put restore g ==` →
 `[99 2 3]` in gs and now in pscat.
 
@@ -197,9 +199,9 @@ but for `statusdict`'s device-query entries (#1596) and `serverdict`'s `exitserv
   the font dict's own contents (the FID write *is* journaled).
 - **`grestore` at a save boundary** stops there since #505, as the
   PLRM and gs say: it brings back the save's state without popping.
-- **A post-save container that survives its restore** (reachable only
-  through the operand stack, since there is no stack scan) keeps its
-  changes since #1762: it is not journaled. gs raises `invalidrestore`
+- **A post-save container that survives its restore** (through the
+  operand, dictionary or execution stack, since there is no stack scan,
+  or a host-held `Value`) keeps its changes since #1762: it is not journaled. gs raises `invalidrestore`
   there, so there is nothing to match.
 - **Strings are exempt by spec**, not deviation — noted here because
   it surprises people (pinned: gs leaves `(Xbc)` mutated).

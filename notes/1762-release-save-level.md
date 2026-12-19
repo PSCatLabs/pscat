@@ -35,7 +35,11 @@ checkpoint, and about 1 MB/s when a step `put` into arrays it had just made.
   back whenever they were made: the local resource-category instance tables
   (`Interp::resource_category`) are made with `Dict::new_held()`, stamped 0.
   Without that, a `defineresource` after a save survived the restore (gs:
-  gone; pinned in `tests/host_release_1762.rs`).
+  gone; pinned in `tests/host_release_1762.rs`). The built-in resource layers
+  (and each catalog CIDFont added to one), the default colour rendering
+  dictionary and the default black-generation procedure are stamped 0 by
+  `object::hold` when made, so a program's write to one still rolls back as
+  before (gs makes them read-only; pscat models no dictionary access).
 
 **Evidence.** gs 10.07.1 pins, quoted in the tests:
 
@@ -56,8 +60,8 @@ Memory (`tests/save_release_memory_1762.rs`, `TrackingAllocator` live bytes):
 
 | Shape | Before | After |
 |---|---|---|
-| fresh 64-slot array per tick under one save, 500 → 5500 ticks | 4.5 → 30.2 MB (with the skip removed) | 1.99 → 1.99 MB |
-| checkpoint every 10 ticks, 50 → 550 checkpoints | 2.97 → 12.85 MB (nothing released) | 2.05 → 2.05 MB (ring of 4, `host_release`) |
+| fresh 64-slot array and 40-entry dict per tick under one save, 500 → 5500 ticks | 4.5 → 30.2 MB (array skip removed, before the dict was added) | 2.00 → 2.00 MB |
+| checkpoint every 10 ticks, 50 → 550 checkpoints | 3.35 → 16.99 MB (nothing released) | 2.11 → 2.11 MB (ring of 4, `host_release`) |
 
 From the CLI, 200 000 such ticks under one `save` peak at 952 MB resident on
 the base binary and 11.5 MB on this one (`/usr/bin/time -l`).
@@ -66,7 +70,8 @@ the base binary and 11.5 MB on this one (`/usr/bin/time -l`).
 
 | What | Why |
 |---|---|
-| A local container made after a save and still reachable after its restore (on the operand stack, the only route, since pscat has no `invalidrestore` stack scan) now keeps its changes; it used to be rolled back to its first-changed state. | gs raises `invalidrestore` there, so there is no gs answer to match; keeping the changes is what a never-restored object holds. `tests/vm.rs` `a_procedure_made_after_the_save_stays_bound`. |
+| A local container made after a save and still reachable after its restore (on the operand, dictionary or execution stack, since pscat has no `invalidrestore` stack scan; or held by the host as a `Value`) now keeps its changes; it used to be rolled back to its first-changed state. | gs raises `invalidrestore` for the stack cases, so there is no gs answer to match; keeping the changes is what a never-restored object holds. `tests/vm.rs` `a_procedure_made_after_the_save_stays_bound`, `tests/host_release_1762.rs` `a_dictionary_made_after_the_save_keeps_its_entries_on_the_dict_stack`. |
+| A release cannot undo what the program already did against the released save's boundary (a `grestore`/`grestoreall` that stopped there). | Those ran while the save existed; "as if never taken" covers the state from the release on. |
 | `save` clears the `clipsave` stack, and a release does not bring it back. | The clear happened when the save was taken; a release cannot undo history. |
 | A global array or dictionary made before a save is still rolled back by its restore. | pscat has one VM and no global flag on containers (VM.md); only the made-after case is fixed here. |
 | `gstate` objects carry no stamp and are always journalled. | Rare; the journal copy is still correct. |

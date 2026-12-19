@@ -177,6 +177,8 @@ fn default_function(it: &mut Interp) -> Object {
         .unwrap_or_else(|| Object::exec(Value::Name(crate::name::intern("pop"))));
     let mut f = Object::procedure(vec![pop, Object::int(0)]).into_readonly();
     f.packed = true;
+    // Held by the interpreter for good (#1762), like the default CRD.
+    crate::object::hold(&f);
     it.default_bg_ucr = Some(f.clone());
     f
 }

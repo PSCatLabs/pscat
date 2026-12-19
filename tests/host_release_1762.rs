@@ -396,3 +396,74 @@ fn a_released_save_leaves_the_state_of_a_run_that_never_took_it() {
         }
     }
 }
+
+// --- what the interpreter holds is still rolled back -------------------------
+
+/// The interpreter's own lazily made dictionaries (built-in resource layers,
+/// the default colour rendering dictionary) outlive every save, so a
+/// program's change to one rolls back even when the first use came after the
+/// save. gs makes them read-only (`invalidaccess` on the `put`); pscat models
+/// no dictionary access, so it keeps them as it did before #1762.
+#[test]
+fn held_dictionaries_made_after_the_save_still_roll_back() {
+    for prog in [
+        "save currentcolorrendering /Fooq 1 put restore currentcolorrendering /Fooq known =",
+        "save /CIDInit /ProcSet findresource /zzq 1 put restore \
+         /CIDInit /ProcSet findresource /zzq known =",
+        "save /Generic /Category findresource /zzq 1 put restore \
+         /Generic /Category findresource /zzq known =",
+        "save /Identity-H /CMap findresource /zzq 1 put restore \
+         /Identity-H /CMap findresource /zzq known =",
+    ] {
+        let mut it = interp();
+        run(&mut it, prog);
+        assert_eq!(take_stdout(&mut it), "false\n", "{prog}");
+    }
+}
+
+/// A dictionary made after the save and still on the dictionary stack after
+/// the restore (gs: `invalidrestore`, pscat has no stack scan) keeps what was
+/// defined in it.
+#[test]
+fn a_dictionary_made_after_the_save_keeps_its_entries_on_the_dict_stack() {
+    let mut it = interp();
+    run(&mut it, "save 3 dict begin /zq 7 def restore zq = end");
+    assert_eq!(take_stdout(&mut it), "7\n");
+}
+
+// --- the journal copy is charged only when it is made -------------------------
+
+/// Under a save, the first write to a container that existed at the save is
+/// charged for the journal's copy and refused past the limit; one made after
+/// the save is not copied, so not charged.
+#[test]
+fn only_a_container_older_than_the_save_is_charged_a_journal_copy() {
+    use pscat::Limits;
+    // (setup, write): a million-slot array, and a dict of 100 000 entries.
+    let cases = [
+        ("/A 1000000 array def", "A 0 [] putinterval"),
+        (
+            "/D 100000 dict def 0 1 99999 { D exch 0 put } for /S 1 dict def S /k 1 put",
+            "S D copy pop",
+        ),
+    ];
+    for (setup, write) in cases {
+        for before_save in [true, false] {
+            let mut it = interp();
+            let prog = if before_save {
+                format!("{setup} save pop")
+            } else {
+                format!("save pop {setup}")
+            };
+            run(&mut it, &prog);
+            it.set_limits(Limits::none().with_max_steps(500)).unwrap();
+            let got = it.run_str(write);
+            if before_save {
+                assert_eq!(got, Err(PsError::StepsExceeded), "{setup}: refused");
+                assert!(it.steps_used() > 0, "{setup}: charged");
+            } else {
+                assert_eq!(got, Ok(()), "{setup}: no copy, no charge");
+            }
+        }
+    }
+}

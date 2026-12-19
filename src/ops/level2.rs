@@ -302,6 +302,9 @@ pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<Re
         }
     }
     let d = Rc::new(RefCell::new(d));
+    // Held by the interpreter for good, so rolled back like VM made before
+    // any save, whenever its first use came (#1762).
+    crate::object::hold(&Object::lit(Value::Dict(d.clone())));
     it.builtin_resources.insert(category.into(), d.clone());
     Some(d)
 }
@@ -463,6 +466,8 @@ fn cidfont_instance(it: &mut Interp, key: &Object) -> Result<Option<Object>, PsE
     // The face may have taken the clock past a limit while it was read.
     it.poll_limits(0)?;
     let font = Object::lit(Value::Dict(Rc::new(RefCell::new(font))));
+    // Kept in the built-in layer for good: rolled back like it (#1762).
+    crate::object::hold(&font);
     layer.borrow_mut().put(name.as_str().into(), font.clone());
     Ok(Some(font))
 }
