@@ -127,6 +127,10 @@ fn start_data_with_no_length_reads_nothing() {
             "invalidfont\nresumed\n",
             "length {n}"
         );
+        // gs reads nothing either, then its parser says `rangecheck`.
+        if let Some(gs) = run_gs(&prog, "fontsetinit_none_gs") {
+            assert_eq!(gs, "rangecheck\nresumed\n", "gs, length {n}");
+        }
     }
 }
 
@@ -193,8 +197,15 @@ fn start_data_is_charged_for_the_bytes_it_reads_and_stops_at_the_step_limit() {
     let mut it = Interp::new();
     it.set_limits(Limits::none().with_max_steps(1000))
         .expect("no memory limit");
-    assert_eq!(it.run_source(&prog), Err(PsError::StepsExceeded));
+    let err = it.run_source(&prog).expect_err("the cap stops it");
+    assert_eq!(err, PsError::StepsExceeded);
     assert!(it.steps_used() > 0, "the bytes were counted");
+    assert!(
+        it.error_report(&err)
+            .contains("OffendingCommand: StartData;"),
+        "stopped inside StartData: {}",
+        it.error_report(&err)
+    );
 }
 
 #[test]

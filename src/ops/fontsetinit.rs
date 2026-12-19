@@ -1,5 +1,5 @@
 //! The FontSetInit procedure set and the FontSet resource category's loader
-//! (#1740, PLRM 5.9.2 and Table A.2), as far as pscat can honour it.
+//! (#1740, PLRM Table A.2), as far as pscat can honour it.
 //!
 //! A FontSet is a bundle of font definitions in CFF form (FontType 2), which a
 //! program loads with `/FontSetInit /ProcSet findresource begin

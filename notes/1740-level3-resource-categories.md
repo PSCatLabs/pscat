@@ -60,6 +60,17 @@ bound the three consumption tests fail), and the empty `OutputDevice`/`IdiomSet`
 `tests/data/level3_features.txt`: the eight rows are `present`; a new `omitted` row (`FontSet loading`) probes a real
 CFF through `ReadData`, which gs loads and pscat stops with `invalidfont`.
 
+### Sweep and the Level 3 flip
+
+`scripts/corpus_sweep.sh` before and after: 35 of 42 (83%), nothing moved from the manifest; none of the 37 fetched
+corpus files names `FontSetInit`, `IdiomSet`, `OutputDevice`, `ControlLanguage`, `HWOptions` or `Localization`.
+
+The `FontSet loading` row is `omitted`, so it does not block the `languagelevel` 3 flip (`tests/level3_features.rs`
+blocks only `missing` rows). That is a judgement for the owner: a program that tests
+`/FontSetInit /ProcSet resourcestatus` and then loads a CFF set stops with `invalidfont` where it used to take its
+fallback, and gs would load it. If CFF font sets count as Level 3, change the row to `missing` with the follow-up
+issue number.
+
 ### Limits
 
 `file::discard_input` (the loop `flushfile` had, now shared) polls the clock and the step limit every 64 KiB and

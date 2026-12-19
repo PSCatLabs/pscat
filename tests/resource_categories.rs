@@ -441,7 +441,7 @@ const CASES: &[(&str, &str, &str)] = &[
         "dicttype dicttype dicttype dicttype dicttype dicttype false",
     ),
     (
-        "four Level 3 categories have no instances",
+        "five Level 3 categories have no instances",
         "[/ControlLanguage /Localization /PDL /HWOptions /FontSet] \
          { /lc exch def 0 (*) { pop 1 add } 40 string lc resourceforall b } forall",
         "0 0 0 0 0",
