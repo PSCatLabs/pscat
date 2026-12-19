@@ -77,11 +77,13 @@ issue number.
 once at the end, a step per KiB for a raw file; nothing is allocated. The operands are taken after their types are
 checked, so a refused call leaves them (the ledger puts them back after the stop).
 
-### Left (proposed follow-ups, none filed)
+### Left
 
-1. **CFF font sets**: a CFF parser (header, INDEXes, Top/Private DICTs, charsets, encodings, FDArray for CID-keyed
-   sets) and a Type 2 charstring interpreter wired to `show`, then `StartData`/`ReadData` define the fonts and the
-   `FontSet` instance and `/FontSetInit` gets its helpers. Also opens `FontType 2` as a font type (`2 /FontType
-   resourcestatus`, #1613) and OpenType CFF files (`OTTO`, `.otf`), which gs routes through the same loader.
-2. `IdiomSet` instances and `bind` idiom recognition, if a program ever needs them.
-3. `OutputDevice` instances, if `setdevice`/`currentdevice` are ever added.
+1. **CFF font sets** (the one proposed follow-up: a program that tests for `FontSetInit` and then loads a real CFF
+   font set now stops with `invalidfont` where gs loads it): a CFF parser (header, INDEXes, Top/Private DICTs, charsets,
+   encodings, FDArray for CID-keyed sets) and a Type 2 charstring interpreter wired to `show`, then
+   `StartData`/`ReadData` define the fonts and the `FontSet` instance and `/FontSetInit` gets its helpers. Also opens
+   `FontType 2` as a font type (`2 /FontType resourcestatus`, #1613) and OpenType CFF files (`OTTO`, `.otf`), which gs
+   routes through the same loader.
+2. Deviations, not follow-ups (see the table above): `IdiomSet` instances and `bind` idiom recognition (nothing uses
+   them), and `OutputDevice` instances (pscat has no `setdevice`/`currentdevice`).
