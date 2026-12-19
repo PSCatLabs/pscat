@@ -98,6 +98,7 @@ fn the_reading_inside_equals_the_exact_count_after_the_slice() {
 /// Without a limit nothing is counted, inside an operator too.
 #[test]
 fn without_a_limit_the_reading_stays_zero() {
+    // vacuity-ok: zero without a limit is the documented behaviour under test.
     let (mut it, log) = probing(Limits::none());
     it.run_str(SRC).expect("runs");
     assert_eq!(*log.borrow(), vec![0, 0, 0]);
