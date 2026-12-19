@@ -14,6 +14,11 @@ and the doc(hidden) items it builds on are untouched. Between slices the value i
 count is back to 0, nothing is pending). The step loop is untouched: `steps_so_far()` reads the counters the loop
 keeps anyway (`slice_budget - slice_left`, and `POLL_PERIOD - poll_in`), so the cost is on the reader.
 
+psanim's shape (PR psanim#546): a native operator cannot run a procedure, so it is a pair of operators around the body on
+the same execution stack, both reading in the ordinary step loop: that is what the tests below read. (psanim's merged
+fix for the step budget stopped keeping layers under a cap, so it does not need the reading itself; the ask stands for
+any host that charges one piece of work what another cost.)
+
 ### Tests
 
 `tests/host_steps_used_1772.rs` (all under a step cap, as the vacuity lint wants): the reading at the first

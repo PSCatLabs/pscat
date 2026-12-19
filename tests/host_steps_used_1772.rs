@@ -125,6 +125,11 @@ fn a_lookup_copy_is_in_the_reading_at_once() {
         .expect("runs");
     let (before, after) = *seen.borrow();
     assert!(after > before, "{before} {after}");
-    // And the end count has them once, not twice.
-    assert!(it.steps_used() >= after, "{after} {}", it.steps_used());
+    // And the end count has them once, not twice: the program ends with the
+    // operator, so the end is the reading and at most a step or two more.
+    let end = it.steps_used();
+    assert!(
+        (after..=after + 2).contains(&end),
+        "reading {after}, end {end}"
+    );
 }
