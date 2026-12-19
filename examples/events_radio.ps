@@ -439,6 +439,10 @@ RdStart
   [ 176 (A /Title event with no point went to the display. The log replays all of it.) ]
 ] def
 
+% A film or a page that wants the parts and not the picture defines /LiveEmbed
+% before running this file: nothing below runs then, and the host is the caller's
+% (examples/live_film/ does it).
+/LiveEmbed where { pop } {
 /animation where {
   pop
   /RdSeen 0 def
@@ -472,4 +476,5 @@ RdStart
     } for
     showpage
   } ifelse
+} ifelse
 } ifelse
