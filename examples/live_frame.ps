@@ -577,7 +577,12 @@ classend def
     (Bus ) LfM /line get LfCat ( has gone) LfCat
   } {
     LfM /busat get LfM /walk get sub LfT sub dup 0 le {
-      pop LfT LfM /busat get 5 sub ge { (Bus ) LfM /line get LfCat ( is at the stop) LfCat } { (Leave now) } ifelse
+      -60 gt { (Leave now) } {
+        LfT LfM /busat get 5 sub ge { (Bus ) LfM /line get LfCat ( is at the stop) LfCat } {
+          (Bus ) LfM /line get LfCat ( in ) LfCat
+          LfM /busat get LfT sub 60 div ceiling cvi 3 string cvs LfCat ( min) LfCat
+        } ifelse
+      } ifelse
     } {
       dup 3600 gt { pop (Bus ) LfM /line get LfCat ( at ) LfCat LfM /busat get LfHM LfCat } {
         60 div ceiling cvi 3 string cvs (Leave in ) exch LfCat ( min) LfCat
@@ -653,7 +658,7 @@ classend def
       /LfDone 0 def
       [ [ 0 0 (07:40. Asked for and sent, once. It already knows the bus and the walk.) ]
         [ 110 1 (07:42. A weather update came: it rains in the picture, and there is a reminder.) ]
-        [ 175 2 (07:44. The bus is late and the card has been tapped open: the sums.) ]
+        [ 160 2 (07:43. The bus is late and the card has been tapped open: the sums.) ]
         [ -1 3 (21:10. The same program that evening: the sky, the window and the wheel followed the hour.) ] ]
       {
         aload pop 3 dict begin /LfCap exch def /LfK exch def /LfTo exch def

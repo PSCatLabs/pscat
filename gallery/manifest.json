@@ -1776,7 +1776,7 @@
    "id": "live_frame_strip",
    "group": "live",
    "title": "A morning frame, four moments",
-   "alt": "Four pictures of the same picture frame. At 07:40 a sunny hillside with a card saying Leave in 2 min. At 07:42 rain falls across the picture, the card says Leave now and a coral note says Take the umbrella. At 07:44 the card is headed Bus 7 is late, says Leave in 3 min and has opened to show four lines of sums. At 21:10 the same scene at night with a moon, stars and a lit window",
+   "alt": "Four pictures of the same picture frame. At 07:40 a sunny hillside with a card saying Leave in 2 min. At 07:42 rain falls across the picture, the card says Leave now and a coral note says Take the umbrella. At 07:43 the card is headed Bus 7 is late, says Leave in 3 min and has opened to show four lines of sums. At 21:10 the same scene at night with a moon, stars and a lit window",
    "blurb": "The same program at three moments of one morning and once in the evening. Between the first three it was given two short updates and one tap, and nothing redrew it from outside.",
    "source": "examples/live_frame.ps",
    "render": "gallery/specimens/live_frame_strip.png"

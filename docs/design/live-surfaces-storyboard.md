@@ -126,7 +126,7 @@ the wall clock's hands sweep.
 
 | # | Time | On screen | Caption |
 |---|---|---|---|
-| 10 | 54 to 59 | Cut to the bus stop, the same minute: the departures board, full frame, its clock at 07:42. The same update lands here. Bus 7's row turns amber, its minutes flip from 3 to 8, and a notice slides in: "Line 7. Held at Lime Street, about 4 minutes late". | "The same update, at the bus stop. The same parts run the board." |
+| 10 | 54 to 59 | Cut to the bus stop, the same minute: the departures board, full frame, its clock at 07:42. The same update lands here. Bus 7's row turns amber, its minutes flip from 3 to 7, and a notice slides in: "Line 7. Held at Lime Street, about 4 minutes late". | "The same update, at the bus stop. The same parts run the board." |
 | 11 | 59 to 64 | Cut to a shelf: the table radio. A pointer switches it on, presses a key, turns the knob; the needle follows. | "And a radio you can turn." |
 
 ### Act 5. The morning, resolved (64 to 77 s)

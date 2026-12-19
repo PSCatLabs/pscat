@@ -36,7 +36,7 @@ psanim render --read-root . examples/live_film/film.ps \
   --poster site/video/live-surfaces.png --poster-at 36
 psanim render --read-root . examples/live_frame.ps \
   -o site/video/live-frame.mp4 --crf 22 \
-  --poster site/video/live-frame.png --poster-at 6
+  --poster site/video/live-frame.png --poster-at 5
 psanim render --read-root . examples/timeline_board.ps \
   -o site/video/live-board.mp4 --crf 22 \
   --poster site/video/live-board.png --poster-at 4.4
