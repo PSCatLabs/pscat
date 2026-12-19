@@ -1789,9 +1789,20 @@ impl Interp {
     /// added when it ends, whether it ended in more work, a finish or an
     /// error (#1213), so the figure is the same however the program is
     /// sliced. Between slices it is exact; inside an operator, the operator
-    /// sees the steps its own slice has run too.
+    /// sees the steps its own slice has run too (#1772), and the copies a
+    /// host call such as [`lookup`](Self::lookup) has made and the program
+    /// has not yet been charged for, so a host that reads it before and
+    /// after some work gets the work's cost, wherever the slice boundaries
+    /// fall. Not yet in it: the KiB a decode filter has produced and the
+    /// mesh and transparency-group work since the last look at the limits,
+    /// which only a `&mut` look can take.
     pub fn steps_used(&self) -> u64 {
-        self.steps_used
+        if self.limits.is_none() {
+            // Nothing is counted without a limit: the figure stays 0.
+            return self.steps_used;
+        }
+        self.steps_so_far()
+            .saturating_add(self.host_steps_pending.get())
     }
 
     /// This interpreter's own heap growth in bytes, as
