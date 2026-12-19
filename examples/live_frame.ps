@@ -1,0 +1,671 @@
+%!PS-Adobe-3.0
+%%Title: A morning frame that says when to leave: a picture that keeps itself right (lib/canvas.ps, lib/events.ps, lib/timeline.ps)
+%%BoundingBox: 0 0 960 600
+%%EndComments
+% A picture frame for a kitchen wall, asked for in one sentence: "Make us a
+% morning frame. Tell us when to leave for the school bus." It is a picture
+% first, a hillside with a road and a bus stop, and every part of it is alive.
+% It is sent once, as this program. After that it needs only a tick, and now
+% and then a line of news.
+%
+%   pscat --page 960x600 --png live_frame.png examples/live_frame.ps
+%       the frame at 07:40, before anything has happened
+%   /LfAt 150 def (examples/live_frame.ps) run
+%       after 150 ticks of its morning (the list is LfMorning, below)
+%   /LfStrip true def (examples/live_frame.ps) run      (on a 1960 by 1300 page)
+%       four moments on one sheet: three of the morning, and the same program at night
+%   gs -dNOSAFER -g960x600 -sDEVICE=png16m -o live_frame.png examples/live_frame.ps
+% (from the repository root. Ghostscript has no transparency groups, so the
+% rain, the clouds and the soft light are solid or left out.)
+%
+% What it does, and which library does it:
+%
+%   keeps time by itself        a tick adds a little to the time of day; the
+%                               hands, the wheel in the clock's window, the
+%                               sun and the countdown all follow (a Surface's
+%                               /time part, lib/canvas.ps).
+%   takes a line of news        << /Name /Weather /Sky /Rain /Temp 11 >> is the
+%                               whole of the weather update. The parts that
+%                               care hear it (lib/events.ps): the sky clouds
+%                               over, it rains in the picture, the label turns
+%                               over, and a reminder to take the umbrella
+%                               comes out.
+%   works things out            nobody tells it "leave now". It has the bus's
+%                               time, the walk and its own clock.
+%   answers a tap               a press on the card opens it. The press is
+%                               found by the card's own rounded shape.
+%   moves on a timeline         the label that turns over, the card that
+%                               opens, the reminder that slides, the clouds
+%                               that close: tweens on one Timeline
+%                               (lib/timeline.ps) that the surface ticks.
+%   is made of nested parts     the clock is a disc; in it is a half-round
+%                               window; in that a wheel, turned by the hour,
+%                               carries the sun and the moon. The hands are
+%                               canvases turned about the centre. The bus is a
+%                               canvas that rides the road, turned to its
+%                               slope. The reminder is tilted.
+%
+% Everything the frame knows is in one dictionary, its model: the time of
+% day, the weather, the bus. An update changes the model; the parts read it.
+% LfBuild makes a whole frame (model, tree, events, timeline) each time it is
+% called, so two can run side by side.
+%
+% A film or a page that wants the parts and not the picture defines /LiveEmbed
+% before running this file: nothing is painted then, and the host is the
+% caller's (examples/live_film/ does it).
+%
+% In psanim the same file is a stateful clip, sixteen seconds at 30 a second
+% (checked with psanim 0.2.0 at a9e8c746 on pscat 0.8.0; that pscat does not
+% carry the libraries yet, hence the read root):
+%
+%   psanim check --read-root . examples/live_frame.ps
+%   psanim render --read-root . examples/live_frame.ps -o live_frame.mp4
+
+(lib/oop.ps) run
+(lib/canvas.ps) run
+(lib/events.ps) run
+(lib/timeline.ps) run
+
+/LfW 960 def  /LfH 600 def
+/LfRate 30 def
+
+% --- colours and small helpers -------------------------------------------------
+/LfCream [0.961 0.929 0.863] def
+/LfInk   [0.114 0.137 0.243] def
+/LfAmber [0.957 0.682 0.369] def
+/LfCoral [0.902 0.365 0.224] def
+/LfTeal  [0.149 0.541 0.514] def
+/LfMist  [0.741 0.765 0.863] def
+/LfSlate [0.224 0.224 0.384] def
+/LfRGB { aload pop setrgbcolor } def                    % ( [r g b] -- )
+/LfFont { exch findfont exch scalefont setfont } def    % ( /Face size -- )
+/LfMix {                                                % ( [a] [b] t -- [c] ) from a to b
+  3 dict begin /LfT exch def /LfB exch def /LfA exch def
+  [ 0 1 2 { dup LfA exch get exch LfB exch get 1 index sub LfT mul add } for ]
+  end
+} def
+/LfRound {                                              % ( x y w h r -- ) a rounded box, as a path
+  5 dict begin /LfR exch def /LfBh exch def /LfBw exch def /LfBy exch def /LfBx exch def
+  LfBx LfR add LfBy moveto
+  LfBx LfBw add LfBy LfBx LfBw add LfBy LfBh add LfR arct
+  LfBx LfBw add LfBy LfBh add LfBx LfBy LfBh add LfR arct
+  LfBx LfBy LfBh add LfBx LfBy LfR arct
+  LfBx LfBy LfBx LfBw add LfBy LfR arct
+  closepath
+  end
+} def
+/LfDisc { 0 360 arc closepath } def                     % ( x y r -- )
+/LfCentred { dup stringwidth pop -2 div 0 rmoveto show } def      % ( string -- ) about the current point
+/LfRight { dup stringwidth pop neg 0 rmoveto show } def           % ( string -- ) ending at the current point
+/LfCaps { /Helvetica-Bold 10.5 LfFont 1.6 0 3 -1 roll ashow } def  % ( string -- ) a small spaced heading
+% ( alpha -- ) for one mark that fades; nothing on an interpreter without it
+/LfAlpha { /setalpha where { pop setalpha } { pop } ifelse } def
+/LfFades /setalpha where { pop true } { false } ifelse def
+/LfMod { 2 copy div floor mul sub } def                 % ( a b -- a mod b ) for reals
+/LfClamp { 0 max 1 min } def                            % ( x -- x in 0..1 )
+/LfCat {                                                % ( s1 s2 -- s1s2 )
+  2 copy length exch length add string
+  dup 0 4 index putinterval dup 3 index length 3 index putinterval 3 1 roll pop pop
+} def
+/LfHM {                                                 % ( seconds -- (hh:mm) )
+  cvi 5 string
+  dup 0 3 index 3600 idiv 24 mod 100 add 3 string cvs 1 2 getinterval putinterval
+  dup 2 (:) putinterval
+  dup 3 3 index 60 idiv 60 mod 100 add 3 string cvs 1 2 getinterval putinterval
+  exch pop
+} def
+/LfSeconds {                                            % ( (hh:mm) -- seconds )
+  dup 0 2 getinterval cvi 3600 mul exch 3 2 getinterval cvi 60 mul add
+} def
+/LfPut { exch { exch def } exch send } def              % ( value canvas /field -- ) set a field from outside
+% ( t [x0 y0 x1 y1 x2 y2 x3 y3] -- x y ) a point on a cubic
+/LfBez {
+  3 dict begin /LfP exch def /LfT exch def /LfU 1 LfT sub def
+  0 1 1 {
+    /LfI exch def
+    LfP LfI get LfU dup dup mul mul mul
+    LfP LfI 2 add get 3 LfU dup mul mul LfT mul mul add
+    LfP LfI 4 add get 3 LfU mul LfT dup mul mul mul add
+    LfP LfI 6 add get LfT dup dup mul mul mul add
+  } for
+  end
+} def
+
+% --- the sky, by the hour --------------------------------------------------------
+% each row: hour, the colour at the top of the sky, the colour at the horizon
+/LfSkies [
+  [  0   [0.047 0.063 0.165] [0.118 0.125 0.275] ]
+  [  5.5 [0.098 0.118 0.282] [0.365 0.259 0.400] ]
+  [  7   [0.373 0.565 0.804] [0.992 0.812 0.631] ]
+  [  9   [0.396 0.659 0.898] [0.863 0.933 0.961] ]
+  [ 16   [0.396 0.659 0.898] [0.863 0.933 0.961] ]
+  [ 18.5 [0.318 0.337 0.616] [0.980 0.663 0.451] ]
+  [ 20.5 [0.071 0.090 0.208] [0.286 0.176 0.325] ]
+  [ 24   [0.047 0.063 0.165] [0.118 0.125 0.275] ]
+] def
+/LfRainTop [0.455 0.506 0.588] def
+/LfRainLow [0.741 0.769 0.800] def
+% ( hour -- [top] [low] )
+/LfSkyAt {
+  4 dict begin /LfHr exch def
+  /LfK 0 def
+  1 1 LfSkies length 2 sub { dup LfSkies exch get 0 get LfHr le { /LfK exch def } { pop } ifelse } for
+  /LfA LfSkies LfK get def /LfB LfSkies LfK 1 add get def
+  /LfF LfHr LfA 0 get sub LfB 0 get LfA 0 get sub div LfClamp def
+  LfA 1 get LfB 1 get LfF LfMix  LfA 2 get LfB 2 get LfF LfMix
+  end
+} def
+% ( hour -- dark ) 0 by day, 1 at night: how much the land and the type give way
+/LfDarkAt {
+  dup 6 lt { 6.75 exch sub 1.5 div LfClamp }
+           { 18 sub 2.5 div LfClamp } ifelse
+} def
+
+% --- the land ------------------------------------------------------------------
+% the road: from the far bend down to the stop, then on past it and off the foot
+/LfRoadA [ 912 254  800 246  700 214  612 172 ] def
+/LfRoadB [ 612 172  540 138  500 66   452 -30 ] def
+/LfRoadAt {                                             % ( s -- x y ) s from 0 (the bend) to 2 (gone)
+  dup 1 le { LfRoadA } { 1 sub LfRoadB } ifelse LfBez
+} def
+/LfFarHill {
+  0 262 moveto 110 300 210 338 320 322 curveto 420 308 470 276 560 290 curveto
+  660 306 730 352 830 338 curveto 890 330 930 310 960 300 curveto 960 0 lineto 0 0 lineto closepath
+} def
+/LfNearHill {
+  0 208 moveto 160 250 330 236 470 196 curveto 610 158 800 236 960 262 curveto 960 0 lineto 0 0 lineto closepath
+} def
+/LfTree {                                               % ( x y r -- ) with the colour set for the crown
+  3 dict begin /LfR exch def /LfY exch def /LfX exch def
+  gsave currentrgbcolor 0.6 mul 3 1 roll 0.6 mul 3 1 roll 0.6 mul 3 1 roll setrgbcolor
+  LfX LfR 0.14 mul sub LfY LfR 0.28 mul LfR 1.1 mul rectfill grestore
+  newpath LfX LfY LfR 1.75 mul add LfR LfDisc fill
+  end
+} def
+
+% --- the classes: local to this file --------------------------------------------
+% Every part holds the frame's model. A part with a label that turns over
+% (shut, change, open) is a Turner: /turnto is called with what it should say,
+% every tick, and it turns only when that is new.
+/LfPart Canvas << /model null >> classbegin classend def
+/LfScreen Surface << /model null >> classbegin classend def
+/LfTurner LfPart << /said () /want () /turning false >> classbegin
+  /turnto (string --) (Say this from now on: turn over to it if it is new.) oop-doc
+  /swap (--) (What changes at the moment the label is shut.) oop-doc
+  /swap { /said want def } def
+  /turnto {
+    /want exch def
+    turning not said want ne and {
+      /turning true def
+      << /owner self /chain [
+           << /of self /field /sy /to 0.02 /ticks 5 /ease /quad-in >>
+           { /swap self send }
+           << /of self /field /sy /to 1 /ticks 9 /ease /back-out >>
+         ] /done { /turning false def } >> /play model /Timeline get send pop
+    } if
+  } def
+classend def
+
+% a cloud: it drifts at its own speed, and greys as the rain closes in
+/LfCloud LfPart << /base 0 /vel 1 /grey 0 >> classbegin
+  /content {
+    [0.99 0.985 0.97] [0.62 0.66 0.72] grey model /wet get mul LfMix
+    [0.21 0.23 0.37] model /secs get 3600 div 24 LfMod LfDarkAt 0.9 mul LfMix LfRGB
+    newpath 0 0 26 LfDisc fill newpath 34 12 34 LfDisc fill newpath 74 4 28 LfDisc fill
+    newpath 104 -4 20 LfDisc fill -18 -26 140 26 13 LfRound fill
+  } def
+classend def
+% the weather's label: the degrees change when the word turns over
+/LfChip LfTurner << /deg 14 >> classbegin
+  /swap { /said want def /deg model /temp get def } def
+  /content {
+    LfInk LfCream model /secs get 3600 div 24 LfMod LfDarkAt LfMix LfRGB /Helvetica-Bold 44 LfFont 0 -22 moveto deg 4 string cvs show
+    currentpoint newpath exch 9 add exch 26 add 5.5 LfDisc 3 setlinewidth stroke
+    /Helvetica 20 LfFont 0 -52 moveto said show
+  } def
+classend def
+% a hand of the clock: a canvas at the dial's centre, turned; its shape is the hand itself
+/LfHand Canvas << /tint [0 0 0] >> classbegin
+  /outline { w -2 div -8 moveto w 2 div -8 lineto w 0.225 mul h lineto w -0.225 mul h lineto closepath } def
+  /content { tint LfRGB newpath outline fill } def
+classend def
+% the advice: one card. Its label turns over; a press opens it.
+/LfCard LfTurner << /open 0 /wide false >> classbegin
+  /outline { 0 0 w 104 open 112 mul add 20 LfRound } def
+  /content {
+    1 dict begin /LfTop 104 open 112 mul add def
+    LfFades {                                           % a soft shadow, outside the card's own shape
+      gsave 0.07 LfAlpha 0.02 0.02 0.07 setrgbcolor
+      1 1 5 { newpath dup neg 1.5 mul 1 index -2.6 mul w 3 index 3 mul add LfTop 20 LfRound fill pop } for
+      grestore
+    } if
+    gsave newpath outline clip newpath
+    LfCream LfRGB 0 0 w LfTop rectfill
+    % the heading, with its light
+    model /late get { LfAmber } { LfTeal } ifelse LfRGB newpath 30 LfTop 25 sub 5 LfDisc fill
+    [0.455 0.467 0.553] LfRGB 44 LfTop 29 sub moveto
+    model /late get { (BUS ) model /line get LfCat ( IS LATE) LfCat } {
+      model /busat get 86400 ge { (SCHOOL BUS, TOMORROW) } { (SCHOOL BUS) } ifelse
+    } ifelse LfCaps
+    LfInk LfRGB /Helvetica-Bold 32 LfFont 24 LfTop 66 sub moveto said show
+    [0.455 0.467 0.553] LfRGB /Helvetica 14.5 LfFont 25 LfTop 88 sub moveto
+    (Bus ) model /line get LfCat ( at ) LfCat model /busat get LfHM LfCat (, a ) LfCat
+    model /walk get 60 idiv 3 string cvs LfCat ( min walk) LfCat show
+    % a mark at the right that says it opens
+    gsave w 34 sub LfTop 52 sub translate open 180 mul rotate
+      [0.62 0.63 0.70] LfRGB 2.6 setlinewidth 1 setlinecap 1 setlinejoin newpath -7 -3 moveto 0 4 lineto 7 -3 lineto stroke
+    grestore
+    % the sums, under the fold
+    open 0.02 gt {
+      gsave 0 0 w LfTop 104 sub rectclip 0 open 1 sub 20 mul translate
+      0.878 0.827 0.722 setrgbcolor 1 setlinewidth newpath 24 100 moveto w 24 sub 100 lineto stroke
+      [ [ (Bus ) model /line get LfCat ( leaves) LfCat model /busat get LfHM false ]
+        [ (Walk to the stop) model /walk get 60 idiv 3 string cvs ( min) LfCat false ]
+        [ (Leave the house) model /busat get model /walk get sub LfHM true ]
+        [ (The bus after) model /after get LfHM false ] ]
+      0 1 3 {
+        2 copy get aload pop                             % rows i (name) (value) bold?
+        4 dict begin /LfBold exch def /LfV exch def /LfN exch def /LfY exch 22 mul 78 exch sub def
+        LfBold { LfInk } { [0.33 0.35 0.45] } ifelse LfRGB
+        LfBold { /Helvetica-Bold } { /Helvetica } ifelse 14.5 LfFont
+        25 LfY moveto LfN show  w 26 sub LfY moveto LfV LfRight
+        end
+      } for pop
+      grestore
+    } if
+    grestore end
+  } def
+  /handle {
+    /Name get /Down eq {
+      /wide wide not def
+      << /of self /field /open /to wide { 1 } { 0 } ifelse /ticks 16 /ease /cubic-out >> /play model /Timeline get send pop
+      true
+    } { false } ifelse
+  } def
+classend def
+
+% ( settings -- model ) build one whole frame. The settings may give /secs,
+% the time of day it starts at in seconds, /pace, the seconds of the day that
+% go by in one tick, and /sky, /temp, /busat, /walk and /after.
+/LfBuild {
+  20 dict begin
+  /LfM <<
+    /secs 27600                       % 07:40
+    /pace 1 LfRate div                % one second a second
+    /sky /Sun  /temp 14  /wet 0       % wet is how far the rain has closed in, 0 to 1
+    /line (7)  /busat 27960  /late false  /walk 240  /after 29100
+    /along 0                          % where the bus is on the road: 0 the bend, 1 the stop, 2 gone
+  >> def
+  { LfM 3 1 roll put } forall
+  LfM /sky get /Rain eq { LfM /wet 1 put } if
+
+  % the sky is the root: it paints itself by the hour and the weather
+  /LfRoot << /w LfW /h LfH /rate LfRate /tag (sky) /model LfM /draw {
+    model /secs get 3600 div 24 LfMod LfSkyAt
+    LfRainLow model /wet get 0.9 mul LfMix exch LfRainTop model /wet get 0.9 mul LfMix exch
+    2 dict begin /LfLow exch def /LfTop exch def
+    << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ 0 h 0 150 ] /Extend [ true true ]
+       /Function << /FunctionType 2 /Domain [ 0 1 ] /N 1.2 /C0 LfTop /C1 LfLow >> >> shfill
+    end
+    % stars, by night
+    model /secs get 3600 div 24 LfMod LfDarkAt dup 0.05 gt {
+      gsave LfAlpha LfCream LfRGB
+      [ [70 560 1.4] [150 470 1.1] [232 540 1.6] [318 492 1.0] [402 566 1.3] [486 452 1.2] [540 530 1.5]
+        [628 574 1.0] [690 470 1.4] [742 548 1.1] [60 410 1.0] [356 420 1.2] [590 404 1.0] [914 382 1.3] ]
+      { aload pop newpath LfDisc fill } forall
+      grestore
+    } { pop } ifelse
+  } >> /new LfScreen send def
+
+  % the sun and the moon: one disc each, on the arc the hour puts it on
+  /LfSun << /w 80 /h 80 /clips false /pickable false /tag (sun) /model LfM
+    /draw {
+      LfFades { gsave 0.05 LfAlpha 1 0.93 0.72 setrgbcolor 96 -10 46 { newpath 0 0 3 -1 roll LfDisc fill } for grestore } if
+      1 0.89 0.60 setrgbcolor newpath 0 0 34 LfDisc fill
+    } >> /new LfPart send def
+  /LfMoon << /w 60 /h 60 /clips false /pickable false /tag (moon) /model LfM
+    /draw {
+      gsave newpath 0 0 26 LfDisc 33 7 moveto 11 7 22 0 360 arc closepath eoclip
+      LfCream LfRGB newpath 0 0 26 LfDisc fill grestore
+    } >> /new LfPart send def
+  % the overcast: a veil over the sun that the rain draws across
+  /LfVeil << /w LfW /h LfH /alpha 0 /pickable false /tag (overcast) /model LfM
+    /draw {
+      << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ 0 h 0 150 ] /Extend [ true true ]
+         /Function << /FunctionType 2 /Domain [ 0 1 ] /N 1 /C0 LfRainTop /C1 LfRainLow >> >> shfill
+    } >> /new LfPart send def
+  /LfClouds [
+    << /y 470 /base 120 /vel 0.22 /sx 1.0 /sy 1.0 /grey 0.9 /clips false /pickable false /tag (cloud) /model LfM >> /new LfCloud send
+    << /y 404 /base 620 /vel 0.14 /sx 0.7 /sy 0.7 /grey 0.8 /clips false /pickable false /tag (cloud) /model LfM >> /new LfCloud send
+    << /y 520 /base 430 /vel 0.3 /sx 1.3 /sy 1.2 /grey 1 /alpha 0 /clips false /pickable false /tag (rain cloud) /model LfM >> /new LfCloud send
+    << /y 452 /base 860 /vel 0.26 /sx 1.5 /sy 1.3 /grey 1 /alpha 0 /clips false /pickable false /tag (rain cloud) /model LfM >> /new LfCloud send
+    << /y 436 /base 1130 /vel 0.2 /sx 1.2 /sy 1.2 /grey 1 /alpha 0 /clips false /pickable false /tag (rain cloud) /model LfM >> /new LfCloud send
+  ] def
+  /LfHeavens << /w LfW /h LfH /clips false /pickable false /tag (heavens) >> /new Canvas send def
+  [ LfSun LfMoon LfVeil LfClouds aload pop ] { /adopt LfHeavens send } forall
+
+  % the far hills, and the near one with the road, the house, the stop and the bus
+  /LfFar << /w LfW /h 360 /pickable false /tag (far hills) /model LfM
+    /shape { LfFarHill }
+    /draw {
+      1 dict begin
+      /LfTint [0.675 0.792 0.682] [0.129 0.169 0.290] model /secs get 3600 div 24 LfMod LfDarkAt 0.92 mul LfMix
+              [0.600 0.655 0.659] model /wet get 0.55 mul LfMix def
+      LfTint LfRGB 0 0 w h rectfill
+      end
+    } >> /new LfPart send def
+  /LfNear << /w LfW /h 280 /pickable false /tag (near hill) /model LfM
+    /shape { LfNearHill }
+    /draw {
+      1 dict begin
+      /LfTint [0.380 0.624 0.478] [0.086 0.133 0.224] model /secs get 3600 div 24 LfMod LfDarkAt 0.92 mul LfMix
+              [0.369 0.486 0.467] model /wet get 0.55 mul LfMix def
+      LfTint LfRGB 0 0 w h rectfill
+      % the road, wider as it comes nearer
+      [0.949 0.898 0.800] LfTint model /secs get 3600 div 24 LfMod LfDarkAt 0.7 mul model /wet get 0.25 mul add LfMix LfRGB
+      1 setlinecap 1 setlinejoin
+      0 1 39 {
+        dup 20 div dup LfRoadAt moveto exch 1 add 20 div dup LfRoadAt lineto
+        exch pop 9 mul 9 add setlinewidth stroke
+      } for
+      end
+    } >> /new LfPart send def
+  /LfHouse << /x 196 /y 226 /w 70 /h 70 /clips false /pickable false /tag (house) /model LfM
+    /draw {
+      LfCream [0.35 0.37 0.5] model /secs get 3600 div 24 LfMod LfDarkAt 0.8 mul LfMix LfRGB 0 0 56 38 rectfill
+      44 44 8 20 rectfill
+      LfCoral [0.3 0.2 0.3] model /secs get 3600 div 24 LfMod LfDarkAt 0.7 mul LfMix LfRGB
+      newpath -7 38 moveto 28 64 lineto 63 38 lineto closepath fill
+      LfInk LfRGB 8 0 11 20 rectfill
+      % the window: lit when it is dark
+      [0.45 0.62 0.72] LfAmber model /secs get 3600 div 24 LfMod LfDarkAt LfMix LfRGB 30 14 16 14 rectfill
+    } >> /new LfPart send def
+  /LfStop << /x 650 /y 190 /w 30 /h 60 /clips false /pickable false /tag (stop) /model LfM
+    /draw {
+      LfInk LfRGB 2.4 setlinewidth newpath 0 0 moveto 0 44 lineto stroke
+      LfAmber LfRGB newpath 0 46 10 LfDisc fill
+      LfInk LfRGB /Helvetica-Bold 12 LfFont 0 41.7 moveto model /line get LfCentred
+    } >> /new LfPart send def
+  % the bus: a canvas on the road, turned to the road's slope and larger as it nears
+  /LfBus << /clips false /pickable false /tag (bus) /model LfM
+    /draw {
+      gsave 0 5 translate
+      LfInk LfRGB newpath -16 0 6 LfDisc fill newpath 15 0 6 LfDisc fill
+      LfCoral LfRGB -30 1 60 26 6 LfRound fill
+      LfCream LfRGB -25 13 9 9 rectfill -13 13 9 9 rectfill -1 13 9 9 rectfill 11 13 9 9 rectfill 23 13 4 9 rectfill
+      /Helvetica-Bold 8 LfFont -27 3.5 moveto model /line get show
+      0.36 0.36 0.4 setrgbcolor newpath -16 0 2.4 LfDisc fill newpath 15 0 2.4 LfDisc fill
+      % held up at the bend: an amber lamp that blinks
+      model /late get model /along get 0.02 lt and {
+        /ticks /root self send send 20 mod 10 lt { LfAmber LfRGB newpath 0 38 5 LfDisc fill } if
+      } if
+      grestore
+    } >> /new LfPart send def
+  % what stands on the land: trees, the house, the stop and the bus. A place to hang
+  % them, with no shape, so that none is cut by a hill's outline.
+  /LfVillage << /w LfW /h LfH /clips false /pickable false /tag (village) /model LfM
+    /draw {
+      1 dict begin
+      /LfDark model /secs get 3600 div 24 LfMod LfDarkAt 0.92 mul def
+      [0.494 0.659 0.580] [0.110 0.150 0.260] LfDark LfMix [0.5 0.56 0.57] model /wet get 0.5 mul LfMix LfRGB
+      770 336 7 LfTree 800 340 10 LfTree 306 318 9 LfTree 92 290 7 LfTree 520 284 6 LfTree
+      [0.196 0.447 0.380] [0.063 0.102 0.180] LfDark LfMix [0.27 0.38 0.38] model /wet get 0.5 mul LfMix LfRGB
+      140 228 14 LfTree 292 222 18 LfTree 850 238 10 LfTree 724 176 13 LfTree 560 150 15 LfTree
+      end
+    } >> /new LfPart send def
+  [ LfHouse LfStop LfBus ] { /adopt LfVillage send } forall
+
+  % the rain: streaks that fall by the tick, over the whole picture
+  /LfRain << /w LfW /h LfH /alpha 0 /pickable false /tag (rain) /model LfM
+    /draw {
+      2 dict begin /LfN /ticks /root self send send def
+      0.84 0.88 0.93 setrgbcolor 1.3 setlinewidth 1 setlinecap
+      0 1 89 {
+        /LfI exch def
+        LfI 97.31 mul LfN 5 mul sub 1000 LfMod 20 sub
+        LfI 61.77 mul LfN LfI 3 mod 3 mul 19 add mul sub 640 LfMod 20 sub
+        newpath moveto -5 -15 rlineto stroke
+      } for
+      end
+    } >> /new LfPart send def
+
+  % the weather, top left: a greeting, the degrees and a word that turn over
+  /LfWeather << /x 48 /y 532 /w 260 /h 70 /clips false /pickable false /tag (weather) /model LfM
+    /deg LfM /temp get /said LfM LfSkyWord >> /new LfChip send def
+  /LfHello << /x 48 /y 552 /w 260 /h 20 /clips false /pickable false /tag (greeting) /model LfM
+    /draw {
+      LfInk LfCream model /secs get 3600 div 24 LfMod LfDarkAt LfMix LfRGB 0 0 moveto
+      model /secs get 3600 div 24 LfMod dup 12 lt { pop (GOOD MORNING) } { 18 lt { (GOOD AFTERNOON) } { (GOOD EVENING) } ifelse } ifelse LfCaps
+    } >> /new LfPart send def
+
+  % the clock: a disc; in it a half-round window; in that a wheel turned by the hour
+  /LfDial << /x 772 /y 412 /w 148 /h 148 /tag (clock) /model LfM
+    /shape { 74 74 74 LfDisc }
+    /draw {
+      LfCream LfRGB 0 0 w h rectfill
+      0.878 0.827 0.722 setrgbcolor 4 setlinewidth newpath 74 74 72 LfDisc stroke
+      gsave 74 74 translate LfInk LfRGB
+        0 1 11 {
+          gsave dup -30 mul rotate
+          3 mod 0 eq { 2.6 setlinewidth 0 56 moveto 0 66 lineto } { 1.2 setlinewidth 0 60 moveto 0 66 lineto } ifelse
+          stroke grestore
+        } for
+      grestore
+    } >> /new LfPart send def
+  % the time in figures, on a tab that hangs from the dial, clear of the hands
+  /LfFigures << /x 812 /y 388 /w 68 /h 26 /tag (figures) /model LfM
+    /shape { 0 0 w h 13 LfRound }
+    /draw { LfCream LfRGB 0 0 w h rectfill LfInk LfRGB /Helvetica-Bold 14 LfFont w 2 div 8 moveto model /secs get LfHM LfCentred }
+  >> /new LfPart send def
+  /LfSkyWin << /x 48 /y 84 /w 52 /h 26 /tag (window)
+    /shape { 26 0 26 0 180 arc closepath }
+    /draw { 0.075 0.094 0.204 setrgbcolor 0 0 w h rectfill } >> /new Canvas send def
+  /LfWheel << /x 26 /y 0 /w 52 /h 52 /tag (wheel)
+    /shape { 0 0 26 LfDisc }
+    /draw {
+      0.075 0.094 0.204 setrgbcolor newpath 0 0 26 LfDisc fill
+      0.557 0.741 0.886 setrgbcolor newpath 0 0 26 180 360 arc closepath fill      % the day half
+      LfCream LfRGB newpath 0 15 6 LfDisc fill                                     % the moon
+      0.075 0.094 0.204 setrgbcolor newpath 3 17 5 LfDisc fill
+      LfCream LfRGB [ [-16 9 0.8] [-9 19 0.7] [12 8 0.8] [17 15 0.6] [9 21 0.7] ] { aload pop newpath LfDisc fill } forall
+      LfAmber LfRGB newpath 0 -15 5.5 LfDisc fill                                  % the sun
+    } >> /new Canvas send def
+  /LfRim << /w 52 /h 26 /pickable false /tag (rim)
+    /draw { 0.878 0.827 0.722 setrgbcolor 2.4 setlinewidth newpath 26 0 26 0 180 arc closepath stroke } >> /new Canvas send def
+  /LfHour   << /x 74 /y 74 /w 6 /h 36 /clips false /tint LfInk /tag (hour hand) >> /new LfHand send def
+  /LfMinute << /x 74 /y 74 /w 4.4 /h 56 /clips false /tint LfInk /tag (minute hand) >> /new LfHand send def
+  /LfSecond << /x 74 /y 74 /w 1.8 /h 62 /clips false /tint LfCoral /tag (second hand) >> /new LfHand send def
+  /LfCap << /x 74 /y 74 /w 10 /h 10 /clips false /tag (cap)
+    /shape { 0 0 5 LfDisc }
+    /draw { LfInk LfRGB newpath 0 0 5 LfDisc fill LfCoral LfRGB newpath 0 0 2 LfDisc fill } >> /new Canvas send def
+  LfWheel /adopt LfSkyWin send  LfRim /adopt LfSkyWin send
+  [ LfSkyWin LfHour LfMinute LfSecond LfCap ] { /adopt LfDial send } forall
+
+  % the reminder: tilted, off the edge until it is raining and someone has yet to leave
+  /LfNote << /x 1140 /y 92 /w 250 /h 50 /angle -5 /clips false /tag (reminder) /model LfM
+    /props << /out false >>
+    /shape { -125 -25 250 50 25 LfRound }
+    /draw {
+      LfCoral LfRGB newpath -125 -25 250 50 25 LfRound fill
+      % an umbrella
+      LfCream LfRGB newpath -96 -1 14 0 180 arc closepath fill
+      1.8 setlinewidth 1 setlinecap newpath -96 -1 moveto -96 -13 lineto -93 -16 3 180 360 arc stroke
+      /Helvetica-Bold 16 LfFont -70 -6 moveto (Take the umbrella) show
+    } >> /new LfPart send def
+
+  % the advice
+  /LfAdvice << /x 40 /y 36 /w 400 /h 216 /clips false /tag (advice) /model LfM >> /new LfCard send def
+  LfM LfAdvise dup LfAdvice /said LfPut LfAdvice /want LfPut
+
+  [ LfHeavens LfFar LfNear LfVillage LfRain LfHello LfWeather LfFigures LfDial LfNote LfAdvice ] { /adopt LfRoot send } forall
+
+  % --- what it listens for --------------------------------------------------------
+  /LfEv << /surface LfRoot >> /new Events send def
+  /LfTl << /rate LfRate >> /new Timeline send def
+  LfM /Root LfRoot put  LfM /Events LfEv put  LfM /Timeline LfTl put
+  LfM /Parts << /sun LfSun /moon LfMoon /veil LfVeil /clouds LfClouds /bus LfBus /rain LfRain
+                /hour LfHour /minute LfMinute /second LfSecond /wheel LfWheel
+                /weather LfWeather /figures LfFigures /reminder LfNote /advice LfAdvice /dial LfDial
+                /heavens LfHeavens /far LfFar /near LfNear /village LfVillage /greeting LfHello >> put
+  % the weather update: the sky takes it into the model and closes or clears
+  LfRoot /weather << /Name /Weather >> {
+    dup /Sky known { dup /Sky get model /sky 3 -1 roll put } if
+    dup /Temp known { dup /Temp get model /temp 3 -1 roll put } if
+    pop
+    << /of model /field /wet /to model /sky get /Rain eq { 1 } { 0 } ifelse /ticks 60 /ease /sine-inout >>
+    /play model /Timeline get send pop
+    false
+  } ev-on
+  % the bus update: a new time for the bus, as (hh:mm)
+  LfRoot /bus << /Name /Bus >> {
+    dup /At known { dup /At get LfSeconds model /busat 3 -1 roll put model /late true put } if
+    pop false
+  } ev-on
+  LfAdvice /press << /Name /Down >> ev-want
+
+  % --- time: the tick moves the day on, and the parts follow -----------------------
+  /time /world { LfWorld } /on LfRoot send
+  LfRoot /attach LfTl send
+  LfM LfSettle
+  LfM
+  end
+} def
+
+% ( model -- ) put every part where the model's time of day has it
+/LfSettle {
+  6 dict begin /LfM exch def
+  /LfT LfM /secs get def
+  /LfP LfM /Parts get def
+  /LfHr LfT 3600 div 24 LfMod def
+  LfT 60 LfMod -6 mul              LfP /second get /angle LfPut
+  LfM /pace get 0.34 lt            LfP /second get /visible LfPut
+  LfT 60 div 60 LfMod -6 mul       LfP /minute get /angle LfPut
+  LfT 3600 div 12 LfMod -30 mul    LfP /hour get /angle LfPut
+  12 LfHr sub 15 mul 180 add       LfP /wheel get /angle LfPut      % the sun is at the top at noon
+  % the sun's arc: up at six on the left, down at eighteen on the right
+  LfHr 6 sub 12 div dup dup 0 gt exch 1 lt and LfP /sun get /visible LfPut
+  dup 600 mul 180 add              LfP /sun get /x LfPut
+  180 mul sin 250 mul 292 add      LfP /sun get /y LfPut
+  LfHr 18 sub 24 LfMod 12 div dup 1 lt LfP /moon get /visible LfPut
+  dup 600 mul 180 add              LfP /moon get /x LfPut
+  180 mul sin 250 mul 292 add      LfP /moon get /y LfPut
+  LfM /wet get                     LfP /veil get /alpha LfPut
+  LfM /wet get 0.85 mul            LfP /rain get /alpha LfPut
+  % clouds drift with the time of day; the rain clouds show as the rain closes in
+  0 1 4 {
+    /LfI exch def
+    LfP /clouds get LfI get
+    dup { base vel } exch send LfT mul add 1400 LfMod 220 sub 1 index /x LfPut
+    LfI 2 ge { LfM /wet get exch /alpha LfPut } { pop } ifelse
+  } for
+  % the bus: it sets out ninety seconds before its time, stands ten, and goes
+  LfT LfM /busat get 90 sub sub 90 div LfClamp
+  LfT LfM /busat get 10 add sub 40 div LfClamp add
+  dup LfM /along 3 -1 roll put
+  /LfS exch def
+  LfS LfRoadAt LfP /bus get /y LfPut LfP /bus get /x LfPut
+  LfS 0.01 add LfRoadAt LfS LfRoadAt 3 -1 roll exch sub 3 1 roll sub atan 180 sub 0.45 mul LfP /bus get /angle LfPut      % less than the slope: a bus does not tip
+  LfS 0.26 mul 0.5 add dup LfP /bus get /sx LfPut LfP /bus get /sy LfPut
+  LfS 1.99 lt LfT LfM /busat get 900 sub gt and LfP /bus get /visible LfPut      % in sight for its last quarter of an hour
+  end
+} def
+
+% ( model -- string ) the advice, worked out from the bus, the walk and the time
+/LfAdvise {
+  2 dict begin /LfM exch def /LfT LfM /secs get def
+  LfT LfM /busat get 20 add ge {
+    (Bus ) LfM /line get LfCat ( has gone) LfCat
+  } {
+    LfM /busat get LfM /walk get sub LfT sub dup 0 le { pop (Leave now) } {
+      dup 3600 gt { pop (Bus ) LfM /line get LfCat ( at ) LfCat LfM /busat get LfHM LfCat } {
+        60 div ceiling cvi 3 string cvs (Leave in ) exch LfCat ( min) LfCat
+      } ifelse
+    } ifelse
+  } ifelse
+  end
+} def
+
+% ( model -- string ) the word for the sky
+/LfSkyWord {
+  dup /sky get /Rain eq { pop (Rain) } {
+    /secs get 3600 div 24 LfMod LfDarkAt 0.5 gt { (Clear) } { (Sunny) } ifelse
+  } ifelse
+} def
+
+% ( surface -- ) one tick of the day: the time moves on, and what follows from it
+/LfWorld {
+  { model } exch send 6 dict begin /LfM exch def
+  LfM /secs LfM /secs get LfM /pace get add put
+  LfM LfSettle
+  /LfT LfM /secs get def
+  LfM LfAdvise /turnto LfM /Parts get /advice get send
+  LfM LfSkyWord /turnto LfM /Parts get /weather get send
+  % the reminder comes out while it rains and the time to leave has not gone by
+  /LfShow LfM /sky get /Rain eq LfT LfM /busat get LfM /walk get sub 45 add lt and def
+  LfShow /out /prop LfM /Parts get /reminder get send ne {
+    /out LfShow /setprop LfM /Parts get /reminder get send
+    << /of LfM /Parts get /reminder get /field /x /to LfShow { 806 } { 1140 } ifelse /ticks 20 /ease /back-out >>
+    /play LfM /Timeline get send pop
+  } if
+  end
+} def
+
+% --- one morning, as a list -------------------------------------------------------
+% [ time of day, the update ]. LfPlay turns the times into ticks for a model's pace.
+/LfMorning [
+  [ (07:41:00) << /Name /Weather /Sky /Rain /Temp 11 >> ]
+  [ (07:43:00) << /Name /Bus /Line (7) /At (07:50) >> ]
+  [ (07:43:30) << /Name /Down /X 240 /Y 90 >> ]
+  [ (07:43:31) << /Name /Up /X 240 /Y 90 >> ]
+  [ (07:47:00) << /Name /Down /X 240 /Y 90 >> ]
+  [ (07:47:01) << /Name /Up /X 240 /Y 90 >> ]
+] def
+/LfPlay {                                               % ( model list -- ) hand the list to the model's events
+  2 dict begin /LfL exch def /LfM exch def
+  [ LfL {
+      aload pop exch
+      dup LfSeconds exch 6 2 getinterval cvi add LfM /secs get sub LfM /pace get div round cvi 1 max
+      exch 2 array astore
+    } forall ] /play LfM /Events get send
+  end
+} def
+/LfTick  { /Root get /advance exch send } def           % ( model -- )
+/LfPaint { /Root get /paint exch send } def             % ( model -- )
+
+% --- the hosts ---------------------------------------------------------------------
+/LiveEmbed where { pop } {
+  % the whole morning in sixteen seconds: 07:40 to 07:51
+  /LfOne << /pace 660 480 div >> LfBuild def
+  LfOne LfMorning LfPlay
+  /animation where {
+    pop
+    << /Size [LfW LfH] /Duration 16 /FPS LfRate /StepRate LfRate /TypeFloor 4 /Background [0.373 0.565 0.804] >> animation
+    /step { LfOne LfTick } def
+    /scene { LfOne LfPaint } def
+  } {
+    /LfStrip where {
+      % three moments of the morning and the same program at night, half size, two by two
+      pop
+      1 setgray 0 0 1960 1300 rectfill
+      /LfNight << /secs 76225 /pace 1 LfRate div /sky /Sun /temp 9 /busat 114360 /after 115500 >> LfBuild def
+      /LfDone 0 def
+      [ [ 0 0 (07:40. Asked for and sent, once. It already knows the bus and the walk.) ]
+        [ 110 1 (07:42. A weather update came: it rains in the picture, and there is a reminder.) ]
+        [ 175 2 (07:44. The bus is late and the card has been tapped open: the sums.) ]
+        [ -1 3 (21:10. The same program that evening: the sky, the window and the wheel followed the hour.) ] ]
+      {
+        aload pop 3 dict begin /LfCap exch def /LfK exch def /LfTo exch def
+        LfTo 0 ge { LfTo LfDone sub { LfOne LfTick } repeat /LfDone LfTo store } if
+        gsave LfK 2 mod 980 mul 10 add  1 LfK 2 idiv sub 650 mul 10 add translate
+          LfInk LfRGB /Helvetica 19 LfFont 4 14 moveto LfCap show
+          gsave 0 40 translate newpath 0 0 960 600 rectclip LfTo 0 ge { LfOne } { LfNight } ifelse LfPaint grestore
+        grestore
+        end
+      } forall
+      showpage
+    } {
+      /LfAt where { pop LfAt } { 0 } ifelse { LfOne LfTick } repeat
+      LfOne LfPaint showpage
+    } ifelse
+  } ifelse
+} ifelse

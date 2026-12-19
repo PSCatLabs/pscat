@@ -509,7 +509,7 @@ fn the_specimen_plays_its_script_the_same_way_every_time() {
     assert_eq!(say(&mut it, TOP), "boarding\n1");
     assert_eq!(say(&mut it, DUE), "Now\n6\n9\n12\n15");
     assert_eq!(say(&mut it, "TbShown 0 get /busy? TbTime send ="), "true");
-    // The delay (tick 118) and the minute (tick 150).
+    // The delay (tick 112) and the minute (tick 148).
     let mut it = board_at(140);
     assert_eq!(say(&mut it, DUE), "Now\n11\n9\n12\n15");
     assert_eq!(
@@ -550,6 +550,46 @@ fn the_specimen_plays_its_script_the_same_way_every_time() {
 }
 
 #[test]
+fn the_specimen_never_says_now_beside_another_status() {
+    // A number and what the row says of itself change in one call of the
+    // flip. Before, the number went to "Now" 14 ticks ahead of "Boarding",
+    // and a film of the board showed "On time" and "Now" side by side. Every
+    // tick of the clip is looked at, and the rests the header names (the
+    // ticks of the strip and the clip's last frame) are checked to be rests:
+    // every number open, every row in its slot and opaque, the light full.
+    let mut it = board_at(0);
+    const ODD: &str = "TbShown {
+        dup { due } exch send { label } exch send (Now) eq exch { mode } exch send /boarding eq ne
+        { /ticks TbTime send = } if } forall";
+    const MOVING: &str = "0 0 1 4 { dup TbShown exch get dup { y } exch send 3 -1 roll TbSlot ne
+        1 index { alpha } exch send 1 ne or exch { due } exch send { sy } exch send 1 ne or { 1 add } if } for
+        { blink } TbShown 0 get send 1 ne { 1 add } if
+        { x } TbNotice send dup -600 ne exch 60 ne and { 1 add } if
+        { kids length } TbList send 5 ne { 1 add } if =";
+    let rests = [0, 108, 132, 176, 239];
+    let mut seen_moving = false;
+    for tick in 0..=240 {
+        if tick > 0 {
+            say(&mut it, "TbTick");
+        }
+        assert_eq!(say(&mut it, ODD), "", "a row is odd at tick {tick}");
+        let moving = say(&mut it, MOVING) != "0";
+        seen_moving |= moving;
+        if rests.contains(&tick) {
+            assert!(!moving, "tick {tick} is not a rest");
+        }
+    }
+    assert!(seen_moving, "the check for a rest sees nothing move");
+    // Negative control for the first check: a row made to say "Now" by hand
+    // is reported.
+    say(
+        &mut it,
+        "(Now) () { TbSetLabel } { due } TbShown 2 get send send",
+    );
+    assert_eq!(say(&mut it, ODD), "240");
+}
+
+#[test]
 fn the_specimen_takes_none_of_psanims_words() {
     let file = "examples/timeline_board.ps";
     let src = std::fs::read_to_string(file).unwrap_or_else(|e| panic!("{file}: {e}"));
@@ -562,7 +602,7 @@ fn the_specimen_takes_none_of_psanims_words() {
     let mut it = Interp::with_page(1000, 480).expect("test page");
     // The strip: six moments on one page, the last one past both departures.
     it.run_str(&format!(
-        "/BoardStrip [ 0 76 84 100 126 164 239 ] def {src}"
+        "/BoardStrip [ 0 76 84 108 132 176 239 ] def {src}"
     ))
     .unwrap_or_else(|e| panic!("{file}: {}", it.error_report(&e)));
     assert_eq!(it.dict_stack_len(), 3, "{file}: a dictionary was left open");

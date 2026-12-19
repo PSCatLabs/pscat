@@ -14,15 +14,16 @@ PostScript on [`lib/oop.ps`](objects.md) and needs nothing else: the thing a
 tween moves can be a plain dictionary, an object, or a
 [canvas](canvas.md).
 
-![Six moments of a station departures board: the top row slides out to the left and fades, the rows below move up one after another, a new row comes in at the bottom, the new top row turns from slate to cream and says Boarding, a number flips to 11 as its row turns Delayed and a notice slides in](../../gallery/specimens/timeline_board_strip.png)
+![Six moments of a station departures board: the board at rest with its top row boarding; that row sliding out to the left and fading; the rows below moving up one after another; the new top row cream and saying Boarding, Now, with a new row in at the bottom; the second row Delayed at 11 minutes with a notice at the foot; and, a minute on, every waiting number one less](../../gallery/specimens/timeline_board_strip.png)
 
 *[`examples/timeline_board.ps`](../../examples/timeline_board.ps): six
-moments of one run. A row leaves (a slide and a fade together, then it is
-taken out of the tree), the others move up one after another, the next comes
-in, a number flips, a light blinks, a bar fills. All of it is timers and
-tweens on one timeline that the board's surface ticks.*
+moments of one run, at ticks 0, 76, 84, 108, 132 and 176. A row leaves (a
+slide and a fade together, then it is taken out of the tree), the others move
+up one after another, the next comes in, a number flips, a light blinks, a
+bar fills. All of it is timers and tweens on one timeline that the board's
+surface ticks.*
 
-![The same board as a short film: a row leaves, the rows move up, a new one arrives, a number flips, a notice slides in and out](../../gallery/specimens/timeline_board.gif)
+![The same board as a short film: a row leaves, the rows move up, a new one arrives and the top one starts boarding, a number flips as its row turns Delayed and a notice slides in, a minute goes by, and a second row leaves](../../gallery/specimens/timeline_board.gif)
 
 *The same file played by psanim, one tick a step; its first frame is
 [`timeline_board.png`](../../gallery/specimens/timeline_board.png)

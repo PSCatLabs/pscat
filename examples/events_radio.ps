@@ -9,8 +9,11 @@
 %
 %   pscat --page 1180x1226 --png events_radio.png examples/events_radio.ps
 %       six moments of one run, each with what happened under it
-%   /RadioAt 150 def (examples/events_radio.ps) run        (on a 960 by 600 page)
-%       the radio alone, after 150 ticks of the script
+%   /RadioAt 152 def (examples/events_radio.ps) run        (on a 960 by 600 page)
+%       the radio alone, after 152 ticks of the script
+%   /RdClean true def                                      (before either)
+%       the radio without the line at the foot that says the last event: the
+%       set as a film or a poster wants it. Nothing else changes.
 %
 % What to look for, each a thing the library does:
 %
@@ -33,16 +36,23 @@
 %                              no point; the display wants it.
 %   a watcher                  the surface hears every pointer and key event
 %                              first, for the pointer drawn on top and the
-%                              line at the foot, and takes none of them.
+%                              line at the foot, and takes none of them. The
+%                              line says a move only while a canvas has the
+%                              grab: that move is for it, not for what is
+%                              under the pointer.
 %   a log that replays         /RdReplay true def before running: the run
 %                              is made once to get its log, the radio is
 %                              built again, and the log is played back in
 %                              place of the script. The pictures are the same.
 %
-% In psanim the same file is a stateful clip, six seconds at 30 a second, and
-% a click of psanim's own pointer is posted as a press and a release (checked
-% with psanim 0.2.0 at a9e8c746 on pscat 0.8.0; that pscat does not carry
-% these libraries yet, hence the read root):
+% In psanim the same file is a stateful clip, seven seconds at 30 a second,
+% and a click of psanim's own pointer is posted as a press and a release
+% (checked with psanim 0.2.0 at a9e8c746 on pscat 0.8.0; that pscat does not
+% carry these libraries yet, hence the read root). Frame k is the set after k
+% ticks. The script's last event is at tick 168, and the needle and the knob
+% ease toward 90.3 for a while after it: they are a pixel short at tick 180
+% and at rest (within a thousandth of a megahertz) from tick 194, so the last
+% second of the clip, to its last frame at tick 209, holds still.
 %
 %   psanim check --read-root . examples/events_radio.ps
 %   psanim sheet --read-root . examples/events_radio.ps -o sheet.png
@@ -158,10 +168,13 @@ RdNew
   0.11 0.07 0.14 setrgbcolor
   gsave 480 84 translate 1 0.045 scale newpath 0 0 380 RdDisc fill grestore   % the set's shadow
   RdSand RdRGB 170 84 60 12 5 RdRound fill  730 84 60 12 5 RdRound fill       % its feet
-  % the line at the foot: the last event the surface heard
-  RdAmber RdRGB /Helvetica-Bold 17 RdFont 110 34 moveto
-  (tick ) show RdSet /saidat get 6 string cvs show
-  RdMist RdRGB /Helvetica 17 RdFont 196 34 moveto RdSet /said get show
+  % the line at the foot: the last event the surface heard. /RdClean leaves
+  % it out, for a film or a poster of the set.
+  /RdClean where { pop } {
+    RdAmber RdRGB /Helvetica-Bold 17 RdFont 110 34 moveto
+    (tick ) show RdSet /saidat get 6 string cvs show
+    RdMist RdRGB /Helvetica 17 RdFont 196 34 moveto RdSet /said get show
+  } ifelse
 } >> /new Surface send def
 
 /RdCase << /x 110 /y 94 /w 740 /h 420 /tag (case)
@@ -194,7 +207,7 @@ RdNew
   /shape { 0 0 w h 26 RdRound }
   /draw {
     RdPanel RdRGB 0 0 w h rectfill
-    RdSlate RdRGB /Helvetica-Bold 11 RdFont
+    RdSlate RdMist 0.5 RdMix /Helvetica-Bold 11 RdFont      % plain slate is lost on the panel at half size
     50 96 moveto (POWER) dup stringwidth pop 5 add -2 div 0 rmoveto 1 RdSpaced
     118 96 moveto (VOLUME) 1 RdSpaced
     RdAmber RdRGB newpath 330 116 moveto 325 124 lineto 335 124 lineto closepath fill   % the knob's index
@@ -215,9 +228,6 @@ RdNew
     /Helvetica-Bold 15 RdFont
     88 4 108 { dup RdScaleX 12 moveto cvi 4 string cvs RdCentred } for
     /Helvetica-Bold 11 RdFont 18 80 moveto (FM) 2 RdSpaced  w 18 sub 80 moveto (MHz) RdRight
-    % a mark above the scale for each station with a key
-    [0.30 0.32 0.47] RdTeal RdSet /glow get RdMix
-    RdStations { 0 get RdScaleX newpath dup 66 moveto dup 4 sub 74 lineto 4 add 74 lineto closepath fill } forall
   }
   /handler { /Data get 88 max 108 min RdSet exch /goal exch put true }         % wants /Tune
 >> /new Canvas send def
@@ -225,6 +235,14 @@ RdNew
   /draw {
     [0.45 0.30 0.36] RdCoral RdSet /glow get RdMix -1.5 0 3 h rectfill
     newpath 0 h 2 sub 4 RdDisc fill
+  } >> /new Canvas send def
+% a mark above the scale for each station with a key. They are a canvas of
+% their own, over the needle: drawn on the glass, the mark of the station the
+% set is tuned to was cut in two by the needle.
+/RdMarks << /x 0 /y 0 /w 370 /h 100 /pickable false /tag (marks)
+  /draw {
+    [0.30 0.32 0.47] RdTeal RdSet /glow get RdMix
+    RdStations { 0 get RdScaleX newpath dup 66 moveto dup 4 sub 74 lineto 4 add 74 lineto closepath fill } forall
   } >> /new Canvas send def
 
 % the display: the frequency, and the station or the title that came for it
@@ -290,7 +308,7 @@ RdNew
     gsave 1 setgray fill grestore 0.06 setgray 1.2 setlinewidth stroke
   } >> /new Canvas send def
 
-RdNeedle /adopt RdScale send
+RdNeedle /adopt RdScale send  RdMarks /adopt RdScale send
 [ RdPower RdVolume RdKnob RdDisplay RdScale ] { /adopt RdFace send } forall
 RdKeys { /adopt RdFace send } forall
 RdGrille /adopt RdCase send  RdFace /adopt RdCase send
@@ -346,16 +364,19 @@ RdKnob /drag << /Name [ /Down /Move /Up ] >> {
 
 % The surface hears every pointer and key event first and takes none: the
 % pointer drawn on top follows them, and the line at the foot says the last.
+% A move is said only while a canvas has the grab (a drag): the line then
+% names who the move is for while the pointer is somewhere else.
 RdRoot /watch << /Name [ /Down /Up /Move ] >> {
   dup /X get 1 index /Y get
   { /gy exch /setprop self send /gx exch /setprop self send /visible true def } RdPointer send
-  dup /Name get /Move ne {
+  dup /Name get /Move ne 1 index /Events get /grabbed exch send null ne or {
     dup /Name get /Down eq { { /ring 0 /setprop self send } RdPointer send } if
     RdSet /saidat 2 index /Tick get put
     RdSet /said
       (/) 3 index /Name get 8 string cvs RdCat ( at ) RdCat 3 index /X get round cvi 5 string cvs RdCat
       (, ) RdCat 3 index /Y get round cvi 5 string cvs RdCat (: for the ) RdCat
       3 index /Target get { tag } exch send RdCat
+      3 index /Name get /Move eq { (, which has the grab) RdCat } if
     put
   } if
   pop false
@@ -446,7 +467,7 @@ RdStart
 /animation where {
   pop
   /RdSeen 0 def
-  << /Size [RdW RdH] /Duration 6 /FPS RdRate /StepRate RdRate /Background RdNight >> animation
+  << /Size [RdW RdH] /Duration 7 /FPS RdRate /StepRate RdRate /Background RdNight >> animation
   /step {
     % psanim's own pointer: a click is a press where the pointer was at that
     % moment, and a release four ticks later, both through /play
