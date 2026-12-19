@@ -467,3 +467,38 @@ fn only_a_container_older_than_the_save_is_charged_a_journal_copy() {
         }
     }
 }
+
+/// `save` starts its level's `clipsave` stack empty; a released save gives
+/// the entries back, as gs has them without the save (agent review of PR
+/// #1838, P2). gs prints `[0.0 0.0 10.0 10.0]` for the program without it.
+#[test]
+fn a_release_gives_back_the_clipsave_entries_the_save_cleared() {
+    let before = "newpath 0 0 10 10 rectclip clipsave initclip";
+    let rest = "cliprestore clippath pathbbox 4 array astore ==";
+    let want = "[0.0 0.0 10.0 10.0]\n";
+    assert_eq!(released_between(before, "", rest), want);
+    // With gsave levels made on top of the save's level before the release.
+    let after = "gsave 2 setlinewidth gsave";
+    let rest2 = format!("grestore grestore {rest}");
+    assert_eq!(released_between(before, after, &rest2), want);
+    if common::gs_available() {
+        assert_eq!(gs(&format!("{before} {rest}")), want);
+        assert_eq!(gs(&format!("{before} {after} {rest2}")), want);
+    }
+}
+
+/// A catalog CIDFont joins the built-in layer the first time it is found;
+/// made after the save, it is still rolled back like the layer. Needs a font
+/// pack behind `CIDFallBack`: without one the lookup fails and the check
+/// prints `false` too.
+#[test]
+fn a_catalog_cidfont_found_after_the_save_still_rolls_back() {
+    let mut it = interp();
+    run(
+        &mut it,
+        "save /CIDFallBack /CIDFont { findresource } stopped { pop pop } \
+         { /zzq 1 put } ifelse restore \
+         /CIDFallBack /CIDFont { findresource /zzq known } stopped { pop pop false } if =",
+    );
+    assert_eq!(take_stdout(&mut it), "false\n");
+}

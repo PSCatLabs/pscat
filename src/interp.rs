@@ -5755,8 +5755,12 @@ impl Interp {
             .iter()
             .position(|r| Rc::ptr_eq(&r.handle, h))
             .ok_or(PsError::InvalidRestore)?;
-        let rec = self.save_stack.remove(idx);
+        let mut rec = self.save_stack.remove(idx);
         rec.handle.valid.set(false);
+        // `save` cleared the `clipsave` stack of the level it was taken at;
+        // a save never taken would not have.
+        self.gfx
+            .restore_clip_entries_at(rec.gfx_depth, &mut rec.gfx_state);
         let start = rec.journal_mark;
         let end = self
             .save_stack
