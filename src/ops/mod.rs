@@ -11,6 +11,7 @@ pub mod data;
 pub mod dict;
 pub mod file;
 pub mod font;
+pub mod fontsetinit;
 pub mod graphics;
 pub mod hitregion;
 pub mod image;

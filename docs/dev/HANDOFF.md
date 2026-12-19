@@ -1176,8 +1176,10 @@ exempt from the time limit).
 - **Resource categories** (#1602, #1218, `src/ops/level2.rs`,
   `notes/1602-category-resource-category.md`). `Category` is a category whose
   instances are the categories' implementation dictionaries (`/Category`,
-  `/InstanceType`, and the five PLRM procedures as thin operators), 22 of gs's
-  36 (the list and why is `BUILTIN_CATEGORIES`; `CMap` since #1655, `CIDFont` since #1656). A program defines more with
+  `/InstanceType`, and the five PLRM procedures as thin operators), 29 of gs's
+  36 (the list and why is `BUILTIN_CATEGORIES`; `CMap` since #1655, `CIDFont` since #1656; the Level 3 device and
+  language categories since #1740, empty, with the FontSetInit procedure set that cannot load a CFF font set:
+  `notes/1740-level3-resource-categories.md`). A program defines more with
   the Adobe idiom (`/Generic /Category findresource dup length dict copy
   /X exch /Category defineresource`). `defineresource` enforces the category's
   `InstanceType` (`typecheck`). The built-in instances (the listed categories,
