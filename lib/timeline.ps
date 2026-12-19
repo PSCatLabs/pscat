@@ -1,0 +1,992 @@
+%!PS-Adobe-3.0
+%%Title: Timelines — timers and tweens on a clock the host ticks
+%%EndComments
+% @requires: (lib/oop.ps) run
+% Prerequisite check (#1455): one line per @requires entry, in order, naming the
+% library to load first. It runs before any `//name` below is scanned and
+% defines nothing. tests/lib_requires_check.rs keeps it in step with that line.
+/classbegin where { pop } { (timeline needs (lib/oop.ps) run first) errordict /undefined get exec } ifelse
+
+% Timers, tweens, sequences and groups for any object, in pure Level 2
+% PostScript on lib/oop.ps (#1827, the third part of "live surfaces", epic
+% #1813). A Timeline is a clock that only moves when its host says so, one
+% whole tick at a time, and a list of things to do at given ticks. It needs
+% no canvas and has no thread, wall clock or scheduler: the same calls give
+% the same state on pscat, on Ghostscript and in psanim. Guide:
+% docs/guides/timeline.md. Design and reasons: docs/design/timeline.md.
+% Decisions and measurements: notes/1827-timeline.md.
+%
+%   (lib/oop.ps) run (lib/timeline.ps) run
+%   /tl << /rate 30 >> /new Timeline send def
+%   /dot << /x 0 /glow 0 >> def                        % any dictionary or object
+%   << /of dot /field /x /to 200 /ticks 30 /ease /cubic-out >> /play tl send pop
+%   [ << /of dot /field /glow /to 1 /ticks 10 >>       % an array is a sequence
+%     15                                               % a pause, in ticks
+%     { (lit) = }                                      % a call
+%   ] /play tl send pop
+%   60 { (a second) = } /every tl send /beat exch def  % a repeating timer; the id cancels it
+%   30 { /advance tl send } repeat                     % the host: one tick each
+%   beat /cancel tl send
+%
+% Names: the class Timeline, tl-ease and tl-easings. Everything else is a
+% message. Internals are tl-- names. No field or message takes a psanim word
+% or an operator's name.
+%
+% The rules (docs/design/timeline.md, section 4):
+%   - Time is a count of whole ticks. /advance is one tick, `n /advanceby`
+%     is n, `tick /advanceto` goes on to a tick. /rate (ticks a second) only
+%     converts: `seconds /ticksof`, /seconds. Nothing reads a real clock.
+%   - Scheduling changes nothing but the list. A step is a tween (a
+%     dictionary with /to), a call (a procedure, or a dictionary with
+%     /call), a pause (a whole number of ticks), a sequence (an array, or a
+%     dictionary with /chain) or a group that runs together (/together).
+%     /play lays the whole step out on the clock at once and answers one id.
+%   - A tick runs what is due, in the order of the tick each thing was due
+%     at, and for one tick in the order it was scheduled. A tween sets its
+%     field on every tick from its start to its end, where it sets /to
+%     exactly and then runs /done; a tween of n ticks played at tick T ends
+%     at T+n. Without /from it starts from the field's value at its first
+%     tick. Whatever a callback schedules is first looked at on the next
+%     tick, so nothing can loop inside one.
+%   - /cancel takes an id, a group name or an owner (a dictionary; a tween's
+%     target is its owner unless it names one). What is cancelled is never
+%     run again, from the next thing due on; a field stays where it was;
+%     /done is not run.
+%   - A long step. `n /advanceby` with n above /catchup (240) moves the clock
+%     over the excess first, without looking, and runs only the last /catchup
+%     ticks one by one. Whatever was due in the part skipped runs on the
+%     first tick looked at, in the order it was due; a repeating timer runs
+%     once for it, not once a period; a tween is put where it would be.
+%     /skipped counts the ticks passed over.
+%   - A callback that fails is stopped there: the operand and dictionary
+%     stacks are put back, the failure is recorded (/failed, /failures) and
+%     the tick goes on as if it had returned. With /strict true the error is
+%     passed on once the thing that failed is settled; the rest of that tick
+%     runs with the next one.
+%   - A callback runs as a method of its owner when the owner is an object of
+%     lib/oop.ps (fields are bare names, `def` sets them). Any other callback
+%     runs as plain code would where the outermost send was made: none of the
+%     timeline's fields or messages are in its way and `def` defines there.
+%   - `t /pose` is the other way to use a timeline: it puts every tweened
+%     field where the tweens laid out have it at tick t (a real number will
+%     do), runs no call and no /done, and changes neither the clock nor the
+%     list. The same t gives the same fields. It is for a host that draws
+%     each frame from nothing (a pure psanim scene) and is refused on a
+%     timeline that has been advanced.
+%
+% Limits:
+%   - /capacity (4096) things may be waiting at once; /play past it is
+%     refused whole. A tick costs about 155 interpreter steps for each tween
+%     in flight and nothing for what is not due yet; notes/1827-timeline.md
+%     has the table.
+%   - Two tweens of one field at once both write it, the later one last.
+%     Cancel the old one first (its owner or group) for a change of mind.
+%   - /advance, /advanceby, /advanceto and /pose are refused from a callback
+%     of the same timeline.
+%   - What a failing callback cannot have put back: operands it popped that
+%     were not its own, and a `save` it restored.
+%   - The clock is a PostScript integer. /clone shares the records in the
+%     list: clone a timeline only while nothing is waiting.
+
+% The library's record: the class, kept here so that a program's own
+% /Timeline cannot hide it; how many timelines have been made, for the key
+% each registers under; and the object that stands in as the receiver of a
+% callback with no owner. Made once: a second load of this file keeps it.
+/tl--state where { pop } {
+  /tl--state << /Timeline null /made 0 /blank null >> def
+} ifelse
+% Said again at the top level, where the procedure catalog (build.rs) reads
+% definitions; the value is the record made above, on a second load too.
+% @internal
+/tl--state tl--state def
+
+% ( string -- ) raise `undefined` with the message as the offending command,
+% as lib/oop.ps does.
+% @internal
+/tl--fail { dup length 200 gt { 0 200 getinterval } if cvn cvx exec } bind def
+
+% ( a b -- string ) two strings, or names, as one string.
+% @internal
+/tl--cat {
+  exch dup type /nametype eq { dup length string cvs } if
+  exch dup type /nametype eq { dup length string cvs } if
+  2 copy length exch length add string
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} bind def
+
+% ( any -- bool )
+% @internal
+/tl--proc? {
+  dup xcheck exch type dup /arraytype eq exch /packedarraytype eq or and
+} bind def
+
+% ( any -- bool ) a literal array.
+% @internal
+/tl--list? {
+  dup xcheck not exch type dup /arraytype eq exch /packedarraytype eq or and
+} bind def
+
+% ( any -- bool )
+% @internal
+/tl--num? { type dup /integertype eq exch /realtype eq or } bind def
+
+% ( any -- bool ) a whole number, 0 or more.
+% @internal
+/tl--whole? { dup type /integertype eq { 0 ge } { pop false } ifelse } bind def
+
+% ( any -- bool ) a value a tween can move: a number, or a literal array of
+% numbers that is not empty.
+% @internal
+/tl--value? {
+  dup //tl--num? exec { pop true } {
+    dup //tl--list? exec {
+      dup length 0 eq { pop false } {
+        true exch { //tl--num? exec and } forall
+      } ifelse
+    } { pop false } ifelse
+  } ifelse
+} bind def
+
+% ( a b -- bool ) two tween values of one shape: two numbers, or two arrays
+% of numbers of one length. Anything else, a procedure included, is false.
+% @internal
+/tl--like? {
+  1 index //tl--value? exec 1 index //tl--value? exec and {
+    dup //tl--num? exec { pop //tl--num? exec } {
+      1 index //tl--num? exec { pop pop false } { length exch length eq } ifelse
+    } ifelse
+  } { pop pop false } ifelse
+} bind def
+
+% ( any -- bool ) an object of lib/oop.ps that is not a class.
+% @internal
+/tl--object? { dup oop-object? { oop-class? not } { pop false } ifelse } bind def
+
+% ( a b -- ab ) two arrays into a new one.
+% @internal
+/tl--join {
+  2 copy length exch length add array
+  dup 0 4 index putinterval
+  dup 3 index length 3 index putinterval
+  3 1 roll pop pop
+} bind def
+
+% ( x p -- x^p ) a whole power by multiplying, so a negative x is no trouble.
+% @internal
+/tl--pow { 1 exch { 1 index mul } repeat exch pop } bind def
+
+% ( x -- y ) the bounce that the three bounce curves are made of.
+% @internal
+/tl--bounce {
+  dup 1 2.75 div lt { dup mul 7.5625 mul } {
+    dup 2 2.75 div lt { 1.5 2.75 div sub dup mul 7.5625 mul 0.75 add } {
+      dup 2.5 2.75 div lt { 2.25 2.75 div sub dup mul 7.5625 mul 0.9375 add }
+      { 2.625 2.75 div sub dup mul 7.5625 mul 0.984375 add } ifelse
+    } ifelse
+  } ifelse
+} bind def
+
+% The easing curves, each ( x -- y ) for x from 0 to 1. The names and the
+% formulas are psanim's (crates/psanim/src/ease.rs at a9e8c746), so a tween
+% here and a `tween` there move alike; tests/timeline.rs holds them to a
+% copy of that file's arithmetic. PostScript's sin and cos take degrees:
+% 90 is pi/2, 120 is 2pi/3, 80 is 2pi/4.5, and 630.2535746439057 is 11
+% radians. The back curves' constants are 1.70158, that plus 1, and that
+% times 1.525 (and plus 1).
+% @internal
+/tl--eases <<
+  /linear { }
+  /smooth { dup dup mul exch 2 mul 3 exch sub mul }
+  /smoother { dup dup 6 mul 15 sub mul 10 add exch dup dup mul mul mul }
+  /quad-in { 2 //tl--pow exec }
+  /quad-out { 1 exch sub 2 //tl--pow exec 1 exch sub }
+  /quad-inout { dup 0.5 lt { 2 mul 2 //tl--pow exec 2 div } { 1 exch sub 2 mul 2 //tl--pow exec 2 div 1 exch sub } ifelse }
+  /cubic-in { 3 //tl--pow exec }
+  /cubic-out { 1 exch sub 3 //tl--pow exec 1 exch sub }
+  /cubic-inout { dup 0.5 lt { 2 mul 3 //tl--pow exec 2 div } { 1 exch sub 2 mul 3 //tl--pow exec 2 div 1 exch sub } ifelse }
+  /quart-in { 4 //tl--pow exec }
+  /quart-out { 1 exch sub 4 //tl--pow exec 1 exch sub }
+  /quart-inout { dup 0.5 lt { 2 mul 4 //tl--pow exec 2 div } { 1 exch sub 2 mul 4 //tl--pow exec 2 div 1 exch sub } ifelse }
+  /quint-in { 5 //tl--pow exec }
+  /quint-out { 1 exch sub 5 //tl--pow exec 1 exch sub }
+  /quint-inout { dup 0.5 lt { 2 mul 5 //tl--pow exec 2 div } { 1 exch sub 2 mul 5 //tl--pow exec 2 div 1 exch sub } ifelse }
+  /sine-in { 90 mul cos 1 exch sub }
+  /sine-out { 90 mul sin }
+  /sine-inout { 180 mul cos 1 sub -2 div }
+  /expo-in { dup 0 le { pop 0 } { 10 mul 10 sub 2 exch exp } ifelse }
+  /expo-out { dup 1 ge { pop 1 } { -10 mul 2 exch exp 1 exch sub } ifelse }
+  /expo-inout {
+    dup 0 le { pop 0 } {
+      dup 1 ge { pop 1 } {
+        dup 0.5 lt { 20 mul 10 sub 2 exch exp 2 div } { -20 mul 10 add 2 exch exp 2 exch sub 2 div } ifelse
+      } ifelse
+    } ifelse
+  }
+  /circ-in { dup mul 1 exch sub 0 max sqrt 1 exch sub }
+  /circ-out { 1 sub dup mul 1 exch sub 0 max sqrt }
+  /circ-inout {
+    dup 0.5 lt { dup mul 4 mul 1 exch sub 0 max sqrt 1 exch sub 2 div }
+    { -2 mul 2 add dup mul 1 exch sub 0 max sqrt 1 add 2 div } ifelse
+  }
+  /back-in { dup dup mul dup 2 index mul 2.70158 mul exch 1.70158 mul sub exch pop }
+  /back-out { 1 sub dup dup mul dup 2 index mul 2.70158 mul exch 1.70158 mul add 1 add exch pop }
+  /back-inout {
+    dup 0.5 lt { 2 mul dup dup mul exch 3.5949095 mul 2.5949095 sub mul 2 div }
+    { 2 mul 2 sub dup dup mul exch 3.5949095 mul 2.5949095 add mul 2 add 2 div } ifelse
+  }
+  /elastic-in {
+    dup 0 le { pop 0 } {
+      dup 1 ge { pop 1 } {
+        dup 10 mul 10 sub 2 exch exp exch 10 mul 10.75 sub 120 mul sin mul neg
+      } ifelse
+    } ifelse
+  }
+  /elastic-out {
+    dup 0 le { pop 0 } {
+      dup 1 ge { pop 1 } {
+        dup -10 mul 2 exch exp exch 10 mul 0.75 sub 120 mul sin mul 1 add
+      } ifelse
+    } ifelse
+  }
+  /elastic-inout {
+    dup 0 le { pop 0 } {
+      dup 1 ge { pop 1 } {
+        dup 0.5 lt {
+          dup 20 mul 10 sub 2 exch exp exch 20 mul 11.125 sub 80 mul sin mul -2 div
+        } {
+          dup -20 mul 10 add 2 exch exp exch 20 mul 11.125 sub 80 mul sin mul 2 div 1 add
+        } ifelse
+      } ifelse
+    } ifelse
+  }
+  /bounce-in { 1 exch sub //tl--bounce exec 1 exch sub }
+  /bounce-out //tl--bounce
+  /bounce-inout {
+    dup 0.5 lt { 2 mul 1 exch sub //tl--bounce exec 1 exch sub 2 div }
+    { 2 mul 1 sub //tl--bounce exec 1 add 2 div } ifelse
+  }
+  /spring {
+    dup 1 ge { pop 1 } {
+      dup -6.5 mul 2.718281828459045 exch exp
+      1 index 630.2535746439057 mul cos mul
+      exch 1 exch sub mul 1 exch sub
+    } ifelse
+  }
+  /hold { 1 ge { 1 } { 0 } ifelse }
+>> def
+//tl--eases { bind pop pop } forall
+
+% The keys each kind of step may carry; anything else is refused by name, so
+% a /duration or an /easing is found when it is written, not by a tween
+% that never moves.
+% @internal
+/tl--keys <<
+  /to << /of 0 /field 0 /via 0 /from 0 /to 0 /ticks 0 /ease 0 /delay 0 /done 0 /owner 0 /group 0 >>
+  /call << /call 0 /every 0 /delay 0 /owner 0 /group 0 >>
+  /chain << /chain 0 /delay 0 /done 0 /owner 0 /group 0 >>
+  /together << /together 0 /delay 0 /done 0 /owner 0 /group 0 >>
+>> def
+
+% What each kind takes, for the refusal.
+% @internal
+/tl--takes <<
+  /to (/of /field or /via, /from /to /ticks /ease /delay /done /owner /group)
+  /call (/call /every /delay /owner /group)
+  /chain (/chain /delay /done /owner /group)
+  /together (/together /delay /done /owner /group)
+>> def
+
+% ( X proc -- ) what the stand-in receiver runs for a callback with no
+% owner: the procedure, with the dictionary the host's own code defines into
+% on top. A send has already taken the timeline's dictionaries away.
+% @internal
+/tl--plainly { exch begin exec end } bind def
+
+% The procedures from here to the class are the timeline's private half.
+% They are not messages (so /describe lists only what a program may send),
+% yet each runs as a method: it is called from one, so the timeline's fields
+% are bare names in it. A field is set with `store`, because some of them
+% run under a working dictionary of their own.
+
+% ( -- ) find the dictionary a callback with no owner defines into: the one
+% just under the timeline's own two, which is the top one where the
+% outermost send was made (a send takes its sender's dictionaries off).
+% @internal
+/tl--findhome {
+  countdictstack array dictstack
+  dup length 1 sub -1 0 { 2 copy get self eq { exit } if pop } for
+  2 sub get /home exch store
+} bind def
+
+% ( args... proc owner -- ... ) run a callback where it belongs.
+% @internal
+/tl--exec {
+  dup //tl--object? exec { send } {
+    pop
+    /home load null eq //tl--findhome if
+    /home load exch //tl--plainly //tl--state /blank get send
+  } ifelse
+} bind def
+
+% ( args... n proc owner what -- ) run a callback of the thing in /doing
+% that takes n arguments, and hold whatever it does: an error or a stop is
+% recorded, the operand stack is cut back to where a good call leaves it
+% and the dictionary stack to where it was. Nothing of the tick's own is on
+% the operand stack meanwhile, so a callback that takes too much cannot
+% break the loop. With /strict the error is not passed on from here: /reraise
+% is set, and the tick passes it on once the thing is settled.
+% @internal
+/tl--contain {
+  /cbwhat exch store
+  3 -1 roll count 3 sub exch sub /cbdepth exch store
+  /cbdicts countdictstack store
+  $error /newerror false put
+  //tl--exec stopped {
+    /failn failn 1 add store
+    /lastfail 6 dict
+      dup /tick tickn put
+      dup /id /doing load /id get put
+      dup /what cbwhat put
+      $error /newerror get {
+        dup /error $error /errorname get put
+        dup /command $error /command get
+          dup type /stringtype ne { { 200 string cvs } stopped { pop pop (?) } if } if put
+      } {
+        dup /error /stop put dup /command (stop) put
+      } ifelse
+    store
+    strict { /reraise true store } if
+  } if
+  count cbdepth sub dup 0 gt { { pop } repeat } { pop } ifelse
+  { countdictstack cbdicts le { exit } if end } loop
+} bind def
+
+% ( entry -- ) into the list, kept in the order things run: by the tick each
+% is due at, then by the order they were scheduled. The list is replaced,
+% never written into, so the array a tick is walking is a snapshot. The
+% place is looked for from the end, where a new thing nearly always goes.
+% @internal
+/tl--insert {
+  queue length
+  {
+    dup 0 eq { exit } if
+    queue 1 index 1 sub get
+    dup /at get 3 index /at get
+    2 copy lt { pop pop pop exit } if
+    gt { pop 1 sub } {
+      /seq get 2 index /seq get le { exit } if
+      1 sub
+    } ifelse
+  } loop
+  queue length 1 add array
+  dup 0 queue 0 5 index getinterval putinterval
+  dup 2 index 4 index put
+  dup 2 index 1 add queue 4 index queue length 1 index sub getinterval putinterval
+  /queue exch store pop pop
+} bind def
+
+% ( -- ) drop what is finished or cancelled from the list.
+% @internal
+/tl--sweep {
+  /queue [ queue { dup /dead get { pop } if } forall ] store
+  /dirty false store
+} bind def
+
+% ( a b v -- value ) from a to b by the fraction v; an array gives a new array.
+% @internal
+/tl--mix {
+  2 index //tl--num? exec { exch 2 index sub mul add } {
+    2 index length array
+    0 1 2 index length 1 sub {
+      4 index 1 index get
+      4 index 2 index get
+      4 index
+      exch 2 index sub mul add
+      2 index 3 1 roll put
+    } for
+    4 1 roll pop pop pop
+  } ifelse
+} bind def
+
+% ( value -- ) give the tween in /doing its value: into the field, or to /via.
+% @internal
+/tl--set {
+  /doing load /via get null eq {
+    /doing load /of get /doing load /field get 3 -1 roll put
+  } {
+    1 /doing load /via get /doing load /owner get /via //tl--contain exec
+  } ifelse
+} bind def
+
+% ( -- ) one tick's turn of the tween in /doing. On its first, the value it
+% starts from is fixed: /from, or what the field holds now. A field that no
+% longer holds a value like /to ends the tween there, as a failure of the
+% tween, recorded like a callback's.
+% @internal
+/tl--tween {
+  /doing load /live get not {
+    /doing load /from get dup null eq {
+      pop /doing load /of get /doing load /field get 2 copy known { get } { pop pop null } ifelse
+    } if
+    dup /doing load /to get //tl--like? exec {
+      /doing load exch /lo exch put
+      /doing load /live true put
+    } {
+      pop /doing load /dead true put /dirty true store
+      0 { (timeline: the field no longer holds a value like /to) //tl--fail exec } null /tween //tl--contain exec
+    } ifelse
+  } if
+  /doing load /dead get not {
+    tickn /doing load /at get sub /doing load /ticks get
+    2 copy ge {
+      pop pop
+      /doing load /to get //tl--set exec
+      % a /via that cancelled its own play on this last tick gets no /done
+      /doing load /dead get not {
+        /doing load /dead true put /dirty true store
+        /doing load /done get null ne {
+          0 /doing load /done get /doing load /owner get /done //tl--contain exec
+        } if
+      } if
+    } {
+      div /doing load /curve get exec
+      /doing load /lo get /doing load /to get 3 -1 roll //tl--mix exec
+      //tl--set exec
+    } ifelse
+  } if
+} bind def
+
+% ( -- ) the turn of the call in /doing. A repeating one goes back into the
+% list a period on, as a new record with the old one's place in the order,
+% unless its own procedure cancelled it.
+% @internal
+/tl--call {
+  0 /doing load /call get /doing load /owner get /call //tl--contain exec
+  /doing load /every get null ne { /doing load /dead get not } { false } ifelse {
+    /doing load dup length dict copy
+    dup /at tickn /doing load /every get add put
+    //tl--insert exec
+  } if
+  /doing load /dead true put /dirty true store
+} bind def
+
+% ( -- ) one tick: count it, then run what is due from the list as it stood
+% when the tick began. The flags are put back on every way out.
+% @internal
+/tl--tick {
+  /tickn tickn 1 add store
+  /ticking true store
+  {
+    queue {
+      dup /at get tickn gt { pop exit } if
+      dup /dead get { pop } {
+        /doing exch store
+        /doing load /kind get /tween eq //tl--tween //tl--call ifelse
+        reraise { /reraise false store stop } if
+      } ifelse
+    } forall
+  } stopped
+  /ticking false store
+  /doing null store
+  dirty //tl--sweep if
+  { stop } if
+} bind def
+
+% ( proc at owner group every -- ) a call into the batch being laid out.
+% @internal
+/tl--addcall {
+  10 dict
+  dup /every 4 -1 roll put
+  dup /group 4 -1 roll put
+  dup /owner 4 -1 roll put
+  dup /at 4 -1 roll put
+  dup /call 4 -1 roll put
+  dup /kind /call put
+  dup /dead false put
+  dup /id lastid put
+  /serial serial 1 add store
+  dup /seq serial put
+  1 array astore batch exch //tl--join exec /batch exch store
+} bind def
+
+% ( step what -- ) refuse a key the step's kind does not take.
+% @internal
+/tl--checkkeys {
+  exch {
+    pop dup type /nametype eq { //tl--keys 2 index get 1 index known } { false } ifelse {
+      pop
+    } {
+      dup type /nametype ne { pop /? } if
+      (timeline: a step with /) 2 index //tl--cat exec ( does not take /) //tl--cat exec
+      exch //tl--cat exec (; it takes ) //tl--cat exec //tl--takes 3 -1 roll get //tl--cat exec
+      //tl--fail exec
+    } ifelse
+  } forall
+  pop
+} bind def
+
+% ( step key default -- value ) with the step's dictionary.
+% @internal
+/tl--opt { 3 1 roll 2 copy known { get exch pop } { pop pop } ifelse } bind def
+
+% ( step at owner group -- length ) lay a step out from a tick: its things
+% go into the batch, and the answer is how many ticks it takes. It calls
+% itself for the steps inside a sequence or a group, each under a working
+% dictionary of its own. What the program gave is fetched with `load` or
+% `get` and never by a bare name, so that a procedure handed in where a
+% number belongs is refused and not run.
+% @internal
+/tl--plan {
+  12 dict begin
+  /tl.g exch def /tl.o exch def /tl.at exch def /tl.s exch def
+  /tl.s load type /integertype eq {
+    tl.s 0 lt { (timeline: a pause is a whole number of ticks, 0 or more) //tl--fail exec } if
+    tl.s
+  } {
+    /tl.s load //tl--proc? exec {
+      /tl.s load tl.at tl.o tl.g null //tl--addcall exec 0
+    } {
+      /tl.s load //tl--list? exec { /tl.s 1 dict dup /chain /tl.s load put def } if
+      /tl.s load type /dicttype ne {
+        (timeline: a step is a tween or a call \(a dictionary\), a procedure, a pause \(a whole number\) or an array of steps) //tl--fail exec
+      } if
+      /tl.what null def
+      [ /to /call /chain /together ] {
+        tl.s 1 index known {
+          tl.what null ne {
+            (timeline: a step has one of /to, /call, /chain and /together, not two) //tl--fail exec
+          } if
+          /tl.what exch def
+        } { pop } ifelse
+      } forall
+      tl.what null eq {
+        (timeline: a step needs /to \(a tween\), /call, /chain or /together) //tl--fail exec
+      } if
+      tl.s tl.what //tl--checkkeys exec
+      tl.s /delay 0 //tl--opt exec dup //tl--whole? exec not {
+        (timeline: /delay is a whole number of ticks, 0 or more) //tl--fail exec
+      } if
+      /tl.d exch def
+      tl.s /group known {
+        tl.s /group get dup type /nametype eq { dup xcheck not } { false } ifelse not {
+          (timeline: /group is a name) //tl--fail exec
+        } if
+        /tl.g exch def
+      } if
+      tl.s /owner known {
+        tl.s /owner get dup type /dicttype ne {
+          (timeline: /owner is a dictionary or an object) //tl--fail exec
+        } if
+        /tl.o exch def
+      } if
+      tl.s /done null //tl--opt exec dup null eq { true } { dup //tl--proc? exec } ifelse not {
+        (timeline: /done is a procedure) //tl--fail exec
+      } if
+      /tl.done exch def
+      /tl.at tl.at tl.d add def
+      tl.what /to eq { tl--plantween } if
+      tl.what /call eq {
+        tl.s /every null //tl--opt exec dup null eq { true } {
+          dup //tl--whole? exec { dup 1 ge } { false } ifelse
+        } ifelse not {
+          (timeline: /every is a whole number of ticks, 1 or more) //tl--fail exec
+        } if
+        /tl.e exch def
+        tl.s /call get //tl--proc? exec not { (timeline: /call is a procedure) //tl--fail exec } if
+        tl.s /call get tl.at tl.e null eq { 0 } { tl.e } ifelse add tl.o tl.g tl.e //tl--addcall exec
+        tl.d
+      } if
+      tl.what /chain eq tl.what /together eq or {
+        tl.s tl.what get //tl--list? exec not {
+          (timeline: /chain and /together take an array of steps) //tl--fail exec
+        } if
+        /tl.n 0 def
+        tl.s tl.what get {
+          tl.what /chain eq {
+            tl.at tl.n add tl.o tl.g tl--plan tl.n add /tl.n exch def
+          } {
+            tl.at tl.o tl.g tl--plan tl.n max /tl.n exch def
+          } ifelse
+        } forall
+        /tl.done load null ne {
+          /tl.done load tl.at tl.n add tl.o tl.g null //tl--addcall exec
+        } if
+        tl.d tl.n add
+      } if
+    } ifelse
+  } ifelse
+  end
+} bind def
+
+% ( -- length ) the tween half of tl--plan, under its working dictionary:
+% check everything a tween needs now, so that a tick never meets a step
+% that was written wrong, and put the tween into the batch.
+% @internal
+/tl--plantween {
+  tl.s /to get //tl--value? exec not {
+    (timeline: /to is a number or an array of numbers) //tl--fail exec
+  } if
+  tl.s /ticks known { tl.s /ticks get //tl--whole? exec } { false } ifelse not {
+    (timeline: a tween needs /ticks, a whole number of ticks, 0 or more \(seconds /ticksof converts\)) //tl--fail exec
+  } if
+  tl.s /ease /linear //tl--opt exec
+  dup type /nametype eq { //tl--eases 1 index known } { false } ifelse not {
+    dup type /nametype ne { pop /? } if
+    (timeline: no easing called /) exch //tl--cat exec ( \(tl-easings lists them\)) //tl--cat exec //tl--fail exec
+  } if
+  //tl--eases exch get /tl.curve exch def
+  tl.s /from known {
+    tl.s /from get tl.s /to get //tl--like? exec not {
+      (timeline: /from and /to are two numbers, or two arrays of numbers of one length) //tl--fail exec
+    } if
+  } if
+  tl.s /via known {
+    tl.s /of known tl.s /field known or {
+      (timeline: a tween has /of and /field, or /via, not both) //tl--fail exec
+    } if
+    tl.s /via get //tl--proc? exec not { (timeline: /via is a procedure that takes the value) //tl--fail exec } if
+    tl.s /from known not { (timeline: a tween with /via needs /from) //tl--fail exec } if
+  } {
+    tl.s /of known tl.s /field known and {
+      tl.s /of get type /dicttype eq tl.s /field get type /nametype eq and
+    } { false } ifelse not {
+      (timeline: a tween needs /of, a dictionary or an object, and /field, a name in it; or /via) //tl--fail exec
+    } if
+    tl.s /of get tl.s /field get known not {
+      (timeline: the target has no /) tl.s /field get //tl--cat exec
+      ( to tween; a field is there before it is moved) //tl--cat exec //tl--fail exec
+    } if
+    tl.s /from known not {
+      tl.s /of get tl.s /field get get tl.s /to get //tl--like? exec not {
+        (timeline: /) tl.s /field get //tl--cat exec
+        ( of the target does not hold a value like /to now; give /from) //tl--cat exec //tl--fail exec
+      } if
+    } if
+    tl.s /owner known not tl.o null eq and { /tl.o tl.s /of get def } if
+  } ifelse
+  20 dict
+  dup /kind /tween put
+  dup /at tl.at put
+  dup /id lastid put
+  dup /owner tl.o put
+  dup /group tl.g put
+  dup /dead false put
+  dup /of tl.s /of null //tl--opt exec put
+  dup /field tl.s /field null //tl--opt exec put
+  dup /via tl.s /via null //tl--opt exec put
+  dup /from tl.s /from null //tl--opt exec put
+  dup /to tl.s /to get put
+  dup /ticks tl.s /ticks get put
+  dup /curve /tl.curve load put
+  dup /done /tl.done load put
+  dup /base tl.s /of known { tl.s /of get tl.s /field get get } { null } ifelse put
+  dup /live false put
+  dup /lo null put
+  /serial serial 1 add store
+  dup /seq serial put
+  1 array astore batch exch //tl--join exec /batch exch store
+  tl.d tl.s /ticks get add
+} bind def
+
+% ( step -- id ) the whole of /play: lay the step out, and only if all of it
+% is good and there is room, put it into the list.
+% @internal
+/tl--play {
+  /batch [ ] store
+  /lastid lastid 1 add store
+  tickn null null //tl--plan exec pop
+  0 queue { /dead get not { 1 add } if } forall batch length add capacity gt {
+    /batch null store
+    (timeline: more than /capacity things would be waiting; cancel some, or make the timeline with a larger /capacity) //tl--fail exec
+  } if
+  batch { //tl--insert exec } forall
+  /batch null store
+  lastid
+} bind def
+
+% ( x -- x key ) what a /cancel or /busy? argument is matched against.
+% @internal
+/tl--which {
+  dup type dup /integertype eq { pop /id } {
+    dup /nametype eq { pop /group } {
+      /dicttype eq { /owner } {
+        (timeline: /cancel and /busy? take an id, a group name or an owner) //tl--fail exec
+      } ifelse
+    } ifelse
+  } ifelse
+} bind def
+
+% ( -- ) refuse a call that would move the clock from inside one of its own
+% callbacks.
+% @internal
+/tl--idle {
+  ticking {
+    (timeline: /advance, /advanceby, /advanceto and /pose cannot be sent from a callback of the same timeline) //tl--fail exec
+  } if
+} bind def
+
+% ( -- ) the turn in /pose of the tween in /doing, at the tick in /posed.
+% @internal
+/tl--posetween {
+  /doing load /from get dup null eq {
+    pop /doing load /of get /doing load /field get 2 copy known { get } { pop pop null } ifelse
+  } if
+  /doing load /to get
+  2 copy //tl--like? exec not {
+    (timeline: /pose found a field that does not hold a value like its tween's /to) //tl--fail exec
+  } if
+  posed /doing load /at get sub /doing load /ticks get
+  2 copy ge { pop pop exch pop } {
+    div /doing load /curve get exec //tl--mix exec
+  } ifelse
+  /doing load /via get null eq {
+    /doing load /of get /doing load /field get 3 -1 roll put
+  } {
+    /doing load /via get /doing load /owner get //tl--exec exec
+  } ifelse
+} bind def
+
+% The class is built inside a procedure because build.rs's catalog scanner
+% reads only `/name value def` at the top level, and only on the first load.
+//tl--state /Timeline get null eq {
+/Timeline Object << /rate 30 /catchup 240 /capacity 4096 /strict false
+                    /tickn 0 /queue [ ] /serial 0 /lastid 0 /uid 0
+                    /skippedn 0 /failn 0 /lastfail null
+                    /ticking false /dirty false /reraise false /doing null /home null
+                    /batch null /posed 0 /cbwhat null /cbdepth 0 /cbdicts 0 >> classbegin
+
+  /advance (--) (One tick: count it, then run what is due, in the order it was due and then the order it was scheduled.) oop-doc
+  /advanceby (n --) (n ticks. Above /catchup the clock passes over the excess first and only the last /catchup ticks are run one by one.) oop-doc
+  /advanceto (tick --) (Go on to a tick of the clock; nothing if it is there already or past it.) oop-doc
+  /ticks (-- n) (The tick the clock is at, a whole number.) oop-doc
+  /seconds (-- s) (The clock in seconds, at /rate ticks a second.) oop-doc
+  /ticksof (seconds -- n) (Seconds as the nearest whole number of ticks at /rate, 0 at least.) oop-doc
+  /play (step -- id) (Lay a step out from now: a tween or call dictionary, a procedure, a pause in ticks, an array for a sequence, or a dictionary with /chain or /together. The id cancels all of it.) oop-doc
+  /later (ticks proc -- id) (Run a procedure once, that many ticks on; 0 is the next tick.) oop-doc
+  /every (ticks proc -- id) (Run a procedure every so many ticks, first after one period, until it is cancelled.) oop-doc
+  /cancel (x --) (Drop what is waiting for an id, a group name or an owner. Fields stay where they are and /done is not run.) oop-doc
+  /cancelall (--) (Drop everything that is waiting.) oop-doc
+  /busy? (x -- bool) (Whether anything is still waiting for an id, a group name or an owner.) oop-doc
+  /pending (-- n) (How many things are waiting: each tween and each call counts one.) oop-doc
+  /endtick (-- tick) (The tick by which everything waiting is over, repeating timers apart; the clock's tick if nothing is.) oop-doc
+  /pose (t --) (Put every tweened field where the tweens laid out have it at tick t, a whole or real number; runs no call, changes no clock. For a timeline that is never advanced.) oop-doc
+  /failed (-- record|null) (The last failure of a callback: a dictionary with /tick /id /what /error /command; null if none has failed.) oop-doc
+  /failures (-- n) (How many callbacks have failed.) oop-doc
+  /skipped (-- n) (How many ticks long steps have passed over.) oop-doc
+  /attach (surface --) (Have a surface of lib/canvas.ps advance this timeline one tick in the /time part of each of its ticks.) oop-doc
+  /release (surface --) (Undo /attach.) oop-doc
+
+  /init {
+    rate //tl--num? exec { rate 0 gt } { false } ifelse not {
+      (timeline: /rate is ticks a second, a number above 0) //tl--fail exec
+    } if
+    catchup //tl--whole? exec { catchup 1 ge } { false } ifelse not {
+      (timeline: /catchup is a whole number of ticks, 1 or more) //tl--fail exec
+    } if
+    capacity //tl--whole? exec { capacity 1 ge } { false } ifelse not {
+      (timeline: /capacity is a whole number, 1 or more) //tl--fail exec
+    } if
+    strict type /booleantype ne { (timeline: /strict is true or false) //tl--fail exec } if
+    //tl--state /made 2 copy get 1 add put
+    /uid //tl--state /made get def
+  } def
+
+  % --- the clock -----------------------------------------------------------------
+  /advanceby {
+    dup //tl--whole? exec not {
+      pop (timeline: /advanceby takes a whole number of ticks, 0 or more) //tl--fail exec
+    } if
+    //tl--idle exec
+    /home null def
+    dup catchup gt {
+      dup catchup sub dup /skippedn exch skippedn add def /tickn exch tickn add def
+      pop catchup
+    } if
+    //tl--tick repeat
+  } def
+  /advance { 1 advanceby } def
+  /advanceto {
+    dup type /integertype ne {
+      pop (timeline: /advanceto takes a tick, a whole number \(seconds /ticksof converts\)) //tl--fail exec
+    } if
+    tickn sub dup 0 gt { advanceby } { pop } ifelse
+  } def
+  /ticks { tickn } def
+  /seconds { tickn rate div } def
+  /ticksof {
+    dup //tl--num? exec not { pop (timeline: /ticksof takes seconds, a number) //tl--fail exec } if
+    rate mul round cvi 0 max
+  } def
+
+  % --- scheduling ----------------------------------------------------------------
+  /play { //tl--play exec } def
+  /later {
+    1 index //tl--whole? exec 1 index //tl--proc? exec and not {
+      pop pop (timeline: /later takes a whole number of ticks, 0 or more, and a procedure) //tl--fail exec
+    } if
+    << /call 3 -1 roll /delay 5 -1 roll >> //tl--play exec
+  } def
+  /every {
+    1 index //tl--whole? exec { 1 index 1 ge } { false } ifelse 1 index //tl--proc? exec and not {
+      pop pop (timeline: /every takes a whole number of ticks, 1 or more, and a procedure) //tl--fail exec
+    } if
+    << /call 3 -1 roll /every 5 -1 roll >> //tl--play exec
+  } def
+  /cancel {
+    //tl--which exec
+    queue { dup 2 index get 3 index eq { /dead true put } { pop } ifelse } forall
+    pop pop
+    /dirty true def
+    ticking not //tl--sweep if
+  } def
+  /cancelall {
+    queue { /dead true put } forall
+    /dirty true def
+    ticking not //tl--sweep if
+  } def
+  /busy? {
+    //tl--which exec false
+    queue { dup /dead get { pop } { 2 index get 3 index eq or } ifelse } forall
+    3 1 roll pop pop
+  } def
+  /pending { 0 queue { /dead get not { 1 add } if } forall } def
+  /endtick {
+    tickn queue {
+      dup /dead get { pop } {
+        dup /kind get /tween eq { dup /at get exch /ticks get add max } {
+          dup /every get null eq { /at get max } { pop } ifelse
+        } ifelse
+      } ifelse
+    } forall
+  } def
+
+  % --- a timeline as a function of the tick -------------------------------------
+  /pose {
+    dup //tl--num? exec not { pop (timeline: /pose takes a tick, a number) //tl--fail exec } if
+    //tl--idle exec
+    tickn 0 ne {
+      pop (timeline: /pose is for a timeline that has not been advanced; make another one for /advance) //tl--fail exec
+    } if
+    /posed exch def
+    /home null def
+    % every tweened field back to what it held when its tween was played,
+    % the earliest play of a field last so that it is the one that stays
+    queue length 1 sub -1 0 {
+      queue exch get dup /kind get /tween eq { dup /of get null ne } { false } ifelse {
+        dup /of get exch dup /field get exch /base get put
+      } { pop } ifelse
+    } for
+    % a /via runs here: the clock is as closed to it as it is in a tick
+    /ticking true def
+    {
+      queue {
+        dup /kind get /tween eq { dup /at get posed le } { false } ifelse
+        { dup /dead get not } { false } ifelse {
+          /doing exch def //tl--posetween exec
+        } { pop } ifelse
+      } forall
+    } stopped
+    /ticking false def
+    /doing null def
+    dirty //tl--sweep if
+    { stop } if
+  } def
+
+  % --- reports -------------------------------------------------------------------
+  /failed { lastfail } def
+  /failures { failn } def
+  /skipped { skippedn } def
+
+  % --- a surface's tick ----------------------------------------------------------
+  /attach {
+    /time (tl-) uid 12 string cvs //tl--cat exec cvn
+    [ /pop cvx /advance self oop-bound /exec cvx ] cvx
+    /on 5 -1 roll send
+  } def
+  /release { /time (tl-) uid 12 string cvs //tl--cat exec cvn /off 4 -1 roll send } def
+classend def
+//tl--state /Timeline Timeline put
+//tl--state /blank << >> /new Object send put
+} if
+% A program may have its own /Timeline: after any load the name is the
+% library's class.
+{ /Timeline //tl--state /Timeline get def } exec
+
+% The catalog entry for the class just built; a second load of the file
+% binds the name to the same class again.
+% @kind: Dial
+% @summary: The timeline class: a clock the host ticks, with timers, tweens of an object's field, sequences and groups. Messages: /advance /advanceby /advanceto /play /later /every /cancel /busy? /pose; /describe lists them all.
+% @example: /t << >> /new Timeline send def /d << /x 0 >> def << /of d /field /x /to 10 /ticks 4 >> /play t send pop 4 { /advance t send } repeat d /x get
+/Timeline Timeline def
+
+% @kind: Procedure
+% @summary: Pass x, held to 0..1, through an easing curve by name, with psanim's names and formulas: ( x /name -- y ).
+% @example: 0.5 /cubic-out tl-ease
+/tl-ease {
+  dup type /nametype eq { //tl--eases 1 index known } { false } ifelse not {
+    dup type /nametype ne { pop /? } if
+    (timeline: no easing called /) exch //tl--cat exec ( \(tl-easings lists them\)) //tl--cat exec //tl--fail exec
+  } if
+  exch dup //tl--num? exec not { pop pop (timeline: tl-ease takes a number and a name) //tl--fail exec } if
+  0 max 1 min exch //tl--eases exch get exec
+} bind def
+
+% @kind: Procedure
+% @summary: The names of the easing curves, in psanim's order: ( -- array ).
+% @example: tl-easings length
+/tl-easings {
+  [ /linear /smooth /smoother /quad-in /quad-out /quad-inout /cubic-in /cubic-out /cubic-inout
+    /quart-in /quart-out /quart-inout /quint-in /quint-out /quint-inout /sine-in /sine-out /sine-inout
+    /expo-in /expo-out /expo-inout /circ-in /circ-out /circ-inout /back-in /back-out /back-inout
+    /elastic-in /elastic-out /elastic-inout /bounce-in /bounce-out /bounce-inout /spring /hold ]
+} bind def
+
+%%SelfTest: timeline-step-refusals
+% { << /to 1 /ticks 4 >> /play << >> /new Timeline send send }
+%   (timeline: a tween needs /of, a dictionary or an object, and /field, a name in it; or /via) cvn (a tween of nothing) mustguard
+% { << /of << /x 0 >> /field /y /to 1 /ticks 4 >> /play << >> /new Timeline send send }
+%   (timeline: the target has no /y to tween; a field is there before it is moved) cvn (a field that is not there) mustguard
+% { << /of << /x 0 >> /field /x /to 1 /duration 4 >> /play << >> /new Timeline send send }
+%   (timeline: a step with /to does not take /duration; it takes /of /field or /via, /from /to /ticks /ease /delay /done /owner /group) cvn (a key that is not one) mustguard
+% { << /of << /x 0 >> /field /x /to 1 /ticks 0.5 >> /play << >> /new Timeline send send }
+%   (timeline: a tween needs /ticks, a whole number of ticks, 0 or more \(seconds /ticksof converts\)) cvn (half a tick) mustguard
+% { << /of << /x 0 >> /field /x /to 1 /ticks 4 /ease /bouncy >> /play << >> /new Timeline send send }
+%   (timeline: no easing called /bouncy \(tl-easings lists them\)) cvn (an easing that is not one) mustguard
+% { << /of << /x null >> /field /x /to 1 /ticks 4 >> /play << >> /new Timeline send send }
+%   (timeline: /x of the target does not hold a value like /to now; give /from) cvn (a field that holds no number) mustguard
+% { << /via { pop } /to 1 /ticks 4 >> /play << >> /new Timeline send send }
+%   (timeline: a tween with /via needs /from) cvn (via without from) mustguard
+% { << /of << /x 0 >> /field /x /from [ 0 0 ] /to [ 1 1 1 ] /ticks 4 >> /play << >> /new Timeline send send }
+%   (timeline: /from and /to are two numbers, or two arrays of numbers of one length) cvn (arrays of two lengths) mustguard
+% { (soon) /play << >> /new Timeline send send }
+%   (timeline: a step is a tween or a call \(a dictionary\), a procedure, a pause \(a whole number\) or an array of steps) cvn (a string as a step) mustguard
+% { << /delay 3 >> /play << >> /new Timeline send send }
+%   (timeline: a step needs /to \(a tween\), /call, /chain or /together) cvn (a step of no kind) mustguard
+% { << /call { } /chain [ ] >> /play << >> /new Timeline send send }
+%   (timeline: a step has one of /to, /call, /chain and /together, not two) cvn (a step of two kinds) mustguard
+% { [ 3 -1 ] /play << >> /new Timeline send send }
+%   (timeline: a pause is a whole number of ticks, 0 or more) cvn (a pause backwards) mustguard
+% { << /call { } /every 0 >> /play << >> /new Timeline send send }
+%   (timeline: /every is a whole number of ticks, 1 or more) cvn (a period of nothing) mustguard
+% { /t << >> /new Timeline send def [ 2 { } << /of << /x 0 >> /field /x /to 1 /ticks 2 /nope 1 >> ] { /play t send } stopped pop /pending t send }
+%   (a sequence with one bad step leaves nothing behind) mustpass
+%%EndSelfTest
+
+%%SelfTest: timeline-clock-refusals
+% { << /rate 0 >> /new Timeline send } (timeline: /rate is ticks a second, a number above 0) cvn (a rate of nothing) mustguard
+% { << /catchup 0 >> /new Timeline send } (timeline: /catchup is a whole number of ticks, 1 or more) cvn (no catching up at all) mustguard
+% { 1.5 /advanceby << >> /new Timeline send send } (timeline: /advanceby takes a whole number of ticks, 0 or more) cvn (a tick and a half) mustguard
+% { -1 /advanceby << >> /new Timeline send send } (timeline: /advanceby takes a whole number of ticks, 0 or more) cvn (a tick backwards) mustguard
+% { 0.5 { } /later << >> /new Timeline send send } (timeline: /later takes a whole number of ticks, 0 or more, and a procedure) cvn (half a tick on) mustguard
+% { 0 { } /every << >> /new Timeline send send } (timeline: /every takes a whole number of ticks, 1 or more, and a procedure) cvn (every no ticks) mustguard
+% { (x) /cancel << >> /new Timeline send send } (timeline: /cancel and /busy? take an id, a group name or an owner) cvn (a string to cancel) mustguard
+% { /t << >> /new Timeline send def /advance t send 3 /pose t send }
+%   (timeline: /pose is for a timeline that has not been advanced; make another one for /advance) cvn (posing a clock that has run) mustguard
+% { /t << /strict true >> /new Timeline send def 0 { /advance t send } /later t send pop /advance t send }
+%   (timeline: /advance, /advanceby, /advanceto and /pose cannot be sent from a callback of the same timeline) cvn (a tick from inside a tick) mustguard
+% { 0.5 /nope tl-ease } (timeline: no easing called /nope \(tl-easings lists them\)) cvn (an easing by a wrong name) mustguard
+% 0.5 /cubic-out tl-ease 0.875 eq 7 /linear tl-ease 1 eq and tl-easings length 35 eq and (easing values and names) mustbe
+% 0.5 /ticksof << /rate 30 >> /new Timeline send send 15 eq (seconds to ticks) mustbe
+%%EndSelfTest

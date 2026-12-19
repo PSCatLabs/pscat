@@ -81,6 +81,9 @@ skimmed [artkit](artkit.md) (it is the base most of them load).
   delivery goes by what is under the point, by the focus or by name, in a
   fixed order, with scripted input and a log that replays exactly; for
   control panels, sliders, knobs and anything that is pressed.
+- [Timelines](timeline.md): timers, eased tweens, sequences and groups on a
+  clock the host ticks (`lib/timeline.ps`), with cancelling, a fixed order and
+  the same state for the same ticks; for anything that moves or happens later.
 
 ## Charts
 

@@ -1,0 +1,326 @@
+%!PS-Adobe-3.0
+%%Title: A departures board: rows that leave, move up, flip and blink on a timeline (lib/timeline.ps)
+%%BoundingBox: 0 0 960 600
+%%EndComments
+% The specimen for lib/timeline.ps (#1827): a station's departures board. The
+% picture is a tree of canvases (lib/canvas.ps); everything that moves is on
+% one Timeline, which the board's surface ticks. Nothing here reads a clock:
+% the board is where its tick count puts it, so a run is the same every time.
+%
+%   pscat --page 960x600 --png timeline_board.png examples/timeline_board.ps
+%   gs -dNOSAFER -g960x600 -sDEVICE=png16m -o timeline_board.png examples/timeline_board.ps
+% (from the repository root. Ghostscript has no transparency groups, so a
+% fading row is solid until it is gone.)
+%
+%   /BoardAt 96 def (examples/timeline_board.ps) run
+%       paints the board after 96 ticks instead of at the start.
+%   /BoardStrip [ 0 76 84 100 126 164 ] def (examples/timeline_board.ps) run
+%       paints those six moments on one 1000 by 480 page.
+%
+% What to look for, each a thing the library does:
+%
+%   a timer that repeats          the clock's seconds, and the blink of the
+%                                 row that is boarding: `/every`.
+%   a tween with an easing        the bar under the heading fills toward the
+%                                 next departure (linear); a row that moves
+%                                 up overshoots a little and settles
+%                                 (/back-out).
+%   a group and a sequence        a departing row slides out and fades at
+%                                 once (/together), and is taken out of the
+%                                 tree when both are done (/done). A number
+%                                 flips: shut, change, open (/chain with a
+%                                 call in the middle).
+%   steps laid out with delays    the rows below move up one after another,
+%                                 each /delay three ticks more than the last.
+%   cancelling by owner           the boarding row's blink belongs to the
+%                                 row; `row /cancel` stops it when it leaves.
+%   callbacks that are methods    a /done or a call with an /owner runs as a
+%                                 method of that canvas: `/detach self send`,
+%                                 `/label exch def`.
+%   a tween of a colour           the row that reaches the top warms from
+%                                 slate to cream, one field from 0 to 1 that
+%                                 its drawing mixes two colours by.
+%
+% The script is a handful of timers set before the first tick: two
+% departures, one delay, one minute going by.
+%
+% In psanim the same file is a stateful clip, eight seconds at 30 a second
+% (checked with psanim 0.2.0 at a9e8c746 on pscat 0.8.0; that pscat does not
+% carry the libraries yet, hence the read root):
+%
+%   psanim check --read-root . examples/timeline_board.ps
+%   psanim render --read-root . examples/timeline_board.ps -o board.gif
+
+(lib/oop.ps) run
+(lib/canvas.ps) run
+(lib/timeline.ps) run
+
+/TbW 960 def  /TbH 600 def
+/TbRate 30 def
+/TbStart 31270 def                      % the time on the board at tick 0: 08:41:10, in seconds
+
+% --- colours and small helpers -------------------------------------------------
+/TbNight [0.075 0.094 0.204] def
+/TbDusk  [0.286 0.176 0.325] def
+/TbCream [0.961 0.929 0.863] def
+/TbInk   [0.114 0.137 0.243] def
+/TbAmber [0.957 0.682 0.369] def
+/TbCoral [0.902 0.365 0.224] def
+/TbTeal  [0.149 0.541 0.514] def
+/TbMist  [0.741 0.765 0.863] def
+/TbSlate [0.224 0.224 0.384] def
+/TbPlum  [0.545 0.451 0.776] def
+/TbSky   [0.388 0.580 0.820] def
+/TbRGB { aload pop setrgbcolor } def                    % ( [r g b] -- )
+/TbFont { exch findfont exch scalefont setfont } def    % ( /Face size -- )
+/TbMix {                                                % ( [a] [b] t -- r g b ) from a to b
+  3 dict begin /TbT exch def /TbB exch def /TbA exch def
+  0 1 2 { dup TbA exch get exch TbB exch get 1 index sub TbT mul add } for
+  end
+} def
+/TbRound {                                              % ( x y w h r -- ) a rounded box, as a path
+  5 dict begin /TbR exch def /TbBh exch def /TbBw exch def /TbBy exch def /TbBx exch def
+  TbBx TbR add TbBy moveto
+  TbBx TbBw add TbBy TbBx TbBw add TbBy TbBh add TbR arct
+  TbBx TbBw add TbBy TbBh add TbBx TbBy TbBh add TbR arct
+  TbBx TbBy TbBh add TbBx TbBy TbR arct
+  TbBx TbBy TbBx TbBw add TbBy TbR arct
+  closepath
+  end
+} def
+/TbCentred { dup stringwidth pop -2 div 0 rmoveto show } def      % ( string -- ) about the current point
+/TbRight { dup stringwidth pop neg 0 rmoveto show } def           % ( string -- ) ending at the current point
+/TbCaps { /Helvetica-Bold 10.5 TbFont 1.6 0 3 -1 roll ashow } def  % ( string -- ) a small spaced heading
+/TbCapsRight {                                                    % ( string -- ) the same, ending at the point
+  /Helvetica-Bold 10.5 TbFont dup stringwidth pop 1 index length 1.6 mul add neg 0 rmoveto 1.6 0 3 -1 roll ashow
+} def
+% ( alpha -- ) for one mark that fades; nothing on an interpreter without it
+/TbAlpha { /setalpha where { pop setalpha } { pop } ifelse } def
+/TbClockText {                                          % ( seconds -- (hh:mm:ss) )
+  cvi 8 string
+  dup 0 3 index 3600 idiv 24 mod 100 add 3 string cvs 1 2 getinterval putinterval
+  dup 2 (:) putinterval
+  dup 3 3 index 60 idiv 60 mod 100 add 3 string cvs 1 2 getinterval putinterval
+  dup 5 (:) putinterval
+  dup 6 3 index 60 mod 100 add 3 string cvs 1 2 getinterval putinterval
+  exch pop
+} def
+
+% --- the clockwork: one timeline for the whole board ----------------------------
+% /strict: a callback that fails stops the run with its own error, which is
+% what a program still being written wants. Without it the failure is held
+% and counted (/failures) and the board goes on.
+/TbTime << /rate TbRate /strict true >> /new Timeline send def
+
+% --- the board: the root surface, with the heading, the clock and the bar --------
+% sofar is how far the bar under the heading has filled, 0 to 1; secs is the
+% count of seconds the clock has shown go by.
+/TbBoardClass Surface << /sofar 0.42 /secs 0 >> classbegin
+  /content {
+    << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [ 0 h 0 0 ] /Extend [ true true ]
+       /Function << /FunctionType 2 /Domain [ 0 1 ] /N 1.3 /C0 TbNight /C1 TbDusk >> >> shfill
+    TbMist TbRGB 61 566 moveto (HARBOUR STREET) TbCaps
+    TbCream TbRGB /Helvetica-Bold 30 TbFont 60 530 moveto (Departures) show
+    TbCream TbRGB /Helvetica-Bold 30 TbFont 900 530 moveto TbStart secs add TbClockText TbRight
+    TbMist TbRGB 900 566 moveto (PLATFORMS 1 TO 4) TbCapsRight
+    % the bar: how near the next departure is
+    TbSlate TbRGB 60 504 840 6 3 TbRound fill
+    TbAmber TbRGB 60 504 840 sofar 0 max 1 min mul 6 max 6 3 TbRound fill
+    TbMist TbRGB
+    78 478 moveto (LINE) TbCaps
+    158 478 moveto (DESTINATION) TbCaps
+    590 478 moveto (PLATFORM) TbCaps
+    682 478 moveto (STATUS) TbCaps
+    884 478 moveto (DUE) TbCapsRight
+  } def
+classend def
+/TbBoard << /w TbW /h TbH /rate TbRate /tag (board) >> /new TbBoardClass send def
+TbBoard /attach TbTime send                     % each tick of the board is a tick of the timeline
+
+% --- the list: a rounded window the rows slide in ---------------------------------
+/TbList << /x 60 /y 96 /w 840 /h 370 /tag (list)
+  /shape { 0 0 w h 16 TbRound }
+>> /new Canvas send def
+TbList /adopt TbBoard send
+/TbSlot { 74 mul 300 exch sub } def             % ( i -- y ) where row number i sits, 0 at the top
+
+% --- a row, and the number at its right end -----------------------------------------
+% lift is 0 for a waiting row and 1 for the one at the top (slate to cream);
+% blink is how bright its status light is; mode is /ontime, /late or /boarding.
+/TbRow Canvas << /route (4) /dest () /calling () /plat (1) /hue null /mode /ontime
+                 /lift 0 /blink 1 /due null >> classbegin
+  /content {
+    TbSlate TbCream lift TbMix setrgbcolor 0 0 w h 14 TbRound fill
+    hue TbRGB 16 14 62 38 19 TbRound fill
+    TbCream TbRGB /Helvetica-Bold 20 TbFont 47 26 moveto route TbCentred
+    TbCream TbInk lift TbMix setrgbcolor /Helvetica-Bold 23 TbFont 98 31 moveto dest show
+    TbMist TbSlate lift TbMix setrgbcolor /Helvetica 13 TbFont 98 12 moveto calling show
+    TbCream TbInk lift TbMix setrgbcolor /Helvetica-Bold 22 TbFont 556 25 moveto plat TbCentred
+    gsave
+      mode /boarding eq { TbCoral } { mode /late eq { TbAmber } { TbTeal } ifelse } ifelse TbRGB
+      blink TbAlpha newpath 630 33 6 0 360 arc fill
+    grestore
+    TbCream TbInk lift TbMix setrgbcolor /Helvetica 14 TbFont 644 28 moveto
+    mode /boarding eq { (Boarding) } { mode /late eq { (Delayed) } { (On time) } ifelse } ifelse show
+  } def
+classend def
+/TbCell Canvas << /label (3) /unit (min) >> classbegin
+  /content {
+    TbCream TbInk { lift } parent send TbMix setrgbcolor
+    unit length 0 eq {
+      /Helvetica-Bold 24 TbFont 38 -9 moveto label TbRight
+    } {
+      /Helvetica-Bold 30 TbFont 4 -11 moveto label TbRight
+      /Helvetica 13 TbFont 9 -10 moveto unit show
+    } ifelse
+  } def
+classend def
+/TbSetLabel { /unit exch def /label exch def } def      % ( (label) (unit) -- ) as a method of a cell
+% ( (route) hue (dest) (calling) (plat) (minutes) -- row ) a row with its number, not yet in the list
+/TbNewRow {
+  6 dict begin /TbM exch def /TbP exch def /TbV exch def /TbD exch def /TbHue exch def /TbL exch def
+  << /w 840 /h 66 /route TbL /hue TbHue /dest TbD /calling TbV /plat TbP >> /new TbRow send
+  << /x 782 /y 33 /clips false /pickable false /label TbM >> /new TbCell send
+  2 copy exch { /due exch def } exch send
+  /adopt 2 index send
+  end
+} def
+
+/TbShown [
+  (4)  TbTeal  (Harbour Loop)    (calling at Quay Road and Fish Market) (2) (Now) TbNewRow
+  (7)  TbCoral (Northgate)       (calling at Museum and Lime Street)    (1) (3)   TbNewRow
+  (12) TbPlum  (Airport Express) (non-stop)                            (4) (6)   TbNewRow
+  (2)  TbSky   (Old Mill)        (calling at Riverside)                (3) (9)   TbNewRow
+  (4)  TbTeal  (Harbour Loop)    (calling at Quay Road and Fish Market) (2) (12)  TbNewRow
+] def
+/TbWaiting [
+  (9)  TbAmber (University)      (calling at Park Row)                 (1) (15)  TbNewRow
+  (7)  TbCoral (Northgate)       (calling at Museum and Lime Street)    (1) (18)  TbNewRow
+] def
+0 1 4 { dup TbShown exch get exch TbSlot { /y exch def } 3 -1 roll dup /adopt TbList send send } for
+
+% --- the notice at the foot ---------------------------------------------------------
+/TbNotice << /x -600 /y 30 /w 480 /h 44 /alpha 0 /tag (notice) /pickable false
+  /shape { 0 0 w h 22 TbRound }
+  /draw {
+    TbCoral TbRGB 0 0 w h rectfill
+    TbCream TbRGB newpath 26 22 8 0 360 arc fill
+    /Helvetica-Bold 15 TbFont 46 17 moveto (Line 12) show
+    /Helvetica 15 TbFont 114 17 moveto (Signal fault at Quay Road, about 5 minutes late) show
+  } >> /new Canvas send def
+TbNotice /adopt TbBoard send
+
+% --- what moves ----------------------------------------------------------------------
+% ( row -- ) the row at the top is boarding: it warms, says so, and its light blinks
+/TbBoards {
+  1 dict begin /TbR exch def
+  << /owner TbR /chain [
+       << /of TbR /field /lift /to 1 /ticks 16 /ease /cubic-out >>
+       { /mode /boarding def }
+     ] >> /play TbTime send pop
+  << /owner TbR /call {
+       [ << /of self /field /blink /to 0.2 /ticks 9 /ease /sine-inout >>
+         << /of self /field /blink /to 1 /ticks 9 /ease /sine-inout >> ] /play TbTime send pop
+     } /every 22 >> /play TbTime send pop
+  end
+} def
+% ( row (label) (unit) delay -- ) flip the row's number to a new one: shut, change, open
+/TbFlip {
+  4 dict begin /TbD exch def /TbU exch def /TbL exch def /TbC exch { due } exch send def
+  << /owner TbC /delay TbD /chain [
+       << /of TbC /field /sy /to 0 /ticks 4 /ease /quad-in >>
+       [ TbL TbU /TbSetLabel cvx ] cvx
+       << /of TbC /field /sy /to 1 /ticks 9 /ease /back-out >>
+     ] >> /play TbTime send pop
+  end
+} def
+% ( ticks -- ) the bar empties with a bounce and fills again over that many ticks
+/TbRefill {
+  1 dict begin /TbN exch def
+  [ << /of TbBoard /field /sofar /to 0 /ticks 14 /ease /cubic-out >>
+    << /of TbBoard /field /sofar /to 1 /ticks TbN >> ] /play TbTime send pop
+  end
+} def
+% ( -- ) the row at the top leaves; the others move up one after another; the next one waiting comes in
+/TbDepart {
+  3 dict begin
+  /TbGone TbShown 0 get def
+  TbGone /cancel TbTime send                    % its blink, and anything else of its own
+  << /owner TbGone
+     /together [ << /of TbGone /field /x /to -860 /ticks 14 /ease /cubic-in >>
+                 << /of TbGone /field /alpha /to 0 /ticks 14 /ease /quad-in >> ]
+     /done { /detach self send } >> /play TbTime send pop
+  /TbNext TbWaiting 0 get def
+  /TbWaiting TbWaiting 1 TbWaiting length 1 sub getinterval store
+  { /y 5 TbSlot def /alpha 0 def } TbNext send
+  TbNext /adopt TbList send
+  /TbShown [ TbShown 1 TbShown length 1 sub getinterval aload pop TbNext ] store
+  0 1 TbShown length 1 sub {
+    /TbI exch def
+    << /of TbShown TbI get /field /y /to TbI TbSlot /ticks 16 /ease /back-out /delay TbI 3 mul 8 add >> /play TbTime send pop
+  } for
+  << /of TbNext /field /alpha /to 1 /ticks 12 /delay 20 >> /play TbTime send pop
+  TbShown 0 get (Now) () 14 TbFlip
+  << /call { TbShown 0 get TbBoards } /delay 16 >> /play TbTime send pop
+  end
+} def
+% ( -- ) a minute goes by: every number but the top one flips to one less, one row after another
+/TbMinute {
+  1 1 TbShown length 1 sub {
+    dup TbShown exch get exch                    % row i
+    1 index { due } exch send { label } exch send cvi 1 sub 4 string cvs
+    exch 3 mul (min) exch TbFlip
+  } for
+} def
+% ( -- ) the second row is late: its number flips, its light turns, and the notice comes in
+/TbLate {
+  TbShown 1 get dup { /mode /late def } exch send (11) (min) 0 TbFlip
+  << /together [ << /of TbNotice /field /x /to 60 /ticks 18 /ease /cubic-out >>
+                 << /of TbNotice /field /alpha /to 1 /ticks 10 >> ] >> /play TbTime send pop
+} def
+
+% --- the script: set before the first tick -------------------------------------------
+<< /call { /secs secs 1 add def } /every TbRate /owner TbBoard >> /play TbTime send pop
+<< /of TbBoard /field /sofar /to 1 /ticks 70 >> /play TbTime send pop
+{ /lift 1 def /mode /boarding def } TbShown 0 get send
+{ /unit () def } { due } TbShown 0 get send send
+<< /owner TbShown 0 get /call {
+     [ << /of self /field /blink /to 0.2 /ticks 9 /ease /sine-inout >>
+       << /of self /field /blink /to 1 /ticks 9 /ease /sine-inout >> ] /play TbTime send pop
+   } /every 22 >> /play TbTime send pop
+70  { TbDepart 96 TbRefill } /later TbTime send pop
+118 { TbLate } /later TbTime send pop
+150 { TbMinute } /later TbTime send pop
+180 { TbDepart 200 TbRefill } /later TbTime send pop
+
+% --- the hosts ---------------------------------------------------------------------------
+/TbTick { /advance TbBoard send } def
+/TbPaint { /paint TbBoard send } def
+
+/animation where {
+  pop
+  << /Size [TbW TbH] /Duration 8 /FPS TbRate /StepRate TbRate /Background TbNight >> animation
+  /step { TbTick } def
+  /scene { TbPaint } def
+} {
+  /BoardStrip where {
+    % six moments, three across and two down, each half size with its tick under it
+    pop
+    0.055 0.066 0.141 setrgbcolor 0 0 1000 480 rectfill
+    0 1 BoardStrip length 1 sub {
+      /TbK exch def
+      BoardStrip TbK get /ticks TbTime send sub dup 0 gt { { TbTick } repeat } { pop } ifelse
+      gsave
+        TbK 3 mod 327 mul 18 add  1 TbK 3 idiv sub 226 mul 36 add translate
+        gsave 0.3265 0.3265 scale TbPaint grestore
+        TbMist TbRGB /Helvetica 12 TbFont 2 -18 moveto
+        (tick ) show /ticks TbTime send 4 string cvs show (   ) show
+        TbStart /ticks TbTime send TbRate idiv add TbClockText show
+      grestore
+    } for
+    showpage
+  } {
+    /BoardAt where { pop BoardAt } { 0 } ifelse { TbTick } repeat
+    TbPaint showpage
+  } ifelse
+} ifelse
