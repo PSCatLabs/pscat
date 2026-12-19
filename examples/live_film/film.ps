@@ -1,0 +1,401 @@
+%!PS-Adobe-3.0
+%%Title: The frame that keeps up: a film about a picture that an AI sends as a program
+%%BoundingBox: 0 0 1280 720
+%%EndComments
+% The explainer film for the live surfaces (#1828): lib/canvas.ps,
+% lib/events.ps and lib/timeline.ps. Its story and every shot are in
+% docs/design/live-surfaces-storyboard.md. In short: someone asks an AI for a
+% morning frame that says when to leave for the school bus. As a picture it is
+% wrong in three minutes. As a program, sent once, it keeps itself right.
+%
+% Nothing in the film is a drawing of a screen. The two frames on the kitchen
+% wall are examples/live_frame.ps, built twice: one is never ticked (the
+% picture) and one runs (the program). The board at the bus stop is
+% examples/timeline_board.ps and the radio is examples/events_radio.ps, both
+% running. The updates on screen are kept as text, and that text is what is
+% sent: the film makes each event by executing its line, and counts its bytes
+% with `length`.
+%
+% It is a psanim stateful movie, 78 seconds at 30 a second (psanim 0.2.0 on
+% pscat 0.8.0, which does not carry the libraries yet, hence the read root):
+%
+%   psanim check --read-root . examples/live_film/film.ps
+%   psanim render --read-root . examples/live_film/film.ps -o site/video/live-surfaces.mp4 --crf 22 \
+%     --poster site/video/live-surfaces.png --poster-at 36
+%
+% and frame k on plain pscat is the film after k ticks:
+%
+%   pscat --page 1280x720 --png frame.png -e '/LmAt 1000 def (examples/live_film/film.ps) run'
+
+% The three showcases are loaded for their parts: each leaves its own host out
+% when /LiveEmbed is defined. lib/oop.ps is loaded once, here: a second load
+% while objects of the first are alive breaks their timelines' callbacks, so
+% the showcases' own `(lib/oop.ps) run` lines are passed over.
+/LiveEmbed true def
+/RdClean true def
+/BoardQuiet true def
+/BoardStart 27728 def                   % the board's clock at its first tick: 07:42:08
+(lib/oop.ps) run
+/LmRun0 /run load def
+/run { dup (lib/oop.ps) eq { pop } { LmRun0 } ifelse } def
+(examples/live_frame.ps) run
+(examples/timeline_board.ps) run
+(examples/events_radio.ps) run
+currentdict /run undef
+
+/LmW 1280 def  /LmH 720 def
+/LmN 0 def                              % the film's tick
+/LmPic  << >> LfBuild def               % the picture: built at 07:40 and never ticked
+/LmLive << /pace 0 >> LfBuild def       % the program: ticked from shot 5 on
+
+% --- the plan: when the day is where, what is sent, what is said ------------------
+% [ tick, seconds after 07:40 ]: the time on the wall, straight lines between
+/LmDay [ [0 0] [180 6] [390 205] [510 209] [560 0] [690 0] [900 70] [1110 110] [1260 125]
+         [1410 165] [1620 172] [1920 290] [2100 310] [2340 550] ] def
+/LmDayAt {                              % ( tick -- seconds after 07:40 )
+  2 dict begin /LmT exch def /LmK 0 def
+  1 1 LmDay length 2 sub { dup LmDay exch get 0 get LmT le { /LmK exch def } { pop } ifelse } for
+  LmT LmDay LmK get 0 get sub LmDay LmK 1 add get 0 get LmDay LmK get 0 get sub div LfClamp
+  LmDay LmK get 1 get LmDay LmK 1 add get 1 get LmLerp
+  end
+} def
+% what the program is sent, each line as text: the film executes the line to make the event
+/LmWeatherLine (<< /Name /Weather /Sky /Rain /Temp 11 >>) def
+/LmBusLine (<< /Name /Bus /Line (7) /At (07:49) >>) def
+/LmSent [
+  [  915 LmWeatherLine ]
+  [ 1290 LmBusLine ]
+  [ 1470 (<< /Name /Down /X 240 /Y 90 >>) ]  [ 1473 (<< /Name /Up /X 240 /Y 90 >>) ]
+  [ 2110 (<< /Name /Down /X 240 /Y 90 >>) ]  [ 2113 (<< /Name /Up /X 240 /Y 90 >>) ]
+] def
+/LmSaid [
+  [  300  386 (Three minutes later, it is wrong three times.) ]
+  [  440  508 (And a tap does nothing. It is a picture.) ]
+  [  585  688 (What if the AI made a frame that works?) ]
+  [  720  896 (It keeps time by itself.) ]
+  [  925 1010 (One short update: it is raining.) ]
+  [ 1016 1106 (The picture rains. And it thinks of the umbrella.) ]
+  [ 1190 1258 (No update this time. It counted down by itself.) ]
+  [ 1300 1406 (The bus is late. So the advice changes.) ]
+  [ 1480 1604 (Inside, it is made of small working parts.) ]
+  [ 1640 1764 (The same update, at the bus stop. The same parts run the board.) ]
+  [ 1790 1914 (And a radio you can turn.) ]
+  [ 1960 2400 (The AI designed it once. The frame takes it from there.) ]
+] def
+
+% --- small helpers ---------------------------------------------------------------
+/LmRamp { 1 index sub exch LmN exch sub exch div LfClamp } def           % ( t0 t1 -- 0..1 ) how far the tick is from t0 to t1
+/LmSmooth { LmRamp dup dup mul exch 2 mul 3 exch sub mul } def           % ( t0 t1 -- 0..1 ) the same, eased at both ends
+/LmLerp { 1 index sub 3 -1 roll mul add } def                            % ( t a b -- a+(b-a)t )
+/LmWall   [0.945 0.906 0.835] def
+/LmWood   [0.420 0.298 0.243] def
+/LmSoft   [0.455 0.467 0.553] def
+/LmDusk   [0.169 0.176 0.290] def
+% how far the rain has closed in outside the window: by the film's tick
+/LmWetAt {
+  LmN 560 lt { 254 300 LmSmooth 1 510 560 LmRamp sub mul } { 915 975 LmSmooth } ifelse
+} def
+% ( x y s model -- ) a frame on the wall: a wooden bezel and the model's screen in it
+/LmFramed {
+  4 dict begin /LmM exch def /LmS exch def /LmY exch def /LmX exch def
+  gsave 0.12 LfAlpha 0 setgray LmX 12 sub LmY 22 sub LfW LmS mul 28 add LfH LmS mul 32 add 10 LfRound fill grestore
+  LmWood LfRGB LmX 14 sub LmY 14 sub LfW LmS mul 28 add LfH LmS mul 28 add 8 LfRound fill
+  LmWood [1 1 1] 0.18 LfMix LfRGB 1.5 setlinewidth LmX 10 sub LmY 10 sub LfW LmS mul 20 add LfH LmS mul 20 add 6 LfRound stroke
+  gsave LmX LmY translate LmS dup scale newpath 0 0 LfW LfH rectclip LmM LfPaint grestore
+  end
+} def
+% ( x y pressed -- ) a fingertip, and the ring of its tap (pressed runs 0 to 1 after the tap)
+/LmFinger {
+  3 dict begin /LmPr exch def /LmY exch def /LmX exch def
+  LmPr 0 gt LmPr 1 lt and {
+    gsave 1 LmPr sub LfAlpha LfAmber LfRGB 3 setlinewidth newpath LmX LmY LmPr 30 mul 14 add LfDisc stroke grestore
+  } if
+  gsave 0.9 LfAlpha LfCream LfRGB newpath LmX LmY 13 LfDisc fill grestore
+  LfInk LfRGB 2.2 setlinewidth newpath LmX LmY 13 LfDisc stroke
+  end
+} def
+% ( string x y size alpha -- ) a coral note on a cream tab, for what has become false
+/LmNote {
+  5 dict begin /LmA exch def /LmZ exch def /LmY exch def /LmX exch def /LmStr exch def
+  LmA 0 gt {
+    gsave LmA LfAlpha /Helvetica-Bold LmZ LfFont
+    LfCream LfRGB LmX 7 sub LmY 6 sub LmStr stringwidth pop 14 add LmZ 9 add 6 LfRound fill
+    LfCoral LfRGB LmX LmY moveto LmStr show grestore
+  } if
+  end
+} def
+
+% --- the kitchen -------------------------------------------------------------------
+/LmWindow {
+  1 dict begin /LmWet LmWetAt def
+  gsave 0.10 LfAlpha 0 setgray 36 388 222 262 6 LfRound fill grestore
+  [0.99 0.98 0.95] LfRGB 34 392 222 262 6 LfRound fill
+  gsave newpath 44 402 202 242 rectclip
+    [0.42 0.66 0.90] [0.56 0.60 0.67] LmWet LfMix LfRGB 44 402 202 242 rectfill
+    gsave 1 LmWet sub LfAlpha 1 0.89 0.60 setrgbcolor newpath 196 598 22 LfDisc fill grestore
+    [0.99 0.985 0.97] [0.66 0.69 0.74] LmWet LfMix LfRGB
+    newpath 90 580 16 LfDisc fill newpath 110 588 20 LfDisc fill newpath 134 580 15 LfDisc fill 78 566 70 16 8 LfRound fill
+    [0.50 0.70 0.56] [0.42 0.52 0.50] LmWet LfMix LfRGB
+    newpath 44 440 moveto 110 486 170 470 246 452 curveto 246 402 lineto 44 402 lineto closepath fill
+    LmWet 0.02 gt {
+      gsave LmWet 0.8 mul LfAlpha 0.90 0.93 0.97 setrgbcolor 1.2 setlinewidth 1 setlinecap
+      0 1 27 {
+        /LmI exch def
+        LmI 37.3 mul LmN 3 mul sub 230 LfMod 30 add
+        LmI 53.1 mul LmN LmI 3 mod 2 mul 11 add mul sub 260 LfMod 396 add
+        newpath moveto -3 -10 rlineto stroke
+      } for
+      grestore
+    } if
+  grestore
+  [0.99 0.98 0.95] LfRGB 141 402 8 242 rectfill 44 518 202 8 rectfill
+  [0.86 0.82 0.74] LfRGB 26 384 238 10 3 LfRound fill
+  end
+} def
+/LmWallClock {                           % the true time, on the wall
+  2 dict begin /LmT 27600 LmN LmDayAt add def
+  /LmQuick LmN LmDayAt LmN 1 sub 0 max LmDayAt sub abs 0.4 gt def
+  gsave 145 300 translate
+  gsave 0.12 LfAlpha 0 setgray newpath 2 -5 54 LfDisc fill grestore
+  LmDusk LfRGB newpath 0 0 54 LfDisc fill
+  [0.99 0.98 0.95] LfRGB newpath 0 0 48 LfDisc fill
+  LfInk LfRGB
+  0 1 11 { gsave -30 mul rotate 2 setlinewidth 0 39 moveto 0 44 lineto stroke grestore } for
+  1 setlinecap
+  gsave LmT 3600 div 12 LfMod -30 mul rotate 4.5 setlinewidth 0 -5 moveto 0 24 lineto stroke grestore
+  gsave LmT 60 div 60 LfMod -6 mul rotate 3 setlinewidth 0 -6 moveto 0 36 lineto stroke grestore
+  LmQuick not { gsave LmT 60 LfMod -6 mul rotate LfCoral LfRGB 1.4 setlinewidth 0 -9 moveto 0 40 lineto stroke grestore } if
+  LfCoral LfRGB newpath 0 0 3 LfDisc fill
+  grestore
+  end
+} def
+% the hooks by the door: a schoolbag and an umbrella, which are taken, put back and taken
+/LmHooks {
+  3 dict begin
+  /LmGone 2040 2090 LmSmooth def                                   % both leave for the bus
+  /LmHeld 1215 1245 LmSmooth 1 1325 1355 LmSmooth sub mul def      % the umbrella is in a hand, then is not
+  [0.62 0.45 0.33] LfRGB 1010 396 230 9 4 LfRound fill
+  LmDusk LfRGB newpath 1064 392 5 LfDisc fill newpath 1186 392 5 LfDisc fill
+  % the bag: it is reached for when the bus is late, and let go
+  gsave 1064 LmGone 330 mul add 392 translate 1330 1345 LmSmooth 1 1345 1362 LmSmooth sub mul 4 mul rotate
+    LfInk LfRGB 2.5 setlinewidth newpath -10 -22 moveto 0 0 lineto 10 -22 lineto stroke
+    LfTeal LfRGB -34 -112 68 92 16 LfRound fill
+    LfTeal [0 0 0] 0.22 LfMix LfRGB -24 -104 48 34 9 LfRound fill
+    LfAmber LfRGB -5 -86 10 5 2 LfRound fill
+  grestore
+  % the umbrella, furled
+  gsave 1186 LmGone 330 mul add LmHeld 46 mul sub 392 LmHeld 30 mul add translate LmHeld -24 mul rotate
+    LfInk LfRGB 2.6 setlinewidth 1 setlinecap newpath 0 -14 moveto 0 2 lineto -5 6 5 0 180 arcn stroke
+    LfCoral LfRGB newpath -9 -16 moveto 9 -16 lineto 2 -120 lineto -2 -120 lineto closepath fill
+    LfCoral [0 0 0] 0.2 LfMix LfRGB newpath 0 -16 moveto 4 -16 lineto 1 -120 lineto closepath fill
+  grestore
+  end
+} def
+/LmKitchenWall {
+  LmWall LfRGB 0 0 LmW LmH rectfill
+  LmDusk LfRGB 0 0 LmW 112 rectfill
+  [0.80 0.74 0.64] LfRGB 0 110 LmW 5 rectfill
+  [0.86 0.80 0.70] LfRGB 1262 115 18 605 rectfill                    % the edge of the door
+  LmWindow LmWallClock LmHooks
+  LmN 560 ge {
+    gsave 560 580 LmRamp LfAlpha LmSoft LfRGB 40 684 moveto (DEMO: A RECORDED MORNING) LfCaps grestore
+  } if
+} def
+
+% --- the look inside: the screen's own parts, spread out -----------------------------
+% which of the root's kids go on which sheet, from the back
+/LmSheets [
+  [ ] [ /heavens ] [ /far ] [ /near /village ] [ /rain ]
+  [ /greeting /weather /figures /dial /reminder ] [ /advice ]
+] def
+/LmKids [ /heavens /far /near /village /rain /greeting /weather /figures /dial /reminder /advice ] def
+% ( k e -- [a b c d tx ty] ) the matrix of sheet k when the screen is e of the way open
+/LmSheetAt {
+  2 dict begin /LmE exch def /LmK exch def
+  [ LmE 0.66667 0.6 LmLerp  0  LmE 0 0.24 LmLerp  LmE 0.66667 0.36 LmLerp
+    LmE 300 235 LmLerp  LmE 220 126 LmK 58 mul add LmLerp ]
+  end
+} def
+% ( e -- ) the program's screen as sheets, e of the way open
+/LmInside {
+  3 dict begin /LmE exch def /LmP LmLive /Parts get def
+  0 1 6 {
+    /LmK exch def
+    gsave LmK LmE LmSheetAt concat
+      newpath 0 0 LfW LfH rectclip
+      LmK 0 eq {
+        LmKids { LmP exch get false exch /visible LfPut } forall
+        LmLive LfPaint
+        LmKids { LmP exch get true exch /visible LfPut } forall
+      } {
+        gsave LmE 0.07 mul LfAlpha 1 setgray 0 0 LfW LfH rectfill grestore
+        LmSheets LmK get { LmP exch get /paint exch send } forall
+      } ifelse
+      gsave LmE 0.5 mul LfAlpha LfCream LfRGB 3 setlinewidth 0 0 LfW LfH rectstroke grestore
+    grestore
+  } for
+  end
+} def
+
+% --- the kitchen shots -----------------------------------------------------------------
+/LmKitchen {
+  6 dict begin
+  LmKitchenWall
+  % where the picture hangs: in the middle, and from shot 4 small on the right
+  /LmE 520 570 LmSmooth def
+  /LmOpen LmN 1560 lt { 1425 1465 LmSmooth } { 1 1560 1600 LmSmooth sub } ifelse def
+  LmE 300 975 LmLerp LmE 220 456 LmLerp LmE 0.66667 0.28 LmLerp LmPic LmFramed
+  LmN 140 lt {                                                          % the picture lights up
+    gsave 1 110 140 LmRamp sub LfAlpha 0.10 0.11 0.16 setrgbcolor 300 220 640 400 rectfill grestore
+  } if
+  LmN 140 ge {
+    gsave 140 160 LmRamp LfAlpha LmSoft LfRGB
+    LmE 300 975 LmLerp LmE 220 456 LmLerp 34 sub moveto (A PICTURE, MADE BY THE AI) LfCaps grestore
+  } if
+  % what has become false on the picture, marked where it is (shots 2 and 3)
+  LmN 520 lt {
+    /LmFade 1 505 519 LmRamp sub def
+    gsave LfCoral LfRGB 3 setlinewidth 1 setlinecap
+      236 250 LmRamp LmFade mul dup 0 gt {
+        gsave LfAlpha newpath 841 476 moveto 887 476 lineto stroke grestore
+      } { pop } ifelse
+      262 276 LmRamp LmFade mul dup 0 gt {
+        gsave LfAlpha newpath 475 485 30 LfDisc stroke grestore
+      } { pop } ifelse
+      302 316 LmRamp LmFade mul dup 0 gt {
+        gsave LfAlpha newpath 343 264 moveto 494 264 lineto stroke grestore
+      } { pop } ifelse
+    grestore
+    (now ) 27600 LmN LmDayAt add LfHM LfCat 748 484 13 236 250 LmRamp LmFade mul LmNote
+    (it is raining) 514 494 13 262 276 LmRamp LmFade mul LmNote
+    (should say: Leave now) 508 266 13 302 316 LmRamp LmFade mul LmNote
+  } if
+  % the program's frame (from shot 4)
+  LmN 560 ge {
+    LmOpen 0.001 gt {
+      gsave LmOpen 0.74 mul LfAlpha 0.05 0.06 0.12 setrgbcolor 0 0 LmW LmH rectfill grestore
+      LmOpen LmInside
+    } {
+      300 220 0.66667 LmLive LmFramed
+      LmN 586 lt { gsave 1 560 586 LmRamp sub LfAlpha 0.10 0.11 0.16 setrgbcolor 300 220 640 400 rectfill grestore } if
+    } ifelse
+    LmOpen 0.001 le {
+      gsave 600 620 LmRamp LfAlpha LmSoft LfRGB 300 186 moveto (A PROGRAM, MADE BY THE AI. SENT ONCE.) LfCaps grestore
+    } if
+  } if
+  % the request, typed (shot 1)
+  LmN 12 ge LmN 172 lt and {
+    gsave 12 24 LmRamp 1 152 172 LmRamp sub mul LfAlpha
+      LfInk LfRGB 250 654 780 50 25 LfRound fill
+      LfCream LfRGB /Helvetica 20 LfFont 276 672 moveto
+      (Make us a morning frame. Tell us when to leave for the school bus.)
+      dup length LmN 18 sub 0.8 mul cvi 0 max min 0 exch getinterval show
+      LmN 110 lt { LfAmber LfRGB currentpoint exch 3 add exch 4 sub 2 20 rectfill } if
+    grestore
+  } if
+  % an update, under the frame: in plain words, then as sent, with its size
+  [ [ 903 1104 (Rain, 11 degrees) LmWeatherLine ] [ 1278 1404 (Bus 7 is late: 07:49) LmBusLine ] ] {
+    aload pop 4 dict begin /LmLine exch def /LmPlain exch def /LmT1 exch def /LmT0 exch def
+    LmN LmT0 ge LmN LmT1 lt and {
+      gsave LmT0 dup 8 add LmRamp 1 LmT1 10 sub LmT1 LmRamp sub mul LfAlpha
+        LmSoft LfRGB /Helvetica 17 LfFont 300 160 moveto (All the frame is sent:  ) show
+        LfInk LfRGB /Helvetica-Bold 17 LfFont LmPlain show
+        /Courier-Bold 14 LfFont 300 136 moveto
+        LmLine dup length LmN LmT0 sub 4 sub 2 mul 0 max min 0 exch getinterval show
+        LmN LmT0 sub 4 sub 2 mul LmLine length ge {
+          LfCoral LfRGB /Helvetica-Bold 14 LfFont (   ) show LmLine length 4 string cvs show ( bytes) show
+        } if
+      grestore
+    } if
+    end
+  } forall
+  % the last card's small print (shot 13)
+  LmN 2130 ge {
+    gsave 2130 2150 LmRamp LfAlpha LfInk LfRGB /Helvetica 15 LfFont
+      300 164 moveto (This film plays a recorded morning. Live connections to a running frame are planned.) show
+      LmSoft LfRGB 300 142 moveto (Made with pscat and psanim.   pscatlabs.github.io/pscat/live-surfaces.html) show
+    grestore
+  } if
+  % the finger: on the picture in shot 3, on the card's own sheet in shot 9
+  LmN 392 ge LmN 505 lt and {
+    392 428 LmSmooth 1 468 504 LmSmooth sub mul
+    dup 1020 460 LmLerp exch 150 280 LmLerp 430 452 LmRamp LmN 430 lt { pop 0 } if LmFinger
+  } if
+  LmN 1436 ge LmN 1540 lt and {
+    6 LmOpen LmSheetAt aload pop                    % a b c d tx ty: where the card's (240, 90) is now
+    /LmTy exch def /LmTx exch def /LmD exch def /LmC exch def pop /LmA exch def
+    1436 1468 LmSmooth 1 1505 1539 LmSmooth sub mul
+    dup 1080 LmA 240 mul LmC 90 mul add LmTx add LmLerp exch 170 LmD 90 mul LmTy add LmLerp
+    1470 1492 LmRamp LmN 1470 lt { pop 0 } if LmFinger
+  } if
+  end
+} def
+
+% --- the bus stop and the shelf ------------------------------------------------------------
+/LmElsewhere {                             % ( paint -- ) another screen, on its own dark wall
+  0.055 0.066 0.141 setrgbcolor 0 0 LmW LmH rectfill
+  gsave 128 80 translate 1.06667 dup scale newpath 0 0 960 600 rectclip exec grestore
+} def
+
+% --- what is said ------------------------------------------------------------------------------
+/LmCaptions {
+  LmSaid {
+    aload pop 3 dict begin /LmStr exch def /LmT1 exch def /LmT0 exch def
+    LmN LmT0 ge LmN LmT1 lt and {
+      gsave LmT0 dup 8 add LmRamp 1 LmT1 8 sub LmT1 LmRamp sub mul LfAlpha
+        LfCream LfRGB /Helvetica-Bold 25 LfFont 640 LmN 1620 gt LmN 1920 le and { 30 } { 46 } ifelse moveto LmStr LfCentred
+      grestore
+    } if
+    end
+  } forall
+} def
+
+% --- one tick, one frame -------------------------------------------------------------------------
+/LmStep {
+  /LmN LmN 1 add store
+  % shot 4: the program's screen puts itself together, part by part
+  LmN 560 ge LmN 690 le and {
+    0 1 9 {
+      dup [ /heavens /far /near /village /greeting /weather /dial /figures /reminder /advice ] exch get
+      LmLive /Parts get exch get exch
+      10 mul 586 add dup 12 add LmRamp exch /alpha LfPut
+    } for
+  } if
+  LmN 690 gt {
+    LmLive /pace LmN LmDayAt LmN 1 sub LmDayAt sub put
+    LmSent { aload pop exch LmN eq { cvx exec /post LmLive /Events get send } { pop } ifelse } forall
+    LmLive LfTick
+  } if
+  % shot 10: the board takes the same update, for its own row of bus 7
+  LmN 1620 gt LmN 1772 le and {
+    LmN 1662 eq {
+      /line (Line 7) /setprop TbNotice send
+      /words (Held at Lime Street, about 3 minutes late) /setprop TbNotice send
+      1 (7) TbLateRow
+    } if
+    TbTick
+  } if
+  LmN 1770 gt LmN 1922 le and { RdTick } if
+} def
+/LmScene {
+  LmN 1620 le LmN 1920 gt or { LmKitchen } {
+    LmN 1770 le { { TbPaint } LmElsewhere } { { RdPaint } LmElsewhere } ifelse
+  } ifelse
+  LmCaptions
+  % the cuts dip through dark; the film opens from dark
+  [ 0 1620 1770 1920 ] {
+    LmN exch sub abs 9 div 1 exch sub dup 0 gt {
+      gsave LfAlpha 0.03 0.03 0.07 setrgbcolor 0 0 LmW LmH rectfill grestore
+    } { pop } ifelse
+  } forall
+} def
+
+/animation where {
+  pop
+  << /Size [LmW LmH] /Duration 78 /FPS 30 /StepRate 30 /TypeFloor 1 /Background [0.03 0.03 0.07] >> animation
+  /step { LmStep } def
+  /scene { LmScene } def
+} {
+  /LmAt where { pop LmAt } { 0 } ifelse { LmStep } repeat
+  LmScene showpage
+} ifelse

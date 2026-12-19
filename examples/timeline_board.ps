@@ -67,7 +67,8 @@
 
 /TbW 960 def  /TbH 600 def
 /TbRate 30 def
-/TbStart 31270 def                      % the time on the board at tick 0: 08:41:10, in seconds
+% the time on the board at tick 0, in seconds: 08:41:10, or /BoardStart if the host sets one
+/TbStart /BoardStart where { pop BoardStart } { 31270 } ifelse def
 
 % --- colours and small helpers -------------------------------------------------
 /TbNight [0.075 0.094 0.204] def
@@ -211,12 +212,13 @@ classend def
 
 % --- the notice at the foot ---------------------------------------------------------
 /TbNotice << /x -600 /y 30 /w 480 /h 44 /alpha 0 /tag (notice) /pickable false
+  /props << /line (Line 12) /words (Signal fault at Quay Road, about 5 minutes late) >>
   /shape { 0 0 w h 22 TbRound }
   /draw {
     TbCoral TbRGB 0 0 w h rectfill
     TbCream TbRGB newpath 26 22 8 0 360 arc fill
-    /Helvetica-Bold 15 TbFont 46 17 moveto (Line 12) show
-    /Helvetica 15 TbFont 114 17 moveto (Signal fault at Quay Road, about 5 minutes late) show
+    /Helvetica-Bold 15 TbFont 46 17 moveto /line /prop self send show
+    /Helvetica 15 TbFont currentpoint pop 14 add 114 max 17 moveto /words /prop self send show
   } >> /new Canvas send def
 TbNotice /adopt TbBoard send
 
@@ -287,8 +289,10 @@ TbNotice /adopt TbBoard send
   } for
 } def
 % ( -- ) the second row is late: its number flips, its light turns, and the notice comes in
-/TbLate {
-  TbShown 1 get (11) (min) /late 0 TbFlip
+/TbLate { 1 (11) TbLateRow } def
+% ( i (minutes) -- ) row i is late: the same, for any row and any number
+/TbLateRow {
+  exch TbShown exch get exch (min) /late 0 TbFlip
   << /together [ << /of TbNotice /field /x /to 60 /ticks 18 /ease /cubic-out >>
                  << /of TbNotice /field /alpha /to 1 /ticks 10 >> ] >> /play TbTime send pop
 } def
@@ -302,10 +306,14 @@ TbNotice /adopt TbBoard send
      [ << /of self /field /blink /to 0.2 /ticks 9 /ease /sine-inout >>
        << /of self /field /blink /to 1 /ticks 9 /ease /sine-inout >> ] /play TbTime send pop
    } /every 22 >> /play TbTime send pop
-70  { TbDepart 94 TbRefill } /later TbTime send pop
-112 { TbLate } /later TbTime send pop
-148 { TbMinute } /later TbTime send pop
-178 { TbDepart 200 TbRefill } /later TbTime send pop
+% A host with happenings of its own defines /BoardQuiet: the four below are
+% left out, and it calls TbDepart, TbLateRow and TbMinute when it likes.
+/BoardQuiet where { pop } {
+  70  { TbDepart 94 TbRefill } /later TbTime send pop
+  112 { TbLate } /later TbTime send pop
+  148 { TbMinute } /later TbTime send pop
+  178 { TbDepart 200 TbRefill } /later TbTime send pop
+} ifelse
 
 % --- the hosts ---------------------------------------------------------------------------
 /TbTick { /advance TbBoard send } def

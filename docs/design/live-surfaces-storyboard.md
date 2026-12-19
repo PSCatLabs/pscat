@@ -87,15 +87,16 @@ the wall clock's hands sweep.
 |---|---|---|
 | 07:40 | The frame is asked for and arrives. Sunny, 14°. Bus 7 at 07:46. | the picture, or the program |
 | 07:40 to 07:42 | Time passes. | nothing |
-| 07:41 | It starts to rain. | `<< /Name /Weather /Sky /Rain /Temp 11 >>` |
+| 07:41:15 | It starts to rain. | `<< /Name /Weather /Sky /Rain /Temp 11 >>` |
 | 07:42 | Time to leave: 07:46 less the four-minute walk. | nothing |
-| 07:42:30 | Bus 7 is held up until 07:50. | `<< /Name /Bus /Line (7) /At (07:50) >>` |
-| 07:43 | One tap on the advice. | a press and a release at the finger's place |
-| 07:46 | The new time to leave. | nothing |
+| 07:42:15 | Bus 7 is held up until 07:49. | `<< /Name /Bus /Line (7) /At (07:49) >>` |
+| 07:42:50 | One tap on the advice. | a press and a release at the finger's place |
+| 07:45 | The new time to leave. | nothing |
+| 07:49 | Bus 7 comes down the road. | nothing |
 
 ## Shots
 
-1280 by 720, 30 frames a second, about 77 seconds, no sound. Times are targets.
+1280 by 720, 30 frames a second, about 78 seconds, no sound. Times are targets.
 
 ### Act 1. The AI makes a picture (0 to 17 s)
 
@@ -109,41 +110,40 @@ the wall clock's hands sweep.
 
 | # | Time | On screen | Caption |
 |---|---|---|---|
-| 4 | 17 to 23 | The wall clock sweeps back to 07:40 and the rain lifts: the morning starts again. The picture slides to the left and shrinks, still hanging, still saying 07:40. A second frame hangs in the middle, dark. It puts itself together, part by part, in the order the program builds it: sky, hills, road, sun, the clock's disc and its window, the card. Tag under it: "a program, made by the AI. Sent once." On the wall: "Demo: a recorded morning". | "What if the AI made a frame that works?" |
+| 4 | 17 to 23 | The wall clock sweeps back to 07:40 and the rain lifts: the morning starts again. The picture slides to the right and shrinks, still hanging, still saying 07:40. A second frame hangs in the middle, dark. It puts itself together, part by part, in the order the program builds it: sky, hills, road, sun, the clock's disc and its window, the card. Tag under it: "a program, made by the AI. Sent once." On the wall: "Demo: a recorded morning". | "What if the AI made a frame that works?" |
 | 5 | 23 to 30 | Time-lapse again, the same minutes. The frame's clock keeps step with the wall clock; its sun climbs; its card counts: "Leave in 2 min", "Leave in 1 min". Beside it the picture sits still. | "It keeps time by itself." |
 | 6 | 30 to 37 | 07:41: rain on the window. Under the frame a line writes itself, the update in plain words first and then as sent: "Rain, 11°" and, smaller, `<< /Name /Weather /Sky /Rain /Temp 11 >>` with "40 bytes" (the film counts them). In the frame's picture the clouds close, the light cools and it rains. The reminder slides in: "Take the umbrella". | "One short update: it is raining." then "The picture rains. And it thinks of the umbrella." |
-| 7 | 37 to 42 | 07:42. Nothing is sent. The card turns over by itself: "Leave now". The picture beside it still says "Leave in 2 min". A hand takes the umbrella from its hook. | "No update this time. It counted down by itself." |
-| 8 | 42 to 47 | 07:42:30. The second update, shown the same way: "Bus 7 is late: 07:50". In the picture the little bus stops at the far bend. The card turns over: "Wait. Leave in 3 min". The hand stops at the schoolbag and lets go. | "The bus is late. So the advice changes." |
+| 7 | 37 to 42 | 07:42. Nothing is sent. The card turns over by itself: "Leave now". The picture beside it still says "Leave in 2 min". The umbrella is lifted from its hook. | "No update this time. It counted down by itself." |
+| 8 | 42 to 47 | 07:42:30. The second update, shown the same way: "Bus 7 is late: 07:49". In the picture the little bus waits at the far bend, an amber lamp blinking over it. The card turns over: "Leave in 3 min", under a new heading, "Bus 7 is late". The umbrella goes back on its hook. | "The bus is late. So the advice changes." |
 
 ### Act 3. A tap, and a look inside (47 to 54 s)
 
 | # | Time | On screen | Caption |
 |---|---|---|---|
-| 9 | 47 to 54 | 07:43: the same tap as in shot 3, on the card. This time, as the finger comes down, the screen tips back and comes apart into its own parts, still running: sky, hills, clouds and rain, the bus, the clock with its half-round window, the card, the reminder. The finger lands on the card's layer, and that one part answers: it opens to show the sums (bus 07:50, walk 4 min, leave 07:46) and the bus after, while the rain keeps falling in its layer and the second hand keeps going in its own. Then the screen closes up, the card still open. | "Inside, it is made of small working parts." |
+| 9 | 47 to 54 | 07:43: the same tap as in shot 3, on the card. This time, as the finger comes down, the screen tips back and comes apart into its own parts, still running: sky, hills, clouds and rain, the bus, the clock with its half-round window, the card, the reminder. The finger lands on the card's layer, and that one part answers: it opens to show the sums (bus 07:49, walk 4 min, leave 07:45) and the bus after, while the rain keeps falling in its layer and the second hand keeps going in its own. Then the screen closes up, the card still open. | "Inside, it is made of small working parts." |
 
 ### Act 4. Not only this frame (54 to 64 s)
 
 | # | Time | On screen | Caption |
 |---|---|---|---|
-| 10 | 54 to 59 | Cut to the bus stop, the same minute: the departures board, full frame, its clock at 07:42. The same update lands here. Bus 7's row turns amber, its time flips to 07:50, and a notice slides in: "Line 7, about 4 minutes late". A row above it leaves and the others move up. | "The same update, at the bus stop. The same parts run the board." |
-| 11 | 59 to 64 | Cut to a shelf: the table radio. The finger switches it on, presses a key, turns the knob; the needle follows. | "And a radio you can turn." |
+| 10 | 54 to 59 | Cut to the bus stop, the same minute: the departures board, full frame, its clock at 07:42. The same update lands here. Bus 7's row turns amber, its minutes flip from 3 to 7, and a notice slides in: "Line 7. Held at Lime Street, about 3 minutes late". | "The same update, at the bus stop. The same parts run the board." |
+| 11 | 59 to 64 | Cut to a shelf: the table radio. A pointer switches it on, presses a key, turns the knob; the needle follows. | "And a radio you can turn." |
 
 ### Act 5. The morning, resolved (64 to 77 s)
 
 | # | Time | On screen | Caption |
 |---|---|---|---|
-| 12 | 64 to 70 | The kitchen at 07:46. The card: "Leave now". The schoolbag and the umbrella go from their hooks. In the frame's picture the little bus comes down the road in the rain. The picture on the left still shows sun and "Leave in 2 min". | "The AI designed it once. The frame takes it from there." |
-| 13 | 70 to 77 | The frame settles: the card folds away, and the picture is a rainy hillside with a clock that is still going. Small type under it: "This film plays a recorded morning. Live connections to a running frame are planned." and "Made with pscat and psanim" with the page's address. | none |
+| 12 | 64 to 70 | The kitchen at 07:45. The card: "Leave now". The schoolbag and the umbrella go from their hooks. The picture on the right still shows sun and "Leave in 2 min". | "The AI designed it once. The frame takes it from there." |
+| 13 | 70 to 77 | The frame settles: the card folds away, time runs on to 07:49, and in the frame's picture the little bus comes down the road in the rain and stops: "Bus 7 is at the stop". Small type under it: "This film plays a recorded morning. Live connections to a running frame are planned." and "Made with pscat and psanim" with the page's address. | none |
 
 ## The loops
 
 Three clips for an announcement, each a showcase alone, full frame, with no captions,
-no tick counter and no log line, each ending on a settled picture and fading through
-its own background to the start:
+no tick counter and no log line, each ending on a settled picture:
 
-- the morning frame, the whole morning (about 14 s);
-- the departures board, two departures and a delay (about 9 s);
-- the radio: switched on, tuned by key and by knob, turned up (about 7 s).
+- the morning frame, the whole morning (16 s);
+- the departures board, two departures and a delay (8 s);
+- the radio: switched on, tuned by key and by knob, turned up (7 s).
 
 ## What the film does not claim
 
@@ -201,3 +201,12 @@ part is seen answering while the others carry on; and the board at the bus stop 
 the same bus 7 update, so the cutaway moves the story on. Its note that "nobody had to
 build this app" is unproven stands: the film does not show an AI writing the program,
 and the page says the file was written by one (Claude, in this repository) and how.
+
+## As rendered
+
+The table of shots above gives targets. The film as rendered is 78 seconds (2,340
+frames); `LmDay`, `LmSent` and `LmSaid` at the top of `examples/live_film/film.ps` are
+the exact times, updates and captions. Differences from draft 3, each small: the bus is
+held until 07:49, not 07:50, so that the card reads "Leave in 3 min" as the storyboard
+says; no hand is drawn, the umbrella and the bag move by themselves; the pointer on the
+radio is the radio's own.

@@ -576,7 +576,9 @@ classend def
   LfT LfM /busat get 20 add ge {
     (Bus ) LfM /line get LfCat ( has gone) LfCat
   } {
-    LfM /busat get LfM /walk get sub LfT sub dup 0 le { pop (Leave now) } {
+    LfM /busat get LfM /walk get sub LfT sub dup 0 le {
+      pop LfT LfM /busat get 5 sub ge { (Bus ) LfM /line get LfCat ( is at the stop) LfCat } { (Leave now) } ifelse
+    } {
       dup 3600 gt { pop (Bus ) LfM /line get LfCat ( at ) LfCat LfM /busat get LfHM LfCat } {
         60 div ceiling cvi 3 string cvs (Leave in ) exch LfCat ( min) LfCat
       } ifelse
@@ -600,8 +602,8 @@ classend def
   /LfT LfM /secs get def
   LfM LfAdvise /turnto LfM /Parts get /advice get send
   LfM LfSkyWord /turnto LfM /Parts get /weather get send
-  % the reminder comes out while it rains and the time to leave has not gone by
-  /LfShow LfM /sky get /Rain eq LfT LfM /busat get LfM /walk get sub 45 add lt and def
+  % the reminder comes out once the rain has closed in, while the time to leave has not gone by
+  /LfShow LfM /wet get 0.6 gt LfT LfM /busat get LfM /walk get sub 45 add lt and def
   LfShow /out /prop LfM /Parts get /reminder get send ne {
     /out LfShow /setprop LfM /Parts get /reminder get send
     << /of LfM /Parts get /reminder get /field /x /to LfShow { 806 } { 1140 } ifelse /ticks 20 /ease /back-out >>
@@ -639,7 +641,7 @@ classend def
   LfOne LfMorning LfPlay
   /animation where {
     pop
-    << /Size [LfW LfH] /Duration 16 /FPS LfRate /StepRate LfRate /TypeFloor 4 /Background [0.373 0.565 0.804] >> animation
+    << /Size [LfW LfH] /Duration 16 /FPS LfRate /StepRate LfRate /TypeFloor 3.5 /Background [0.373 0.565 0.804] >> animation
     /step { LfOne LfTick } def
     /scene { LfOne LfPaint } def
   } {
