@@ -973,6 +973,39 @@ error, never a panic. It can also fail with `limitexceeded (memory)` when the
 page device in force at the save cannot be brought back within the memory limit;
 the restore has happened then, and the save is spent.
 
+**Thinning old checkpoints.** A host that keeps a ring of checkpoints, each a
+save nested in the one before, drops the oldest with `host_release(&save)`
+(#1762). The save level merges into the one below without restoring: every
+change made since is kept, and the interpreter is as it would be had that save
+never been taken, so the saves on either side still restore exactly what they
+did. The memory the released level kept for a rollback is freed, and changes to
+arrays and dictionaries made after the innermost save are never copied in the
+first place, so a stateful program that runs for hours under live saves stays
+at a steady size.
+
+```rust
+use std::collections::VecDeque;
+use pscat::host::Value;
+
+let mut interp = pscat::Interp::new();
+interp.run_str("/n 0 def /tick { /n n 1 add def } def")?;
+let mut ring: VecDeque<Value> = VecDeque::new();
+for _ in 0..100 {
+    interp.run_str("tick")?;
+    ring.push_back(interp.host_save()?);
+    if ring.len() > 4 {
+        let oldest = ring.pop_front().expect("ring");
+        interp.host_release(&oldest)?;
+    }
+}
+interp.run_str("vmstatus pop pop")?;
+assert_eq!(interp.pop_int()?, 4);
+# Ok::<(), pscat::PsError>(())
+```
+
+A released save is spent like a restored one: releasing or restoring it again
+is `invalidrestore`.
+
 ## Supported builds
 
 | Build | Command | What you get |

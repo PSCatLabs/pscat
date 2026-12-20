@@ -553,7 +553,7 @@ impl ForControl {
 /// exempt from restore per PLRM §3.7.3.2, so they never appear here.
 enum JEntry {
     Array {
-        data: Rc<RefCell<Vec<Object>>>,
+        data: Rc<crate::object::ArrayStore>,
         old: Vec<Object>,
     },
     Dict {
@@ -567,9 +567,40 @@ enum JEntry {
     },
 }
 
+impl JEntry {
+    /// The storage pointer a save record's `seen` set keys this entry by.
+    fn key(&self) -> usize {
+        match self {
+            JEntry::Array { data, .. } => Rc::as_ptr(data) as usize,
+            JEntry::Dict { dict, .. } => Rc::as_ptr(dict) as usize,
+            JEntry::GState { gs, .. } => Rc::as_ptr(gs) as usize,
+        }
+    }
+
+    /// The VM epoch the container was made in; 0 (older than every save)
+    /// for a `gstate` object, which carries no stamp.
+    fn born(&self) -> u64 {
+        match self {
+            JEntry::Array { data, .. } => data.born(),
+            JEntry::Dict { dict, .. } => dict.try_borrow().map_or(0, |d| d.born()),
+            JEntry::GState { .. } => 0,
+        }
+    }
+}
+
+/// The VM epoch a dictionary was made in, for the journal's skip rule; 0
+/// (journal it) if it is borrowed for writing, which no caller does.
+fn dict_born(d: &Rc<RefCell<Dict>>) -> u64 {
+    d.try_borrow().map_or(0, |d| d.born())
+}
+
 /// The interpreter-side record behind a `save` object.
 struct SaveRecord {
     handle: Rc<SaveHandle>,
+    /// The VM epoch this save opened (#1762): an array or dictionary stamped
+    /// with it or a later one was made after the save, so while this is the
+    /// innermost save the journal copies none of its changes.
+    epoch: u64,
     /// Journal length at save time; restore undoes back to here.
     journal_mark: usize,
     embedded_font_count: usize,
@@ -4769,7 +4800,7 @@ impl Interp {
         };
         table
             .entry(category.clone())
-            .or_insert_with(|| Rc::new(RefCell::new(Dict::new())))
+            .or_insert_with(|| Rc::new(RefCell::new(Dict::new_held())))
             .clone()
     }
 
@@ -5554,6 +5585,9 @@ impl Interp {
             return;
         };
         let data = a.data_rc();
+        if data.born() >= rec.epoch {
+            return;
+        }
         if rec.seen.insert(Rc::as_ptr(data) as usize) {
             self.journal.push(JEntry::Array {
                 data: data.clone(),
@@ -5572,6 +5606,9 @@ impl Interp {
         let Some(rec) = self.save_stack.last_mut() else {
             return;
         };
+        if dict_born(d) >= rec.epoch {
+            return;
+        }
         if rec.seen.insert(Rc::as_ptr(d) as usize) {
             self.journal.push(JEntry::Dict {
                 dict: d.clone(),
@@ -5588,7 +5625,8 @@ impl Interp {
         let Some(rec) = self.save_stack.last() else {
             return 0;
         };
-        if rec.seen.contains(&(Rc::as_ptr(a.data_rc()) as usize)) {
+        if a.data_rc().born() >= rec.epoch || rec.seen.contains(&(Rc::as_ptr(a.data_rc()) as usize))
+        {
             return 0;
         }
         a.storage_len()
@@ -5604,7 +5642,7 @@ impl Interp {
         let Some(rec) = self.save_stack.last() else {
             return 0;
         };
-        if rec.seen.contains(&(Rc::as_ptr(d) as usize)) {
+        if dict_born(d) >= rec.epoch || rec.seen.contains(&(Rc::as_ptr(d) as usize)) {
             return 0;
         }
         let d = d.borrow();
@@ -5634,6 +5672,7 @@ impl Interp {
         });
         self.save_stack.push(SaveRecord {
             handle: handle.clone(),
+            epoch: crate::object::next_vm_epoch(),
             journal_mark: self.journal.len(),
             embedded_font_count: self.gfx.document_fonts.len(),
             packing: self.packing,
@@ -5674,7 +5713,7 @@ impl Interp {
                 // objects' Drop skips anything still multiply-owned,
                 // and this cell is kept alive by `data`/`dict` itself.
                 JEntry::Array { data, old } => *data.borrow_mut() = old,
-                JEntry::Dict { dict, old } => *dict.borrow_mut() = old,
+                JEntry::Dict { dict, old } => dict.borrow_mut().restore_contents(old),
                 JEntry::GState { gs, old } => *gs.borrow_mut() = *old,
             }
         }
@@ -5686,6 +5725,75 @@ impl Interp {
             .restore_glyph_snapshot(rec.gfx_depth, rec.gfx_state);
         self.after_device_change();
         self.device_restore_result()
+    }
+
+    /// Release the save `obj` without restoring it (#1762): afterwards VM,
+    /// the graphics state stack and the save stack are as they would be had
+    /// that save never been taken, and the save is spent (a later restore or
+    /// release of it is `invalidrestore`). Its journal entries merge into the
+    /// save below: an entry is dropped when that save already holds an older
+    /// copy of the container, or the container was made after that save (a
+    /// restore of it leaves the container unreachable); with no save below
+    /// all of them go. Newer saves keep their own entries. The graphics
+    /// boundary the save kept goes with it, so `grestore` and `grestoreall`
+    /// stop at the save below, as in a run without it. Returns the released
+    /// save's index in the save stack (its `vmstatus` level less one).
+    ///
+    /// Every check comes first; nothing after them can fail, so an error
+    /// changes nothing. The work is one pass over the released level's
+    /// entries: host bookkeeping, exempt from the limits like `host_save`,
+    /// and it frees more than the `seen` entries it adds to the save below.
+    pub(crate) fn do_release(&mut self, obj: &Object) -> Result<usize, PsError> {
+        let Value::Save(h) = &obj.value else {
+            return Err(PsError::Typecheck);
+        };
+        if !h.valid.get() {
+            return Err(PsError::InvalidRestore);
+        }
+        let idx = self
+            .save_stack
+            .iter()
+            .position(|r| Rc::ptr_eq(&r.handle, h))
+            .ok_or(PsError::InvalidRestore)?;
+        let mut rec = self.save_stack.remove(idx);
+        rec.handle.valid.set(false);
+        // `save` cleared the `clipsave` stack of the level it was taken at;
+        // a save never taken would not have. When the next save was taken at
+        // the same level, that save's own clear would have taken these
+        // entries too, so they go under its snapshot's; otherwise the level
+        // is the live one or a `gsave`'s copy (save depths only grow up the
+        // stack, so only the next save can share the level).
+        match self.save_stack.get_mut(idx) {
+            Some(next) if next.gfx_depth == rec.gfx_depth => {
+                crate::gfx::Gfx::move_clip_entries_under(&mut rec.gfx_state, &mut next.gfx_state)
+            }
+            _ => self
+                .gfx
+                .restore_clip_entries_at(rec.gfx_depth, &mut rec.gfx_state),
+        }
+        let start = rec.journal_mark;
+        let end = self
+            .save_stack
+            .get(idx)
+            .map_or(self.journal.len(), |r| r.journal_mark);
+        let mut kept = start;
+        if let Some(below) = idx.checked_sub(1).map(|i| &mut self.save_stack[i]) {
+            for read in start..end {
+                let entry = &self.journal[read];
+                let key = entry.key();
+                if entry.born() < below.epoch && !below.seen.contains(&key) {
+                    below.seen.insert(key);
+                    self.journal.swap(kept, read);
+                    kept += 1;
+                }
+            }
+        }
+        self.journal.drain(kept..end);
+        let removed = end - kept;
+        for r in &mut self.save_stack[idx..] {
+            r.journal_mark -= removed;
+        }
+        Ok(idx)
     }
 
     /// `vmstatus`'s save-nesting level.

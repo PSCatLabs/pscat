@@ -339,6 +339,9 @@ pub(crate) fn default_crd(it: &mut Interp) -> Object {
         d.put(k.into(), v);
     }
     let crd = Object::lit(Value::Dict(Rc::new(RefCell::new(d))));
+    // Held by the interpreter for good, so a program's change to it rolls
+    // back whenever it was first made (#1762).
+    crate::object::hold(&crd);
     it.default_crd = Some(crd.clone());
     crd
 }

@@ -778,17 +778,18 @@ fn a_built_in_implementation_dictionary_cannot_be_redefined_as_another_category(
 }
 
 #[test]
-fn a_global_category_made_under_a_save_is_listed_after_restore_with_an_empty_dictionary() {
-    // The documented one-VM limitation (notes/1602, "a dictionary made and
-    // filled under a `save` in global VM"): gs keeps the dictionary whole.
-    // This pins pscat's behaviour so a VM-model fix shows up as a deliberate
-    // change here.
+fn a_global_category_made_under_a_save_is_kept_whole_after_restore() {
+    // gs keeps the dictionary whole. Before #1762 pscat rolled it back to
+    // empty (it journaled every write to a dictionary made after the save,
+    // notes/1602); now a dictionary made after the save is not journaled, so
+    // it keeps every entry the copy put in (gs's own Generic has more).
     let got = printed(
         "save currentglobal true setglobal \
          /CSA /Generic /Category findresource dup length dict copy /Category defineresource pop \
          setglobal restore \
          /CSA /Category resourcestatus { pop pop (listed) = } if \
-         /CSA /Category findresource length =",
+         /CSA /Category findresource length \
+         /Generic /Category findresource length eq =",
     );
-    assert_eq!(got, "listed\n0\n");
+    assert_eq!(got, "listed\ntrue\n");
 }

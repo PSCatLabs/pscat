@@ -9754,6 +9754,27 @@ impl Gfx {
         self.state.clip_stack.clear();
     }
 
+    /// Give the gsave level at `depth` back the `clipsave` entries a `save`
+    /// taken there cleared (`entries`, from the save's snapshot), under the
+    /// ones made since: a released save (#1762) leaves the stack as if it
+    /// had never been taken. The level is the current one, or a `gsave`'s
+    /// copy when gsaves were made on top of it since.
+    pub(crate) fn restore_clip_entries_at(&mut self, depth: usize, state: &mut GraphicsState) {
+        let target = match depth.cmp(&self.saved.len()) {
+            std::cmp::Ordering::Equal => &mut self.state,
+            std::cmp::Ordering::Less => &mut self.saved[depth],
+            std::cmp::Ordering::Greater => return,
+        };
+        Self::move_clip_entries_under(state, target);
+    }
+
+    /// Move `from`'s `clipsave` entries under `to`'s (older first).
+    pub(crate) fn move_clip_entries_under(from: &mut GraphicsState, to: &mut GraphicsState) {
+        let mut entries = std::mem::take(&mut from.clip_stack);
+        entries.append(&mut to.clip_stack);
+        to.clip_stack = entries;
+    }
+
     /// `clippath`: replace the current path with the clip boundary.
     ///
     /// A single clip (the overwhelmingly common case) reports the exact

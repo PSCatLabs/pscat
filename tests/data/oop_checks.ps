@@ -403,8 +403,12 @@ mark /nest q2 { send } marked refused tidy and
 /sv save def
 /N Object << /x 1 >> classbegin /endpage { restore } def classend def
 /nn << >> /new N send def
+% pscat keeps a class made after the save, contents and all, when it is still
+% on a stack at the restore (#1762: no journal copy of it; gs refuses the
+% restore instead), so the message may name it.
 mark sv /endpage nn { send } marked
   dup (oop: restore in a method undid a save made before the send) eq
+  1 index (oop: restore in a method of N undid a save made before the send) eq or
   $error /errorname get /invalidrestore eq or exch pop tidy and
   (the same for a class made after the save, which restore takes away) check
 

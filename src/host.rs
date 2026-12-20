@@ -1908,6 +1908,65 @@ impl Interp {
         })
     }
 
+    /// Release `save`, a save object from [`host_save`](Self::host_save) (or
+    /// one a program took and the host popped), without restoring it: the
+    /// save level merges into the one below, keeping every change made since
+    /// (#1762). For a host that keeps a ring of checkpoints, each a save
+    /// nested in the one before, and thins out the old ones so a program that
+    /// runs for hours does not keep a copy of its state per checkpoint.
+    ///
+    /// Afterwards the interpreter is as it would be had `save` never been
+    /// taken. Every other save keeps working: restoring an older one brings
+    /// back exactly the state it was taken in, restoring a newer one exactly
+    /// the state that one was taken in, and `vmstatus` reports one level
+    /// fewer. The graphics state `save` kept goes too, so `grestore` and
+    /// `grestoreall` stop at the save below it, as in a run without it. Any
+    /// save can be released, the oldest, the newest or one in between; with
+    /// none below it, the copies it kept are simply freed. Released, the save
+    /// is spent like a restored one. "Never taken" is about the state from
+    /// the release on: what the program already did against the save's
+    /// boundary while it existed (a `grestore` that stopped there) stands.
+    ///
+    /// Host bookkeeping, like [`host_save`](Self::host_save): exempt from
+    /// the step and time caps and the interrupt flag, it looks up no name, and
+    /// it frees memory rather than taking it. The work is one pass over the
+    /// changes recorded since the save. The errors, after which nothing has
+    /// changed:
+    ///
+    /// - `typecheck`: `save` is not a save object; `invalidaccess`: it came
+    ///   from another interpreter.
+    /// - `invalidrestore`: it has been spent already (restored, released, or
+    ///   discarded by the restore of an older save).
+    /// - [`PsError::Panicked`] on a [poisoned](Self::poisoned) interpreter.
+    ///
+    /// ```
+    /// use pscat::PsError;
+    /// let mut interp = pscat::Interp::new();
+    /// interp.run_str("/n 1 def")?;
+    /// let setup = interp.host_save()?;
+    /// interp.run_str("/n 2 def")?;
+    /// let old = interp.host_save()?;
+    /// interp.run_str("/n 3 def")?;
+    /// // Drop the older checkpoint: `n` stays 3, and the setup save still
+    /// // brings back the state it was taken in.
+    /// interp.host_release(&old)?;
+    /// assert_eq!(interp.host_release(&old), Err(PsError::InvalidRestore));
+    /// interp.run_str("n vmstatus pop pop")?;
+    /// assert_eq!(interp.pop_int()?, 1); // one save level left
+    /// assert_eq!(interp.pop_int()?, 3);
+    /// interp.host_restore(&setup)?;
+    /// interp.run_str("n")?;
+    /// assert_eq!(interp.pop_int()?, 1);
+    /// # Ok::<(), PsError>(())
+    /// ```
+    pub fn host_release(&mut self, save: &Value) -> Result<(), PsError> {
+        self.finished_past_cap = false;
+        self.contained(|me| {
+            let obj = save.to_object(me.host_id)?;
+            crate::ops::vm::release_with_mode(me, &obj)
+        })
+    }
+
     /// Empty the dictionary stack down to its permanent dictionaries
     /// (systemdict, globaldict and userdict), as `cleardictstack` does,
     /// without looking the name up. Exempt from the limits and the
