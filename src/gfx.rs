@@ -2563,9 +2563,13 @@ pub struct Gfx {
     /// The strings the page's `show`s drew (#1563), in drawing order, when a
     /// host asked for them ([`set_text_recording`](Self::set_text_recording));
     /// `None` is off, which is the default and costs a test per glyph. Page
-    /// state like `hit_regions`: `grestore` and `restore` leave it alone, and
-    /// the erase that starts a new page clears it.
+    /// state like `hit_regions`: an erase clears it, and so does a
+    /// `grestore` or `restore` that puts back another page device
+    /// (`sync_device`); otherwise they leave it alone.
     shown_text: Option<ShownTextLog>,
+    /// How many times the record has been cleared (#1779). Kept here, not in
+    /// the log, so turning recording off and on does not start it over.
+    shown_text_generation: u64,
     /// Type 3 glyph procedures open now (a `ShowCtx` is waiting for its
     /// `BuildChar`). Text a glyph procedure shows is part of that glyph, not
     /// a string of the page, so it is not recorded (#1563).
@@ -3082,6 +3086,7 @@ impl Gfx {
             groups_opened: 0,
             hit_regions: Vec::new(),
             shown_text: None,
+            shown_text_generation: 0,
             glyph_procs_open: 0,
             group_probe: crate::limits::LimitProbe::NONE,
             group_work: 0,
@@ -6761,7 +6766,11 @@ impl Gfx {
                     ..ShownTextLog::default()
                 });
             }
-            (false, true) => self.shown_text = None,
+            (false, true) => {
+                // The record is gone, so a regrown one is not the same.
+                self.shown_text_generation = self.shown_text_generation.wrapping_add(1);
+                self.shown_text = None;
+            }
             _ => {}
         }
     }
@@ -7058,7 +7067,13 @@ impl Gfx {
 
     /// Forget the current page's recorded text (recording stays as it was).
     /// What a page that was emitted drew stays with it.
+    ///
+    /// Every clear of the record comes through here (`erase`, the erase a
+    /// `showpage` arms, `install_device`, which a restore back to another
+    /// page device reaches through `sync_device`, `redraw`, and the host's
+    /// own call), so this is the one place the generation is bumped (#1779).
     pub(crate) fn clear_shown_text(&mut self) {
+        self.shown_text_generation = self.shown_text_generation.wrapping_add(1);
         if let Some(log) = &mut self.shown_text {
             let keep = log.pages.last().map_or(0, |p| p.1);
             log.entries.truncate(keep);
@@ -7079,6 +7094,11 @@ impl Gfx {
             log.pages.push((log.live_from, log.entries.len()));
             log.sealed = true;
         }
+    }
+
+    /// The record's generation (#1779): see `Interp::shown_text_generation`.
+    pub(crate) fn shown_text_generation(&self) -> u64 {
+        self.shown_text_generation
     }
 
     /// How many strings the page holds.

@@ -282,6 +282,7 @@ interpreter  shading_functions.rs
 interpreter  shading_functions_memory.rs
 interpreter  shfill_extreme_bbox.rs
 postscript   shown_text_1563.rs
+interpreter  shown_text_generation_1779.rs
 interpreter  shown_text_memory_1563.rs
 postscript   shown_text_pages_1652.rs
 interpreter  shown_text_pages_memory_1652.rs

@@ -293,7 +293,13 @@ circular clip counts its bounding box, not its curve.
 each `redraw` call starts with none and ends with its picture's, a `showpage`
 keeps it until the next page starts (so the top-level `strings` of
 `--text-json` for a program that ends with `showpage` is the last page's), and
-`restore` and `grestore` leave it. **Each page keeps its text** (#1652):
+`restore` and `grestore` leave it unless they put back another page device, which
+clears it as `setpagedevice` does. **A host that keeps an index or a range into
+`shown_text()` stores `shown_text_generation()` with it** (#1779): the counter changes on
+every clear (an erase, a new page device, `redraw`'s start, `clear_shown_text()`, recording
+turned off), so a range whose generation no longer matches belongs to a record that was
+cleared and regrown, however much text was drawn after. Compare it for equality only: one clear
+can advance it by more than one, and each new `Interp` starts at 0. **Each page keeps its text** (#1652):
 `shown_text_pages()` and the `pages` array of `--text-json` have a list for each page
 `showpage` or `copypage` emitted, parallel to `pages()` (so two `showpage`s
 with nothing between give the same text twice, as they give the same picture
