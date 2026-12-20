@@ -5758,9 +5758,19 @@ impl Interp {
         let mut rec = self.save_stack.remove(idx);
         rec.handle.valid.set(false);
         // `save` cleared the `clipsave` stack of the level it was taken at;
-        // a save never taken would not have.
-        self.gfx
-            .restore_clip_entries_at(rec.gfx_depth, &mut rec.gfx_state);
+        // a save never taken would not have. When the next save was taken at
+        // the same level, that save's own clear would have taken these
+        // entries too, so they go under its snapshot's; otherwise the level
+        // is the live one or a `gsave`'s copy (save depths only grow up the
+        // stack, so only the next save can share the level).
+        match self.save_stack.get_mut(idx) {
+            Some(next) if next.gfx_depth == rec.gfx_depth => {
+                crate::gfx::Gfx::move_clip_entries_under(&mut rec.gfx_state, &mut next.gfx_state)
+            }
+            _ => self
+                .gfx
+                .restore_clip_entries_at(rec.gfx_depth, &mut rec.gfx_state),
+        }
         let start = rec.journal_mark;
         let end = self
             .save_stack

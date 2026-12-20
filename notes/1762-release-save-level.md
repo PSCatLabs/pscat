@@ -16,7 +16,9 @@ checkpoint, and about 1 MB/s when a step `put` into arrays it had just made.
   is spent: a second release or a restore of it is `invalidrestore`. Any level
   can go, the oldest, the newest or one in between. The `clipsave` entries
   `save` cleared from its gsave level go back under the ones made since
-  (agent review of PR #1838). Host bookkeeping like
+  (agent review of PR #1838); when the next save was taken at the same level,
+  they go under that save's snapshot instead, since its own `save` would have
+  cleared them (round 2). Host bookkeeping like
   `host_save`: no steps, no clock, no interrupt, no name lookup.
 - The merge (`Interp::do_release`) is one pass over the released level's
   journal entries. An entry is kept, and its container added to the lower
@@ -74,6 +76,7 @@ the base binary and 11.5 MB on this one (`/usr/bin/time -l`).
 |---|---|
 | A local container made after a save and still reachable after its restore (on the operand, dictionary or execution stack, since pscat has no `invalidrestore` stack scan; or held by the host as a `Value`, or a local one stored into `globaldict`) now keeps its changes; it used to be rolled back to its first-changed state. | gs raises `invalidrestore` for the stack cases and `invalidaccess` for the `globaldict` store, so there is no gs answer to match; keeping the changes is what a never-restored object holds. `tests/vm.rs` `a_procedure_made_after_the_save_stays_bound`, `tests/host_release_1762.rs` `a_dictionary_made_after_the_save_keeps_its_entries_on_the_dict_stack`. |
 | `lib/oop.ps`: `restore` in a method of a save older than a class made after that save now raises `oop: restore in a method of N undid a save made before the send` (naming the class) instead of the unnamed form. | The class dictionary, still on the dict/exec stack, is no longer rolled back to empty, so the library can name it. The restore is still refused; `tests/data/oop_checks.ps` accepts both texts (gs raises `invalidrestore`). |
+| If the gsave level a save was taken at is popped from under it (the end of a Type 3 glyph, or `endgroup` of a group opened before the save) and a new level is made at the same depth before the release, the save's `clipsave` entries go to that new level. | Needs that exact order; bounded effect (clipsave entries only). Round-2 review nitpick, not fixed. |
 | A release cannot undo what the program already did against the released save's boundary (a `grestore`/`grestoreall` that stopped there). | Those ran while the save existed; "as if never taken" covers the state from the release on. |
 | A global array or dictionary made before a save is still rolled back by its restore. | pscat has one VM and no global flag on containers (VM.md); only the made-after case is fixed here. |
 | `gstate` objects carry no stamp and are always journalled. | Rare; the journal copy is still correct. |

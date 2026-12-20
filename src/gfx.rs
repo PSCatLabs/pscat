@@ -9765,9 +9765,14 @@ impl Gfx {
             std::cmp::Ordering::Less => &mut self.saved[depth],
             std::cmp::Ordering::Greater => return,
         };
-        let mut entries = std::mem::take(&mut state.clip_stack);
-        entries.append(&mut target.clip_stack);
-        target.clip_stack = entries;
+        Self::move_clip_entries_under(state, target);
+    }
+
+    /// Move `from`'s `clipsave` entries under `to`'s (older first).
+    pub(crate) fn move_clip_entries_under(from: &mut GraphicsState, to: &mut GraphicsState) {
+        let mut entries = std::mem::take(&mut from.clip_stack);
+        entries.append(&mut to.clip_stack);
+        to.clip_stack = entries;
     }
 
     /// `clippath`: replace the current path with the clip boundary.

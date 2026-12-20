@@ -502,3 +502,35 @@ fn a_catalog_cidfont_found_after_the_save_still_rolls_back() {
     );
     assert_eq!(take_stdout(&mut it), "false\n");
 }
+
+/// psanim's ring: the oldest save is released while a newer one taken at the
+/// same gsave level stays live. Without the released save, the newer save's
+/// own `save` would have cleared the older entries too, so they come back
+/// only with its restore (agent review of PR #1838, round 2). gs, run
+/// without the first save, prints the reference lines.
+#[test]
+fn a_released_saves_clipsave_entries_go_under_a_newer_save_at_its_level() {
+    let p = "cliprestore clippath pathbbox 4 array astore ==";
+    let mut it = Interp::with_page(50, 50).expect("page");
+    it.capture_stdout();
+    run(&mut it, "newpath 0 0 10 10 rectclip clipsave initclip");
+    let a = it.host_save().unwrap();
+    run(&mut it, "newpath 0 0 20 20 rectclip clipsave initclip");
+    let b = it.host_save().unwrap();
+    it.host_release(&a).unwrap();
+    run(&mut it, p);
+    it.host_restore(&b).unwrap();
+    run(&mut it, &format!("{p} {p} {p}"));
+    let want =
+        "[0.0 0.0 50.0 50.0]\n[0.0 0.0 20.0 20.0]\n[0.0 0.0 10.0 10.0]\n[0.0 0.0 50.0 50.0]\n";
+    assert_eq!(take_stdout(&mut it), want);
+    if common::gs_available() {
+        // gs's page here is 612 by 792.
+        let prog = format!(
+            "newpath 0 0 10 10 rectclip clipsave initclip \
+             newpath 0 0 20 20 rectclip clipsave initclip \
+             /s save def {p} s restore {p} {p} {p}"
+        );
+        assert_eq!(gs(&prog), want.replace("50.0 50.0", "612.0 792.0"));
+    }
+}
