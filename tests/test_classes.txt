@@ -121,6 +121,7 @@ postscript   font_packs.rs
 postscript   fontkit.rs
 postscript   fontlib.rs
 interpreter  fonts.rs
+interpreter  fontsetinit.rs
 postscript   fractals.rs
 interpreter  function_shading.rs
 postscript   functional.rs

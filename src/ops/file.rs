@@ -471,7 +471,7 @@ fn read(it: &mut Interp) -> Result<(), PsError> {
 /// that cannot be ready yet is [`PsError::NeedInput`], with nothing taken;
 /// the interpreter runs the procedure and the operator again, and the bytes
 /// already decoded are where they were. Any other file is read as before.
-fn ready(it: &mut Interp, f: &FileHandle, want: usize) -> Result<(), PsError> {
+pub(crate) fn ready(it: &mut Interp, f: &FileHandle, want: usize) -> Result<(), PsError> {
     if !f.borrow().starves() {
         return Ok(());
     }
@@ -893,15 +893,26 @@ fn bytesavailable(it: &mut Interp) -> Result<(), PsError> {
 /// source a thousandfold, and filters stack), so here they only take the
 /// look, and are not counted twice.
 fn flushfile(it: &mut Interp) -> Result<(), PsError> {
-    const CHUNK: usize = 64 * 1024;
     let f = pop_file(it)?;
     if f.borrow().is_output() {
         return flush_output(it, &f);
     }
+    discard_input(it, &f, u64::MAX)
+}
+
+/// Read and throw away up to `limit` bytes of the input file `f` (to its end
+/// if the file ends first), looking at the limits as `flushfile` does: every
+/// 64 KiB and once at the end. Nothing is allocated. `FontSetInit`'s
+/// `StartData` uses it to step over the bytes of a font set it does not load
+/// (#1740).
+pub(crate) fn discard_input(it: &mut Interp, f: &FileHandle, limit: u64) -> Result<(), PsError> {
+    const CHUNK: usize = 64 * 1024;
     let raw = !f.borrow().is_filter();
     let steps = |n: usize| if raw { (n / 1024) as u64 } else { 0 };
     let mut n = 0usize;
-    while f.borrow_mut().read_byte()?.is_some() {
+    let mut left = limit;
+    while left > 0 && f.borrow_mut().read_byte()?.is_some() {
+        left -= 1;
         n += 1;
         if n == CHUNK {
             n = 0;

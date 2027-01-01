@@ -417,6 +417,91 @@ const CASES: &[(&str, &str, &str)] = &[
         "countdictstack { (*) { pop stop } 128 string /Category resourceforall } stopped b countdictstack sub b",
         "true 0",
     ),
+    // The Level 3 categories of PLRM Table A.2 and the FontSetInit procedure
+    // set (#1740). gs's `OutputDevice` lists a device per build and `IdiomSet`
+    // two Windows idiom sets; pscat's are empty, so no case counts instances
+    // there (the tests after the table do).
+    (
+        "the Level 3 categories are categories",
+        "[/IdiomSet /ControlLanguage /OutputDevice /Localization /PDL /HWOptions /FontSet] \
+         { /Category resourcestatus b pop pop } forall",
+        "true true true true true true true",
+    ),
+    (
+        "a Level 3 category names itself",
+        "[/IdiomSet /ControlLanguage /OutputDevice /Localization /PDL /HWOptions /FontSet] \
+         { dup /Category findresource /Category get eq b } forall",
+        "true true true true true true true",
+    ),
+    (
+        "the Level 3 categories' InstanceType",
+        "[/IdiomSet /ControlLanguage /OutputDevice /Localization /PDL /HWOptions] \
+         { /Category findresource /InstanceType get b } forall \
+         /FontSet /Category findresource /InstanceType known b",
+        "dicttype dicttype dicttype dicttype dicttype dicttype false",
+    ),
+    (
+        "five Level 3 categories have no instances",
+        "[/ControlLanguage /Localization /PDL /HWOptions /FontSet] \
+         { /lc exch def 0 (*) { pop 1 add } 40 string lc resourceforall b } forall",
+        "0 0 0 0 0",
+    ),
+    (
+        "an instance nobody defined is undefinedresource",
+        "/x /PDL findresource",
+        "!undefinedresource",
+    ),
+    (
+        "FontSet is undefinedresource for a missing instance too",
+        "/x /FontSet findresource",
+        "!undefinedresource",
+    ),
+    (
+        "a dictionary is a PDL, an integer is not",
+        "/k 1 dict /PDL defineresource length b /k 5 /PDL defineresource",
+        "0 !typecheck",
+    ),
+    (
+        "a FontSet instance may be anything",
+        "/k 5 /FontSet defineresource b /k /FontSet findresource b",
+        "5 5",
+    ),
+    (
+        "an IdiomSet is defined and found",
+        "/k 1 dict /IdiomSet defineresource length b /k /IdiomSet resourcestatus b b b",
+        "0 true -1 0",
+    ),
+    (
+        "FontSetInit is a procedure set",
+        "/FontSetInit /ProcSet resourcestatus b b b \
+         /FontSetInit /ProcSet findresource dup /StartData known b /ReadData known b",
+        "true -1 0 true true",
+    ),
+    (
+        "StartData checks its operands",
+        "/FontSetInit /ProcSet findresource begin (X) /a StartData",
+        "!typecheck",
+    ),
+    (
+        "StartData needs two operands",
+        "/FontSetInit /ProcSet findresource begin 5 StartData",
+        "!stackunderflow",
+    ),
+    (
+        "ReadData checks its file operand",
+        "/FontSetInit /ProcSet findresource begin (X) 5 false false ReadData",
+        "!typecheck",
+    ),
+    (
+        "ReadData needs four operands",
+        "/FontSetInit /ProcSet findresource begin (X) false ReadData",
+        "!stackunderflow",
+    ),
+    (
+        "ReadData does not read an output file",
+        "/FontSetInit /ProcSet findresource begin (X) (%stdout) (w) file false false ReadData",
+        "!invalidaccess",
+    ),
 ];
 
 /// Plain PostScript, valid in pscat and in gs.
@@ -504,7 +589,7 @@ fn printed(src: &str) -> String {
 }
 
 /// The categories pscat lists (`BUILTIN_CATEGORIES` in `src/ops/level2.rs`).
-const LISTED: [&str; 22] = [
+const LISTED: [&str; 29] = [
     "CIDFont",
     "CMap",
     "Category",
@@ -512,17 +597,24 @@ const LISTED: [&str; 22] = [
     "ColorRenderingType",
     "ColorSpace",
     "ColorSpaceFamily",
+    "ControlLanguage",
     "Encoding",
     "Filter",
     "Font",
+    "FontSet",
     "FontType",
     "Form",
     "FormType",
     "FunctionType",
     "Generic",
+    "HWOptions",
     "Halftone",
     "HalftoneType",
+    "IdiomSet",
     "ImageType",
+    "Localization",
+    "OutputDevice",
+    "PDL",
     "Pattern",
     "PatternType",
     "ProcSet",
@@ -534,7 +626,7 @@ const LISTED: [&str; 22] = [
 const LISTED_PROGRAM: &str = "/p { 40 string cvs print ( ) print } def \
     [ /CIDFont /CMap /Category /ColorRendering /ColorRenderingType /ColorSpace /ColorSpaceFamily /Encoding /Filter /Font /FontType /Form /FormType \
       /FunctionType /Generic /Halftone /HalftoneType /ImageType /Pattern /PatternType /ProcSet \
-      /ShadingType ] { dup p dup /Category resourcestatus { pop pop (listed) } { (missing) } ifelse p \
+      /ShadingType /IdiomSet /ControlLanguage /OutputDevice /Localization /PDL /HWOptions /FontSet ] { dup p dup /Category resourcestatus { pop pop (listed) } { (missing) } ifelse p \
       /Category findresource dup /Category get p \
       dup /InstanceType known { /InstanceType get } { pop /none } ifelse p () = } forall\n";
 
@@ -564,6 +656,13 @@ fn every_listed_category_has_gs_s_instance_type_and_names_itself() {
         ("PatternType", "none"),
         ("ProcSet", "dicttype"),
         ("ShadingType", "integertype"),
+        ("IdiomSet", "dicttype"),
+        ("ControlLanguage", "dicttype"),
+        ("OutputDevice", "dicttype"),
+        ("Localization", "dicttype"),
+        ("PDL", "dicttype"),
+        ("HWOptions", "dicttype"),
+        ("FontSet", "none"),
     ]
     .iter()
     .map(|(n, t)| format!("{n} listed {n} {t} \n"))
@@ -584,14 +683,14 @@ fn every_listed_category_has_gs_s_instance_type_and_names_itself() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), want, "gs disagrees");
 }
 
-/// pscat lists 22 of Ghostscript's 36 categories (the doc of
+/// pscat lists 29 of Ghostscript's 36 categories (the doc of
 /// `BUILTIN_CATEGORIES` says why), sorted here because gs's order is a hash
 /// order and pscat's is the key order.
 #[test]
 fn resourceforall_on_category_lists_the_listed_categories() {
     let out = printed("/n 0 def (*) { == /n n 1 add def } 40 string /Category resourceforall n =");
     let mut lines: Vec<&str> = out.lines().collect();
-    assert_eq!(lines.pop(), Some("22"));
+    assert_eq!(lines.pop(), Some("29"));
     let names: Vec<String> = lines
         .iter()
         .map(|l| l.trim_matches(['(', ')']).to_string())

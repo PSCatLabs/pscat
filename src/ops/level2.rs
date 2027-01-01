@@ -183,12 +183,17 @@ fn pop_category(it: &mut Interp) -> Result<Rc<str>, PsError> {
 /// `/InstanceType` Ghostscript 10.07.1 gives its implementation dictionary
 /// (`None`: none, instances may be anything). A category is listed when pscat
 /// has the object family it names, or is the mechanism itself (`Category`,
-/// `Generic`). Ghostscript lists 36; the 14 left out belong to machinery pscat
+/// `Generic`). Ghostscript lists 36; the 7 left out belong to machinery pscat
 /// does not have: composite fonts (`CIDMap`, `CIDDecoding`,
-/// `SubstCID`, `FMapType`, `Decoding`, #1272) and the device and
-/// environment categories (`OutputDevice`, `IODevice`, `Emulator`, `PDL`,
-/// `ControlLanguage`, `HWOptions`, `Localization`, `IdiomSet`, `FontSet`).
-/// A program that wants one defines it (`/CIDMap ... /Category defineresource`),
+/// `SubstCID`, `FMapType`, `Decoding`, #1272) and the device categories
+/// `IODevice` and `Emulator`. The Level 3 categories of PLRM Table A.2 are
+/// listed, but empty (#1740): `IdiomSet`, `ControlLanguage`, `OutputDevice`,
+/// `Localization`, `PDL` and `HWOptions` (`dicttype` instances) and `FontSet`
+/// (any instance; `ops/fontsetinit.rs` is its loader, which cannot load a CFF
+/// font set). gs's `OutputDevice` has an instance per device it was built with
+/// and `IdiomSet` two Windows driver idiom sets: pscat has neither devices to
+/// select nor idiom recognition, so those two are empty here.
+/// A program that wants an unlisted one defines it (`/CIDMap ... /Category defineresource`),
 /// as the Adobe prologs do for the ones they find missing.
 const BUILTIN_CATEGORIES: &[(&str, Option<&str>)] = &[
     ("Category", Some("dicttype")),
@@ -213,6 +218,13 @@ const BUILTIN_CATEGORIES: &[(&str, Option<&str>)] = &[
     ("ImageType", None),
     ("FontType", None),
     ("Filter", None),
+    ("IdiomSet", Some("dicttype")),
+    ("ControlLanguage", Some("dicttype")),
+    ("OutputDevice", Some("dicttype")),
+    ("Localization", Some("dicttype")),
+    ("PDL", Some("dicttype")),
+    ("HWOptions", Some("dicttype")),
+    ("FontSet", None),
 ];
 
 /// The five procedures of a category implementation dictionary (PLRM 3.9.2),
@@ -248,7 +260,7 @@ fn category_instance(name: &str, instance_type: Option<&str>) -> Object {
 /// use: the implementation dictionary of each listed category for `Category`,
 /// the fifteen of gs for `Encoding` (`StandardEncoding` and `ISOLatin1Encoding` are the very arrays of
 /// systemdict), `DefaultColorRendering` for `ColorRendering`, `Identity-H` and
-/// `Identity-V` for `CMap` and `CIDInit` for `ProcSet` (#1655). `CIDFont`'s
+/// `Identity-V` for `CMap` and `CIDInit` and `FontSetInit` for `ProcSet` (#1655, #1740). `CIDFont`'s
 /// layer starts empty: each catalog CIDFont is added the first time it is
 /// found (`cidfont_instance`, #1656). `None` for every other category.
 pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<RefCell<Dict>>> {
@@ -276,6 +288,12 @@ pub(crate) fn builtin_instances(it: &mut Interp, category: &str) -> Option<Rc<Re
             Object::lit(Value::Dict(Rc::new(
                 RefCell::new(super::cidinit::procset()),
             ))),
+        );
+        d.put(
+            "FontSetInit".into(),
+            Object::lit(Value::Dict(Rc::new(RefCell::new(
+                super::fontsetinit::procset(),
+            )))),
         );
     } else if category == "CIDFont" {
         // Filled one font at a time by `cidfont_instance`.
